@@ -21,6 +21,7 @@ import { LeaseLostError } from '../../../../src/modules/enterprise_search/servic
 import {
   ChatStreamRun,
   logBadFrame,
+  QUEUED_AFTER_MS,
   safeCode,
   StreamEnd,
 } from '../../../../src/modules/enterprise_search/utils/chat-stream-run'
@@ -60,6 +61,53 @@ describe('ChatStreamRun', () => {
     expect(ends()).to.have.length(1)
     return ends()[0] as Rec
   }
+
+  describe('open: a question the AI service has not taken yet', () => {
+    let clock: sinon.SinonFakeTimers
+    beforeEach(() => { clock = sinon.useFakeTimers() })
+    afterEach(() => clock.restore())
+
+    const streaming = () => Object.assign(makeRes(), { headersSent: true, write: sinon.stub(), flush: sinon.stub() })
+    const opensAfter = (ms: number) => () => new Promise<string>((resolve) => { setTimeout(() => resolve('stream'), ms) })
+    /** What a page reads as "Waiting to start…". */
+    const queued = { type: 'STATE_SNAPSHOT', snapshot: { status: 'queued' } }
+
+    it('is told that it waits, once, and then goes on as any other', async () => {
+      const res = streaming()
+      const opened = new ChatStreamRun(req, res as never).open(opensAfter(20_000))
+      await clock.tickAsync(QUEUED_AFTER_MS - 1)
+      expect(res.write.callCount, 'not while a quick start is still possible').to.equal(0)
+      await clock.tickAsync(1)
+      expect(res.write.callCount).to.equal(1)
+      const frame = String(res.write.firstCall.args[0])
+      expect(JSON.parse(frame.slice(frame.indexOf('{')))).to.deep.include(queued)
+      expect(res.flush.callCount).to.equal(1)
+      await clock.tickAsync(20_000)
+      expect(await opened).to.equal('stream')
+      expect(res.write.callCount).to.equal(1)
+    })
+
+    it('nothing is said when it starts at once, when it is refused, or once the client left', async () => {
+      const quick = streaming()
+      const first = new ChatStreamRun(req, quick as never).open(opensAfter(200))
+      const refusedOne = streaming()
+      const second = new ChatStreamRun(req, refusedOne as never).open(async () => { throw refused(503) }).catch(() => 'refused')
+      const left = streaming()
+      const third = new ChatStreamRun(req, left as never).open(opensAfter(5_000))
+      left.writableEnded = true
+      await clock.tickAsync(10_000)
+      expect(await Promise.all([first, second, third])).to.deep.equal(['stream', 'refused', 'stream'])
+      expect(quick.write.callCount + refusedOne.write.callCount + left.write.callCount).to.equal(0)
+    })
+
+    it('nothing is written before the head of the answer: a refusal still has its own status', async () => {
+      const res = Object.assign(streaming(), { headersSent: false })
+      const opened = new ChatStreamRun(req, res as never).open(opensAfter(5_000))
+      await clock.tickAsync(5_000)
+      await opened
+      expect(res.write.callCount).to.equal(0)
+    })
+  })
 
   describe('observe', () => {
     it('counts bytes, not characters', () => {

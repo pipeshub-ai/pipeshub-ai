@@ -63,6 +63,8 @@ import {
 } from '../../../libs/repositories/conversation';
 import { earlierFileOwnersOf } from '../../../libs/repositories/conversation/chat-files';
 import { idOf, isValidId, newObjectId } from '../../../libs/repositories/ids';
+import { getUserRepository } from '../../../libs/repositories/user';
+import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 import {
   getSemanticSearchRepository,
   type SearchQuery,
@@ -74,6 +76,7 @@ import {
 } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
 import {
+  ForbiddenError,
   BadRequestError,
   ConflictError,
   GatewayTimeoutError,
@@ -139,6 +142,7 @@ import {
   validateAndEscapeSearch,
   withoutSharedWith,
   withoutErrorStacks,
+  withDisplayTitle,
   withoutErasureMarker,
   savePartialConversation,
   aliveDuring,
@@ -155,6 +159,7 @@ import {
   redactMessagesFor,
   withoutProvenance,
   connectionLimitOf,
+  readsWholeSearch,
   redactSearchesFor,
   redactWithTurns,
   givenWithPicks,
@@ -210,7 +215,6 @@ import {
 } from '../services/conversation/conversation-extensions';
 import { attachUpstreamAbort, runGuarded } from '../utils/stream-lifecycle';
 import { ChatStreamRun, type StreamEnd } from '../utils/chat-stream-run';
-import { IAMServiceCommand } from '../../../libs/commands/iam/iam.service.command';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { SharedCitationService } from '../../agent-harness/application/shared-citations';
 import { SharedArtifactService } from '../../agent-harness/application/shared-artifacts';
@@ -810,49 +814,61 @@ interface TurnEdges<M> {
 const turnEdgesOf = async <M extends ViewerMessage>(
   conversation: { _id: string; orgId: string },
   messages: M[],
+  // The same rows as stored, which have their places.
+  stored: readonly object[],
   skip: number,
   total: number,
   filter?: EditionRowFilter,
 ): Promise<TurnEdges<M>> => {
-  const read = async (from: number, limit: number): Promise<M[]> =>
+  const placeOf = (row: object | undefined): number =>
+    (row as { seq: number }).seq;
+  // By place, not by count: others write while a page is read, and a counted window moves with their rows.
+  const read = async (range: {
+    afterSeq?: number;
+    maxSeq?: number;
+    sort: 1 | -1;
+  }): Promise<M[]> =>
     (await getMessages(conversation._id, {
       orgId: conversation.orgId,
-      skip: from,
-      limit,
+      ...range,
+      limit: TURN_READ_ROWS,
       ...(filter !== undefined && { filter }),
     })) as M[];
   let lead: M[] = [];
   let leadUnknown = false;
   if (skip > 0 && messages.length > 0 && !startsTurn(messages[0] as M)) {
-    let end = skip;
-    for (let steps = 0; end > 0; steps += 1) {
+    let first = placeOf(stored[0]);
+    for (let steps = 0; ; steps += 1) {
+      const rows = await read({ maxSeq: first - 1, sort: -1 });
+      if (rows.length === 0) break;
       if (steps >= TURN_READ_STEPS) {
         leadUnknown = true;
         break;
       }
-      const from = Math.max(0, end - TURN_READ_ROWS);
-      const rows = await read(from, end - from);
-      lead = [...rows, ...lead];
-      end = from;
+      lead = [...rows.reverse(), ...lead];
+      first = placeOf(rows[0]);
       if (rows.some(startsTurn)) break;
     }
   }
   const trail: M[] = [];
   let trailUnknown = false;
-  for (let from = skip + messages.length, steps = 0; from < total; steps += 1) {
-    if (steps >= TURN_READ_STEPS) {
-      trailUnknown = true;
-      break;
+  if (messages.length > 0 && skip + messages.length < total) {
+    let last = placeOf(stored[stored.length - 1]);
+    for (let steps = 0; ; steps += 1) {
+      const rows = await read({ afterSeq: last, sort: 1 });
+      if (rows.length === 0) break;
+      if (steps >= TURN_READ_STEPS) {
+        trailUnknown = true;
+        break;
+      }
+      const next = rows.findIndex(startsTurn);
+      if (next >= 0) {
+        trail.push(...rows.slice(0, next));
+        break;
+      }
+      trail.push(...rows);
+      last = placeOf(rows[rows.length - 1]);
     }
-    const rows = await read(from, Math.min(TURN_READ_ROWS, total - from));
-    if (rows.length === 0) break;
-    const next = rows.findIndex(startsTurn);
-    if (next >= 0) {
-      trail.push(...rows.slice(0, next));
-      break;
-    }
-    trail.push(...rows);
-    from += rows.length;
   }
   return { lead, trail, leadUnknown, trailUnknown };
 };
@@ -1035,6 +1051,8 @@ const redactPageForViewer = async <M extends object>(
     initiator?: string;
   },
   messages: M[],
+  // The same rows as stored: their places, and the steps a run's use is read off (`messages` are shaped for the viewer).
+  stored: readonly object[],
   skip: number,
   total: number,
   ownerOf: (message: M) => string | undefined,
@@ -1043,14 +1061,13 @@ const redactPageForViewer = async <M extends object>(
   checkFailed = false,
   // The edition's row filter the page was read with: the rows around the page are read with it too.
   filter?: EditionRowFilter,
-  // The page's rows as stored, where `messages` were shaped for the viewer: what a run used is read off their steps.
-  stored: readonly object[] = [],
 ): Promise<M[]> => {
   // The reader check sees the page's first and last turns whole, as it sees a whole chat: a card goes with its
   // turn's answer, and an answer with its turn's question, wherever the page's edge falls.
   const edges = await turnEdgesOf(
     conversation,
     messages as unknown as ViewerMessage[],
+    stored,
     skip,
     total,
     filter,
@@ -1835,6 +1852,7 @@ export const getConversationById =
           orgId,
           skip,
           limit: effectiveLimit,
+          total: totalMessages,
           populateCitations: true,
           filter: rowFilter,
         }),
@@ -1917,19 +1935,20 @@ export const getConversationById =
           initiator: initiatorId,
         },
         conversationResponse.messages,
+        messages,
         skip,
         totalMessages,
         rowOwnerOf(initiatorId),
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
         rowFilter,
-        messages,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
         conversationExtensions().details.afterReaderCheck(
           conversationResponse.messages,
           shown,
+          { req, response: conversationResponse, stored: messages },
         ),
       );
       conversationResponse.messages = sortMessages(
@@ -3329,6 +3348,13 @@ async function regenerateAnswersInternal(
           existingConversation.agentKey !== '' && {
             usableAgents: [existingConversation.agentKey],
           }),
+        ...turns.regenerationOnRequest?.({
+          req,
+          run: turnRun,
+          conversation: existingConversation,
+          query: turnQuery ?? askedQuestion.content,
+          rows: regenHistory,
+        }),
         // As the follow-up it answers again: the row its question replies to is the sender's pick.
         ...(repliedRowOf(askedQuestion) !== undefined && {
           replyTargetId: repliedRowOf(askedQuestion),
@@ -5890,6 +5916,41 @@ export const deleteSearchById = async (
   }
 };
 
+/**
+ * Refuses any id `GET /users/:id` would not show this caller: unknown here, removed, or a service account to
+ * someone who is no admin. Read from the store, because asking that route with the caller's own token needs
+ * `user:read`, which a token that may share does not have. Answers the ids as the store writes them, each once.
+ */
+async function assertKnownPeople(
+  userIds: string[],
+  orgId: string,
+  callerId: string,
+  options: { readonly refuseSwitchedOff?: boolean } = {},
+): Promise<string[]> {
+  const malformed = userIds.find((id) => !isValidId(id));
+  if (malformed !== undefined) {
+    throw new BadRequestError(`Invalid user ID format: ${malformed}`);
+  }
+  // Ids are hex and accepted in either case; the store answers them in lower case.
+  const ids = [...new Set(userIds.map((id) => id.toLowerCase()))];
+  const people = await getUserRepository().listLiveByIds(orgId, ids);
+  const hidesServiceAccounts =
+    people.some((person) => person.kind === 'service') &&
+    !(await isUserOrgAdmin(callerId, orgId));
+  const known = new Set(
+    people
+      .filter((person) => person.kind !== 'service' || !hidesServiceAccounts)
+      // Nothing new goes to an account that is switched off; it can still be taken off.
+      .filter((person) => !(options.refuseSwitchedOff && person.isDisabled))
+      .map((person) => idOf(person._id)),
+  );
+  const unknown = userIds.find((id) => !known.has(id.toLowerCase()));
+  if (unknown !== undefined) {
+    throw new BadRequestError(`User not found: ${unknown}`);
+  }
+  return ids;
+}
+
 export const shareSearch =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
@@ -5920,42 +5981,33 @@ export const shareSearch =
         String(orgId),
         String(userId),
         searchId as string,
-        { query: narrowing },
+        // With its hits: a deleted record is gone from the list of records, while its hit stays.
+        { populateCitations: true, query: narrowing },
       );
       if (!search) {
         throw new NotFoundError('Search Id not found');
       }
 
+      // Whoever it is shared with reads the whole of it, the text included: a limited token gives no more than it reads.
+      const viewer = viewerOf(userId, orgId, connectionLimitOf(req.user));
+      if (!(await readsWholeSearch(appConfig, viewer, search))) {
+        throw new ForbiddenError(
+          'This token is limited to some knowledge and cannot read all of this search, so it cannot share it',
+        );
+      }
+
       const shareLink = `${appConfig.frontendUrl}/api/v1/search/${search._id}`;
 
-      // Validate all user IDs
-      const validUsers = await Promise.all(
-        userIds.map(async (id: string) => {
-          if (!isValidId(id)) {
-            throw new BadRequestError(`Invalid user ID format: ${id}`);
-          }
-          try {
-            const iamCommand = new IAMServiceCommand({
-              uri: `${appConfig.iamBackend}/api/v1/users/${encodeURIComponent(id)}`,
-              method: HttpMethod.GET,
-              headers: req.headers as Record<string, string>,
-            });
-            const userResponse = await iamCommand.execute();
-            if (userResponse && userResponse.statusCode !== 200) {
-              throw new BadRequestError(`User not found: ${id}`);
-            }
-          } catch (exception) {
-            logger.debug(`User does not exist: ${id}`, {
-              requestId,
-            });
-            throw new BadRequestError(`User not found: ${id}`);
-          }
-          return {
-            userId: id,
-            accessLevel: accessLevel || 'read',
-          };
-        }),
+      const recipientIds = await assertKnownPeople(
+        userIds as string[],
+        String(orgId),
+        String(userId),
+        { refuseSwitchedOff: true },
       );
+      const validUsers = recipientIds.map((id) => ({
+        userId: id,
+        accessLevel: accessLevel || 'read',
+      }));
 
       // Get existing shared users
       const existingSharedWith = search.sharedWith || [];
@@ -5972,7 +6024,7 @@ export const shareSearch =
       const mergedSharedWith = [...existingSharedWith];
 
       for (const newUser of validUsers) {
-        const existingUser = existingUserMap.get(newUser.userId.toString());
+        const existingUser = existingUserMap.get(newUser.userId);
         if (existingUser) {
           // Update access level if user already exists
           existingUser.accessLevel = newUser.accessLevel;
@@ -6009,11 +6061,9 @@ export const shareSearch =
         toJSON?: () => Record<string, unknown>;
       };
       // The stored row is from when the search ran: what its owner may read now decides, as when it is opened.
-      const [sharedView] = await redactSearchesFor(
-        appConfig,
-        viewerOf(userId, orgId, connectionLimitOf(req.user)),
-        [shared.toJSON?.() ?? shared],
-      );
+      const [sharedView] = await redactSearchesFor(appConfig, viewer, [
+        shared.toJSON?.() ?? shared,
+      ]);
       res.status(HTTP_STATUS.OK).json(sharedView);
     } catch (error: any) {
       next(error);
@@ -6021,7 +6071,7 @@ export const shareSearch =
   };
 
 export const unshareSearch =
-  (appConfig: AppConfig) =>
+  (_appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     const requestId = req.context?.requestId;
     const searchId = req.params.searchId;
@@ -6055,29 +6105,10 @@ export const unshareSearch =
         throw new NotFoundError('Search Id not found or unauthorized');
       }
 
-      // Validate all user IDs
-      await Promise.all(
-        userIds.map(async (id: string) => {
-          if (!isValidId(id)) {
-            throw new BadRequestError(`Invalid user ID format: ${id}`);
-          }
-          try {
-            const iamCommand = new IAMServiceCommand({
-              uri: `${appConfig.iamBackend}/api/v1/users/${encodeURIComponent(id)}`,
-              method: HttpMethod.GET,
-              headers: req.headers as Record<string, string>,
-            });
-            const userResponse = await iamCommand.execute();
-            if (userResponse && userResponse.statusCode !== 200) {
-              throw new BadRequestError(`User not found: ${id}`);
-            }
-          } catch (exception) {
-            logger.debug(`User does not exist: ${id}`, {
-              requestId,
-            });
-            throw new BadRequestError(`User not found: ${id}`);
-          }
-        }),
+      const removedIds = await assertKnownPeople(
+        userIds as string[],
+        String(orgId),
+        String(userId),
       );
 
       // Get existing shared users
@@ -6085,7 +6116,7 @@ export const unshareSearch =
 
       // Remove specified users from sharedWith array
       const updatedSharedWith = existingSharedWith.filter(
-        (share) => !userIds.includes(idOf(share.userId)),
+        (share) => !removedIds.includes(idOf(share.userId)),
       );
 
       // With nobody left the search stops being shared and loses its link;
@@ -6103,7 +6134,7 @@ export const unshareSearch =
       notifyAccess(
         SEARCH_UNSHARED,
         orgId,
-        userIds.filter((id: string) =>
+        removedIds.filter((id) =>
           existingSharedWith.some((share) => idOf(share.userId) === id),
         ),
         userId,
@@ -7563,6 +7594,7 @@ export const getAgentConversationById =
           orgId,
           skip,
           limit: effectiveLimit,
+          total: totalMessages,
           populateCitations: true,
           filter: rowFilter,
         }),
@@ -7654,19 +7686,20 @@ export const getAgentConversationById =
           initiator: initiatorId,
         },
         conversationResponse.messages,
+        messages,
         skip,
         totalMessages,
         rowOwnerOf(initiatorId),
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
         rowFilter,
-        messages,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
         conversationExtensions().details.afterReaderCheck(
           conversationResponse.messages,
           shown,
+          { req, response: conversationResponse, stored: messages },
         ),
       );
       conversationResponse.messages = sortMessages(
@@ -7784,9 +7817,13 @@ const deleteAgentConversationOf = async (
       message: 'Conversation deleted successfully',
       conversation:
         conversation &&
-        conversationExtensions().views.viewRunFailures(
-          withoutErasureMarker(withoutErrorStacks(conversation)),
-          userId,
+        withDisplayTitle(
+          conversationExtensions().views.viewRunFailures(
+            withoutErasureMarker(withoutErrorStacks(conversation)),
+            userId,
+          ),
+          conversation,
+          String(userId),
         ),
     });
   } catch (error: any) {

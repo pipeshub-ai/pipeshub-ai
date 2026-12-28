@@ -1267,7 +1267,7 @@
         "agent": "Tato odpověď je skrytá, protože použila agenta, kterého nemůžete používat.",
         "deleted": "Tato odpověď je skrytá, protože zdroj, který použila, byl smazán.",
         "stopped": "Osoba, která se ptala, tuto odpověď zastavila.",
-        "sourcesNotKnown": "Tuto odpověď vidí jen osoba, která se ptala, protože její zdroje nejsou známé."
+        "sourcesNotKnown": "Tuto odpověď nevidí všichni v tomto chatu, protože její zdroje nejsou známé."
       },
       "unconfirmed": "Nepodařilo se ověřit váš přístup ke zdrojům, které tato odpověď použila, proto je zatím skrytá. Zkuste to za chvíli znovu.",
       "askAgain": "Zeptat se znovu"
@@ -1994,9 +1994,10 @@
       "copiedHeading": "Zkopírováno do vaší soukromé konverzace",
       "copiesYourTurns": "Vaše vlastní zprávy a odpovědi na ně",
       "copiesSources": "Zdroje a soubory těchto odpovědí, které můžete otevřít",
+      "copiesOthersTurns": "Zprávy a odpovědi ostatních lidí, pokud můžete otevřít všechny zdroje, které odpověď použila",
       "copiesWorkspace": "Soubory v pracovním prostoru této konverzace",
       "notCopiedHeading": "Nezkopírováno",
-      "othersBecomePlaceholders": "Zprávy ostatních lidí: každá se nahradí zástupným textem",
+      "othersBecomePlaceholders": "Zprávy ostatních lidí se zdrojem, který nelze ověřit nebo který mimo tuto konverzaci nemůžete otevřít: každá se nahradí zástupným textem",
       "noToolResults": "Výsledky nástrojů, uvažování a přílohy",
       "confirm": "Pokračovat soukromě",
       "forkTitle": "Rozdělit tento chat",
@@ -2927,6 +2928,15 @@
           "noManualWork": "Žádné ruční zvaní a odebírání uživatelů"
         }
       },
+      "webhooks": {
+        "heading": "Webhooky jsou k dispozici v edici Enterprise",
+        "message": "Posílejte události z pracovního prostoru do vlastních systémů hned, jak nastanou.",
+        "benefits": {
+          "endpoints": "Události na libovolný koncový bod HTTPS",
+          "events": "U každého webhooku vyberete, které události dostává",
+          "delivery": "Podepsaná data, opakované pokusy a záznam doručení"
+        }
+      },
       "auditLogs": {
         "heading": "Protokoly auditu jsou k dispozici v edici Enterprise",
         "message": "Podívejte se, kdo co ve vašem pracovním prostoru udělal a kdy.",
@@ -3080,6 +3090,10 @@
           "scim": {
             "name": "Zřizování SCIM",
             "description": "Automatické zřizování a rušení uživatelů z Okta nebo Microsoft Entra ID."
+          },
+          "webhooks": {
+            "name": "Webhooky",
+            "description": "Posílejte události z pracovního prostoru do vlastních systémů hned, jak nastanou."
           },
           "collaborativeChat": {
             "name": "Společný chat",
@@ -3249,6 +3263,7 @@
         "saveDisabledInvalid": "Před uložením opravte chyby validace.",
         "tabAdvanced": "Pokročilé",
         "creatorOnlyNotice": "Tuto aplikaci může změnit jen ten, kdo ji vytvořil. V části Pokročilé ji můžete pozastavit nebo smazat.",
+        "creatorOnlyNoticeAccount": "Tuto aplikaci může upravit jen ten, kdo ji vytvořil. Stále můžete vybrat její servisní účet a v části Pokročilé ji pozastavit nebo smazat.",
         "aboutHeading": "O aplikaci",
         "aboutHelper": "Toto Client ID použijte ve svých OAuth tocích.",
         "copyClientIdAria": "Kopírovat Client ID",
@@ -3320,6 +3335,7 @@
         "identityAdminOnly": "Servisní účet může této aplikaci přiřadit pouze správce. Požádejte o to některého z nich.",
         "identityBindAction": "Použít tento účet",
         "identityBindRevokes": "Tím se zneplatní tokeny, které aplikace již vydala. Vše, co je používá, bude potřebovat nový.",
+        "identityBindHolder": "Od té chvíle kdokoli, kdo má tajný klíč klienta této aplikace, vystupuje jako vybraný účet.",
         "identityBound": "Aplikace nyní jedná jménem tohoto servisního účtu.",
         "identityBindFailed": "Servisní účet se nepodařilo změnit. Zkuste to prosím za chvíli znovu."
       },
@@ -4011,6 +4027,7 @@
         "users": "Uživatelé",
         "groups": "Skupiny",
         "scim": "SCIM",
+        "webhooks": "Webhooky",
         "auditLogs": "Protokoly auditu",
         "usage": "Využití a fakturace",
         "teams": "Týmy",
@@ -4311,6 +4328,7 @@
         "description": "Při hlášení problému je sdělte podpoře.",
         "product": {
           "community": "PipesHub Community Edition",
+          "business": "PipesHub Business",
           "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "Verze",
@@ -7492,7 +7510,7 @@
       "subtitle": "Nainstalujte licenční klíč Business pro tuto instalaci a podívejte se, co pokrývá.",
       "loadFailed": "Stav licence se nepodařilo načíst.",
       "upgradeGrace": "Tato instalace přebírá přístupová práva ze svých zdrojů, k čemuž je potřeba licenční klíč. Synchronizace oprávnění zůstane zapnutá do {{date}}. Aby zůstala zapnutá i potom, nainstalujte klíč se synchronizací oprávnění, který bude v tu chvíli stále platit.",
-      "permissionSyncOff": "Synchronizace oprávnění je vypnutá. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila a která může otevřít jen to, co už mohla otevřít. Pokud byl takový konektor přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
+      "permissionSyncOff": "Synchronizace oprávnění je vypnutá. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila a která může otevřít jen to, co už mohla otevřít. Pokud byl takový konektor přidán bez klíče a nikdy se s klíčem nesynchronizoval, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
       "statusTitle": "Stav",
       "status": {
         "active": "Aktivní",
@@ -7516,7 +7534,7 @@
         "installId": "ID instalace",
         "licensee": "Držitel licence",
         "seats": "Uživatelé",
-        "endDate": "Končí",
+        "endDate": "Klíč platí do",
         "graceEndsAt": "Ochranná lhůta končí",
         "upcoming": "Další klíč začíná",
         "permissionSync": "Synchronizace oprávnění"
@@ -7544,7 +7562,7 @@
         "fileRead": "Soubor se nepodařilo přečíst. Zkuste to znovu, nebo klíč vložte."
       },
       "startsOn": "Tento klíč začíná platit {{date}}.",
-      "keyLacksPermissionSync": "Tento klíč nezahrnuje synchronizaci oprávnění. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila a která může otevřít jen to, co už mohla otevřít. Pokud byl takový konektor přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
+      "keyLacksPermissionSync": "Tento klíč nezahrnuje synchronizaci oprávnění. Celofiremní konektory, které přebírají přístupová práva ze svého zdroje, jsou omezené na osobu, která je vytvořila a která může otevřít jen to, co už mohla otevřít. Pokud byl takový konektor přidán bez klíče a nikdy se s klíčem nesynchronizoval, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno: nainstalujte klíč se synchronizací oprávnění a přístup ke každému konektoru se obnoví, jakmile úplná synchronizace přečte celý jeho zdroj.",
       "needMoreTime": "Potřebujete více času? Napište na <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Bezplatná 14denní zkušební verze Business",
@@ -7558,7 +7576,7 @@
         "cancel": "Zrušit",
         "trialInstalled": "Zkušební klíč nainstalován",
         "buyTitle": "Koupit Business",
-        "buyDescription": "Business zapne synchronizaci oprávnění a přihlášení přes SAML. Účtováno měsíčně nebo ročně kartou přes Stripe. Nejprve vám e-mailem pošleme kód k ověření adresy. Klíč se sem nainstaluje, až se vrátíte z platby, a obnovuje se automaticky, dokud předplatné běží.",
+        "buyDescription": "Business zapne synchronizaci oprávnění a přihlášení přes SAML. Účtováno měsíčně nebo ročně přes Stripe. Nejprve vám e-mailem pošleme kód k ověření adresy. Klíč se sem nainstaluje, až se vrátíte z platby, a obnovuje se automaticky, dokud předplatné běží.",
         "buy": "Koupit",
         "seatsLabel": "Počet uživatelů",
         "totalYearly": "{{price}} za uživatele a rok × {{users}} = {{total}} za rok",
@@ -7588,7 +7606,7 @@
         "subscriptionSeats": "{{seats}} uživatelů, fakturace {{plan}}",
         "renewsOn": "Obnoví se {{date}}",
         "cancelledEndsOn": "Zrušeno, končí {{date}}",
-        "pastDue": "Poslední platba selhala. Aktualizujte kartu ve Správě předplatného, abyste si licenci udrželi.",
+        "pastDue": "Poslední platba neprošla: karta byla zamítnuta, nebo banka chce, abyste platbu potvrdili. Otevřete Správu předplatného a zaplaťte otevřenou fakturu touto nebo jinou kartou. Licenční klíč se pak obnoví sám.",
         "subscriptionEnded": "Toto předplatné skončilo, takže se vaše licence neprodlouží. Klíč zde funguje do {{date}} a pak ještě po dobu své ochranné lhůty, během které můžete na této stránce koupit znovu.",
         "subscriptionEndedBuy": "Toto předplatné skončilo, takže se vaše licence neprodlouží. Chcete-li placené funkce používat dál, kupte si níže Business znovu.",
         "revoked": "Toto předplatné bylo odvoláno. Klíč zde funguje až do svého konce a pak ještě po dobu své ochranné lhůty.",
@@ -7605,8 +7623,9 @@
         "seatsHintCancelled": "Toto předplatné končí {{date}}, takže nenastane obnovení, od kterého by nižší počet platil. Více uživatelů: rozdíl za zbytek období se účtuje hned.",
         "seatsRenewalShort": "Obsazená místa: {{used}}, od {{date}} ale bude pokryto jen {{seats}}. Do té doby odeberte uživatele nebo zvolte vyšší počet. Jinak nepůjde přidávat nové uživatele a placené funkce po 14 dnech přestanou fungovat.",
         "seatsTooMany": "Pro více než {{max}} uživatelů napište na {{email}}.",
+        "seatsAtLeast": "Alespoň {{people}} uživatelů: tolik lidí už tu má místo, včetně pozvaných a deaktivovaných uživatelů.",
         "manageSubscription": "Správa předplatného",
-        "subscriptionNotBilled": "Tato licence se neplatí kartou, takže zde není žádné předplatné ke správě. Chcete-li přidat uživatele nebo licenci prodloužit, napište na {{email}}.",
+        "subscriptionNotBilled": "Tato licence se neplatí přes Stripe, takže zde není žádné předplatné ke správě. Chcete-li přidat uživatele nebo licenci prodloužit, napište na {{email}}.",
         "subscriptionLoadFailed": "Předplatné se nepodařilo načíst. Klíč zde funguje dál; zkuste to později.",
         "errors": {
           "domain_used": "Vaše společnost už zkušební verzi měla. Kupte Business, nebo kontaktujte PipesHub, pokud potřebujete více času.",
@@ -7615,7 +7634,7 @@
           "install_licensed": "Tato instalace už má licenční klíč, takže nemůže spustit zkušební verzi.",
           "wrong_code": "Tento kód není správný. Zkontrolujte e-mail a zkuste to znovu.",
           "too_many_tries": "Příliš mnoho chybných kódů. Pošlete si nový.",
-          "unreachable": "Fakturační služba PipesHub není z tohoto serveru dostupná. Získejte klíč přímo od PipesHub a vložte ho níže.",
+          "unreachable": "Fakturační služba PipesHub není dostupná. Zkuste to znovu za několik minut. Pokud tento server nemá přístup k internetu, získejte klíč od PipesHub a vložte ho níže.",
           "no_address": "Před nákupem nastavte FRONTEND_PUBLIC_URL na webovou adresu, kterou otevírají vaši uživatelé, a restartujte.",
           "no_checkout": "Z této instalace nebyl zahájen žádný nákup. Pokud jste zaplatili, klíč přijde e-mailem; vložte ho níže.",
           "disposable_email": "Klíče se neposílají na jednorázové e-mailové adresy. Použijte pracovní e-mail.",
@@ -8760,6 +8779,7 @@
     "refusedApprover": "Schválit ji může jen osoba, pro kterou tato úloha běží, nebo schvalovatel.",
     "refusedNotAllowed": "O této úloze nemůžete rozhodnout.",
     "refusedClosed": "Tato žádost už není otevřená.",
+    "refusedAccessLost": "Něco, co tato akce použila, už není přístupné, takže ji nelze spustit. Zamítněte ji a zeptejte se znovu v novém chatu.",
     "expired": "Platnost vypršela",
     "expiredDescription": "Úloha skončila dřív, než kdokoli rozhodl.",
     "noAuthority": "Rozhodnout může jen osoba, pro kterou tato úloha běží, nebo schvalovatel.",
@@ -12526,10 +12546,10 @@
     "grace_many": "Celofiremní konektory, které přebírají přístupová práva ze svých zdrojů, potřebují licenční klíč. Bez něj budou za {{count}} dne, {{date}}, omezené na osoby, které je vytvořily. Nic se nesmaže.",
     "grace_other": "Celofiremní konektory, které přebírají přístupová práva ze svých zdrojů, potřebují licenční klíč. Bez něj budou za {{count}} dní, {{date}}, omezené na osoby, které je vytvořily. Nic se nesmaže.",
     "installKey": "Nainstalovat licenční klíč",
-    "limited_one": "{{count}} celofiremní konektor je omezený, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Osoba, která ho vytvořila, může otevřít jen to, co už mohla otevřít. Pokud byl přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno.",
-    "limited_few": "{{count}} celofiremní konektory jsou omezené, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Osoby, které je vytvořily, mohou otevřít jen to, co už mohly otevřít. Pokud byl takový konektor přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno.",
-    "limited_many": "{{count}} celofiremního konektoru je omezeno, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Osoby, které je vytvořily, mohou otevřít jen to, co už mohly otevřít. Pokud byl takový konektor přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno.",
-    "limited_other": "{{count}} celofiremních konektorů je omezeno, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Osoby, které je vytvořily, mohou otevřít jen to, co už mohly otevřít. Pokud byl takový konektor přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno.",
+    "limited_one": "{{count}} celofiremní konektor je omezený, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Osoba, která ho vytvořila, může otevřít jen to, co už mohla otevřít. Pokud byl přidán bez klíče a nikdy se s klíčem nesynchronizoval, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno.",
+    "limited_few": "{{count}} celofiremní konektory jsou omezené, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Osoby, které je vytvořily, mohou otevřít jen to, co už mohly otevřít. Pokud byl takový konektor přidán bez klíče a nikdy se s klíčem nesynchronizoval, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno.",
+    "limited_many": "{{count}} celofiremního konektoru je omezeno, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Osoby, které je vytvořily, mohou otevřít jen to, co už mohly otevřít. Pokud byl takový konektor přidán bez klíče a nikdy se s klíčem nesynchronizoval, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno.",
+    "limited_other": "{{count}} celofiremních konektorů je omezeno, protože žádný licenční klíč nepovoluje synchronizaci oprávnění. Osoby, které je vytvořily, mohou otevřít jen to, co už mohly otevřít. Pokud byl takový konektor přidán bez klíče a nikdy se s klíčem nesynchronizoval, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno.",
     "restoring": {
       "admin_one": "Obnovuje se přístup: {{count}} konektor provádí úplnou synchronizaci, která vrátí jeho přístup.",
       "admin_few": "Obnovuje se přístup: {{count}} konektory provádějí úplné synchronizace, které vrátí jejich přístup.",
@@ -12548,7 +12568,7 @@
       "affectedTooltipKeyLater": "Váš licenční klíč začíná platit {{start}}, až po konci ochranné lhůty po upgradu {{date}}. Mezi těmito daty uvidí obsah tohoto konektoru jen osoba, která ho vytvořila. Nic se nesmaže. Tvůrcům zůstane jen to, co už mohli otevřít.",
       "affectedTooltipKeyWithoutSync": "Váš licenční klíč začíná platit {{start}}, ale nezahrnuje přebírání přístupových práv ze zdrojů. Od {{date}}, kdy končí ochranná lhůta po upgradu, uvidí obsah tohoto konektoru jen osoba, která ho vytvořila. Nic se nesmaže. Tvůrcům zůstane jen to, co už mohli otevřít.",
       "limited": "Omezený",
-      "limitedTooltip": "Žádný licenční klíč nepovoluje synchronizaci oprávnění, takže přístup k tomuto konektoru je omezený. Osoba, která ho vytvořila, může otevřít jen to, co už mohla otevřít. Pokud byl přidán bez klíče, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno. Nainstalujte klíč se synchronizací oprávnění.",
+      "limitedTooltip": "Žádný licenční klíč nepovoluje synchronizaci oprávnění, takže přístup k tomuto konektoru je omezený. Osoba, která ho vytvořila, může otevřít jen to, co už mohla otevřít. Pokud byl přidán bez klíče a nikdy se s klíčem nesynchronizoval, jeho obsah nemůže otevřít nikdo. Nic nebylo smazáno. Nainstalujte klíč se synchronizací oprávnění.",
       "restoring": "Obnovuje se přístup",
       "restoringTooltip": "Licenční klíč je nainstalovaný. Přístup se vrátí, jakmile skončí úplná synchronizace tohoto konektoru."
     },

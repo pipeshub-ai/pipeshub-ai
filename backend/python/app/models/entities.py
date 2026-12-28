@@ -571,7 +571,7 @@ SOURCE_ATTRIBUTES_WRITE = False
 #: The connectors whose values reach ``sourceAttributes`` through the claim writer once ``attr_rev.ATTR_REV_WRITE`` is on: their
 #: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
 #: keeps writing the map itself, so turning the switch on loses none of its values.
-CLAIM_WRITING_CONNECTORS = frozenset({Connectors.JIRA, Connectors.LINEAR, Connectors.GITHUB})
+CLAIM_WRITING_CONNECTORS = frozenset({Connectors.JIRA, Connectors.LINEAR, Connectors.ZENDESK, Connectors.GITHUB})
 
 
 def writes_claims(connector: object) -> bool:
@@ -648,7 +648,8 @@ class Record(StampedOnce):
     # Write-time only. When set, this save replaces the record's permission edges.
     rewrite_permissions: bool = Field(default=False)
     # Write-time only. When set, this save's permissions are some of the record's (one user's view of it):
-    # they are added, and never replace the stored ones, not even on a full sync's first write.
+    # they are added, and never replace the stored ones, not even on a full sync's first write. A save that
+    # brings the record back from the trash still replaces them: nothing followed its sharing there.
     adds_permissions: bool = Field(default=False)
     # Read by the permission traversal on every visited node, so unlike
     # inherit_permissions — which is expressed as an edge — this is stored.
@@ -2058,12 +2059,12 @@ class TicketRecord(Record):
         self,
         frontend_url: str | None = None,
         config_service: Any = None,
-        readable_issue_ids: Callable[[str, set[str]], Awaitable[set[str]]] | None = None,
+        readable_issue_ids: Callable[[str, set[str], set[str]], Awaitable[set[str]]] | None = None,
         public_only_for: Callable[[str], Awaitable[bool]] | None = None,
     ) -> str:
         """Return ticket LLM context with live Jira fields when connector is Jira Cloud/DC.
 
-        ``readable_issue_ids(connector_id, issue_ids)`` gives the issues the viewer may read.
+        ``readable_issue_ids(connector_id, issue_ids, only_linked)`` gives the issues the viewer may read.
         """
         base = self.to_llm_context(frontend_url=frontend_url)
         if not config_service:

@@ -125,6 +125,10 @@ x-sandbox-plane-env: &sandbox-plane-env
   # from Docker's default pools (a busy host has none left).
   SANDBOX_OPEN_EGRESS_SUBNETS: ${SANDBOX_OPEN_EGRESS_SUBNETS:-10.212.0.0/16}
 
+# Every store that another service waits to see healthy has `start_period: 600s`. `docker compose up` fails as soon
+# as such a store is called unhealthy, and one that replays its log after a hard stop, or upgrades its files, can need
+# minutes on a slow disk. The first successful check ends the period, so a normal start is no slower; `retries` still
+# decides when a store that fails later is called unhealthy.
 services:
 
   # ---------------------------------------------------------------------------
@@ -560,6 +564,8 @@ services:
       - QUERY_MAX_TURNS_PER_WORKER=${QUERY_MAX_TURNS_PER_WORKER:-}
       # Knowledge Hub read workers on the internal port 8089 (not published). Empty picks by the container's size.
       - KH_READ_WORKERS=${KH_READ_WORKERS:-}
+      # API processes behind the same ports. Empty is 1; see env.template before raising it.
+      - NODEJS_WORKERS=${NODEJS_WORKERS:-}
       # Query-service runtime tuning. Defaults reproduce current behaviour:
       # langchain transport, accessible-records cache on, signed-URL cache off.
       - PIPESHUB_AGENT_TRANSPORT=${PIPESHUB_AGENT_TRANSPORT:-langchain}
@@ -1147,7 +1153,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 6
-      start_period: 60s
+      start_period: 600s
 
   # The app's own MongoDB login, written on every start (rotating MONGO_APP_PASSWORD takes a restart): readWrite on MONGO_DB_NAME
   # and collMod there (to change a TTL index's expiry), nothing on admin or any other database. The administrator (MONGO_USERNAME)
@@ -1269,6 +1275,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -1348,8 +1355,8 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-      # first init, crash recovery of a large volume and the role setup can take longer than the retries allow
-      start_period: 300s
+      # first init and the role setup take time too (see the note on start_period above the services)
+      start_period: 600s
 
   # Same image, other command. Transaction pooling with the session reset in postgres/pgbouncer.ini.
   pgbouncer:
@@ -1713,7 +1720,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 600s
 
   # Pull-only helper: ensures the sandbox image exists before pipeshub-ai starts.
   # With --build it builds the sandbox image locally from deployment/sandbox/Dockerfile.
@@ -2169,6 +2176,7 @@ services:
       interval: 15s
       timeout: 10s
       retries: 4
+      start_period: 600s
 
   # ---------------------------------------------------------------------------
   # Graph DB — profile: graph-neo4j  (set DATA_STORE=neo4j)
@@ -2231,7 +2239,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 600s
 
   # Neo4j Community has no roles: every login may do everything. What can be kept apart is the login: a migrator user that is
   # not the app's, so a move to PostgreSQL can end every connection the app holds (dbms.killConnections) and still sign in.
@@ -2348,7 +2356,7 @@ services:
   etcd-tls:
     <<: [*hardened, *read-only-root]
     profiles: ["kv-etcd"]
-    image: ${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}
+    image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}
     restart: "no"
     logging: *log-limit
     user: "0:0"
@@ -2388,11 +2396,13 @@ services:
         condition: service_completed_successfully
     # TLS only, and only for a client with a certificate etcd-tls issued (SEC-D-06): a container on pipeshub or
     # sandbox_kv without one cannot read or write a key. The peer port serves no other member, so it listens on
-    # loopback only.
+    # loopback only. etcd keeps every old version of a key until it is compacted, deleted sign-in secrets too, and
+    # refuses writes once its file reaches 2 GB: only the last hour's versions are kept.
     command: >
       etcd
       --name etcd-node
       --data-dir /etcd-data
+      --auto-compaction-retention 1h
       --listen-client-urls https://0.0.0.0:2379
       --advertise-client-urls https://etcd:2379
       --client-cert-auth
@@ -2413,6 +2423,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 600s
 
   # ---------------------------------------------------------------------------
   # Message broker — profile: broker-kafka  (set MESSAGE_BROKER=kafka)
@@ -2448,6 +2459,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -2551,7 +2563,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
-      start_period: 40s
+      start_period: 600s
     deploy:
       resources:
         limits:

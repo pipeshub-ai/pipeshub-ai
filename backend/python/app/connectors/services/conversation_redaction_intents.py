@@ -5,11 +5,12 @@ A connector or knowledge base delete removes its records with one graph cascade 
 the ids are listed before it (``connector_record_ids``) and recorded here first: a delete whose ids cannot be
 recorded does not start. Once the cascade returned, whatever its outcome, the intent is armed and settled at once:
 the ids the graph no longer holds are redacted through Node (``redact_record_text``), then their stored model results are
-purged, also when the redaction failed; the ids whose purge failed or ran out of time stay in the intent. Ids the graph still holds stay in it while
-the connector is still being deleted (a cascade that stopped part way can leave records a later listing no longer
-finds), and go once the connector is gone or its delete was reverted. An intent not settled stays
-and the ``conversationRecordRedaction`` janitor task settles it, an unarmed one once it is a day old (its delete died
-before it returned).
+purged, also when the redaction failed; the ids whose purge failed or ran out of time stay in the intent. Ids the graph
+still holds stay in it while the connector is still being deleted (a cascade that stopped part way can leave records a
+later listing no longer finds), and go once the connector is gone or its delete was reverted. An attempt that failed or
+died leaves its intents to the next one, which settles them with its own. What is left once the connector is gone goes
+with the late-write sweep, minutes after the delete; the ``conversationRecordRedaction`` janitor task settles any other,
+an unarmed one once it is a day old (its delete died before it returned).
 
 Under the janitor's own key-value directory, which the connectors service writes on every store.
 """
@@ -17,10 +18,15 @@ Under the janitor's own key-value directory, which the connectors service writes
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from app.config.configuration_service import NO_CHANGE, delete_config_confirmed
+from app.config.configuration_service import (
+    NO_CHANGE,
+    delete_config_confirmed,
+    update_config_changed,
+)
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.services import paid_results_cleanup
 from app.core.org_context import for_org
@@ -31,7 +37,7 @@ from app.modules.indexing.conversation_redaction import (
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import AsyncIterator, Awaitable, Sequence
     from logging import Logger
 
     from app.config.configuration_service import ConfigurationService
@@ -43,6 +49,8 @@ DIRECTORY = "/services/janitor/conversationRecordRedaction/pending/"
 CHUNK = 5000
 # An entry never armed is settled once this old: its delete died before the cascade returned.
 STALE_MS = 24 * 3600 * 1000
+# How long one pass over what a gone connector's delete left may take: the late-write sweep has other connectors.
+LEFT_SECONDS = 300.0
 # A connector or knowledge base whose delete has not finished.
 _DELETING = "DELETING"
 
@@ -57,9 +65,19 @@ async def record_redaction_intent(
 ) -> list[str]:
     """Record the ids before the graph delete (``armed`` once it is over: the janitor settles the entries at once;
     ``confirmed`` for a delete that already happened, whose ids are redacted whatever the graph holds then); the
-    entries' keys. Raises ``RedactionIntentError`` when one is not stored."""
-    ids = list(dict.fromkeys(r for r in record_ids if isinstance(r, str) and r))
+    entries' keys. Those an earlier attempt of the same delete left are among them, whatever ``record_ids`` holds now,
+    and an id they name is not stored again. Raises ``RedactionIntentError`` when one is not stored."""
+    new = dict.fromkeys(r for r in record_ids if isinstance(r, str) and r)
     keys: list[str] = []
+    if not armed:
+        async for key, entry in _entries_of(config_service, org_id, connector_id):
+            earlier = entry.get("recordIds")
+            # A confirmed one is due by itself, for a record's own delete.
+            if isinstance(earlier, list) and entry.get("confirmed") is not True:
+                keys.append(key)
+                for record_id in earlier:
+                    new.pop(record_id, None)
+    ids = list(new)
     now = get_epoch_timestamp_in_ms()
     for i in range(0, len(ids), CHUNK):
         key = f"{DIRECTORY}{org_id}/{connector_id}/{uuid4().hex}"
@@ -69,6 +87,28 @@ async def record_redaction_intent(
             raise RedactionIntentError("could not record the records whose conversation text the delete removes")
         keys.append(key)
     return keys
+
+
+async def _keys_of(config_service: ConfigurationService, org_id: str, connector_id: str) -> list[str]:
+    return sorted(await config_service.list_keys_in_directory(f"{DIRECTORY}{org_id}/{connector_id}/"))
+
+
+async def _entries_of(
+    config_service: ConfigurationService, org_id: str, connector_id: str,
+) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+    """The connector's entries, read one at a time. What cannot be read is left out: a delete must not fail on what an
+    earlier attempt left."""
+    try:
+        keys = await _keys_of(config_service, org_id, connector_id)
+    except Exception:
+        return
+    for key in keys:
+        try:
+            entry = await config_service.get_config(key, use_cache=False, raise_on_error=True)
+        except Exception:
+            continue
+        if isinstance(entry, dict):
+            yield key, entry
 
 
 async def settle_entry(
@@ -138,28 +178,44 @@ async def settle_entry(
 
 
 async def settle_after_delete(
-    config_service: ConfigurationService, graph: IGraphDBProvider, logger: Logger, keys: Sequence[str],
+    config_service: ConfigurationService, graph: IGraphDBProvider, logger: Logger, keys: Sequence[str], *,
+    within_seconds: float | None = None, purge_seconds: float | None = None,
 ) -> None:
-    """Arm and settle the delete's entries once its cascade returned. Never raises: an entry not settled stays, armed
-    where that write went through, for the janitor task. The purges of all of them share one time limit."""
-    purge_until = asyncio.get_running_loop().time() + paid_results_cleanup.PURGE_SECONDS
-    for key in keys:
+    """Arm the delete's entries once its cascade returned, then settle them (no new one after ``within_seconds``). All are
+    armed before the first call to Node, which can take long, so a stop leaves none to wait a day. Never raises: an entry
+    not settled stays, armed where that write went through, for the late-write sweep and the janitor task. The purges of
+    all of them share ``purge_seconds``, for a caller somebody waits for; without it each entry's has its own limit."""
+    def arm(current: Any) -> Any:  # noqa: ANN401
+        return {**current, "armed": True} if isinstance(current, dict) else NO_CHANGE
+
+    async def settle(key: str) -> None:
+        entry = await config_service.get_config(key, use_cache=False, raise_on_error=True)
+        if isinstance(entry, dict) and entry.get("armed") is True:
+            await settle_entry(config_service, graph, key, entry, purge_until=purge_until)
+
+    async def attempt(step: Awaitable[Any]) -> None:
         try:
-            armed: dict[str, Any] | None = None
-
-            def arm(current: Any) -> Any:  # noqa: ANN401
-                nonlocal armed
-                if not isinstance(current, dict):
-                    return NO_CHANGE
-                armed = {**current, "armed": True}
-                return armed
-
-            await config_service.update_config(key, arm, keep_in_cache=False)
-            if armed is None:
-                continue
-            await settle_entry(config_service, graph, key, armed, purge_until=purge_until)
+            await step
         except Exception as exc:
             logger.warning("conversation_redaction.intent_left", extra={"error_type": type(exc).__name__})
+
+    purge_until = None if purge_seconds is None else asyncio.get_running_loop().time() + purge_seconds
+    for key in keys:
+        await attempt(update_config_changed(config_service, key, arm, keep_in_cache=False))
+    started = time.monotonic()
+    for key in keys:
+        if within_seconds is not None and time.monotonic() - started >= within_seconds:
+            return
+        await attempt(settle(key))
+
+
+async def settle_left_entries(
+    config_service: ConfigurationService, graph: IGraphDBProvider, logger: Logger, org_id: str, connector_id: str,
+) -> None:
+    """What the delete of a connector that is gone left, after a stop or an outage: none of it needs to wait. Raises when
+    the store cannot list it."""
+    keys = await _keys_of(config_service, org_id, connector_id)
+    await settle_after_delete(config_service, graph, logger, keys, within_seconds=LEFT_SECONDS)
 
 
 async def due_entries(
@@ -192,4 +248,5 @@ __all__ = [
     "record_redaction_intent",
     "settle_after_delete",
     "settle_entry",
+    "settle_left_entries",
 ]

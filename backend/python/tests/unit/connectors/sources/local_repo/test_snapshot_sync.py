@@ -1593,6 +1593,27 @@ def test_a_wait_that_saw_its_epoch_published_reports_a_removal_that_lands_before
     assert not world.dir.exists()
 
 
+def test_a_commit_whose_repository_was_removed_starts_no_second_build(world, monkeypatch):
+    """The worker ends before the request looks at it, as on a slow runner. Each worker of a removed repository ends at once, so a request that
+    started another whenever it found one ended went on starting them."""
+    push(world, **{"a.py": "abc\n"})
+    _remove_after_the_build(monkeypatch)
+    real_start, runs, told = store.Repo._start_build, [], []
+
+    def start_and_let_it_end(self):
+        run = real_start(self)
+        runs.append(run)
+        assert len(runs) < 5, "a removed repository is built again and again"
+        assert run.done.wait(60)
+        return run
+
+    monkeypatch.setattr(store.Repo, "_start_build", start_and_let_it_end)
+    status = world.request_commit(lambda: told.append(True))
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(status["requestedEpoch"], 60)
+    assert len(runs) == 1 and told == []
+
+
 def test_a_removal_during_a_commit_is_logged_as_a_removal_and_not_as_a_failure(world, monkeypatch, caplog):
     import logging
 

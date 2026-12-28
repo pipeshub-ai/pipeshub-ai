@@ -43,6 +43,10 @@ import {
   localServices,
   readinessHandler,
 } from './modules/tokens_manager/routes/health-ready.route';
+import {
+  isFirstApiProcess,
+  reloadInOtherProcesses,
+} from './libs/services/api-processes';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
@@ -83,6 +87,7 @@ import {
 } from './libs/context/envelope';
 import { PgInbox } from './libs/services/consumer-inbox';
 import { AuthTokenService } from './libs/services/authtoken.service';
+import { TokenScopes } from './libs/enums/token-scopes.enum';
 import { useRunTokenMinter } from './libs/services/token-class';
 import {
   OutboxDispatcher,
@@ -239,10 +244,12 @@ import {
   copyOutsideNamespaceWarning,
   MIGRATION_FLAG_KEY,
   MigrationConfig,
+  type MigrationResult,
   unfinishedCopyMessage,
   unreadableOutsideNamespaceWarning,
   EtcdLost,
   etcdSilentMessage,
+  withEtcdReason,
   KVStoreMigrationService,
   type CopiedOutside,
 } from './libs/keyValueStore/migration/kvStoreMigration.service';
@@ -485,6 +492,11 @@ export class Application {
     this.port = parseInt(process.env.PORT || '3000', 10);
     this.internalListener = internalListenerConfig();
     this.server = this.track(boundedServer(this.app, PUBLIC_READ_LIMITS));
+  }
+
+  /** Answers a request that did not come in on the API's own port (another API process's, index.ts). */
+  handle(req: http.IncomingMessage, res: http.ServerResponse): void {
+    this.app(req, res);
   }
 
   private keepAlive(server: http.Server): http.Server {
@@ -1042,6 +1054,14 @@ export class Application {
     // next(error), which skips every later middleware, so these requests would
     // otherwise never count towards the limit.
     this.app.use(operatorKeyGuardMiddleware);
+    this.app.use(
+      reloadInOtherProcesses((token) =>
+        new AuthTokenService(
+          appConfig.jwtSecret,
+          appConfig.scopedJwtSecret,
+        ).verifyScopedToken(token, TokenScopes.FETCH_CONFIG),
+      ),
+    );
   }
 
   private configureRoutes(): void {
@@ -1588,7 +1608,7 @@ export class Application {
         }
       }
       const metricsPort = process.env.METRICS_PORT;
-      if (metricsPort) {
+      if (metricsPort && isFirstApiProcess()) {
         const metrics = this.keepAlive(createProcessMetricsServer());
         await new Promise<void>((resolve, reject) => {
           metrics.once('error', reject);
@@ -1869,7 +1889,10 @@ export class Application {
     const migrationConfig = {
       etcd: {
         host: configurationManagerConfig.storeConfig.host,
-        port: configurationManagerConfig.storeConfig.port,
+        // `parseInt` reads 2379abc as 2379, where a refusal would then count as "no etcd is there"
+        port: process.env.ETCD_PORT
+          ? Number(process.env.ETCD_PORT)
+          : configurationManagerConfig.storeConfig.port,
         dialTimeout: configurationManagerConfig.storeConfig.dialTimeout,
         tls: configurationManagerConfig.storeConfig.tls,
       },
@@ -1919,8 +1942,11 @@ export class Application {
       // else another replica has just used it, and the entry is made or refused where it is loaded
       return;
     }
-    await this.copyFromEtcd(migration, migrationConfig, lost, () =>
-      holdsNoSettings(settings()),
+    const notAsked = await this.copyFromEtcd(
+      migration,
+      migrationConfig,
+      lost,
+      () => holdsNoSettings(settings()),
     );
 
     // another replica may have used the code since it was looked at above
@@ -1929,32 +1955,58 @@ export class Application {
     const recorded = etcdCopy(process.env) === 'never';
     // Whichever way the step above ended, a part of a copy is not run on: etcd may have gone, or never been asked
     if (await migration.isCopyUnfinished())
-      throw new StoreRecordRefused(
-        unfinishedCopyMessage(
-          migration,
-          recorded,
-          migrationConfig.redis.db,
-          stillLost ? printedCode(process.env) : undefined,
-          etcdCopy(process.env) === 'required'
-            ? pendingMoveCode(process.env)
-            : undefined,
-        ),
+      throw this.unfinishedCopyRefusal(
+        migration,
+        migrationConfig,
+        stillLost,
+        notAsked,
       );
-    if (stillLost)
-      throw emptyInstallRefusal(process.env, {
+    if (stillLost) {
+      const refusal = emptyInstallRefusal(process.env, {
         recorded,
         ...((await migration.isMigrationCompleted()) && {
           doneFlag: migration.redisNames().key(MIGRATION_FLAG_KEY),
         }),
       });
+      throw new StoreRecordRefused(withEtcdReason(refusal.message, notAsked));
+    }
+    // Last, since the refusals above name a better way on. Only the flag says that another start finished the copy: the
+    // mark of an unfinished one may be gone, from a Redis that failed over, while a part of the settings is there.
+    if (notAsked && !(await migration.isMigrationCompleted()))
+      throw new StoreRecordRefused(
+        etcdSilentMessage(notAsked, migration.etcdAddress()),
+      );
   }
 
+  /** For a start that finds a part of a copy in Redis. */
+  private unfinishedCopyRefusal(
+    migration: KVStoreMigrationService,
+    migrationConfig: MigrationConfig,
+    lost: boolean,
+    notAsked?: EtcdLost,
+  ): StoreRecordRefused {
+    const copy = etcdCopy(process.env);
+    return new StoreRecordRefused(
+      withEtcdReason(
+        unfinishedCopyMessage(
+          migration,
+          copy === 'never',
+          migrationConfig.redis.db,
+          lost ? printedCode(process.env) : undefined,
+          copy === 'required' ? pendingMoveCode(process.env) : undefined,
+        ),
+        notAsked,
+      ),
+    );
+  }
+
+  /** Returns why etcd could not be asked, where nothing else has settled whether Redis holds its settings. */
   private async copyFromEtcd(
     migration: KVStoreMigrationService,
     migrationConfig: MigrationConfig,
     lost: boolean,
     stillLost: () => Promise<boolean>,
-  ): Promise<void> {
+  ): Promise<EtcdLost | undefined> {
     const logger = Logger.getInstance(loggerConfig);
     // only an install with a namespace can have had its copy made outside it
     const namespaced = Boolean(process.env.REDIS_KEY_NAMESPACE);
@@ -1981,7 +2033,7 @@ export class Application {
           ].join('\n'),
         );
       }
-      return;
+      return undefined;
     }
 
     const copy = etcdCopy(process.env);
@@ -1998,7 +2050,7 @@ export class Application {
           });
         }
       }
-      return;
+      return undefined;
     }
 
     logger.info('Checking KV store migration status before loading config...');
@@ -2010,33 +2062,45 @@ export class Application {
     // Where the earlier copy went astray and the app has since saved anything in its namespace, what is there is newer
     // than etcd: a copy would bring back what was deleted since. Read before this start writes anything.
     // Not asked over the mark of a copy: what is in the namespace then came from etcd, also where etcd has changed since
-    const silent = (error: unknown): never => {
-      throw error instanceof EtcdLost
-        ? new StoreRecordRefused(etcdSilentMessage(error))
-        : error;
-    };
-    if (
-      copy === 'allowed' &&
-      outside !== false &&
-      !(await migration.isCopyUnfinished()) &&
-      (await migration.isRedisInUse().catch(silent))
-    ) {
-      sayOutside(outside);
-      return;
+    try {
+      if (
+        copy === 'allowed' &&
+        outside !== false &&
+        !(await migration.isCopyUnfinished()) &&
+        (await migration.isRedisInUse())
+      ) {
+        sayOutside(outside);
+        return undefined;
+      }
+    } catch (error) {
+      if (error instanceof EtcdLost) return error;
+      throw error;
     }
     // `required`: the settings are in etcd, so an empty answer is not a copy and the next start tries again
-    const migrationResult = await checkAndMigrateIfNeeded(migrationConfig, {
-      // nor is it where the copy went astray: an empty or wrong etcd must not end the chance to copy from the right one
-      // nor where the install lacks its settings: an empty etcd must not end the chance to copy from the right one
-      markEmpty: copy !== 'required' && outside === false && !lost,
-      ...(lost && { requires: configPaths.secretKeys }),
-      ...(copy === 'required' && { moveCode: pendingMoveCode(process.env) }),
-    }).catch(async (error: unknown) => {
-      // these starts are refused below without a copy, each with the code or the flag that is its way on
-      const refusedBelow =
-        copy === 'required' || lost || (await migration.isCopyUnfinished());
-      return error instanceof EtcdLost && refusedBelow ? null : silent(error);
-    });
+    let notAsked: EtcdLost | undefined;
+    let migrationResult: MigrationResult | null = null;
+    try {
+      migrationResult = await checkAndMigrateIfNeeded(migrationConfig, {
+        // nor is it where the copy went astray: an empty or wrong etcd must not end the chance to copy from the right one
+        // nor where the install lacks its settings: an empty etcd must not end the chance to copy from the right one
+        markEmpty: copy !== 'required' && outside === false && !lost,
+        ...(lost && { requires: configPaths.secretKeys }),
+        ...(copy === 'required' && { moveCode: pendingMoveCode(process.env) }),
+      });
+    } catch (error) {
+      if (!(error instanceof EtcdLost)) throw error;
+      notAsked = error;
+    }
+    // the same, found during the copy. Not where another start has finished it since, and a difference found before is
+    // the operator's to settle.
+    if (
+      migrationResult?.silent &&
+      !migrationResult.success &&
+      !migrationResult.conflicts
+    ) {
+      notAsked = migrationResult.silent;
+      migrationResult = null;
+    }
 
     if (migrationResult !== null) {
       if (migrationResult.success) {
@@ -2054,31 +2118,56 @@ export class Application {
         });
         throw new Error(`KV store migration failed: ${migrationResult.error}`);
       }
-    } else {
+    } else if (!notAsked) {
       logger.info(
         'KV store migration not needed (already completed or etcd not available)',
       );
     }
 
-    if ((migrationResult?.migratedKeys.length ?? 0) === 0) sayOutside(outside);
+    if (!notAsked && (migrationResult?.migratedKeys.length ?? 0) === 0)
+      sayOutside(outside);
 
     if (copy === 'required') {
       // the only way the record moves off etcd by itself, whoever copied or set the flag
       const differences = await migration.differencesFromEtcd();
-      if (differences?.length !== 0 && etcdCopy(process.env) !== 'never') {
+      const compared = Array.isArray(differences);
+      if (
+        !(compared && differences.length === 0) &&
+        etcdCopy(process.env) !== 'never'
+      ) {
         // a flag an earlier start set says nothing about what etcd holds now
-        if (!(await migration.isMigrationCompleted()))
-          throw etcdNotCopied(process.env);
+        if (!(await migration.isMigrationCompleted())) {
+          // Refused here, not by the caller's next look: another start may have set the flag by then, which says that a
+          // copy ended and not that Redis holds what etcd holds, or the mark may be gone.
+          if (await migration.isCopyUnfinished())
+            throw this.unfinishedCopyRefusal(
+              migration,
+              migrationConfig,
+              await stillLost(),
+              notAsked,
+            );
+          throw new StoreRecordRefused(
+            withEtcdReason(etcdNotCopied(process.env).message, notAsked),
+          );
+        }
         const { prefix } = migration.redisNames();
-        throw differences === null
-          ? etcdNotCompared(process.env, prefix)
-          : etcdCopiedEarlier(process.env, prefix, differences);
+        throw compared
+          ? etcdCopiedEarlier(process.env, prefix, differences)
+          : new StoreRecordRefused(
+              withEtcdReason(
+                etcdNotCompared(process.env, prefix).message,
+                differences ?? undefined,
+              ),
+            );
       }
       // the record leaves etcd only once Redis has the entry: it can still be copied from there until then
-      if (await stillLost()) return;
+      if (await stillLost()) return undefined;
       const warning = recordEtcdCopy(process.env);
       if (warning) logger.warn(warning);
+      // Redis was found to hold what etcd holds, or another start has recorded it
+      return undefined;
     }
+    return notAsked;
   }
 
   private setupSlackEventsProxy(): void {

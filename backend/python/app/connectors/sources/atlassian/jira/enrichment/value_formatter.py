@@ -397,19 +397,19 @@ def merge_enrichment_context(
 _CROSS_ISSUE_CUSTOM_KEYS = ("epic_link", "parent_link")
 
 
-def _link_targets(issue: dict[str, Any]) -> list[dict[str, Any]]:
-    """Every other-issue reference in the live fields: parent, linked issues, sub-tasks."""
+def family_issue_ids(issue: dict[str, Any]) -> set[str]:
+    """The parent and the sub-tasks in the live fields."""
     fields = issue.get("fields") or {}
-    refs = [fields.get("parent")]
-    for link in fields.get("issuelinks") or []:
-        if isinstance(link, dict):
-            refs += [link.get("outwardIssue"), link.get("inwardIssue")]
-    refs += fields.get("subtasks") or []
-    return [r for r in refs if isinstance(r, dict)]
+    return _ids_of([fields.get("parent"), *(fields.get("subtasks") or [])])
 
 
-def referenced_issue_ids(issue: dict[str, Any]) -> set[str]:
-    return {str(r["id"]) for r in _link_targets(issue) if r.get("id")}
+def linked_issue_ids(issue: dict[str, Any]) -> set[str]:
+    links = [link for link in (issue.get("fields") or {}).get("issuelinks") or [] if isinstance(link, dict)]
+    return _ids_of([link.get(side) for link in links for side in ("outwardIssue", "inwardIssue")])
+
+
+def _ids_of(refs: list[Any]) -> set[str]:
+    return {str(ref["id"]) for ref in refs if isinstance(ref, dict) and ref.get("id")}
 
 
 def key_only_refs(issue: dict[str, Any], discovered_custom_ids: dict[str, str]) -> dict[str, str]:

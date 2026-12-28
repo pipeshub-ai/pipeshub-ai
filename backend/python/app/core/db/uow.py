@@ -62,6 +62,7 @@ from app.core.db.errors import (
     UowUsageError,
     WritesRefused,
 )
+from app.core.db.lane import Held, Lane, connection_closed
 from app.core.db.pool import (
     connect_failure,
     create_pool,
@@ -108,6 +109,10 @@ _TXN_CONTROL = re.compile(r"(begin|commit|rollback|end|abort|savepoint|release|s
 _SQL_PREPARE = re.compile(r"(prepare|execute|deallocate)\b")
 # Comments, dollar-quoted bodies (DO blocks, function bodies) and string literals are blanked before looking at statements.
 _SQL_NOISE = re.compile(r"/\*.*?\*/|--[^\n]*|(\$[A-Za-z_]*\$).*?\1|'(?:[^']|'')*'", re.S)
+
+# What a statement of a read unit may leave in its transaction: a setting, a savepoint, a lock, a cursor, a temporary table. Another unit does not go on
+# in a transaction where one ran (app.core.db.lane); a word that means nothing of the kind there costs that unit its round trip, no more.
+_LEAVES = re.compile(r"\bset_config\b|\bset\s+(?:local|session|transaction)\b|\bsavepoint\b|advisory|notify|\bdeclare\b|\btemp(?:orary)?\b", re.I)
 
 _LOCKING_CLAUSE = re.compile(r"\bfor\s+(?:no\s+key\s+)?update\b", re.I)      # a locking read (SELECT ... FOR UPDATE) writes nothing
 _WRITE_SQL = re.compile(r"\b(?:insert\s+into|update\s+(?:only\s+)?[\"\w]|delete\s+from|merge\s+into)", re.I)
@@ -324,6 +329,7 @@ class Tx:
         self.before_commit: list[Callable[[Tx], Awaitable[None]]] = []  # run last, right before COMMIT (after the pre-commit hook)
         self.snapshot = False  # a read-only unit whose statements all read one snapshot (repeatable read or serializable)
         self.read_only = False  # a read unit: nothing it does inside a savepoint needs keeping (Tx.savepoint(discard=True))
+        self.changed = False  # a statement of this unit may have left something in the transaction (_LEAVES): no other unit goes on in it
         self.kg_served: dict[str, bool] = {}  # kg.drainer.serving_apps' answer per connector, kept for a snapshot unit only (its answer cannot change inside it)
         self.kg_epoch: int | None = None  # the org's kg write epoch, once kg.drainer.STATE has read it in a snapshot unit (it cannot change inside it)
         self.access_prefetch: Any = None  # access.Prefetch of the check running in this unit, while it runs
@@ -360,6 +366,8 @@ class Tx:
         # projected only when the capture trigger marked it (kg.wrote)
         if not internal and (hook := self._db.graph_write_hook) is not None and text.graph_dml and hook(self, sql) is not False:
             self.kg_dirty = True
+        if text.leaves or op in ("execute", "executemany"):
+            self.changed = True
         catalog.record(sql, args)
         site = text.site
         t0 = time.perf_counter()
@@ -394,10 +402,7 @@ class Tx:
         if threshold and (time.perf_counter() - t0) * 1000 >= threshold:
             self._record(op, site, t0)
         self._verify_in_transaction()
-        limit = text.may_set_limit      # a savepoint's prelude included
-        if limit is None:      # a parameter names the setting: which one does not matter, nor whether that text runs
-            limit = op == "executemany" or any(isinstance(a, str) and a.lower() == "statement_timeout" for a in args)
-        if limit:
+        if text.may_set_limit:      # a savepoint's prelude included
             self.statement_limit_ms = None      # whether it ran, and what it set, only the server knows
         if not internal:
             self.completed += 1
@@ -573,30 +578,99 @@ class _Text(NamedTuple):
     on_graph: bool  # it names the graph schema: a graph call for the metrics
     writes: bool | None  # what _writes answers for a fetch of it
     site: str
-    may_set_limit: bool | None  # it may change statement_timeout; None: only when an argument is that name
+    leaves: bool  # it may leave something in its transaction (_LEAVES)
+    may_set_limit: bool  # it may change statement_timeout
+
+
+# What the server reads as one piece, left to right: comments, dollar-quoted bodies, strings (E'..' with its backslashes, also where it goes
+# on after a line break) and quoted names.
+_NAME_CHAR = r"\w$\x80-\U0010ffff"
+_E_BODY = r"'(?:[^'\\]|\\.|'')*'"
+_NEXT_LINE = r"[ \t\f\v]*(?:--[^\n\r]*)?[\n\r](?:[ \t\n\r\f\v]|--[^\n\r]*[\n\r])*"
+_PIECES = re.compile(
+    r"/\*.*?\*/|--[^\n\r]*"
+    rf"|(?<![{_NAME_CHAR}])(\$(?:[A-Za-z_\x80-\U0010ffff][\w\x80-\U0010ffff]*)?\$).*?\1"
+    rf"|(?<![{_NAME_CHAR}])[eE]{_E_BODY}(?:{_NEXT_LINE}{_E_BODY})*|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"",
+    re.S,
+)
+# The statements a unit runs. Anything else (RESET, DO, ALTER, CREATE FUNCTION, CALL, LOAD ..) can change a setting without naming it here.
+_ALLOWED = re.compile(r"(?:select|show|insert|update|delete|merge|with|values|explain|analyze|lock|set|create temp(?:orary)? table)\b|\(")
+_SET = re.compile(r"set local ([a-z_]\w*(?:\.\w+)*) ?(?:=|to\b)")
+_SET_CONFIG = re.compile(r"\bset_config\b(?:\s*\(\s*'([\w.]+)'\s*,)?", re.I)
+# The unit's own settings, and the one that changes how the server reads a string.
+_OWN_SETTING = re.compile(r"app\..*|role|session_authorization|standard_conforming_strings", re.I)
+# A name spelled in escapes, the view whose UPDATE is a SET, and the functions that run a text as SQL. Refused wherever they stand.
+_HIDES_A_SETTING = re.compile(r"\bu&\"|\b(?:pg_settings|query_to_xml\w*|ts_stat|ts_rewrite)\b", re.I)
+_PLAIN_NAME = re.compile(r"[A-Za-z_]\w*(?:\.\w+)*", re.A)
+_SETTINGS = "a statement may not change the unit's org, role or settings"
+_HIDDEN_NAME = "pg_settings, query_to_xml, ts_stat, ts_rewrite and U&\"..\" may not stand in a statement of a unit"
+_LASTS = "a setting lasts only as long as the unit: SET LOCAL, or set_config(name, value, true)"
+_BRACKETS = re.compile(r"[(),]")
+
+
+def _piece(m: re.Match[str]) -> str:
+    text = m.group()
+    if text.startswith("/*") and "/*" in text[2:]:
+        return ";/*"      # comments nest on the server, not here: such a text is refused, as no statement starts like this
+    return " " if text.startswith(("/*", "--")) else ' "" ' if text.startswith('"') else "''"      # SET"x" is SET "x"
+
+
+def _statements(sql: str) -> list[str]:
+    """The statements of a text in lower case with single spaces; comments are gone, strings and quoted names are empty."""
+    return [st for part in _PIECES.sub(_piece, sql).split(";") if (st := " ".join(part.lower().split()))]
+
+
+def _own_setting(name: str | None) -> bool:
+    """Whether a unit may not change the setting; True too for None, a name that is not written in plain letters."""
+    return name is None or bool(_OWN_SETTING.fullmatch(name))
+
+
+def _outlasts_the_unit(st: str) -> bool:
+    """Whether a set_config of the statement (from ``_statements``) has anything but ``true`` as its last argument."""
+    for call in _SET_CONFIG.finditer(st):
+        depth = comma = 0
+        for m in _BRACKETS.finditer(st, st.find("(", call.start())):
+            depth += (m[0] == "(") - (m[0] == ")")
+            if depth == 1 and m[0] == ",":
+                comma = m.end()
+            if depth == 0:
+                if st[comma:m.start()].strip() != "true":
+                    return True
+                break
+        else:
+            return True
+    return False
 
 
 def _refusal(sql: str) -> str | None:
+    statements = _statements(sql)
     if _REBIND.search(_COMMENTS.sub(" ", sql)):
-        return "a statement may not change the unit's org, role or settings"
-    if any(_TXN_CONTROL.match(" ".join(st.lower().split())) for st in _SQL_NOISE.sub(" ", sql).split(";")):
+        return _SETTINGS
+    if any(_TXN_CONTROL.match(st) for st in statements):
         return "transaction control statements are not allowed inside a unit; use tx.savepoint()"
-    if any(_SQL_PREPARE.match(" ".join(st.lower().split())) for st in _SQL_NOISE.sub(" ", sql).split(";")):
+    if any(_SQL_PREPARE.match(st) for st in statements):
         return "SQL-level PREPARE, EXECUTE and DEALLOCATE are not allowed inside a unit"
+    # on the whole text, comments and strings included: a setting is changed by its plain name or not at all
+    if _HIDES_A_SETTING.search(sql):
+        return _HIDDEN_NAME
+    if any(_own_setting(m[1]) for m in _SET_CONFIG.finditer(sql)):
+        return _SETTINGS
+    for st in statements:
+        if st.startswith("set "):
+            if st.startswith("set local ") and _own_setting(m[1] if (m := _SET.match(st)) else None):
+                return _SETTINGS
+            if not st.startswith("set local "):
+                return _LASTS
+        if not _ALLOWED.match(st):
+            return "a unit does not run this kind of statement"
+        if "set_config" in st and _outlasts_the_unit(st):
+            return _LASTS
     return None
 
 
-# A setting changed by a name that is neither a plain literal nor a parameter of its own, and what can change one without naming it in plain letters.
-_SETS_ANY = re.compile(r"\bset_config\b(?!\"?\s*\(\s*(?:'[^']*'|\$\d+)\s*,)|\breset\s+all\b|\bset\s+(?:(?:local|session)\s+)?u&\""
-                       r"|\bdo\s*(?:language\b|\$|e?')|\bupdate\s+(?:pg_catalog\s*\.\s*)?pg_settings\b", re.I)
-_SETS_PARAM = re.compile(r"\bset_config\"?\s*\(\s*\$", re.I)
-
-
-def _may_set_limit(sql: str) -> bool | None:
-    """Nothing is read from the text but that it may: a setter can stand in a comment or an untaken branch, or not run at all."""
-    if "statement_timeout" in sql.lower() or _SETS_ANY.search(sql):
-        return True
-    return None if _SETS_PARAM.search(sql) else False
+def _may_set_limit(sql: str) -> bool:
+    """Nothing is read from the text but that it may: a setter can stand in a comment or an untaken branch, or not run at all. Every other way to name the setting is refused."""
+    return "statement_timeout" in sql.lower()
 
 
 # The regex passes above cost about a tenth of a listing's event-loop time when run per statement, and the texts repeat: they are kept per
@@ -612,7 +686,7 @@ def _text_memo(sql: str) -> _Text:
 
 def _judge(sql: str) -> _Text:
     return _Text(_refusal(sql), bool(_GRAPH_DML.search(_SQL_NOISE.sub(" ", sql))), _on_graph(sql), _writes("fetch", sql), _site(sql),
-                 _may_set_limit(sql))
+                 bool(_LEAVES.search(_SQL_NOISE.sub(" ", sql))), _may_set_limit(sql))
 
 
 def _text(sql: str) -> _Text:
@@ -705,6 +779,7 @@ class KernelDB:
         self._home_loop: asyncio.AbstractEventLoop | None = None
         self._side_lock = threading.Lock()
         self._ending: set[asyncio.Task[None]] = set()  # reads whose COMMIT no caller waits for (the loop keeps tasks only weakly)
+        self._lane: Lane | None = None  # the query service's main pool on the home loop: its connections go from unit to unit
         self._side_pools: dict[asyncio.AbstractEventLoop, dict[bool, asyncio.Future[asyncpg.Pool]]] = {}
         self.capabilities: caps_mod.Capabilities | None = None
         self.login: login_check.LoginCheck | None = None
@@ -720,6 +795,8 @@ class KernelDB:
         self._home_loop = asyncio.get_running_loop()
         self._pool = await create_pool(cfg.dsn, max_size=cfg.pool_max, statement_cache_size=cfg.statement_cache_size, application_name=name,
                                        reply_s=_reply_s(cfg.timeout_class), idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
+        if cfg.service == "query":
+            self._lane = Lane(self._pool, functools.partial(self._end_later, self._pool), functools.partial(self._acquire, self._pool))
         try:
             self._reserved_pool = await create_pool(cfg.reserved_dsn or cfg.dsn, max_size=RESERVED_POOL_MAX, statement_cache_size=cfg.statement_cache_size,
                                                     application_name=name + "/reserved", reply_s=_reply_s(cfg.timeout_class),
@@ -757,7 +834,7 @@ class KernelDB:
 
     def terminate(self) -> None:
         """Release every pool without awaiting, for a database whose event loop has been closed (nothing is left to run ``close``)."""
-        pools, self._pool, self._jobs_pool, self._reserved_pool = [self._pool, self._jobs_pool, self._reserved_pool], None, None, None
+        pools, self._pool, self._jobs_pool, self._reserved_pool, self._lane = [self._pool, self._jobs_pool, self._reserved_pool], None, None, None, None
         for p in pools:
             if p is not None:
                 end_pool_of_closed_loop(p)
@@ -766,6 +843,9 @@ class KernelDB:
                 self._drop_side(loop)
 
     async def close(self) -> None:
+        lane, self._lane = self._lane, None
+        if lane is not None:
+            lane.close()
         pools, self._pool, self._jobs_pool, self._reserved_pool = [self._pool, self._jobs_pool, self._reserved_pool], None, None, None
         for p in pools:
             if p is not None:
@@ -935,6 +1015,8 @@ class KernelDB:
             raise ValueError(f"isolation must be one of {_ISOLATION}")
         if custom_plan and generic_plan:
             raise ValueError("a unit plans custom or generic, not both")
+        if bad := [k for k in settings or () if not _PLAIN_NAME.fullmatch(k) or _own_setting(k)]:
+            raise UowUsageError(f"a unit may not start under these settings: {bad}")
         _refuse_a_write(write=write)
         if write and isolation != "read_committed":
             raise UnsupportedIsolation("write units of work run at read_committed only")
@@ -942,17 +1024,22 @@ class KernelDB:
         limits = await self._limits(org_id)
         statement_ms = min(x for x in (tc.statement_ms, timeout_ms, limits and limits.statement_timeout_ms) if x)
         work_kb = min((x for x in (tc.work_mem_kb, limits and limits.work_mem_kb) if x), default=None)
+
+        def begin_sql() -> str | None:
+            return None if write else read_begin_sql(isolation, _prologue_args(role, org_id, request_id, statement_ms, tc.lock_ms, work_kb,
+                                                                               custom_plan=custom_plan, generic_plan=generic_plan), settings)
+
+        merged = begin_sql()
+        lane = self._lane if pool is self._pool and asyncio.get_running_loop() is self._home_loop else None
+        held: Held | None = None
         t_start = time.perf_counter()
-        deadline = time.monotonic() + (pool_wait_ms or statement_ms) / 1000  # one bound for the wait, pings and replacements included
+        wait_s = (pool_wait_ms or statement_ms) / 1000  # one bound for the wait, pings and replacements included
         try:
-            con = await pool.acquire(timeout=deadline - time.monotonic())
-            # Not a re-run of the unit: nothing of it was sent. Ends: a replaced connection comes back newly opened, so is not pinged.
-            while await went_silent(con, self.cfg.pool_idle_seconds, deadline - time.monotonic()):
-                _terminate(con)
-                await self._release(pool, con)
-                if (left := deadline - time.monotonic()) <= 0:
-                    raise TimeoutError
-                con = await pool.acquire(timeout=left)
+            if lane is not None:
+                held = await lane.take(merged, wait_s)
+                con = held.con
+            else:
+                con = await self._acquire(pool, wait_s)
         except TimeoutError as e:
             raise PoolTimeout("no pooled connection became free in time") from e
         except (OSError, asyncpg.PostgresError) as e:  # the OS or the server refused a new connection
@@ -971,24 +1058,30 @@ class KernelDB:
                 pool_max=pool.get_max_size(),
             )
         if timeout_ms and pool_wait_ms is None and statement_ms <= timeout_ms:      # the caller's budget covers the wait for a connection and the statement together
-            statement_ms = max(1, statement_ms - int(waited * 1000))
+            left = max(1, statement_ms - int(waited * 1000))
+            if left != statement_ms:
+                statement_ms = left
+                merged = begin_sql()
         tx = Tx(con, self, klass=klass, idempotent=idempotent, request_id=request_id)
         tx.org_id, tx.role = org_id, role
         tx.statement_limit_ms = None if any(k.lower() == "statement_timeout" for k in settings or ()) else statement_ms
         tx.snapshot = isolation != "read_committed"
         tx.read_only = not write
-        txn: asyncpg.transaction.Transaction | _SqlTxn = con.transaction(isolation=isolation, readonly=not write)
+        txn: asyncpg.transaction.Transaction | _SqlTxn = _SqlTxn(con) if merged is not None else con.transaction(isolation=isolation, readonly=not write)
         outcome, ends_later = "rollback", False
         try:
             t_begin = time.perf_counter()
-            merged = None if write else read_begin_sql(isolation, _prologue_args(role, org_id, request_id, statement_ms, tc.lock_ms, work_kb,
-                                                                                  custom_plan=custom_plan, generic_plan=generic_plan), settings)
+            left_open = held is not None and held.open      # a finished read's transaction is still open on the connection
             if merged is not None:
-                txn = _SqlTxn(con)
-                await self._begin_read(con, tx, merged, t_begin)
+                if not left_open:
+                    await self._begin_read(con, tx, merged, t_begin)
+                elif held.start != merged:  # type: ignore[union-attr]
+                    await self._begin_read(con, tx, f"COMMIT; {merged}", t_begin)
                 tx.begun = True
             else:
                 try:
+                    if left_open:
+                        await con.execute("COMMIT")
                     await txn.start()
                 except Exception as e:
                     mapped = self.map_error(e, tx)
@@ -1035,7 +1128,10 @@ class KernelDB:
             raise
         finally:
             tx._close()
-            if ends_later:
+            if ends_later and lane is not None and held is not None:
+                # a later unit may go on in it where every statement has its own snapshot and nothing was changed
+                lane.give(held, merged if isolation == "read_committed" and not tx.changed and not settings else None)
+            elif ends_later:
                 self._end_later(pool, con)
             else:
                 await self._release(pool, con)
@@ -1138,7 +1234,27 @@ class KernelDB:
         finally:
             await self._release(pool, con)
 
+    async def _acquire(self, pool: asyncpg.Pool, timeout: float) -> asyncpg.Connection:
+        """A live connection of ``pool`` within ``timeout`` seconds, else ``TimeoutError``."""
+        deadline = time.monotonic() + timeout
+        con = await pool.acquire(timeout=timeout)
+        # Not a re-run of the unit: nothing of it was sent. Ends: a replaced connection comes back newly opened, so is not pinged.
+        while await went_silent(con, self.cfg.pool_idle_seconds, deadline - time.monotonic()):
+            _terminate(con)
+            await self._give_back(pool, con)  # not freed in the lane: the unit still has its place there, for the next one
+            if (left := deadline - time.monotonic()) <= 0:
+                raise TimeoutError
+            con = await pool.acquire(timeout=left)
+        return con
+
     async def _release(self, pool: asyncpg.Pool, con: asyncpg.Connection) -> None:
+        try:
+            await self._give_back(pool, con)
+        finally:
+            if self._lane is not None and pool is self._pool:
+                self._lane.freed()
+
+    async def _give_back(self, pool: asyncpg.Pool, con: asyncpg.Connection) -> None:
         try:
             await pool.release(con)
         except asyncpg.InterfaceError:
@@ -1221,14 +1337,6 @@ def describe_pg_error(error: Exception, sqlstate: str | None = None) -> tuple[st
     else:
         cls = error_class.classify_error(error)
     return state, cls, {}, True
-
-
-def connection_closed(con: asyncpg.Connection) -> bool:
-    """True when the connection is closed, or asyncpg already took it back into the pool because it died."""
-    try:
-        return con.is_closed()
-    except asyncpg.InterfaceError:
-        return True
 
 
 def _reply_s(klass: str) -> float:

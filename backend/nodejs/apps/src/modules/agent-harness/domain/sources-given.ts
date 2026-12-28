@@ -1,4 +1,10 @@
-import { allItRead, readAsAgent, withoutReadAsAgent } from './sources-read';
+import {
+  allItRead,
+  countedIds,
+  parseSourcesRead,
+  readAsAgent,
+  withoutReadAsAgent,
+} from './sources-read';
 
 /**
  * The sources of the earlier answers an answer's run was given as the chat's history (`sourcesGiven` on its row). An
@@ -25,6 +31,8 @@ export interface SourcesGiven {
    * person who asked reads those answers without them, and so any answer given them. They count for everyone else.
    */
   read?: string[];
+  /** Those of the ids here that every one of those runs only counted (`SourcesRead.counted`). */
+  counted?: string[];
   /**
    * What those runs read as a service agent's own identity, by agent: `read` holds these ids too. The answer stays, for
    * its asker as for anyone, only while the agent can still open them.
@@ -160,6 +168,24 @@ const parseAgentSources = (value: unknown): AgentSources[] | undefined => {
   return out;
 };
 
+/** Every record id `part` names, for whomever it counts. */
+const idsNamed = (part: SourcesGiven): string[] => [
+  ...part.recordIds,
+  ...(part.picked ?? []),
+  ...(part.unopened ?? []),
+  ...(part.read ?? []),
+  ...(part.asAgents ?? []).flatMap((agent) => [
+    ...agent.recordIds,
+    ...(agent.read ?? []),
+  ]),
+];
+
+/** The ids of `part` its answers say something of, beyond how many there are. */
+const idsTold = (part: SourcesGiven): string[] => {
+  const counted = new Set(part.counted ?? []);
+  return idsNamed(part).filter((id) => !counted.has(id));
+};
+
 /** Whether a file made of what `part` stands for names all it can repeat. */
 const namesAllGiven = (part: SourcesGiven): boolean =>
   (part.complete && part.readCut !== true) || part.allNamed === true;
@@ -228,6 +254,10 @@ export function joinSourcesGiven(
       return (part.read ?? []).filter((id) => !lack.has(id));
     }),
   );
+  const told = new Set(all.flatMap(idsTold));
+  const counted = sorted(
+    all.flatMap((part) => part.counted ?? []).filter((id) => !told.has(id)),
+  );
   const overRead = read.length > MAX_READ_GIVEN;
   // The ids the asker could open go first: those are the ones a file of theirs must name.
   const kept = overRead
@@ -254,6 +284,7 @@ export function joinSourcesGiven(
     ...(!over && picked.length > 0 && { picked }),
     ...(!over && unopened.length > 0 && { unopened }),
     ...(kept.length > 0 && { read: kept }),
+    ...(!cut && complete && counted.length > 0 && { counted }),
     // Past the limit an agent's ids go: the chat's earlier answers decide in their place.
     ...(!over && asAgents.length > 0 && { asAgents }),
     ...(mayLack.length > 0 && { mayLack }),
@@ -316,6 +347,7 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
   const read = texts(given.read ?? []);
   const asAgents = parseAgentSources(given.asAgents ?? []);
   const mayLack = texts(given.mayLack ?? []);
+  const counted = countedIds(given.counted);
   if (
     recordIds === undefined ||
     urls === undefined ||
@@ -332,6 +364,7 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(picked.length > 0 && { picked }),
     ...(unopened.length > 0 && { unopened }),
     ...(read.length > 0 && { read }),
+    ...(counted.length > 0 && { counted }),
     ...(asAgents.length > 0 && { asAgents }),
     ...(mayLack.length > 0 && { mayLack }),
     ...(given.readCut === true && { readCut: true as const }),
@@ -363,20 +396,34 @@ export function allBehind(row: {
     given.urls !== undefined
   )
     return undefined;
-  return [
-    ...new Set([
-      ...read,
-      ...given.recordIds,
-      ...(given.picked ?? []),
-      ...(given.unopened ?? []),
-      ...(given.read ?? []),
-      ...(given.asAgents ?? []).flatMap((part) => [
-        ...part.recordIds,
-        ...(part.read ?? []),
-      ]),
-    ]),
-  ];
+  return [...new Set([...read, ...idsNamed(given)])];
 }
+
+/**
+ * The records an answer's run read whose deletion takes the answer's text along. One it only counted
+ * (`SourcesRead.counted`) is none of them, where its lists name all it rests on and no earlier answer it was given had
+ * read it: its text may repeat that one. Lists that can't say so name every record.
+ */
+export function recordsBehindText(row: {
+  sourcesRead?: unknown;
+  sourcesGiven?: unknown;
+}): string[] {
+  const stored = (row.sourcesRead as { recordIds?: unknown } | null | undefined)
+    ?.recordIds;
+  const ids = Array.isArray(stored) ? stored.map((id) => String(id)) : [];
+  const counted = new Set(parseSourcesRead(row.sourcesRead)?.counted);
+  if (counted.size === 0) return ids;
+  const given = parseSourcesGiven(row.sourcesGiven);
+  if (given === undefined || !listsAllGiven(given)) return ids;
+  const told = new Set(idsTold(given));
+  return ids.filter((id) => !counted.has(id) || told.has(id));
+}
+
+/** Whether an answer loses its text once the `gone` records are deleted, by what its run read (`recordsBehindText`). */
+export const readsDeleted = (
+  row: Parameters<typeof recordsBehindText>[0],
+  gone: ReadonlySet<string>,
+): boolean => recordsBehindText(row).some((id) => gone.has(id));
 
 /** `given` for a turn whose question picked `picks`, of which `closed` were not open to its asker as they asked. */
 export function withPicksClosed(
@@ -410,6 +457,7 @@ export function withSourcesLeft(
     {
       recordIds: [],
       read,
+      ...(left.counted !== undefined && { counted: left.counted }),
       mayLack: read,
       ...((left.readCut === true ||
         !left.complete ||
@@ -451,6 +499,7 @@ export function sourcesGivenToOthers(
     { recordIds: [], picked: unopened ?? [], complete: true },
     {
       recordIds: read ?? [],
+      ...(given.counted !== undefined && { counted: given.counted }),
       complete: readCut !== true || older,
       ...known,
       ...(older && { readCut: true as const, olderText }),

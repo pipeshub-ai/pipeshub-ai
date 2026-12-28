@@ -194,6 +194,9 @@ class TestRender:
     def test_folders_labeled_record(self) -> None:
         assert render_trail([_seg("f1", "record", "Folder")]) == "Folder (Record ID: f1)"
 
+    def test_a_name_over_two_lines_stays_on_one(self) -> None:
+        assert render_trail([_seg("f1", "record", "Lay\noffs  2026")]) == "Lay offs 2026 (Record ID: f1)"
+
     def test_empty_trail(self) -> None:
         assert render_trail([]) == ""
 

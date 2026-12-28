@@ -356,6 +356,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -383,6 +384,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -404,6 +406,7 @@ services:
       etcd
       --name etcd-node
       --data-dir /etcd-data
+      --auto-compaction-retention 1h
       --listen-client-urls http://0.0.0.0:2379
       --advertise-client-urls http://0.0.0.0:2379
       --listen-peer-urls http://0.0.0.0:2380
@@ -416,6 +419,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -444,6 +448,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -486,7 +491,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
-      start_period: 30s
+      start_period: 600s
     deploy:
       resources:
         limits:
@@ -703,7 +708,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 600s
 
 volumes:
   mongodb_data:

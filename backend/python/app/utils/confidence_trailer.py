@@ -74,7 +74,12 @@ def parse_confidence_from_answer(answer: str) -> tuple[str, str | None]:
 def _could_become_confidence_line(line: str) -> bool:
     """True when `line` is the start of a confidence line, complete or not:
     `""`, `"Conf"`, `"**Confidence:"`, `"Confidence: Med"`, ..."""
-    squashed = _EMPHASIS_AND_SPACE_RE.sub("", line).lower().rstrip(".!")
+    # Its start alone rules out nearly every line, and a caller asks again with each token added to a long one.
+    return _fits_a_trailer_form(line[:40]) and _fits_a_trailer_form(line)
+
+
+def _fits_a_trailer_form(start: str) -> bool:
+    squashed = _EMPHASIS_AND_SPACE_RE.sub("", start).lower().rstrip(".!")
     return not squashed or any(form.startswith(squashed) for form in _CONFIDENCE_TRAILER_FORMS)
 
 

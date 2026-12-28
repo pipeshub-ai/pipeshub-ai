@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, cast
 
 import app.utils.runtime_threads  # noqa: F401 - must precede all ML library imports
 from app.control_plane.runtime.live_layer import ReloadingLiveLayerCache
+from app.core.envelope import configure_from_config as configure_envelope
 from app.edition import check_runtime_settings
 from app.harness.access.budget import NodeBudgetLedger
 from app.harness.access.configured import ConfiguredModelAccess
@@ -270,6 +271,9 @@ async def run_gateway(port: int | None = None) -> None:
 
     services = HarnessServices()
     config_service = services.config_service()
+    # The control-plane changes it consumes are signed envelopes where signing is on, as the harness worker's are: without
+    # the key every one is rejected as no_key, and a policy switched off reaches a run only at the next poll.
+    await configure_envelope(config_service)
     # The provider gate's shared counters live in the main Redis: one that evicts any key would lose them (#6335).
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 

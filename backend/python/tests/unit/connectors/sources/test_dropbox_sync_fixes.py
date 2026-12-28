@@ -13,7 +13,7 @@ import pytest
 from dropbox.files import DeletedMetadata, FileMetadata, FolderMetadata
 from dropbox.team_log import EventCategory
 
-from app.config.constants.arangodb import CollectionNames, Connectors
+from app.config.constants.arangodb import CollectionNames, Connectors, DeleteSource
 from app.connectors.core.base.connector.source_user_listing import (
     Presence,
     SourceUserListing,
@@ -1106,6 +1106,66 @@ class TestAFileStillToBeReadAgain:
         await world.sync(full=True)
 
         assert self._queue_writes(world) == []
+
+
+class TestAFileInTheTrashThatDropboxCannotAnswerFor:
+    """Listed again, but Dropbox gives no clear answer about its id: it stays in the trash and is listed again on the
+    next run. The rest of Dropbox was read, so the clean-up after a full sync goes on.
+    """
+
+    @pytest.fixture
+    def world(self, dropbox_team: _DropboxTeam, monkeypatch: pytest.MonkeyPatch) -> _DropboxTeam:
+        monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+        world = dropbox_team
+        trashed = world.records["id:a1"]
+        trashed.is_deleted, trashed.delete_source = True, DeleteSource.CONNECTOR
+        world.store_record("id:orphan", "orphan.txt", "ns:gone")
+        world.store_group("sf:left", "Shared Folder")
+        world.store_record("id:left", "left.txt", "sf:left")
+        found = world.conn.data_source.files_get_metadata.side_effect
+
+        async def lookup(path: str, **kwargs: object) -> DropboxResponse:
+            return fail("InternalServerError(None, 503, 'x')") if path == "id:a1" else await found(path, **kwargs)
+
+        world.answer = world.conn.data_source.files_get_metadata
+        world.conn.data_source.files_get_metadata = AsyncMock(side_effect=lookup)
+        return world
+
+    @pytest.mark.asyncio
+    async def test_it_does_not_hold_back_the_clean_up_of_the_rest(self, world: _DropboxTeam) -> None:
+        with pytest.raises(DropboxFilesOwed, match="dropbox_error"):
+            await world.sync(full=True)
+        done, removed = await world.unlink()
+
+        assert done is True
+        assert {"record:id:orphan", "recordGroup:sf:left", "record:id:left"} <= removed
+        assert world.records["id:a1"].is_deleted is True, "still in the trash: neither written nor deleted"
+        assert "record:id:a1" not in world.deleted
+        world.conn.data_entities_processor.reap_external_app_users.assert_awaited_once_with("dbx-1")
+
+        world.conn.data_source.files_get_metadata = world.answer
+        await world.sync(full=False)
+        written = [record.external_record_id for call in world.conn.data_entities_processor.on_new_records.await_args_list
+                   for record, _ in call.args[0]]
+        assert written == ["id:a1"], "Dropbox answers on the next run, and the file is written as new"
+
+    @pytest.mark.asyncio
+    async def test_the_cursor_waits_and_it_is_reported(self, world: _DropboxTeam) -> None:
+        with pytest.raises(DropboxFilesOwed) as raised:
+            await world.sync(full=False)
+
+        saved = [c.args[0] for c in world.conn.dropbox_cursor_sync_point.update_sync_point.await_args_list]
+        assert not [key for key in saved if "users_v3" in key and "dbmid:a" in key]
+        assert [key for key in saved if "users_v3" in key and "dbmid:s" in key]
+        assert world.conn.last_sync_summary["skipped"] == 1
+        world.conn.notify.assert_awaited_once()
+        notice = world.conn.notify.await_args.kwargs
+        assert "stay hidden" in notice["message"]
+        for text in (notice["title"], notice["message"], world.conn._health.summary(), str(raised.value)):
+            assert "a1.txt" not in text, "its readers may not be able to open the file"
+        for text in (notice["message"], str(raised.value)):
+            assert "id:a1" in text
+            assert "dropbox_error" in text
 
 
 class TestTeamFullSyncUnlink:

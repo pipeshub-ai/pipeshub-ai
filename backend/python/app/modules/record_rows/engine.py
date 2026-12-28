@@ -324,8 +324,9 @@ async def compute_rows(
     excluded_app_ids: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """The answer for ``user_id`` of ``org_id`` (both from the verified token). ``deadline`` is a ``time.monotonic()``
-    instant, and every store statement this answer runs ends there on the store (``store_deadline``), so no work goes on
-    after the route has answered. ``bound``: the whole connectors and collections a connected app is limited to (None: no
+    instant, and every store statement this answer runs ends there on the store (``store_deadline``), so none of
+    its own reads goes on after the route has answered (the plans Neo4j makes behind a refused check do: they are for the
+    checks that follow). ``bound``: the whole connectors and collections a connected app is limited to (None: no
     limit). ``excluded_app_ids``: demo connectors the caller switched off."""
     with store_deadline(deadline):
         return await _compute_rows(graph, ext, req, org_id=org_id, user_id=user_id, config_service=config_service,

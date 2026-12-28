@@ -7,6 +7,8 @@ cloud turn and nothing here changes it.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import re
 from typing import TYPE_CHECKING, Any, Final
@@ -14,11 +16,25 @@ from typing import TYPE_CHECKING, Any, Final
 from app.agents.chat_modes.private_mode import CLOUD_PROFILE, ChatProfile
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from app.agent_loop_lib.agent import Agent
     from app.agents.agent_loop.context import AgentContext
     from app.ai_mode.budget import EndpointBudget
 
 logger = logging.getLogger(__name__)
+# Set while the extent seam measures a turn it has not placed yet: the shares are reported only when evidence is placed.
+_measuring: contextvars.ContextVar[bool] = contextvars.ContextVar("private_turn_measuring", default=False)
+
+
+@contextlib.contextmanager
+def measuring_only() -> Iterator[None]:
+    """`evidence_share` within the block computes without logging the share it gives."""
+    token = _measuring.set(True)
+    try:
+        yield
+    finally:
+        _measuring.reset(token)
 
 PROFILE_STATE_KEY: Final = "chat_profile"
 # This turn's passages (`evidence.ShownPassage`).
@@ -343,7 +359,7 @@ def evidence_share(context: AgentContext | Any, request_text: str, *, whole_read
         kept = int(room * (1 - LOW_WATER_FRACTION)) - history - request - _TURN_FRAMING_TOKENS
         reserve = whole_fetch_tokens(budget) or reserve
         share = min(share, max(kept - reserve, WHOLE_TURN_EVIDENCE_FLOOR_TOKENS, 0))
-    if share < budget.evidence_tokens:
+    if share < budget.evidence_tokens and not _measuring.get():
         logger.info("evidence.shrunk_for_prompt", extra={
             "evidence_tokens": budget.evidence_tokens, "share_tokens": share, "message_budget_tokens": room,
             "history_tokens": history, "request_tokens": request, "fetch_reserve_tokens": reserve,
@@ -511,7 +527,8 @@ __all__ = [
     "PARTIAL_EVIDENCE_STATE_KEY", "PARTIAL_READ_STATE_KEY", "WHOLE_RECORD_READS_STATE_KEY", "PLACED_TOKENS_STATE_KEY", "PROFILE_STATE_KEY",
     "SHOWN_STATE_KEY", "WHOLE_READ_FALLBACK_STATE_KEY", "WHOLE_READ_HISTORY_STATE_KEY", "WHOLE_READ_SHARE",
     "WHOLE_READ_TARGET_STATE_KEY", "answered_from_part", "evidence_ref_of_records", "evidence_share",
-    "fetch_chars_within", "fetch_text_within", "fetch_tokens_left", "fixed_tool_turn", "history_for_read", "note_fetch_spent",
+    "fetch_chars_within", "fetch_text_within", "fetch_tokens_left", "fixed_tool_turn", "history_for_read", "measuring_only",
+    "note_fetch_spent",
     "private_stream_text", "record_ids_for_refs", "refers_back", "restore_history", "seed_private_history", "shown_record_ids",
     "shrink_history_for_read", "turn_profile", "whole_fetch_tokens", "whole_read_room", "with_partial_note",
 ]
