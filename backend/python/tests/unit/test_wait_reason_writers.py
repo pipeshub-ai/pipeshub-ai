@@ -95,6 +95,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/services/vector_cleanup_events.py', 'subscript', 'reason'): 1,
     ('connectors/sources/box/connector.py', 'dict', 'e.code'): 1,
     ('connectors/sources/box/connector.py', 'dict', "redact_error_for_log(response.message or response.error or '', max_len=200)"): 1,
+    ('connectors/sources/custom_source/problems.py', 'dict', "record.get('reason')"): 1,  # a copy for the answer of /status and /problems, in memory: a stored reason shown to the sender, never written to a record
     ('connectors/sources/github_teams/git_source.py', 'attribute', 'reason'): 1,
     ('connectors/sources/github_teams/repos.py', 'attribute', 'too_large_reason(size)'): 1,
     ('connectors/sources/google_cloud_storage/connector.py', 'keyword', '_problem_reason(code)'): 1,  # a log field: why init skipped a bucket
