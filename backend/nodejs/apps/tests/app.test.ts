@@ -23,10 +23,12 @@ import { installOrgEraseHooks } from '../src/libs/services/org-erase/hooks';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import * as etcd3 from 'etcd3';
 import { GRPCDeadlineExceededError } from 'etcd3';
 import express from 'express';
 import http from 'http';
-import { AddressInfo } from 'net';
+import net, { AddressInfo } from 'net';
+import { once } from 'events';
 import { Container } from 'inversify';
 import { Application } from '../src/app';
 import {
@@ -2269,6 +2271,31 @@ describe('Application', () => {
         expect(message).to.not.contain('s3cret');
       });
 
+      // something listens there, so the client's own error is the reason, and it repeats every option the client was given
+      it('names the client error as the reason, without the password', async () => {
+        flagRead();
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(true);
+        const listening = net.createServer().listen(0, '127.0.0.1');
+        await once(listening, 'listening');
+        const { port } = listening.address() as AddressInfo;
+        const client = sandbox.stub(etcd3, 'Etcd3').callsFake(
+          (options: unknown) =>
+            ({
+              maintenance: { status: () => Promise.reject(new Error(`no channel for ${JSON.stringify(options)}`)) },
+              close: () => undefined,
+            }) as any,
+        );
+        Object.assign(process.env, { ETCD_HOST: 'http://user:s3cret@127.0.0.1', ETCD_PORT: String(port) });
+        try {
+          const message = await refused();
+          expect(client.called).to.equal(true);
+          expect(message).to.contain('started and not finished').and.contain('no channel for').and.contain(`localhost:${String(port)}`);
+          expect(message).to.not.contain('s3cret');
+        } finally {
+          listening.close();
+        }
+      });
+
       it('says so too where the copy finds etcd silent while writing', async () => {
         etcd(true, false);
         const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
@@ -3037,6 +3064,17 @@ describe('Application', () => {
         expect(await refused())
           .to.contain('etcd could not be reached, so the two were not compared')
           .and.not.contain('does not hold exactly');
+      });
+
+      it('says why etcd could not be compared where it does not answer', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map([...Object.entries(same), [`ns:${old}`, 'true']]);
+        stores(true);
+        const available = kvMigrationModule.KVStoreMigrationService.prototype.isEtcdAvailable as sinon.SinonStub;
+        available.rejects(new kvMigrationModule.EtcdLost('no answer in time'));
+        expect(await refused())
+          .to.contain('so the two were not compared')
+          .and.contain('etcd could not be asked: no answer in time');
       });
 
       it('says to stop what still runs on etcd, and how to carry newer etcd settings over', async () => {

@@ -575,17 +575,18 @@ export class KVStoreMigrationService {
   /**
    * What keeps Redis and etcd from holding the same settings, neither having one the other lacks: a line for each kind,
    * with key names and no values. None where they hold the same; null where etcd cannot be reached,
-   * or stops answering before the end.
+   * and why where it cannot be asked or stops answering before the end.
    */
-  async differencesFromEtcd(): Promise<string[] | null> {
+  async differencesFromEtcd(): Promise<string[] | EtcdLost | null> {
     const difference = await this.compareWithEtcd(
       await this.redisSettings(),
     ).catch((error: unknown) => {
       if (!(error instanceof EtcdLost)) throw error;
       this.logger.warn(error.message);
-      return null;
+      return error;
     });
-    if (difference === null) return null;
+    if (difference === null || difference instanceof EtcdLost)
+      return difference;
     const lines = (
       [
         ['Only etcd holds', difference.missing],

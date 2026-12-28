@@ -2112,7 +2112,11 @@ export class Application {
     if (copy === 'required') {
       // the only way the record moves off etcd by itself, whoever copied or set the flag
       const differences = await migration.differencesFromEtcd();
-      if (differences?.length !== 0 && etcdCopy(process.env) !== 'never') {
+      const compared = Array.isArray(differences);
+      if (
+        !(compared && differences.length === 0) &&
+        etcdCopy(process.env) !== 'never'
+      ) {
         // a flag an earlier start set says nothing about what etcd holds now
         if (!(await migration.isMigrationCompleted())) {
           // Refused here, not by the caller's next look: another start may have set the flag by then, which says that a
@@ -2129,9 +2133,14 @@ export class Application {
           );
         }
         const { prefix } = migration.redisNames();
-        throw differences === null
-          ? etcdNotCompared(process.env, prefix)
-          : etcdCopiedEarlier(process.env, prefix, differences);
+        throw compared
+          ? etcdCopiedEarlier(process.env, prefix, differences)
+          : new StoreRecordRefused(
+              withEtcdReason(
+                etcdNotCompared(process.env, prefix).message,
+                differences ?? undefined,
+              ),
+            );
       }
       // the record leaves etcd only once Redis has the entry: it can still be copied from there until then
       if (await stillLost()) return undefined;
