@@ -64,6 +64,7 @@ async def _buffers(h: contract.Harness, org: str, call: Callable[[], Awaitable[o
     return total
 
 
+@pytest.mark.pg_table_lock           # analyses the shared nodes table
 async def test_a_page_of_a_big_source(harness) -> None:  # noqa: F811
     admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
     filled: list[tuple[str, str]] = []
