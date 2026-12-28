@@ -32,7 +32,10 @@ SHARD_COUNT = 4
 # holds that every suite reading a graph endpoint is found by it, and tests/integration/store_lane.py runs the same set locally.
 GRAPH_NEEDS = r"NEO4J_IT_URI|ARANGO_IT_URL|NEO4J_TEST_URI|ARANGO_TEST_URL|tests\.integration\.real_graph"
 GRAPH_NOT = "ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET"
-GRAPH_EXCLUDED_DIRS = ("tests/integration/gitlab_simulated", "tests/integration/graph_db/postgres", "tests/integration/kh_browse_cost")
+# graph_to_pg: the copy into PostgreSQL needs both stores and switches ArangoDB to read-only mode; graph-migrate.yml runs it.
+# graph_permissions: its files need both stores of their own (KH_PERM_NEO4J_URI, KH_PERM_ARANGO_URL), which they wipe; permission-conformance.yml runs the folder.
+GRAPH_EXCLUDED_DIRS = ("tests/integration/gitlab_simulated", "tests/integration/graph_db/postgres", "tests/integration/kh_browse_cost",
+                       "tests/integration/graph_to_pg", "tests/integration/graph_permissions")
 
 # Test time per shard in run 48955238205 (Neo4j / ArangoDB, minutes): 19 / 18, 31 / 12, 24 / 13, 15 / 21. The 31 was test_unplaced[3] at 886 s: the statement behind it planned a walk
 # down from the App and expanded 154 million edges (`_kh_v3_row_from_app`, fixed by #7904); with that fix shard 2 is about 17 min, and the oracle file can then move there.
@@ -66,6 +69,7 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_agent_engine_profile.py",  # 4 / 1 s
         "tests/integration/graph_db/test_knowledge_hub_file_size_fallback.py",  # 16 / 2 s
         "tests/integration/graph_db/test_hidden_collection_grep_scope_real_backends.py",  # 0 / 1 s
+        "tests/integration/graph_db/test_project_access_end_real_backends.py",  # new, not measured
         # Balanced from run 48950648844: shard 4 ran 26 min on Neo4j and 33 min on ArangoDB of tests, shards 2 and 3 7 to 16.
         "tests/integration/graph_db/test_agent_people_real_backends.py",  # 90 / 108 s
         "tests/integration/graph_db/test_arango_edge_race_processes.py",  # - / 134 s
@@ -89,6 +93,13 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_knowledge_read_matrix.py",  # 50 / 140 s
         "tests/integration/graph_db/test_waiting_record_pages_real_backends.py",  # 30 / 66 s
         "tests/integration/graph_db/test_record_filter_oracle_real_backends.py",  # 234 / 47 s in run 48955238205; stays here until #7904 is on main (shard 2 ran 31 min there, 886 s of it test_unplaced[3])
+        # Moved out of the last shard, which took 33 to over 45 min on Neo4j and 30 to 37 min on ArangoDB while this one took 12 to 19 (seconds in run 52085109725).
+        "tests/integration/graph_db/test_kh_connector_page_cursor_large_neo4j.py",  # 215 / - s, 11 s in another run
+        "tests/integration/graph_db/test_connector_walk_plans_real_neo4j.py",  # 168 / - s
+        "tests/integration/graph_db/test_merge_people_real_backends.py",  # 107 / 7 s
+        "tests/integration/graph_db/test_reindex_after_sync_real_backends.py",  # 102 / 83 s
+        "tests/integration/graph_db/test_record_rows_hidden_volume_real_backends.py",  # 75 / 135 s
+        "tests/integration/graph_db/test_record_diagnostics_schema_arango.py",  # - / 102 s
     ),
 }
 

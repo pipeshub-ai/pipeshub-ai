@@ -37,7 +37,7 @@ type LogFields = Record<string, string | number | boolean | null>;
 
 /**
  * Transport events for support: ids and counters only, never message text.
- * The frontend has no telemetry sink; the console is where these are read.
+ * The frontend sends these nowhere; the console is where they are read.
  */
 export const durableStreamLog = {
   info(event: string, fields: LogFields): void {

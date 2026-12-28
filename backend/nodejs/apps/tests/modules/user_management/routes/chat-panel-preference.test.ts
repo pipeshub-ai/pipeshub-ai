@@ -18,6 +18,12 @@ function fakeKv() {
       if (keys.has(key)) throw new Error('PlainWriteRefused')
       keys.set(key, value)
     },
+    compareAndSet: async (key: string, expected: unknown, value: unknown) => {
+      if (typeof value !== 'string') throw new TypeError('The store keeps strings only')
+      if ((keys.has(key) ? keys.get(key) : null) !== expected) return false
+      keys.set(key, value)
+      return true
+    },
     delete: async (key: string) => {
       keys.delete(key)
     },

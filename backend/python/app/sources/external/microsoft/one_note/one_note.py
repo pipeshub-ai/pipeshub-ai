@@ -30,6 +30,7 @@ from msgraph.generated.users.item.onenote.sections.sections_request_builder impo
 )
 
 from app.sources.client.microsoft.microsoft import MSGraphClient
+from app.utils.error_class import error_text
 
 
 # OneNote-specific response wrapper
@@ -135,7 +136,7 @@ class OneNoteDataSource:
                 error=error_msg,
             )
         except Exception as e:
-            logger.error(f"Error handling OneNote response: {e}")
+            logger.error(f"Error handling OneNote response: {error_text(e)}")
             return OneNoteResponse(success=False, error=str(e))
 
     def get_data_source(self) -> 'OneNoteDataSource':

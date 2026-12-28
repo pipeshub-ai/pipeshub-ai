@@ -68,6 +68,7 @@ from app.schedules.arguments import (
 from app.schedules.toolset import register_schedules_toolset
 from app.services.featureflag.platform_settings import is_scheduled_runs_on
 from app.utils.logging_fields import log_event
+from app.utils.request_context import inject_request_headers
 from harness_core.tools.base import Tag, Tool, ToolOutput, ToolParameter
 from harness_core.tools.tags import EFFECT_TAG_KEY, TAG_SINK_SELF
 
@@ -175,7 +176,7 @@ class SchedulesApi:
         url = f"{await nodejs_endpoint(self._config_service)}{SCHEDULES_API_PATH}{suffix}"
         try:
             async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, transport=self._transport) as client:
-                response = await client.request(method, url, json=body, params=params, headers=sent)
+                response = await client.request(method, url, json=body, params=params, headers=inject_request_headers(sent))
         except httpx.HTTPError as exc:
             log_event(logger, "schedule.unavailable", level=logging.WARNING, error_class=type(exc).__name__)
             raise ScheduleUnavailable("Node unreachable") from exc

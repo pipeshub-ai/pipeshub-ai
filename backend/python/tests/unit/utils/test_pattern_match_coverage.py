@@ -6,6 +6,7 @@ line, so the tool result read as if the whole store had been searched.
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -78,6 +79,46 @@ class TestRunPatternMatchCoverage:
         assert "1 source(s) could not be searched" in render_pattern_match_coverage_note(coverage)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("stored", [True, False])
+    async def test_a_source_with_nothing_stored_was_searched_unless_the_storage_folder_is_gone(self, tmp_path, stored) -> None:
+        root = tmp_path / "mount"
+        if stored:
+            root.mkdir()
+        config = AsyncMock()
+        config.get_config = AsyncMock(return_value={"storageType": "local", "mountName": "PipesHub"})
+        coverage = PatternMatchCoverage()
+        with patch("app.agents.actions.storage_search.storage_search._resolve_mount_root", return_value=str(root)):
+            await run_pattern_match(
+                config_service=config, org_id="org-1", user_id="user-1", graph_provider=AsyncMock(),
+                command='grep -rci "p99" .', connector_ids=["empty"], logger_instance=MagicMock(), coverage=coverage,
+            )
+
+        assert coverage.complete is stored
+        assert coverage.failed == (set() if stored else {"empty"})
+
+    @pytest.mark.asyncio
+    async def test_a_search_out_of_time_keeps_the_batches_that_finished(self) -> None:
+        async def batches(*_a: object, **_k: object) -> AsyncIterator[dict[str, list[dict[str, str]]]]:
+            yield {"done": [{"virtual_record_id": "vr-1", "matched_terms": "1", "match_count": "2"}]}
+            await asyncio.sleep(3600)
+
+        storage = _storage(AsyncMock(return_value=_found([])))
+        storage.find_readable_records = batches
+        storage._resolve_connector_path = AsyncMock(return_value=("/records", None))
+        found: dict = {}
+        coverage = PatternMatchCoverage()
+        kwargs = {**_llm_grep_kwargs(), "filters": {"apps": ["done", "slow"]}}
+        with patch("app.utils.pattern_match.StoragePatternMatch", return_value=storage):
+            task = asyncio.create_task(run_pattern_match_with_llm_grep(
+                **kwargs, commands=['grep -rci "p99" .'], readable_only=True, found=found, coverage=coverage,
+            ))
+            kept = await await_pattern_match(task, MagicMock(), wait_budget=0.3, found_so_far=found, coverage=coverage)
+
+        assert [r["virtual_record_id"] for r in kept] == ["vr-1"]
+        note = render_pattern_match_coverage_note(coverage)
+        assert "searched 1 of 2 sources in full" in note and "Exact-text search incomplete" in note
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("reply", [
         _found([{"virtual_record_id": "vr-1"}], total_found=25),
         _found([{"virtual_record_id": "vr-1"}], output_truncated=True),
@@ -88,6 +129,16 @@ class TestRunPatternMatchCoverage:
 
         assert coverage.capped == {"c1"}
         assert "matched more than could be listed" in render_pattern_match_coverage_note(coverage)
+
+    def test_it_can_say_what_it_did_not_reach_without_numbers(self) -> None:
+        coverage = PatternMatchCoverage()
+        coverage.sources, coverage.timed_out = {"c1", "c2", "c3", "c4"}, {"c1"}
+        coverage.failed, coverage.capped = {"c1", "c2"}, {"c3"}
+        counted = render_pattern_match_coverage_note(coverage)
+        assert "searched 2 of 4 sources in full; 1 source(s) hit the time limit; 1 source(s) could not" in counted
+        plain = render_pattern_match_coverage_note(coverage, say_how_many=False)
+        assert "some sources hit the time limit; some sources could not be searched this time; some sources matched more" in plain
+        assert not any(c.isdigit() for c in plain)
 
     @pytest.mark.asyncio
     async def test_the_grep_is_bounded_by_bytes_not_a_line_cut(self) -> None:

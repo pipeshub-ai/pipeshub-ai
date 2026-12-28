@@ -11,6 +11,8 @@ const view = (status: LicenseStatus, type?: string): LicenseStatusView => ({
   hadDevelopmentKey: false,
   hadPurchasedKey: false,
   upgradeGrace: null,
+  seatLimit: null,
+  installId: null,
 });
 
 describe('planOf', () => {

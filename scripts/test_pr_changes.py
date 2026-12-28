@@ -81,6 +81,23 @@ class TestDecisions(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue({"node_unit", "python_unit"} <= runs(path))
 
+    def test_the_local_mount_path_tables_run_both_the_node_and_the_python_reader(self) -> None:
+        # local-mount-path.test.ts (Node) and test_storage_search_mount_root.py (Python) read the same two tables.
+        for name in ("local-mount-path.cases.json", "local-mount-path.generated.json"):
+            with self.subTest(name=name):
+                checks = runs(f"backend/nodejs/apps/tests/modules/storage/providers/{name}")
+                self.assertTrue({"node_unit", "python_unit"} <= checks)
+
+    def test_the_dashboard_contract_runs_both_readers(self) -> None:
+        # test_contract_vectors.py (Python) and contract-vectors.test.ts (Node) read the same files.
+        triggers = _workflow("unit-test.yml")[True]["pull_request"]["paths"]
+        self.assertIn("contracts/dashboards/**", triggers)
+        for name in ("definition.schema.json", "vectors/definitions.json"):
+            with self.subTest(name=name):
+                checks = runs(f"contracts/dashboards/{name}")
+                self.assertTrue({"node_unit", "python_unit"} <= checks)
+                self.assertFalse(checks & {"frontend", "node_build"})
+
     def test_a_migration_revision_runs_the_node_epoch_tests(self) -> None:
         checks = runs("backend/db/versions/conversation/0012_temporary_chat.py")
         self.assertIn("node_unit", checks)
@@ -95,6 +112,12 @@ class TestDecisions(unittest.TestCase):
         checks = runs("backend/db/tests/test_kv_access_map.py")
         self.assertIn("python_unit", checks)
         self.assertFalse(checks & {"frontend", "node_build"})
+
+    def test_a_deployment_shell_script_runs_the_pipe_reader_guard(self) -> None:
+        # tests/unit/deployment/test_pipe_readers_under_pipefail.py reads every deployment script.
+        for path in ("deployment/helm/aws/deploy.sh", "deployment/docker-compose/install.sh", "deployment/native/lib.sh"):
+            with self.subTest(path=path):
+                self.assertIn("python_unit", runs(path))
 
     def test_a_python_only_change_runs_no_node_or_frontend(self) -> None:
         checks = runs("backend/python/app/connectors/sources/jira/connector.py")
@@ -119,6 +142,13 @@ class TestDecisions(unittest.TestCase):
         for name in ("messaging", "vector-db", "graph-db"):
             with self.subTest(name=name):
                 self.assertIn("matrix_graph", runs(f"deployment/docker-compose/integration/docker-compose.integration.{name}.yml"))
+
+    def test_a_test_stack_whose_ports_are_checked_runs_the_unit_tests(self) -> None:
+        stacks = [f"deployment/docker-compose/integration/docker-compose.integration.{name}.yml"
+                  for name in ("arango", "neo4j", "graph-db", "kv", "messaging", "redis-cluster", "vector-db")]
+        for path in (*stacks, "integration-tests/harness/fault/docker-compose.yml"):
+            with self.subTest(path=path):
+                self.assertIn("python_unit", runs(path))
 
     def test_node_storage_runs_the_storage_legs_only(self) -> None:
         self.assertEqual(runs("backend/nodejs/apps/src/modules/storage/storage.service.ts") & MATRIX, {"matrix_storage"})
@@ -275,6 +305,14 @@ def _module_file(python: Path, module: str) -> Path | None:
     return None
 
 
+def _tests_imports(path: Path, python: Path) -> set[str]:
+    """Every ``tests...`` module a file may import: relative imports resolved, and ``from tests.a import b`` also as ``tests.a.b``."""
+    package = ".".join(path.relative_to(python).parent.parts)
+    # The pattern also reads a file that does not parse.
+    found = set(_TESTS_IMPORT.findall(path.read_text(encoding="utf-8", errors="ignore")))
+    return found | {module for module in _imports(path, package) if module.split(".")[0] == "tests"}
+
+
 def _helpers_the_integration_tests_import() -> set[str]:
     python = ROOT / "backend" / "python"
     integration = python / "tests" / "integration"
@@ -285,7 +323,7 @@ def _helpers_the_integration_tests_import() -> set[str]:
         if path in seen:
             continue
         seen.add(path)
-        for module in _TESTS_IMPORT.findall(path.read_text(encoding="utf-8", errors="ignore")):
+        for module in _tests_imports(path, python):
             found = _module_file(python, module)
             if found is not None and found not in seen:
                 todo.append(found)
@@ -401,11 +439,16 @@ class TestIntegrationShards(unittest.TestCase):
         self.assertNotIn("integration_helpers", runs("backend/python/tests/unit/x.py"))
 
     def test_a_connectors_own_code_runs_its_shard_and_core(self) -> None:
-        self.assertEqual(shards("backend/python/app/connectors/sources/gitlab/connector.py"), {"connectors-1", "connectors-4", "core"})
+        self.assertEqual(shards("backend/python/app/connectors/sources/gitlab/connector.py"), {"connectors-4", "core"})
         # The demo connector reads Zendesk's status tables, so its suite runs too.
-        self.assertEqual(shards("backend/python/app/connectors/sources/zendesk/connector.py"), {"connectors-2", "connectors-6", "core", "demo"})
+        self.assertEqual(shards("backend/python/app/connectors/sources/zendesk/connector.py"), {"connectors-6", "core", "demo"})
         self.assertEqual(shards("backend/python/app/sources/client/s3/s3.py"), {"connectors-1", "connectors-5", "core"})
-        self.assertEqual(shards("backend/python/app/sources/external/google/drive.py"), {"connectors-2", "connectors-4", "connectors-5", "core"})
+        self.assertEqual(shards("backend/python/app/sources/external/google/drive.py"), {"connectors-2", "connectors-5", "core"})
+        # Their live suites run on dispatch only, so a change must run the simulator suite. connectors-4 is gitlab_sim:
+        # GitLab's code sync is built on GitHub's.
+        for name in ("github", "github_teams"):
+            self.assertEqual(shards(f"backend/python/app/connectors/sources/{name}/connector.py"), {"connectors-4", "connectors-5", "core"})
+        self.assertEqual(shards("backend/python/app/connectors/sources/linear/connector.py"), {"connectors-6", "core", "demo"})
 
     def test_a_connector_with_no_suite_runs_core(self) -> None:
         self.assertEqual(shards("backend/python/app/connectors/sources/asana/connector.py"), {"core"})
@@ -495,10 +538,15 @@ class TestIntegrationShards(unittest.TestCase):
         self.assertLess(text.index("/api/v1/health/services"), text.index("seed_fake_ai.py"))
 
     def test_a_connectors_tests_run_its_shard(self) -> None:
-        self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-2", "connectors-6"})
-        self.assertEqual(shards("integration-tests/connectors/sharepoint/test_x.py"), {"connectors-1", "connectors-3"})
+        self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-6", "core"})
+        self.assertEqual(shards("integration-tests/connectors/sharepoint/test_x.py"), {"connectors-3", "core"})
+        self.assertEqual(shards("integration-tests/connectors/github_teams/test_x.py"), {"connectors-5", "core"})
+        self.assertEqual(shards("integration-tests/connectors/linear/test_x.py"), {"connectors-6", "core"})
         self.assertEqual(shards("integration-tests/connectors/demo/test_demo.py"), {"demo"})
         self.assertEqual(shards("integration-tests/connectors/cifs/test_x.py"), {"core"})
+        # Their live suites run on dispatch only.
+        self.assertEqual(shards("integration-tests/connectors/google_drive_individual/test_x.py"), {"core"})
+        self.assertEqual(shards("integration-tests/connectors/github_personal/test_x.py"), {"core"})
         self.assertEqual(shards("integration-tests/connectors/local_fs/local_fs_sim_world.py"), {"connectors-1"})
 
     def test_the_desktop_local_fs_code_runs_the_local_fs_sim_shard(self) -> None:
@@ -516,14 +564,12 @@ class TestIntegrationShards(unittest.TestCase):
     def test_a_connector_test_helper_other_suites_import_runs_their_shards_too(self) -> None:
         # MinIO subclasses S3's storage helper, and the cleanup tests on core use MinIO's.
         self.assertEqual(shards("integration-tests/connectors/s3/s3_storage_helper.py"), {"connectors-1", "connectors-5", "core"})
-        # core: jira_sim runs on dispatch only, which the rules count as core.
-        self.assertEqual(
-            shards("integration-tests/connectors/jira/jira_block_utils.py"), {"connectors-1", "connectors-2", "connectors-4", "core"}
-        )
+        # core: jira_sim and the live GitHub and GitLab suites run on dispatch only, which the rules count as core.
+        self.assertEqual(shards("integration-tests/connectors/jira/jira_block_utils.py"), {"connectors-2", "core"})
 
     def test_markdown_the_code_or_tests_read_is_not_docs(self) -> None:
         self.assertEqual(shards("integration-tests/parsers/fixtures/research.md"), {"core"})
-        self.assertEqual(shards("integration-tests/connectors/zendesk/README.md"), {"connectors-2", "connectors-6"})
+        self.assertEqual(shards("integration-tests/connectors/zendesk/README.md"), {"connectors-6", "core"})
         self.assertEqual(shards("backend/python/app/agents/skills/x/SKILL.md"), ALL_SHARDS)
         self.assertEqual(shards("docs/indexing-service.md", "changelog/1.0.0.md"), set())
         self.assertEqual(shards("integration-tests/README.md"), set())
@@ -568,7 +614,7 @@ class TestIntegrationShards(unittest.TestCase):
 
     def test_shards_come_out_in_the_workflows_order(self) -> None:
         listed = list(pc.integration_shards(["frontend/app/page.tsx", "integration-tests/connectors/zendesk/test_x.py"]))
-        self.assertEqual(listed, ["connectors-2", "connectors-6", "core"])
+        self.assertEqual(listed, ["connectors-6", "core"])
 
 
 def _imports(path: Path, package: str) -> set[str]:
@@ -894,6 +940,49 @@ def _shards_executing_each_file() -> dict[Path, set[str]]:
             executing[path] |= runs_on
     _EXECUTING.update(executing)
     return _EXECUTING
+
+class TestLoadtestJob(unittest.TestCase):
+    """The load-test harness's tests run on a pull request that changes the harness."""
+
+    def test_loadtest_output(self) -> None:
+        self.assertIn("loadtest", runs("loadtest/lt/soak.py"))
+        self.assertIn("loadtest", runs("loadtest/tests/test_series.py"))
+        for path in (
+            "backend/python/requirements/tools.lock",
+            "backend/python/requirements/build.lock",
+            "deployment/process_monitor.sh",
+            "scripts/assert_no_skips.py",
+        ):
+            self.assertIn("loadtest", runs(path), path)
+        self.assertNotIn("loadtest", runs("docs/logging.md"))
+        self.assertNotIn("loadtest", runs("backend/nodejs/apps/src/libs/errors/backend-error.ts"))
+
+    def test_main_workflow_runs_the_job_the_way_the_other_guarded_jobs_do(self) -> None:
+        workflow = _workflow("main.yml")
+        job = workflow["jobs"]["loadtest-tests"]
+        self.assertEqual(job["if"], "needs.changes.outputs.loadtest == 'true'")
+        self.assertEqual(workflow["jobs"]["changes"]["outputs"]["loadtest"], "${{ steps.changes.outputs.loadtest }}")
+        steps = "\n".join(str(step.get("run", "")) for step in job["steps"])
+        # The install goes through the hashed tools lock, not a bare pip install (supply_chain.py PY-INSTALL).
+        self.assertIn("PYTHON=python3 backend/python/requirements/install.sh tools", steps)
+        self.assertNotIn("pip install", steps)
+        # The case list is written before the run and compared after it; no count is pinned.
+        self.assertIn("assert_no_skips.py --collect", steps)
+        self.assertIn("--collected", steps)
+        default = [str(st.get("run", "")) for st in job["steps"] if "loadtest.collected" in str(st.get("run", ""))]
+        self.assertTrue(default and not any("--min-tests" in run for run in default), "no count is pinned on the default step")
+        self.assertIn("-m 'not docker'", steps)
+        self.assertTrue(any(step.get("env", {}).get("LT_SOAK_LIVE") == "1" for step in job["steps"]))
+
+    def test_the_action_lists_the_output(self) -> None:
+        action = yaml.safe_load((ROOT / ".github/actions/pr-changes/action.yml").read_text())
+        self.assertIn("loadtest", action["outputs"])
+
+    def test_verify_lists_the_suite_without_docker(self) -> None:
+        text = (ROOT / "scripts" / "verify.sh").read_text()
+        self.assertIn('run python "load-test harness tests"', text)
+        self.assertIn("-m 'not docker'", text)
+
 
 if __name__ == "__main__":
     unittest.main()

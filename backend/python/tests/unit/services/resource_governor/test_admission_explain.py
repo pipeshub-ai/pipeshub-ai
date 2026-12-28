@@ -464,8 +464,8 @@ class TestAccessorIsSafe:
         thread.start()
         try:
             for _ in range(20_000):
-                await gate.acquire()
-                gate.release()
+                permit = await gate.acquire()
+                gate.release(permit=permit)
             for _ in range(2_000):
                 task = asyncio.create_task(gate.acquire(timeout=0.0001))
                 await asyncio.sleep(0)

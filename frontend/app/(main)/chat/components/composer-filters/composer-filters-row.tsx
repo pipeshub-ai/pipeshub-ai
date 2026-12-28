@@ -9,13 +9,17 @@ import { PersonMark } from '@/app/components/ui/person-mark';
 import {
   composerFilterCount,
   useComposerFiltersStore,
+  hasDate,
+  type ComposerDate,
   type ComposerFilters,
   type PersonChip,
 } from '@/chat/stores/composer-filters-store';
 import { useComposerFilterGroups } from '@/config';
 import { useComposerFilters } from './use-composer-filters';
+import { requestFiltersView, viewForChipField } from './composer-filters-nav';
+import { dateMode, dateWords } from './filter-words';
 
-type FilterField = 'people' | 'modifiers' | 'others' | (string & {});
+type FilterField = 'people' | 'modifiers' | 'date' | 'others' | (string & {});
 
 interface ChipModel {
   field: FilterField;
@@ -27,6 +31,8 @@ interface ChipModel {
   text: string;
 }
 
+export { dateMode };
+
 function peopleChip(field: 'people' | 'modifiers', people: PersonChip[], t: TFunction): ChipModel | null {
   if (people.length === 0) return null;
   const label = field === 'people' ? t('chat.composerFilters.author') : t('chat.composerFilters.lastModifiedBy');
@@ -37,7 +43,8 @@ function peopleChip(field: 'people' | 'modifiers', people: PersonChip[], t: TFun
       ? t('chat.composerFilters.you', { name: shown(only) })
       : shown(only)
     : t('chat.composerFilters.people', { count: people.length });
-  const op = only ? t('filterDropdown.is') : t('filterDropdown.isAnyOf');
+  // "Last modified by Asha Rao" already reads as a sentence, so one person takes no operator there.
+  const op = only ? (field === 'modifiers' ? '' : t('filterDropdown.is')) : t('filterDropdown.isAnyOf');
   return {
     field,
     icon: field === 'people' ? 'person' : 'edit',
@@ -51,17 +58,23 @@ function peopleChip(field: 'people' | 'modifiers', people: PersonChip[], t: TFun
     ) : (
       name
     ),
-    text: `${label} ${op} ${people.length > 1 ? `${name}: ${people.map(shown).join(', ')}` : name}`,
+    text: [label, op, people.length > 1 ? `${name}: ${people.map(shown).join(', ')}` : name].filter(Boolean).join(' '),
   };
 }
 
-/** The chips a set of filters shows, in the order of the popover's controls. */
-export function composerFilterChips(f: ComposerFilters, t: TFunction): ChipModel[] {
+export function dateChip(d: ComposerDate, t: TFunction, locale?: string): ChipModel {
+  const { label, op, value, text } = dateWords(d, t, locale);
+  return { field: 'date', icon: 'calendar_today', label, op, value, text };
+}
+
+/** The chips a set of filters shows, in the order of the popover's rows. */
+export function composerFilterChips(f: ComposerFilters, t: TFunction, locale?: string): ChipModel[] {
   const chips: ChipModel[] = [];
   const people = peopleChip('people', f.people, t);
   if (people) chips.push(people);
   const modifiers = peopleChip('modifiers', f.modifiers, t);
   if (modifiers) chips.push(modifiers);
+  if (hasDate(f.date)) chips.push(dateChip(f.date, t, locale));
   // Clauses kept from a stored turn that the composer has no control for (several roles): one chip, clearable.
   const otherIds = new Set((f.others ?? []).flatMap((c) => c.ids));
   if (otherIds.size > 0) {
@@ -79,9 +92,11 @@ function ChipContent({ chip }: { chip: ChipModel }) {
       <Text size="1" weight="medium" style={{ color: 'var(--gray-12)', whiteSpace: 'nowrap' }}>
         {chip.label}
       </Text>
-      <Text size="1" style={{ color: 'var(--gray-11)', whiteSpace: 'nowrap' }}>
-        {chip.op}
-      </Text>
+      {chip.op ? (
+        <Text size="1" style={{ color: 'var(--gray-11)', whiteSpace: 'nowrap' }}>
+          {chip.op}
+        </Text>
+      ) : null}
       <Text
         size="1"
         weight="medium"
@@ -114,13 +129,14 @@ export interface ComposerFiltersRowProps {
  * its ✕ clears that one filter. They stay until removed (D5).
  */
 export function ComposerFiltersRow({ onOpenFilters, onEmptied }: ComposerFiltersRowProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { key, filters } = useComposerFilters();
   const extras = useComposerFilterGroups({ query: '', open: false });
   const rowRef = useRef<HTMLDivElement>(null);
+  const dateRefused = useComposerFiltersStore((s) => s.dateRefused[key]);
   if (composerFilterCount(filters) === 0 && extras.clauses.length === 0) return null;
   const chips: ChipModel[] = [
-    ...composerFilterChips(filters, t),
+    ...composerFilterChips(filters, t, i18n.language),
     ...extras.clauses.map((c) => ({ field: c.key, icon: c.icon, label: c.label, op: c.op, value: c.value, text: c.text })),
   ];
 
@@ -130,6 +146,7 @@ export function ComposerFiltersRow({ onOpenFilters, onEmptied }: ComposerFilters
     if (clause) clause.clear();
     else if (field === 'people') s.setPeople(key, []);
     else if (field === 'modifiers') s.setModifiers(key, []);
+    else if (field === 'date') s.setDate(key, undefined);
     else s.setOthers(key, []);
     // Focus stays in the row: the next chip's ✕, or the message box once none is left.
     setTimeout(() => {
@@ -163,7 +180,12 @@ export function ComposerFiltersRow({ onOpenFilters, onEmptied }: ComposerFilters
             color="gray"
             title={chip.text}
             aria-label={chip.text}
-            onClick={onOpenFilters}
+            {...(chip.field === 'date' && dateRefused ? { color: 'red' as const, 'aria-invalid': true, 'aria-describedby': 'composer-filter-date-refused' } : {})}
+            // The chip opens the filters on its own kind, so editing a filter is one press.
+            onClick={() => {
+              requestFiltersView(viewForChipField(chip.field));
+              onOpenFilters();
+            }}
             style={{
               cursor: 'pointer',
               gap: 'var(--space-1)',
@@ -187,21 +209,27 @@ export function ComposerFiltersRow({ onOpenFilters, onEmptied }: ComposerFilters
               cursor: 'pointer',
               borderTopLeftRadius: 0,
               borderBottomLeftRadius: 0,
-              marginLeft: 1,
+              marginLeft: 'calc(var(--space-1) / 4)',      // the seam between the chip and its clear button: a quarter of space-1
             }}
           >
             <MaterialIcon name="close" size={14} color="currentColor" />
           </IconButton>
         </Flex>
       ))}
+      {dateRefused && (
+        // Not a live region: the failed answer's card announces the same sentence, and this line is what the date chip points at (aria-describedby).
+        <Text id="composer-filter-date-refused" as="p" size="1" data-testid="composer-filters-date-refused" style={{ color: 'var(--red-11)', flexBasis: '100%' }}>
+          {dateRefused}
+        </Text>
+      )}
     </Flex>
   );
 }
 
 /** A sent question's filters, read-only, as the composer showed them. */
 export function SentComposerFilters({ filters }: { filters: ComposerFilters }) {
-  const { t } = useTranslation();
-  const chips = composerFilterChips(filters, t);
+  const { t, i18n } = useTranslation();
+  const chips = composerFilterChips(filters, t, i18n.language);
   if (chips.length === 0) return null;
   return (
     <>
@@ -214,9 +242,9 @@ export function SentComposerFilters({ filters }: { filters: ComposerFilters }) {
           data-testid="sent-composer-filter"
           style={{
             backgroundColor: 'var(--olive-a2)',
-            border: '1px solid var(--slate-4)',
+            border: 'calc(var(--space-1) / 4) solid var(--slate-4)',      // a hairline: a quarter of space-1
             borderRadius: 'var(--radius-full)',
-            padding: '2px var(--space-2)',
+            padding: 'calc(var(--space-1) / 2) var(--space-2)',
             maxWidth: '100%',
             flexShrink: 0,
           }}

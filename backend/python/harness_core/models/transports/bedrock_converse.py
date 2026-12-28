@@ -50,6 +50,7 @@ from harness_core.models.sigv4 import AwsCredentials, sign
 from harness_core.models.transports.base import LLMTransport
 from harness_core.models.transports.failures import is_retryable, transport_error
 from harness_core.models.transports.openai_responses import normalise_tool_call
+from harness_core.models.transports.reply_end import check_reply_end
 
 if TYPE_CHECKING:
     from harness_core.kernel.core.tool_schema import ToolChoice, ToolSchema
@@ -59,6 +60,9 @@ _STOP: dict[str, StopReason] = {
     "end_turn": StopReason.END_TURN,
     "tool_use": StopReason.TOOL_USE,
     "max_tokens": StopReason.MAX_TOKENS,
+    # The response was cut off because the context window filled up; like
+    # max_tokens, the output is incomplete and must not read as a clean end.
+    "model_context_window_exceeded": StopReason.MAX_TOKENS,
     "stop_sequence": StopReason.STOP_SEQUENCE,
 }
 # A refusal by the model's or the account's filter: retrying repeats it, another route may not.
@@ -251,7 +255,7 @@ class BedrockConverseTransport(LLMTransport):
 
         def count(name: str) -> int:
             value = raw.get(name, 0)
-            return value if isinstance(value, int) else 0
+            return value if isinstance(value, int) and value > 0 else 0
 
         cache_read, cache_write = count("cacheReadInputTokens"), count("cacheWriteInputTokens")
         return TokenUsage(
@@ -260,6 +264,9 @@ class BedrockConverseTransport(LLMTransport):
             output_tokens=count("outputTokens"),
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
+            # Converse leaves both keys out of a call that used no cache point: nothing was read or written, as
+            # langchain-aws also reads it, so both arms report the same 0.
+            cache_reported=bool(raw),
         )
 
     def _stop(self, reason: str | None, context: str) -> StopReason:
@@ -397,10 +404,13 @@ class BedrockConverseTransport(LLMTransport):
         except (httpx.HTTPError, OSError) as exc:
             raise _network_error(exc, "stream") from exc
         stop = self._stop(assembly.stop_reason, "stream")
+        message = self._message(assembly.blocks(), stop)
+        check_reply_end(
+            "Bedrock API error (stream)", message, model=resolved, address=self._base_url,
+            ended=bool(assembly.stop_reason), tool_choice=tool_choice,
+        )
         yield StreamCompleteEvent(
-            response=ModelResponse(
-                message=self._message(assembly.blocks(), stop), usage=self._usage(assembly.usage), stop_reason=stop, model=resolved
-            )
+            response=ModelResponse(message=message, usage=self._usage(assembly.usage), stop_reason=stop, model=resolved)
         )
 
 

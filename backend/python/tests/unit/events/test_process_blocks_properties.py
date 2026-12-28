@@ -33,6 +33,7 @@ from app.modules.record_metadata.push_properties import PUSH_SOURCE
 from app.modules.transformers import sink_orchestrator as sink_module
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 from app.services.featureflag.platform_settings import ArtifactSettings
+from tests.support.platform_event_capture import event_calls
 from tests.unit.modules.artifacts.fake_storage import FakeStorage
 
 if TYPE_CHECKING:
@@ -135,12 +136,7 @@ async def _process(processor: Processor, data: bytes | str | dict) -> list[Any]:
 
 @pytest.fixture
 def refused() -> Any:  # noqa: ANN401
-    with (
-        patch.object(processor_module, "pushed_properties_refused") as spy,
-        patch(
-            "app.modules.record_metadata.push_properties.pushed_properties_refused", spy
-        ),
-    ):
+    with event_calls("record.pushed_properties.refused", "outcome") as spy:
         yield spy
 
 

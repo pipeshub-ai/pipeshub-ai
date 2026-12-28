@@ -400,7 +400,7 @@ class KubeRuntime:
         return done.stdout
 
     def exec_app(self, argv: list[str], timeout: float) -> str:
-        return self._run([*self.kubectl, "exec", f"deploy/{self.env['E2E_APP_DEPLOYMENT']}", "-c", "pipeshub-ai", "--",
+        return self._run([*self.kubectl, "exec", f"svc/{self.env['E2E_APP_DEPLOYMENT']}", "-c", "pipeshub-ai", "--",
                           "sh", "-c", f"cd /app/backend && exec {shlex.join(argv)}"], timeout, shlex.join(argv))
 
     def mongo(self, body: str) -> str:
@@ -409,7 +409,7 @@ class KubeRuntime:
                           "--authenticationDatabase", "admin", "--eval", body], 60, "mongosh")
 
     def node_log(self) -> str:
-        return self._run([*self.kubectl, "logs", f"deploy/{self.env['E2E_APP_DEPLOYMENT']}", "-c", "pipeshub-ai",
+        return self._run([*self.kubectl, "logs", f"svc/{self.env['E2E_APP_DEPLOYMENT']}", "-c", "pipeshub-ai",
                           "--tail", "-1"], 120, "kubectl logs")
 
     def set_process_env(self, env: dict[str, str]) -> bool:

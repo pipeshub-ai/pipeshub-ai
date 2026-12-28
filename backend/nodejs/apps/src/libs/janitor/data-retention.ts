@@ -66,9 +66,11 @@ export const PYTHON_JANITOR_TASKS: readonly string[] = [
   'artifactOrphans',
   'conversationRecordRedaction',
   'tempDirs',
+  'connectorCacheOrphans',
   'kbAbandonedUploads',
   'streamGroups',
   'orgRedisKeys',
+  'crmOrphans',
   'orphanGraphNodes',
   'ungrantedPerUserRecords',
   'orphanVectorPoints',
@@ -84,6 +86,8 @@ export const NODE_JANITOR_TASKS: readonly string[] = [
   'conversationDeletedAtBackfill',
   'legacyConversationDrop',
   'temporaryChatSweep',
+  'interruptedChats',
+  'projectFileAccess',
   'fileVersions',
   'userActivities',
   'mailLog',
@@ -91,6 +95,8 @@ export const NODE_JANITOR_TASKS: readonly string[] = [
   'userPurge',
   'groupPurge',
   'orgPurge',
+  'citationChecks',
+  'citationBackfill',
 ];
 
 const editionTaskNames = new Set<string>();

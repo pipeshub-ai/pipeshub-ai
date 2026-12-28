@@ -12,7 +12,7 @@ import re
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.config.constants.arangodb import CollectionNames, ProgressStatus, RecordTypes
 from app.core import org_context
 from app.core.org_context import current_or_system, current_org_id, org_optional
 from app.models.entities import repo_key
@@ -27,7 +27,6 @@ from app.services.graph_db.common.uncalled_scan import Candidate, find_uncalled
 from app.services.graph_db.interface.graph_db_provider import CodeFileInfo, ScopeCursor
 from app.services.graph_db.postgres.base import (
     _LINK_COLLS,
-    _VALIDATOR,
     VETTED_BOUND,
     PgBase,
     _arango,
@@ -336,15 +335,14 @@ class CodeGraphMixin(PgBase):
         if current_or_system().kind != "system":
             return [None]
         orgs: set[str] = set()
-        for external in (False, True):       # active or not, internal or external, in pages of 1,000
-            after, after_id = "", ""
-            while True:
-                rows = await self._system_read(lambda tx, a=after, i=after_id, x=external: tx.fetch(
-                    "/* pipeshub:graph.system_orgs */ SELECT org_id, node_id FROM graph.system_orgs($1, $2, $3, $4, 1000)", True, x, a, i))
-                orgs.update(r[0] for r in rows)
-                if len(rows) < 1000:
-                    break
-                after, after_id = rows[-1][0], rows[-1][1]
+        after, after_id = "", ""
+        while True:      # active or not, in pages of 1,000; an extracted (external) organization is a node in its org's partition, not an org
+            rows = await self._system_read(lambda tx, a=after, i=after_id: tx.fetch(
+                "/* pipeshub:graph.system_orgs */ SELECT org_id, node_id FROM graph.system_orgs($1, $2, $3, $4, 1000)", True, False, a, i))
+            orgs.update(r[0] for r in rows)
+            if len(rows) < 1000:
+                break
+            after, after_id = rows[-1][0], rows[-1][1]
         return sorted(orgs)
 
     @contextmanager
@@ -444,7 +442,15 @@ class CodeGraphMixin(PgBase):
                                       return_fields: list[str] | None = None, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         org = current_org_id()
         keys, vals, ins = _filters(filters)
+        group = _records_by_group(collection, filters, None)
         try:
+            if group is not None and group[2] is not None and transaction is None:
+                docs = await self._records_of_repository("""/* pipeshub:graph.get_nodes_updated_since_in_group */ SELECT p.node_id AS id,
+                      CASE WHEN p.doc->$4 > to_jsonb($5::bigint) AND p.doc->>'orgId' = $6 THEN p.doc END AS kept
+                    FROM graph.records_page_by_group($1, $2, $3) p ORDER BY p.node_id""", group[0], _field(timestamp_field), since, group[2])
+                if docs is not None:
+                    found = [_arango(_doc(doc), collection) for doc in docs]
+                    return [{f: d.get(f) for f in return_fields} for d in found] if return_fields else found
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_nodes_updated_since */ SELECT n.doc FROM graph.nodes n
                 WHERE n.org_id = $1 AND n.coll = $2 AND n.doc->$3 > to_jsonb($4::bigint)
                 AND NOT EXISTS (SELECT 1 FROM unnest($5::text[], $6::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
@@ -468,7 +474,7 @@ class CodeGraphMixin(PgBase):
                 raise ValueError("ensure_nodes requires every node to carry an id")
             d = {k: v for k, v in n.items() if k not in ("_key", "_id")}
             d["id"] = n.get("id") or n["_key"]
-            _VALIDATOR.validate_node(collection, d)
+            self._validator.validate_node(collection, d)
             docs.append({"id": d["id"], "doc": d})
         await self._q(lambda tx: tx.execute("""/* pipeshub:graph.ensure_nodes */ INSERT INTO graph.nodes (org_id, coll, id, doc)
             SELECT $1, $2, x.id, (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(x.doc) AS _nv WHERE _nv.value <> 'null'::jsonb) FROM jsonb_to_recordset($3::jsonb) AS x(id text, doc jsonb)
@@ -489,9 +495,20 @@ class CodeGraphMixin(PgBase):
                                                   org, collection, sync_point_key, _j(data), _j(expected)), None, write=True)
         return bool(r)
 
+    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict, collection: str) -> bool:
+        org, now = current_org_id(), get_epoch_timestamp_in_ms()
+        data = {k: v for k, v in sync_point_data.items() if v is not None and k not in ("_key", "_id", "id")}
+        data.update(syncPointKey=sync_point_key, updatedAtTimestamp=now)
+        # The key is the row's primary key, so two first claims meet on one index entry: the later one waits for the earlier to commit, then does nothing.
+        n = await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.create_sync_point_if_absent */ WITH i AS (INSERT INTO graph.nodes (org_id, coll, id, doc)
+            SELECT $1, $2, $3, $4::jsonb || jsonb_build_object('id', $3::text, 'createdAtTimestamp', $5::bigint)
+            WHERE NOT EXISTS (SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND doc->>'syncPointKey' = $3)
+            ON CONFLICT (org_id, coll, id) DO NOTHING RETURNING 1) SELECT count(*) FROM i""", org, collection, sync_point_key, _j(data), now), None, write=True)
+        return bool(n)
+
     # ---- code links ----------------------------------------------------------------------------------------------
     async def batch_upsert_node_relations(
-        self, edges: list[dict], transaction: str | None = None, *, count_created: bool = False
+        self, edges: list[dict], transaction: str | None = None, *, count_created: bool = False, keep_newer: bool = False
     ) -> bool | int:
         if count_created:  # this store does not report which edges a write created; the store's before/after comparison covers it
             raise NotImplementedError("batch_upsert_node_relations(count_created=True) is not supported on the PostgreSQL graph store")
@@ -505,7 +522,7 @@ class CodeGraphMixin(PgBase):
             fc = e.get("from_collection") or (e["_from"].split("/")[0] if "/" in e.get("_from", "") else "")
             tc = e.get("to_collection") or (e["_to"].split("/")[0] if "/" in e.get("_to", "") else "")
             props = {k: v for k, v in e.items() if k not in ("from_id", "to_id", "from_collection", "to_collection", "_from", "_to")}
-            _VALIDATOR.validate_edge(_LINKS, props)
+            self._validator.validate_edge(_LINKS, props)
             key = _ekey(_LINKS, props)       # the type, and the constraint name where there is one: two foreign keys of one type between one pair are two edges
             same = groups.setdefault((fk, tk, key), [])
             # The same edge named once with its collections and once without is one edge; repeats apply in order, a null clears the property (``r += props``).
@@ -526,8 +543,9 @@ class CodeGraphMixin(PgBase):
             SELECT $1, $2, fcoll, fi, tcoll, ti, k, (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(doc) AS _nv WHERE _nv.value <> 'null'::jsonb) FROM src
             ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(graph.edges.doc || (
                 SELECT s.doc - 'createdAtTimestamp' FROM src s WHERE s.fcoll = graph.edges.from_coll AND s.fi = graph.edges.from_id
-                AND s.tcoll = graph.edges.to_coll AND s.ti = graph.edges.to_id AND s.k = graph.edges.ekey)) AS _nv WHERE _nv.value <> 'null'::jsonb)""",
-                                                  org, _LINKS, _j(rows), list(_LINK_ENDS)), transaction, write=True)
+                AND s.tcoll = graph.edges.to_coll AND s.ti = graph.edges.to_id AND s.k = graph.edges.ekey)) AS _nv WHERE _nv.value <> 'null'::jsonb)
+              WHERE NOT $5::bool OR coalesce((graph.edges.doc->>'buildGeneration')::numeric, 0) <= coalesce((excluded.doc->>'buildGeneration')::numeric, 0)""",
+                                                  org, _LINKS, _j(rows), list(_LINK_ENDS), keep_newer), transaction, write=True)
         return True
 
     async def get_neighbors_by_relationship_types(self, node_key: str, node_collection: str, relationship_types: list[str], direction: str,
@@ -633,7 +651,8 @@ class CodeGraphMixin(PgBase):
         return [f"{r['coll']}/{r['key']}" for r in rows]
 
     async def delete_edges_by_source_keys(self, source_keys: list[str], edge_collection: str, filters: dict[str, Any] | None = None,
-                                          transaction: str | None = None, exclude: dict[str, Any] | None = None) -> int:
+                                          transaction: str | None = None, exclude: dict[str, Any] | None = None,
+                                          older_than: dict[str, int] | None = None) -> int:
         org = current_org_id()
         if not source_keys:
             return 0
@@ -641,6 +660,12 @@ class CodeGraphMixin(PgBase):
         keys, vals, ins = _filters(filters)
         ex_keys = [_field(k) for k in (exclude or {})]
         ex_vals = [_j(v) for v in (exclude or {}).values()]      # a missing property keeps the edge
+        if len(older_than or {}) > 1:
+            # One bound, written as a test of the row itself: a NOT EXISTS over the bounds is planned as an anti-join that a write which waited on a
+            # lock does not read again, so a lapsed owner's pass could remove an edge a newer owner committed while it waited.
+            raise ValueError("older_than takes one property")
+        old_keys = [_field(k) for k in (older_than or {})]
+        old_vals = [int(v) for v in (older_than or {}).values()]
         pcolls, kind = _edge_scope(edge_collection)
         return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.delete_edges_by_source_keys */ WITH d AS (DELETE FROM graph.edges e
             USING unnest($3::text[], $4::text[]) s(c, i) WHERE e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.from_id = s.i AND (s.c = '' OR e.from_coll = s.c)
@@ -648,7 +673,25 @@ class CodeGraphMixin(PgBase):
             AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE e.doc->f.k IS DISTINCT FROM f.v::jsonb)
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($8::jsonb) f WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.value) x WHERE x = e.doc->f.key))
             AND NOT (cardinality($9::text[]) > 0 AND EXISTS (SELECT 1 FROM unnest($9::text[], $10::text[]) x(k, v) WHERE e.doc->x.k = x.v::jsonb))
-            RETURNING 1) SELECT count(*) FROM d""", org, pcolls, ends, ids, kind, keys, vals, ins, ex_keys, ex_vals), transaction, write=True) or 0)
+            AND (cardinality($11::text[]) = 0 OR (e.doc->>($11::text[])[1])::bigint IS NULL OR (e.doc->>($11::text[])[1])::bigint < ($12::bigint[])[1])
+            RETURNING 1) SELECT count(*) FROM d""", org, pcolls, ends, ids, kind, keys, vals, ins, ex_keys, ex_vals, old_keys, old_vals), transaction, write=True) or 0)
+
+    async def max_edge_generation(self, edge_collection: str, filters: dict[str, Any], transaction: str | None = None) -> int:
+        org = current_org_id()
+        keys, vals, _ins = _filters(filters)
+        pcolls, kind = _edge_scope(edge_collection)
+        group = filters.get("recordGroupId")
+        if isinstance(group, str) and group:
+            # By the vetted read: row-level security keeps the group's equality (a jsonb field read, not leakproof) out of the index conditions
+            # of a statement it binds, so a plain statement could not seek ``edges_by_record_group``.
+            return int(await self._q(lambda tx: tx.fetchval(
+                """/* pipeshub:graph.edges_max_generation */ SELECT generation FROM graph.edges_max_generation($1::text[], $2, $3, $4::text[], $5::jsonb[])""",
+                pcolls, kind, group, keys, vals), transaction) or 0)   # text; none when no edge carries one
+        return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.max_edge_generation */ SELECT coalesce(max((e.doc->>'buildGeneration')::numeric), 0)::bigint
+            FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($2::text[])
+            AND ($3::int = 0 OR ($3::int = 1 AND e.ekey = '') OR ($3::int = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
+            AND NOT EXISTS (SELECT 1 FROM unnest($4::text[], $5::text[]) f(k, v) WHERE e.doc->f.k IS DISTINCT FROM f.v::jsonb)""",
+                                                  org, pcolls, kind, keys, vals), transaction) or 0)
 
     async def delete_edges_touching_nodes(self, node_keys: list[str], node_collection: str, edge_collection: str, transaction: str | None = None) -> int:
         org = current_org_id()
@@ -688,6 +731,34 @@ class CodeGraphMixin(PgBase):
                                     op="get_edge_rollup_by_file_prefix")
             return []
         return [dict(r) for r in rows]
+
+    async def get_code_file_ids(self, org_id: str, record_group_id: str) -> list[str]:
+        rows = await self._records_of_repository("""/* pipeshub:graph.get_code_file_ids */ SELECT p.node_id AS id,
+              CASE WHEN p.doc->>'recordType' = $4 AND p.doc->>'orgId' = $5 THEN p.node_id END AS kept
+            FROM graph.records_page_by_group($1, $2, $3) p ORDER BY p.node_id""", record_group_id, RecordTypes.CODE_FILE.value, org_id)
+        return await super().get_code_file_ids(org_id, record_group_id) if rows is None else rows
+
+    async def _records_of_repository(self, sql: str, record_group_id: str, *args: Any) -> list | None:  # noqa: ANN401
+        """The non-null ``kept`` of each row of ``sql``, a statement over ``graph.records_page_by_group($1, $2, $3)`` that also answers the row's
+        ``id``: the records of one repository in id order, a page at a time and in one snapshot, read by the index on the group (row-level security
+        hides it from a plain statement, which reads every record of the org). None for what the function refuses: a group id it does not take, or a
+        page that ends at an id over 200 characters."""
+        current_org_id()
+        page = 1000
+
+        async def read(tx: Tx) -> list | None:
+            kept: list = []
+            after = ""
+            while True:
+                rows = await tx.fetch(sql, record_group_id, after, page, *args)
+                kept += [r["kept"] for r in rows if r["kept"] is not None]
+                if len(rows) < page:
+                    return kept
+                after = rows[-1]["id"]
+                if len(after) > 200:
+                    return None
+
+        return await self._db.run(read, isolation="repeatable_read") if 1 <= len(record_group_id) <= 200 else None
 
     async def get_file_paths_for_records(self, org_id: str, record_ids: list[str], transaction: str | None = None, *,
                                          raise_on_error: bool = False) -> dict[str, CodeFileInfo]:
@@ -906,10 +977,10 @@ class CodeGraphMixin(PgBase):
             return []
         if "indexingStatus" in fields:
             fields = {**indexed_copy_fields(fields["indexingStatus"]), **fields}
-        _VALIDATOR.validate_node_update("records", fields)
+        self._validator.validate_node_update("records", fields)
         if_searchable = if_searchable or {}
         if if_searchable:
-            _VALIDATOR.validate_node_update("records", if_searchable)
+            self._validator.validate_node_update("records", if_searchable)
         # The run rule reads the stored document in this statement; with no status in the fields the status is null and the patch is empty.
         run = sql_patch("n.doc", WriteKind.STATUS_VAR, now="$6::bigint", status="$5::text")
         # Locks are taken in id order, and the revision is read after the lock.
@@ -942,14 +1013,14 @@ class CodeGraphMixin(PgBase):
 
     async def stage_state_create(self, document: dict[str, Any]) -> bool:
         org = current_org_id()
-        _VALIDATOR.validate_node(_STAGES, document)
+        self._validator.validate_node(_STAGES, document)
         return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.stage_state_create */ WITH i AS (INSERT INTO graph.nodes (org_id, coll, id, doc)
             VALUES ($1, $2, $3, (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each($4::jsonb) AS _nv WHERE _nv.value <> 'null'::jsonb)) ON CONFLICT (org_id, coll, id) DO NOTHING RETURNING 1) SELECT count(*) FROM i""",
                                                   org, _STAGES, document["id"], _j(document)), None, write=True))
 
     async def stage_state_compare_and_set(self, key: str, expected: str, new: str, fields: dict[str, Any], *, expected_attempt: int | None = None) -> bool:
         org = current_org_id()
-        _VALIDATOR.validate_node_update(_STAGES, {**fields, "status": new})
+        self._validator.validate_node_update(_STAGES, {**fields, "status": new})
         return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.stage_state_compare_and_set */ WITH u AS (UPDATE graph.nodes n
             SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || $5::jsonb || jsonb_build_object('status', $4::text)) AS _nv WHERE _nv.value <> 'null'::jsonb)
             WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND n.doc->>'status' = $6 AND ($7::bigint IS NULL OR (n.doc->>'attempt')::bigint = $7)
@@ -961,7 +1032,7 @@ class CodeGraphMixin(PgBase):
         sweep sees a live chain as recent. ``clear_due`` removes ``followersDue`` and ``followersAfterKey``."""
         org = current_org_id()
         patch = {} if clear_due or after_key is None else {"followersAfterKey": after_key}
-        _VALIDATOR.validate_node_update(_STAGES, patch)
+        self._validator.validate_node_update(_STAGES, patch)
         return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.stage_state_followers_cas */ WITH u AS (UPDATE graph.nodes n
             SET doc = CASE WHEN $6::boolean THEN n.doc - 'followersDue' - 'followersAfterKey'
                            ELSE n.doc || $5::jsonb || jsonb_build_object('updatedAtMs', (extract(epoch FROM clock_timestamp()) * 1000)::bigint) END

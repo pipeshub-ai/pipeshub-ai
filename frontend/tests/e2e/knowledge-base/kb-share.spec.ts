@@ -151,6 +151,7 @@ test.describe('Share a collection', { tag: '@disposable' }, () => {
       // After sharing, the member's row is the only one with a role menu; the owner has none.
       await dialog.getByRole('button', { name: /Can view/ }).click();
       await page.getByText('Remove', { exact: true }).click();
+      await page.getByRole('alertdialog', { name: 'Remove access?' }).getByRole('button', { name: 'Remove' }).click();
       await expect(page.getByText('Access revoked', { exact: true })).toBeVisible({ timeout: 15_000 });
 
       await openCollections(memberPage);

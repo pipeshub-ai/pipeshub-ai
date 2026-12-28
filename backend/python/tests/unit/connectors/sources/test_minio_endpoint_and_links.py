@@ -13,6 +13,7 @@ from app.connectors.core.base.connector.connector_service import ConnectorInitEr
 from app.connectors.sources.minio.connector import MinIOConnector
 from app.connectors.sources.web.address_guard import GuardedResolver
 from app.sources.client.minio.minio import (
+    MinIOAccessKeyConfig,
     MinIOClient,
     check_endpoint_address,
     resolve_endpoint_url,
@@ -120,7 +121,7 @@ class TestClientUsesTheResolvedEndpoint:
         config_service.get_config = AsyncMock(
             return_value={"auth": _keys(endpointUrl="10.0.0.5:9000", useSsl=False)}
         )
-        client = await MinIOClient.build_from_services(logging.getLogger("test.minio"), config_service, "minio-1")
+        client = await MinIOClient.build_from_services(logging.getLogger("test.minio"), config_service, "minio-1", public_only=False)
         assert client.get_endpoint_url() == "http://10.0.0.5:9000"
 
     @pytest.mark.asyncio
@@ -130,7 +131,7 @@ class TestClientUsesTheResolvedEndpoint:
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value={"auth": _keys(endpointUrl="http://169.254.169.254")})
         with pytest.raises(ValueError, match="metadata"):
-            await MinIOClient.build_from_services(logging.getLogger("test.minio"), config_service, "minio-1")
+            await MinIOClient.build_from_services(logging.getLogger("test.minio"), config_service, "minio-1", public_only=False)
 
 
 class TestInitRefusesABadEndpoint:
@@ -249,6 +250,12 @@ def _client_error(code: str, message: str, status: int = 403) -> ClientError:
     )
 
 
+def _team_client(endpoint: str) -> MinIOClient:
+    """A team connection's client: the deployment rule applies."""
+    config = MinIOAccessKeyConfig(access_key_id="ak", secret_access_key="sk", endpoint_url=endpoint)
+    return MinIOClient.build_with_config(config, public_only=False)
+
+
 class TestDataSourceConnectionsAreGuarded:
     """The data source opens its own clients; each must go through the guarded resolver.
 
@@ -258,9 +265,7 @@ class TestDataSourceConnectionsAreGuarded:
     @pytest.mark.asyncio
     async def test_every_client_resolves_through_the_guard(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", raising=False)
-        client = MagicMock()
-        client.get_credentials.return_value = {"endpoint_url": "http://10.0.0.5:9000", "verify_ssl": True}
-        kwargs = MinIODataSource(client)._get_client_kwargs()
+        kwargs = MinIODataSource(_team_client("http://10.0.0.5:9000"))._get_client_kwargs()
         resolver = kwargs["config"].connector_args["resolver"]
         assert isinstance(resolver, GuardedResolver)
         assert resolver._allow_private is True
@@ -268,9 +273,7 @@ class TestDataSourceConnectionsAreGuarded:
     @pytest.mark.asyncio
     async def test_private_addresses_stay_out_when_the_deployment_blocks_them(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", "true")
-        client = MagicMock()
-        client.get_credentials.return_value = {"endpoint_url": "http://10.0.0.5:9000", "verify_ssl": True}
-        resolver = MinIODataSource(client)._get_client_kwargs()["config"].connector_args["resolver"]
+        resolver = MinIODataSource(_team_client("http://10.0.0.5:9000"))._get_client_kwargs()["config"].connector_args["resolver"]
         assert resolver._allow_private is False
 
 

@@ -18,12 +18,42 @@
  */
 
 /** Link text that only marks a citation: the number replaces it. Mirrors the backend's rule. */
-const GENERIC_LINK_TEXT = /^\s*(?:sources?|src|citations?|cite|references?|ref\s*\d*|link|\[?\^?\d+\]?|https?:\/\/\S*)?\s*$/i;
+const GENERIC_LINK_TEXT =
+  /^(?:(?:sources?|src|citations?|cite|references?|link|fonte|fonti|fuentes?|quellen?|zdroje?|स्रोत|출처|来源|來源|出处|出處)(?:\s*#)?(?:\s*\d+)?|ref\s*\d*|\[?\^?\d+\]?|https?:\/\/\S*)?$/i;
 
 /** The words of a citation's link text the reader keeps: none when it only marks the citation. */
 export function citationLinkLabel(linkText: string): string {
   const text = linkText.trim();
   return GENERIC_LINK_TEXT.test(text) ? '' : text;
+}
+
+/** Digits that are part of the sentence, not a source's number: "527", "2024", "1,250". Mirrors `_FIGURE_RE`. */
+const FIGURE = /^(?:\d{3,}|\d{1,3}(?:,\d{3})+)$/;
+const REF_TARGET = /^(?:https?:\/\/)?ref\d/i;
+/** The number of each ref a target names: 7 for `ref7` and `https://ref7.xyz`, none for an id such as `ref2024abcd`. */
+const REF_NUMBER = /(?<!\w)ref(\d+)(?![\w-])/gi;
+
+/**
+ * Tells whether a link's text in `content` is a figure of the sentence ("closed [527](ref1) tickets") and not a
+ * citation number. Mirrors the backend's `is_citation_label`: one or two digits, and a source's own number, are
+ * citations. Only the model's own refs are asked about: a number on a page's URL was written by the server. So was
+ * badge 100 on a ref, but badges count from 1 without a gap and a figure does not.
+ */
+export function figureReader(content: string): (linkText: string, target: string) => boolean {
+  let badges: Set<string> | undefined;
+  const isBadge = (number: string): boolean => {
+    if (!badges) {
+      const numbers = new Set([...content.matchAll(/\[(\d+)\]\(/g)].map((m) => m[1]));
+      badges = new Set();
+      for (let n = 1; numbers.has(String(n)); n += 1) badges.add(String(n));
+    }
+    return badges.has(number);
+  };
+  return (linkText, target) => {
+    const text = linkText.trim();
+    if (!FIGURE.test(text) || !REF_TARGET.test(target.trim())) return false;
+    return ![...target.matchAll(REF_NUMBER)].some((m) => m[1] === text) && !isBadge(text);
+  };
 }
 
 function labelled(label: string, badge: string): string {
@@ -38,7 +68,7 @@ function labelled(label: string, badge: string): string {
 const TARGET_CHAR = String.raw`(?:[^()\n]|\([^()\n]*\))`;
 export const LINK_TARGET = String.raw`\(` + TARGET_CHAR + String.raw`*\)`;
 
-const NUMBERED_CITATION_LINK = new RegExp(String.raw`(\[{1,2})(\d+)(\]{1,2})\s*` + LINK_TARGET, 'g');
+const NUMBERED_CITATION_LINK = new RegExp(String.raw`(\[{1,2})(\d+)(\]{1,2})\s*(` + LINK_TARGET + ')', 'g');
 const TINY_REF_LINK = new RegExp(
   String.raw`\[([^\]]*)\]\s*\((?:https?:\/\/)?(ref(\d+))(?:\.xyz\/?)?` + TARGET_CHAR + String.raw`*\)`,
   'g',
@@ -52,24 +82,27 @@ export function processMarkdownContent(content: string): string {
   if (!content) return '';
 
   const seen = new Map<string, number>();
+  const isFigure = figureReader(content);
 
   return (
     content
-      // Fix escaped newlines
-      .replace(/\\n/g, '\n')
-      // Strip ALL numbered citation links [N](url) / [[N]](url) → [N] / [[N]]
-      .replace(NUMBERED_CITATION_LINK, '$1$2$3')
+      // Strip ALL numbered citation links [N](url) / [[N]](url) → [N] / [[N]]. A figure is left for the next pass.
+      .replace(NUMBERED_CITATION_LINK, (whole: string, open: string, number: string, close: string, paren: string) =>
+        open === '[' && isFigure(number, paren.slice(1, -1)) ? whole : `${open}${number}${close}`,
+      )
       // Convert citation links using tiny-ref URLs [source](refN) or
       // [source](https://refN.xyz) → [N].  The LLM always receives tiny refs
       // (TINY_URL_THRESHOLD=0), so this is the primary streaming-narration path.
       .replace(
         TINY_REF_LINK,
-        (_match: string, linkText: string, _refFull: string, refNum: string) => {
+        (match: string, linkText: string, _refFull: string, refNum: string) => {
           const key = `ref${refNum}`;
           if (!seen.has(key)) {
             seen.set(key, seen.size + 1);
           }
-          return labelled(citationLinkLabel(linkText), `[${seen.get(key)}]`);
+          const target = match.slice(match.indexOf('(', linkText.length + 2) + 1, -1);
+          const label = isFigure(linkText, target) ? linkText.trim() : citationLinkLabel(linkText);
+          return labelled(label, `[${seen.get(key)}]`);
         },
       )
       // Convert citation links using full record URLs [source](/record/…) → [N].

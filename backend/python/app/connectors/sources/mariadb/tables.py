@@ -44,7 +44,7 @@ def structure_hash(
         "primary_keys": list(primary_keys),
         "foreign_keys": [fk.model_dump() for fk in foreign_keys],
     }
-    return hashlib.md5(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+    return hashlib.md5(json.dumps(payload, sort_keys=True, default=str).encode(), usedforsecurity=False).hexdigest()
 
 
 def content_marker(stat: TableStatsEntry | None) -> str:

@@ -8,6 +8,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { MOBILE_SHEET_Z_INDEX } from '@/app/components/ui/mobile-bottom-sheet';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 /**
  * Option item for the filter dropdown
@@ -23,6 +24,8 @@ export interface FilterOption {
   iconColor?: string;
   /** Optional custom icon element (takes priority over icon string) */
   customIcon?: React.ReactNode;
+  /** Optional hover text explaining what the option covers; a local search matches it too */
+  description?: string;
   /** A section heading shown above the first option of a run with this group (multi-select only). */
   group?: string;
   /** One line under that heading. */
@@ -99,6 +102,8 @@ export interface FilterDropdownProps {
    * `single`: radio single-select (one value at a time).
    */
   selectionMode?: 'single' | 'multiple';
+  /** Height the options list may grow to before it scrolls (default: 200px, 320px on phones) */
+  listMaxHeight?: string;
 }
 
 /**
@@ -159,6 +164,7 @@ export function FilterDropdown({
   triggerTitle,
   summaryBelowTrigger = false,
   selectionMode = 'multiple',
+  listMaxHeight,
 }: FilterDropdownProps) {
   const { t } = useTranslation();
   // Phones get 44px option rows.
@@ -217,8 +223,10 @@ export function FilterDropdown({
     if (isServerSearch) return options; // server already filtered
     if (!searchQuery.trim()) return options;
     const lowerQuery = searchQuery.toLowerCase();
-    return options.filter((option) =>
-      option.label.toLowerCase().includes(lowerQuery)
+    return options.filter(
+      (option) =>
+        option.label.toLowerCase().includes(lowerQuery) ||
+        !!option.description?.toLowerCase().includes(lowerQuery)
     );
   }, [options, searchQuery, isServerSearch]);
 
@@ -259,10 +267,21 @@ export function FilterDropdown({
   useEffect(() => {
     if (prevOpenRef.current && !isOpen) {
       setSearchQuery('');
+      // A search still waiting for its pause must not land after the reset: it would show the old text's results.
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
       if (isServerSearch) onSearch!('');
     }
     prevOpenRef.current = isOpen;
   }, [isOpen, isServerSearch, onSearch]);
+
+  // Nothing waits past the component: a pending search would call into a list that is gone.
+  useEffect(
+    () => () => {
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    },
+    []
+  );
 
   const selectOption = (value: string) => {
     if (isSingleSelect) {
@@ -274,6 +293,23 @@ export function FilterDropdown({
       onSelectionChange(selectedValues.filter((v) => v !== value));
     } else {
       onSelectionChange([...selectedValues, value]);
+    }
+  };
+
+  // Arrows walk the checkboxes (from the search field too) and Enter ticks one; a single-select list is a radio group,
+  // which has its own keys.
+  const handleListKeys = (e: React.KeyboardEvent) => {
+    if (isSingleSelect || e.nativeEvent.isComposing) return;
+    const boxes = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="checkbox"]') ?? []);
+    const at = boxes.indexOf(e.target as HTMLElement);
+    if (e.key === 'Enter' && at !== -1) {
+      e.preventDefault();
+      boxes[at].click();
+    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && boxes.length > 0) {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      const start = at === -1 && step === -1 ? boxes.length : at;
+      boxes[Math.min(Math.max(start + step, 0), boxes.length - 1)].focus();
     }
   };
 
@@ -572,6 +608,9 @@ export function FilterDropdown({
       )}
 
       <Popover.Content
+        // The popover is a dialog: it takes the filter's name, as its trigger does.
+        aria-label={label}
+        onKeyDown={handleListKeys}
         side="bottom"
         align="start"
         sideOffset={4}
@@ -619,15 +658,10 @@ export function FilterDropdown({
           gap="1"
           className="no-scrollbar"
           onScroll={handleScroll}
-          style={{ maxHeight: isMobile ? '320px' : '200px', overflowY: 'auto' }}
+          style={{ maxHeight: listMaxHeight ?? (isMobile ? '320px' : '200px'), overflowY: 'auto' }}
         >
           {isLoadingOptions && filteredOptions.length === 0 ? (
-            <Flex align="center" justify="center" gap="2" style={{ padding: '20px 12px' }}>
-              <Spinner size={14} />
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                {t('filterDropdown.loadingOptions')}
-              </Text>
-            </Flex>
+            <ListSkeleton variant="menu-row" count={4} statusLabel={t('filterDropdown.loadingOptions')} />
           ) : null}
           {isLoadingOptions && filteredOptions.length > 0 ? (
             <Flex
@@ -657,6 +691,7 @@ export function FilterDropdown({
               {filteredOptions.map((option) => (
                 <Flex
                   key={option.value}
+                  title={option.description}
                   align="center"
                   gap="2"
                   onClick={() => selectOption(option.value)}
@@ -707,12 +742,15 @@ export function FilterDropdown({
                 </Box>
               )}
               <Flex
+                title={option.description}
                 align="center"
                 gap="2"
                 onClick={() => selectOption(option.value)}
                 style={{
                   padding: '6px 8px',
                   minHeight: isMobile ? 44 : undefined,
+                  // With a minHeight set, a wrapped long name would be squeezed to it and run over the next row.
+                  flexShrink: 0,
                   borderRadius: 'var(--radius-1)',
                   cursor: 'pointer',
                   backgroundColor: selectedValues.includes(option.value)
@@ -739,7 +777,7 @@ export function FilterDropdown({
                     color={option.iconColor || 'var(--slate-11)'}
                   />
                 ) : null}
-                <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                <Text size="2" style={{ color: 'var(--slate-12)', minWidth: 0, overflowWrap: 'anywhere' }}>
                   {option.label}
                 </Text>
               </Flex>

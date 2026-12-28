@@ -250,6 +250,26 @@ class FailSafeRetryTracker(IRetryTracker):
         except Exception as exc:
             self._warn("finish an attempt", exc)
 
+    async def unfinished_score(self, work_key: str, epoch: str = "") -> int:
+        try:
+            return await self._inner.unfinished_score(work_key, epoch)
+        except Exception as exc:
+            self._warn("read unfinished attempts", exc)
+            return 0
+
+    async def start_charged_attempt(self, work_key: str, epoch: str, token: str = "") -> int:
+        try:
+            return await self._inner.start_charged_attempt(work_key, epoch, token)
+        except Exception as exc:
+            self._warn("count an attempt", exc)
+            return 0
+
+    async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str, token: str = "") -> None:
+        try:
+            await self._inner.finish_charged_attempt(work_key, settled=settled, epoch=epoch, token=token)
+        except Exception as exc:
+            self._warn("finish an attempt", exc)
+
     async def clear(self, message_id: str) -> None:
         self._start_clear(message_id)
         try:

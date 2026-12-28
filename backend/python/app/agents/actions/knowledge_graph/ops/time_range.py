@@ -22,6 +22,7 @@ from datetime import MINYEAR, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops import INVALID_CALL
+from app.services.graph_db.common.utils import KH_DATES_RECORDS_ONLY
 from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
@@ -276,8 +277,8 @@ _LEADING_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?!\d)")
 def agent_today_start(state: Mapping[str, Any], *, now: datetime | None = None) -> datetime:
     """Midnight of the day the agent is told it is, in the user's zone: the
     request's ``current_time`` (a naive value read in its ``timezone``), else
-    this server's clock. UTC when the request has no known zone."""
-    current_time, time_zone = state.get("current_time"), state.get("timezone")
+    the day a durable run was admitted, else this server's clock. UTC when the request has no known zone."""
+    current_time, time_zone = state.get("current_time") or state.get("admitted_on"), state.get("timezone")
     zone = resolve_zone(time_zone.strip() if isinstance(time_zone, str) else None) or timezone.utc
     moment: datetime | None = None
     if isinstance(current_time, str) and current_time.strip():
@@ -373,3 +374,11 @@ def time_range_to_kh_filters(
             "lte": time_range.get("source_updated_before_ms"),
         }
     return created_at, updated_at
+
+
+def records_only(
+    created_at: dict[str, int | None] | None, updated_at: dict[str, int | None] | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The listing's date windows held to records alone: apps, record groups and folders stay listed whatever their own
+    dates, so an old folder holding records inside the dates can still be opened."""
+    return tuple({**w, KH_DATES_RECORDS_ONLY: True} if w else w for w in (created_at, updated_at))  # type: ignore[return-value]

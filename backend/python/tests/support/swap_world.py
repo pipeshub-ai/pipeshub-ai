@@ -1,6 +1,7 @@
 """An in-memory graph and vector store for the keep-old-copy swap: conditional writes follow the stores' own semantics."""
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
@@ -15,22 +16,41 @@ if TYPE_CHECKING:
 
 
 class FakeGraph:
+    """Records, the id mapping, and the connectors' app documents (what a move off a shared copy opens, registers and closes)."""
+
     def __init__(self, records: dict[str, dict[str, Any]]) -> None:
         self.records = records
         self.mapping: dict[str, dict[str, Any]] = {}
+        self.apps: dict[str, dict[str, Any]] = {}
+
+    def _table(self, collection: str) -> dict[str, dict[str, Any]]:
+        if collection == "apps":      # every connector a record names exists
+            for d in self.records.values():
+                if d.get("connectorId"):
+                    self.apps.setdefault(str(d["connectorId"]), {"_key": str(d["connectorId"])})
+            return self.apps
+        return self.records if collection == "records" else self.mapping
 
     async def get_document(self, key: str, collection: str, **_: object) -> dict[str, Any] | None:
-        if collection != "records":
-            return self.mapping.get(key)
-        doc = self.records.get(key)
+        doc = self._table(collection).get(key)
         return dict(doc) if doc else None
+
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[Any], **_: object) -> list[dict[str, Any]]:
+        return [{"_key": k, **d} for k, d in self._table(collection).items() if d.get(field) in values]
+
+    async def store_time(self) -> float:
+        return time.time()
+
+    async def increment_node_field(self, key: str, collection: str, field: str, *_: object, **__: object) -> int:
+        doc = self._table(collection).setdefault(key, {})
+        doc[field] = int(doc.get(field) or 0) + 1
+        return doc[field]
 
     async def get_records_by_virtual_record_id(self, vrid: str, *_: object, **__: object) -> list[str]:
         return [k for k, d in self.records.items() if d.get("isDeleted") is not True and holds_vrid(d, vrid)]
 
     async def update_node(self, key: str, collection: str, fields: dict[str, Any], *_: object) -> bool:
-        target = self.records if collection == "records" else self.mapping
-        target.setdefault(key, {}).update(fields)
+        self._table(collection).setdefault(key, {}).update(fields)
         return True
 
     async def update_node_fields_if(self, key, collection, updates, conditions, transaction=None, *, unset=()) -> bool:
@@ -43,7 +63,7 @@ class FakeGraph:
         return True
 
     async def update_node_fields_if_match(self, key, collection, updates, expected, transaction=None, *, clock_at_most=None, unset=()) -> bool:
-        doc = self.records.get(key)
+        doc = self._table(collection).setdefault(key, {}) if collection == "apps" else self.records.get(key)
         if doc is None or any(doc.get(f) != v for f, v in expected.items()):
             return False
         doc.update(updates)

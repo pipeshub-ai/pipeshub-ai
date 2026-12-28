@@ -20,6 +20,7 @@ from app.containers.connector import (
     ConnectorAppContainer,
     initialize_container,
 )
+from tests.support.platform_event_capture import event_calls
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -272,10 +273,9 @@ class TestInitializeContainerFailures:
     @patch("app.containers.connector.Health.system_health_check", new_callable=AsyncMock)
     @patch("app.containers.connector.run_all_team_migration", new_callable=AsyncMock)
     @patch("app.containers.connector.run_node_relation_migration", new_callable=AsyncMock)
-    @patch("app.containers.connector.record_service_activity")
     @patch("app.containers.connector.asyncio.sleep", new_callable=AsyncMock)
     async def test_a_schema_that_could_not_be_ensured_is_retried_then_reported_and_the_start_goes_on(
-        self, _sleep, counted, mock_migration, mock_all_team, mock_health,
+        self, _sleep, mock_migration, mock_all_team, mock_health,
     ) -> None:
         """OAuth, configuration and the dashboard's endpoints do not need the schema; the syncs it stops say so on their connectors."""
         container, logger, _ = _make_mock_container()
@@ -283,29 +283,30 @@ class TestInitializeContainerFailures:
         mock_all_team.return_value = {"success": True, "skipped": True}
         ensure_schema = container.data_store.return_value.graph_provider.ensure_schema = AsyncMock(return_value=False)
 
-        assert await initialize_container(container) is True
+        with event_calls("graph.schema.not_ensured") as counted:
+            assert await initialize_container(container) is True
         assert ensure_schema.await_count == 3
         mock_all_team.assert_awaited_once()
         errors = [c for c in logger.error.call_args_list if "graph schema could not be ensured" in c.args[0]]
         assert len(errors) == 1 and "update collection properties" in errors[0].args[0]
-        counted.assert_called_once_with("connector_service", "graph_schema_not_ensured", status="failed")
+        counted.assert_called_once_with()
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "arangodb"})
     @patch("app.containers.connector.Health.system_health_check", new_callable=AsyncMock)
     @patch("app.containers.connector.run_all_team_migration", new_callable=AsyncMock)
     @patch("app.containers.connector.run_node_relation_migration", new_callable=AsyncMock)
-    @patch("app.containers.connector.record_service_activity")
     @patch("app.containers.connector.asyncio.sleep", new_callable=AsyncMock)
     async def test_a_schema_ensured_on_a_retry_is_not_reported(
-        self, _sleep, counted, mock_migration, mock_all_team, mock_health,
+        self, _sleep, mock_migration, mock_all_team, mock_health,
     ) -> None:
         container, logger, _ = _make_mock_container()
         mock_migration.return_value = {"success": True, "skipped": True}
         mock_all_team.return_value = {"success": True, "skipped": True}
         ensure_schema = container.data_store.return_value.graph_provider.ensure_schema = AsyncMock(side_effect=[False, True])
 
-        assert await initialize_container(container) is True
+        with event_calls("graph.schema.not_ensured") as counted:
+            assert await initialize_container(container) is True
         assert ensure_schema.await_count == 2
         counted.assert_not_called()
 
@@ -389,7 +390,7 @@ class TestAllTeamMigration:
         result = await initialize_container(container)
 
         assert result is True
-        logger.info.assert_any_call("✅ All team migration already completed")
+        logger.info.assert_any_call("All team migration already completed")
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "arangodb"})
@@ -418,7 +419,7 @@ class TestAllTeamMigration:
         result = await initialize_container(container)
 
         assert result is True
-        logger.error.assert_any_call("❌ All team migration failed: DB error")
+        logger.error.assert_any_call("All team migration failed: DB error")
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "arangodb"})
@@ -431,7 +432,7 @@ class TestAllTeamMigration:
         result = await initialize_container(container)
 
         assert result is True
-        logger.error.assert_any_call("❌ All team migration failed: Unknown error")
+        logger.error.assert_any_call("All team migration failed: Unknown error")
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "arangodb"})

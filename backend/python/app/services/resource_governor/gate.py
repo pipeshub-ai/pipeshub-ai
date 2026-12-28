@@ -14,6 +14,10 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from app.services.resource_governor.committed_memory import (
+    CommittedMemory,
+    NoCommittedMemory,
+)
 from app.services.resource_governor.models import Pool, PoolDemand
 
 if TYPE_CHECKING:
@@ -141,8 +145,14 @@ class AdmissionGate:
         rate_limiter: StartRateLimiter | None = None,
         clock: Callable[[], float] = time.monotonic,
         warm_start: int = 0,
+        committed: CommittedMemory | None = None,
+        floor: int = 0,
     ) -> None:
         self._pool = pool
+        # Every admission reserves its expected memory here (see ``committed_memory``); the gate refuses a record the memory cannot
+        # hold, but never below ``floor`` records in flight (the pool's pressure floor, which the policy keeps every pool at).
+        self._committed: CommittedMemory = committed if committed is not None else NoCommittedMemory()
+        self._floor = floor
         self._registry = registry
         self._rate_limiter = rate_limiter
         self._clock = clock
@@ -174,12 +184,13 @@ class AdmissionGate:
         # The first ``warm_start`` permits ever granted are warm; ``_warm_out`` holds those not yet landed or released.
         self._warm_start = warm_start
         self._warm_out: set[int] = set()
+        self._reserved_out: set[int] = set()  # ids of the granted permits of a pool that reserves memory and not yet released: a second release of one is refused
         self._sample_holds: deque[float] = deque(maxlen=_MAX_HOLDS_PER_SAMPLE)
         self._holds_by_sample: deque[tuple[float, ...]] = deque(maxlen=_HOLD_SAMPLES_KEPT)
         self._last_change = clock()
         # Why the most recent refused acquire was refused, for observability only:
         # "none" (admitted, or nobody is waiting), "room" (in use plus cost exceeds the
-        # limit), "cap" (it exceeds the cap the caller passed) or "rate" (room was free
+        # limit), "memory" (committed memory would pass the line), "cap" (it exceeds the cap the caller passed) or "rate" (room was free
         # and the start-rate limiter denied it). Written on this gate's loop, read as a
         # single attribute.
         self._head_block = "none"
@@ -244,6 +255,10 @@ class AdmissionGate:
             if as_head:
                 self._head_block = "room" if cap is None else "cap"
             return None
+        if self._in_use >= self._floor and not self._committed.admits(self._pool, self._clock()):
+            if as_head:
+                self._head_block = "memory"
+            return None
         if spaced and self._rate_limiter is not None and not self._rate_limiter.try_consume():
             self._head_block = "rate"
             # Distinct from "no room": capacity was free, this acquire was
@@ -258,6 +273,9 @@ class AdmissionGate:
         self._admitted_total += 1
         warm = self._admitted_total <= self._warm_start
         permit = Permit(self._admitted_total, now, warm, self)
+        self._committed.reserve(self._pool, permit.id, now)
+        if self._committed.reserves(self._pool):
+            self._reserved_out.add(permit.id)
         if warm:
             self._warm_out.add(permit.id)
         self._max_in_use = max(self._max_in_use, self._in_use)
@@ -325,6 +343,8 @@ class AdmissionGate:
                 if not spaced and self._waiters[0] is not waiter:
                     poll = min(poll, _UNSPACED_POLL_SECONDS)  # nothing wakes it while a rate-blocked head holds the line
                 await waiter.wait(poll)
+                if deadline is not None and deadline - self._clock() <= 0:
+                    return None  # a wake or poll that returns after the deadline must not grant a permit the caller has given up on
                 if self._waiters[0] is waiter:
                     if permit := self._try_admit(cost, cap, spaced=spaced):
                         return permit
@@ -350,6 +370,12 @@ class AdmissionGate:
         is how long this permit was held; it feeds the pool's typical hold
         time (``PoolDemand.hold_seconds_by_sample``). ``permit`` is the one this acquire returned: releasing it ends its place among
         the warm-start permits whether or not its record landed."""
+        if self._committed.reserves(self._pool) and (permit is None or permit._gate is not self or permit.id not in self._reserved_out):
+            # An index record's reservation is keyed by its permit: a release without it (or with another gate's) would return a slot another
+            # holder still uses (a permit already released too) and leave the reservation (and the memory the ledger counts for it) behind. Nothing changes: the caller's
+            # retry with the right permit returns the slot once.
+            msg = f"release of an index permit of pool {self._pool.value!r} without the permit it was granted"
+            raise TypeError(msg)
         now = self._clock()
         self._fold_permit_seconds(now)
         released = min(cost, self._in_use)
@@ -358,6 +384,8 @@ class AdmissionGate:
         self._completed_total += 1
         if permit is not None and permit._gate is self:  # ids are per gate: another gate's permit ends nothing here
             self._warm_out.discard(permit.id)
+            self._reserved_out.discard(permit.id)
+            self._committed.settle(self._pool, permit.id, now, released=True)
         if held_seconds is not None and held_seconds >= 0:
             self._sample_holds.append(held_seconds)
         self._wake_head()
@@ -403,6 +431,7 @@ class AdmissionGate:
     def landed(self, permit: Permit) -> None:
         """The record that holds *permit* has landed its memory; it no longer counts among the warm-start permits not landed."""
         self._warm_out.discard(permit.id)
+        self._committed.settle(self._pool, permit.id, self._clock())
 
     def snapshot(self) -> GateLoad:
         """``SignalSource`` view of the gate: cumulative load and the current counts. Resets nothing, so it can be read as often as wanted."""

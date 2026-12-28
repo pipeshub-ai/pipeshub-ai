@@ -32,9 +32,9 @@ def _enclosing(namespace: str) -> list[str]:
 def _usings(index: SymbolIndex, file_path: str) -> list[tuple[str, str | None]]:
     """(named namespace or type, the fact's context: GLOBAL_USING, USING_IN + namespace, or None at the
     compilation unit) for each using of *file_path*."""
-    record = index.record_by_file.get(file_path)
+    record = index.record_by_file[file_path]
     return [(fact["toName"], fact.get("context"))
-            for block_id in (index.blocks_by_record.get(record, ()) if record else ())
+            for block_id in ((index.blocks_by_record[record] or ()) if record else ())
             for fact in index.rows[block_id].pending_edges
             if fact.get("relation") == _IMPORTS_FROM and fact.get("toName")]
 
@@ -97,7 +97,7 @@ def extension_methods(index: SymbolIndex, file_path: str, name: str) -> list[str
     """The extension methods named *name* that *file_path* sees: its own and its namespace scope's."""
     visible = {file_path, *namespace_scope(index, file_path)}
     return [cid for cid in index.candidates(name)
-            if "extension" in index.rows[cid].modifiers and index.file_by_block.get(cid) in visible]
+            if "extension" in index.rows[cid].modifiers and index.file_by_block[cid] in visible]
 
 
 def partial_parts(index: SymbolIndex, type_block: str) -> list[str]:
@@ -107,7 +107,7 @@ def partial_parts(index: SymbolIndex, type_block: str) -> list[str]:
     shortcut: no project boundary (.csproj files are not indexed), so two `partial` types of one qualified
     name in two projects count as one; read project roots if repos with such duplicates show up.
     """
-    row = index.rows.get(type_block)
+    row = index.rows[type_block]
     if row is None or not row.qualified_name or "partial" not in row.modifiers:
         return []
     declared = namespaces(index, ".cs").blocks.get(row.qualified_name.partition(":")[2], ())

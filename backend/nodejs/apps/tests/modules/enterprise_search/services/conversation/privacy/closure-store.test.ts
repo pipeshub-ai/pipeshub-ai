@@ -164,6 +164,28 @@ describe('closures kept beside the rows', () => {
     for (const doc of w.kept.docs.values()) expect((doc.chain as unknown[]).length).to.be.at.most(CHAIN_MAX)
   })
 
+  it("one kept by an earlier build, which took a sender's earlier answer for the owner's, is made again", async () => {
+    const w = world({ [CAROL]: everything, [DANA]: everything })
+    const earlier = answer(CAROL, [])
+    delete earlier.requestedBy
+    ;(earlier.provenance as Record<string, unknown>).complete = false
+    earlier.senderId = CAROL
+    const later = answer(BOB, [], [parentOf(earlier)])
+    await w.write(earlier)
+    await w.write(later)
+    const verdictOf = async (userId: string): Promise<string | undefined> => {
+      resetVisibility()
+      configureVisibility(w.deps)
+      return (await visibleRows(reader(userId), session, [later], { member: true })).get(String(later._id))?.verdict
+    }
+    expect([await verdictOf(CAROL), await verdictOf(DANA)]).to.deep.equal(['visible', 'hidden'])
+    for (const [key, doc] of w.kept.docs) {
+      const stored = JSON.stringify({ ...doc, rev: 10 }).split(`u:${CAROL}`).join(`o:${ROOM}`)
+      w.kept.docs.set(key, JSON.parse(stored) as Record<string, unknown>)
+    }
+    expect([await verdictOf(CAROL), await verdictOf(DANA)]).to.deep.equal(['visible', 'hidden'])
+  })
+
   it('a share made after a closure was kept: a reader it covers sees the answer built on it, as the walk does', async () => {
     const w = world({ [DANA]: everything, [CAROL]: everything, [BOB]: (id) => id !== 'rec-r' })
     const carols = answer(CAROL, ['rec-r'])

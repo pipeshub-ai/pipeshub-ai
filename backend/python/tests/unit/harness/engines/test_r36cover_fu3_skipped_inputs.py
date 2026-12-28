@@ -115,7 +115,7 @@ async def test_skip_4_a_gone_input_is_named_only_when_it_is_the_conversations_ow
     class _Registry:
         max_bytes = 1 << 20
 
-        async def resolve(self, *, actor: object, ref: str) -> object:
+        async def resolve(self, *, actor: object, ref: str, told: object = None) -> object:
             del actor
             if ref == "missing":
                 raise ArtifactNotFoundError(ref)

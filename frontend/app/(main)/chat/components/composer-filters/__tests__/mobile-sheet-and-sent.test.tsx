@@ -75,6 +75,26 @@ describe('phone options sheet (TS-UIC-04, gap G-10)', () => {
     expect(screen.getByTestId('composer-filters-panel')).toBeTruthy();
   });
 
+  it('drilled into a kind the sheet shows one back control, the panel\'s, and the sheet\'s returns on the home', () => {
+    render(<Theme><MobileQueryOptionsSheet open onOpenChange={() => undefined} showFilters initialPanel="filters" /></Theme>);
+    // On the filters home the sheet's own back (to the options) is there and the panel has none.
+    expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Back to filters' })).toBeNull();
+    fireEvent.click(screen.getByRole('option', { name: /^Date/ }));
+    expect(screen.getByRole('button', { name: 'Back to filters' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to filters' }));
+    expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy();
+  });
+
+  it('the panel is never taller than the sheet has room for, and is the popover height at most', () => {
+    render(<Theme><MobileQueryOptionsSheet open onOpenChange={() => undefined} showFilters initialPanel="filters" /></Theme>);
+    const box = screen.getByTestId('mobile-composer-filters-box');
+    expect(box.style.height).toContain('min(calc(var(--space-9) * 8)');
+    expect(box.style.height).toContain('85dvh');
+    expect(screen.getByTestId('composer-filters-panel').closest('.mobile-sheet')?.getAttribute('style')).toContain('max-height: 85dvh');
+  });
+
   it('leaves Filters out in web search', () => {
     render(<Theme><MobileQueryOptionsSheet open onOpenChange={() => undefined} showFilters={false} /></Theme>);
     expect(screen.queryByTestId('mobile-composer-filters')).toBeNull();

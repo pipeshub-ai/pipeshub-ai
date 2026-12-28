@@ -9,6 +9,7 @@ import httpx
 from app.api.middlewares.caller_role import nodejs_endpoint
 from app.config.constants.service import config_node_constants
 from app.utils.jwt import mint_service_token
+from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
@@ -24,7 +25,7 @@ class NodeTransport(Protocol):
 class _Httpx:
     async def post(self, url: str, *, json: dict[str, Any], headers: dict[str, str]) -> tuple[int, Any]:
         async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
-            response = await client.post(url, json=json, headers=headers)
+            response = await client.post(url, json=json, headers=inject_request_headers(headers))
         try:
             body = response.json()
         except ValueError:

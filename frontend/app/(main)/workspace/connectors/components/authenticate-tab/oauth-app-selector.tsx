@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { Callout, Flex, Text, Select, Spinner } from '@radix-ui/themes';
+import { Callout, Flex, Text, Select } from '@radix-ui/themes';
+import { ShimmerBar } from '@/app/components/data-display/page-skeletons';
+import { Status } from '@/app/(main)/workspace/components/settings-skeletons';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { SERVICE_SECRET_PLACEHOLDER } from '@/lib/constants/config-secret-placeholder';
@@ -429,12 +431,9 @@ export function OAuthAppSelector() {
       )}
 
       {loading ? (
-        <Flex align="center" gap="2" py="2">
-          <Spinner />
-          <Text size="2" color="gray">
-            Loading OAuth configurations…
-          </Text>
-        </Flex>
+        <Status label="Loading OAuth configurations…">
+          <ShimmerBar height={40} radius="var(--radius-2)" />
+        </Status>
       ) : showOAuthSelect ? (
         <Flex direction="column" gap="1" style={{ width: '100%' }}>
           <Select.Root value={radixValue} onValueChange={handleValueChange}>

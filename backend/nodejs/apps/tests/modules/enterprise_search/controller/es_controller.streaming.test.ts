@@ -9,7 +9,7 @@ import { NOT_ALLOWED, NOT_ALLOWED_TEXT, notAllowed, withTestAdminRefusals } from
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, settle } from './chat-test-harness'
-import { AGENT_KEY, Flow, ORG, OWNER, RUN, SEEDED_ANSWER, StreamHandler, appConfig, delta, finalAnswer, flows as requestFlows, seedConversation, sendAgain, startStream, type Run, asOwnerRequest } from './streaming-flows'
+import { AGENT_KEY, Flow, ORG, OWNER, RUN, SEEDED_ANSWER, StreamHandler, appConfig, delta, finalAnswer, flows as requestFlows, seedConversation, sendAgain, startStream, type Run, asOwnerRequest, overFailure } from './streaming-flows'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
@@ -111,7 +111,7 @@ describe('es_controller streaming answers', () => {
       })
 
       it('shows an error the AI service reports mid-answer exactly once and keeps its reason on the conversation', async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
         const reason = 'This conversation is too long for the selected model. Start a new chat to continue.'
 
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('Partial'))
@@ -153,7 +153,7 @@ describe('es_controller streaming answers', () => {
 
       it('abandons a run nobody came back to after the detached-run cap, keeping what the user already saw', async () => {
         const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
 
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('The roadmap '))
         run.ai.send('TEXT_MESSAGE_CONTENT', delta('[sub-agent notes]', { runId: 'run-child', parentRunId: RUN }))
@@ -229,7 +229,7 @@ describe('es_controller streaming answers', () => {
 
       it('abandons a run still waiting for the AI service to respond when the cap expires, as stopped and without retrying', async () => {
         const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-        const run = await startStream(flow, controllerModule, (ai) => ai.stallOpen(), { wait: false })
+        const run = await startStream(overFailure(flow), controllerModule, (ai) => ai.stallOpen(), { wait: false })
         await settle(10)
 
         run.res.disconnect()
@@ -268,13 +268,13 @@ describe('es_controller streaming answers', () => {
 
         const errors = run.res.eventsOf('RUN_ERROR')
         expect(errors).to.have.length(1)
-        expect(errors[0]?.data.message).to.equal(CHAT_ERROR_MESSAGES.unavailable)
+        expect(errors[0]?.data.message).to.equal(CHAT_ERROR_MESSAGES.brieflyUnavailable)
         expect(run.res.body).to.not.match(/qdrant|cluster\.local/)
         if (flow.regenerate) {
           expectStoredAnswerKept(run)
         } else {
           expect(run.conversation().status).to.equal('Failed')
-          expect(run.answer()?.content).to.equal(CHAT_ERROR_MESSAGES.unavailable)
+          expect(run.answer()?.content).to.equal(CHAT_ERROR_MESSAGES.brieflyUnavailable)
           expect(run.answer()?.errorCode).to.equal(undefined)
         }
       })
@@ -333,7 +333,7 @@ describe('es_controller streaming answers', () => {
         })
 
         it('partway through a run keeps its code on the stored row, as one before the run does', async () => {
-          const run = await startStream(flow)
+          const run = await startStream(overFailure(flow))
 
           run.ai.send('RUN_FINISHED', {
             runId: RUN,
@@ -365,7 +365,7 @@ describe('es_controller streaming answers', () => {
       })
 
       it('any other classified failure stores its code for the web app to word (ERR-UX)', async () => {
-        const run = await startStream(flow)
+        const run = await startStream(overFailure(flow))
 
         run.ai.send('RUN_FINISHED', {
           runId: RUN,
@@ -608,7 +608,7 @@ describe('es_controller streaming answers', () => {
 
   for (const flow of flows.filter((f) => f.regenerate)) {
     it(`${flow.name}: a database that refuses the connection while saving is reported as unavailable, once`, async () => {
-      const run = await startStream(flow)
+      const run = await startStream(overFailure(flow))
       const replace = ChatSessionMessage.findOneAndReplace as unknown as sinon.SinonStub
       replace.onCall(replace.callCount).rejects(
         Object.assign(new Error('connect ECONNREFUSED 10.0.0.7:27017'), { cause: { code: 'ECONNREFUSED' } }),
@@ -868,7 +868,7 @@ describe('es_controller streaming answers', () => {
       prepare: (store) => {
         const prepared = addMessage.prepare(store)
         prepared.existing?.set('conversationErrors', [
-          { message: CHAT_ERROR_MESSAGES.failed, errorType: 'internal_error', stack: 'Error: boom\n    at /srv/pipeshub/secret-internal.ts:42' },
+          { message: CHAT_ERROR_MESSAGES.failed, errorType: 'internal_error', requestedBy: String(prepared.existing?.get('userId')), stack: 'Error: boom\n    at /srv/pipeshub/secret-internal.ts:42' },
         ])
         return prepared
       },
@@ -908,7 +908,7 @@ describe('es_controller streaming answers', () => {
     ))
     await settle()
 
-    expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/ran an action you approved/)
+    expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/reply ran an action\./)
     expect(ai.streamCalls).to.deep.equal([])
   })
 
@@ -936,9 +936,81 @@ describe('es_controller streaming answers', () => {
     ))
     await settle()
 
-    expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/ran an action you approved/)
+    expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/reply ran an action\./)
     expect(ai.streamCalls).to.deep.equal([])
   })
+
+  for (const [name, agent, consumed] of [
+    ['regenerateAnswers: a message added while the answer was written', false, undefined],
+    ['regenerateAnswers: one the answer ended before', false, false],
+    ['regenerateAgentAnswers: a message added while the answer was written', true, undefined],
+  ] as Array<[string, boolean, false | undefined]>) {
+    it(`${name} keeps the answer as it is`, async () => {
+      const store = new InMemoryChatStore()
+      const ai = new FakeAIBackend()
+      store.install()
+      ai.install()
+      const session = store.addSession({
+        orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Leave', sessionType: agent ? 'agent' : 'chat',
+        ...(agent ? { agentKey: AGENT_KEY, conversationSource: 'agent_chat' } : {}),
+      } as never)
+      store.addMessage(session, { messageType: 'user_query', content: 'What is the leave policy?' })
+      const bot = store.addMessage(session, {
+        messageType: 'bot_response', content: 'Ten days.',
+        parts: [{ type: 'user_input', content: 'And for contractors?', messageSeq: 1, ...(consumed === false ? { consumed } : {}) }],
+      } as never)
+      const res = new FakeSSEResponse()
+      const regenerate = agent ? controllerModule.regenerateAgentAnswers : controllerModule.regenerateAnswers
+
+      await asOwner(() => regenerate(appConfig, turnDeps())(
+        withOwnerGrant({
+          headers: {}, params: { conversationId: String(session._id), messageId: String(bot._id), ...(agent ? { agentKey: AGENT_KEY } : {}) },
+          body: {}, query: {}, user: { userId: OWNER, orgId: ORG }, context: {},
+        }) as never,
+        res as never,
+      ))
+      await settle()
+
+      expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.equal(
+        "You added messages while this answer was being written, so it can't be generated again. Ask a new question instead.",
+      )
+      expect(ai.streamCalls).to.deep.equal([])
+      expect(store.messagesOf(session._id).map((m) => m.content)).to.deep.equal(['What is the leave policy?', 'Ten days.'])
+    })
+  }
+
+  for (const named of ['the answer', 'only the question'] as const) {
+    it(`regenerateAnswers: messages another person added keep the answer, ${named} naming them`, async () => {
+      const store = new InMemoryChatStore()
+      const ai = new FakeAIBackend()
+      store.install()
+      ai.install()
+      const session = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Leave', sessionType: 'chat' } as never)
+      const asker = new Types.ObjectId()
+      store.addMessage(session, { messageType: 'user_query', content: 'What is the leave policy?', senderId: asker } as never)
+      const bot = store.addMessage(session, {
+        messageType: 'bot_response', content: 'Ten days.',
+        parts: [{ type: 'user_input', content: 'And for contractors?', messageSeq: 1 }],
+        ...(named === 'the answer' ? { senderId: asker } : {}),
+      } as never)
+      const res = new FakeSSEResponse()
+
+      await asOwner(() => controllerModule.regenerateAnswers(appConfig, turnDeps())(
+        withOwnerGrant({
+          headers: {}, params: { conversationId: String(session._id), messageId: String(bot._id) },
+          body: {}, query: {}, user: { userId: OWNER, orgId: ORG }, context: {},
+        }) as never,
+        res as never,
+      ))
+      await settle()
+
+      expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.equal(
+        "Someone else added messages while this answer was being written, so you can't generate it again. Ask a new question instead.",
+      )
+      expect(ai.streamCalls).to.deep.equal([])
+      expect(store.messagesOf(session._id)).to.have.length(2)
+    })
+  }
 
   it('regenerateAgentAnswers: a reply to an approval card is not regenerated, whatever was answered', async () => {
     const store = new InMemoryChatStore()
@@ -1062,13 +1134,6 @@ describe('es_controller streaming answers', () => {
     expect(controllerModule.isAskUserQuestionAnswer('  User selections: x')).to.equal(true)
     expect(controllerModule.isAskUserQuestionAnswer('Tool approval: allow')).to.equal(false)
     expect(controllerModule.isAskUserQuestionAnswer(undefined)).to.equal(false)
-  })
-
-  it('ranApprovedCall finds the mark at any depth, and only that', () => {
-    expect(controllerModule.ranApprovedCall([{ type: 'tool_call', approved: true } as never])).to.equal(true)
-    expect(controllerModule.ranApprovedCall([{ type: 'text', parts: [{ type: 'tool_call', approved: true }] } as never])).to.equal(true)
-    expect(controllerModule.ranApprovedCall([{ type: 'tool_call' } as never])).to.equal(false)
-    expect(controllerModule.ranApprovedCall(undefined)).to.equal(false)
   })
 
   it('regenerateAnswers: only the last answer of the conversation can be regenerated', async () => {

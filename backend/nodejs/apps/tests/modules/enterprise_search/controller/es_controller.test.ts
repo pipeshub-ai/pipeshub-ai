@@ -100,7 +100,9 @@ import { ChatSession } from '../../../../src/modules/enterprise_search/schema/ch
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import EnterpriseSemanticSearch from '../../../../src/modules/enterprise_search/schema/search.schema'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
+import { CitationVerificationModel } from '../../../../src/modules/enterprise_search/schema/citation.verification.schema'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
+import { getUserRepository } from '../../../../src/libs/repositories/user'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
@@ -421,6 +423,9 @@ function stubMongooseFind(model: any, methodName: string, resolveValue: any): si
     populate: sinon.stub().returnsThis(),
     lean: sinon.stub().returnsThis(),
     exec: sinon.stub().resolves(resolveValue),
+    async *cursor() {
+      yield* resolveValue
+    },
   }
   const stub = sinon.stub(model, methodName).returns(chain)
   return stub
@@ -491,7 +496,8 @@ describe('Enterprise Search Controller', () => {
     // The run reservation writes the session itself; these tests don't care. The real
     // reservation is covered in utils.persistence.test.ts and es_controller.streaming.test.ts.
     if (!(searchUtils.reserveRun as any).restore) {
-      sinon.stub(searchUtils, 'reserveRun').resolves(null)
+      sinon.stub(searchUtils, 'reserveRun').resolves({ sessionId: VALID_OID, runId: 'run-1', previousStatus: 'Complete' })
+      sinon.stub(searchUtils, 'releaseRun').resolves()
     }
     // The run heartbeat is covered in utils.persistence.test.ts. These fake streams never close, so the real
     // one would keep a 60 s interval alive after the test and log into whichever test file runs next.
@@ -517,6 +523,8 @@ describe('Enterprise Search Controller', () => {
     // The session a run saves is written through the conversation repository; the mock
     // documents below stand in for the stored row (their `save` stub is the write).
     restoreSessionDocs = installSessionDocRegistry()
+    // On that repository: a fake stream's frames arrive outside the request, where the real one has no organization to look in.
+    sinon.stub(getConversationRepository(), 'holdRun').resolves(true)
   })
 
   afterEach(() => useConversationExtensions(undefined))
@@ -1547,7 +1555,8 @@ describe('Enterprise Search Controller', () => {
       })
       // The owner, not the viewer, is the grantor; the viewer's token is never forwarded.
       expect(serviceTokenClaims(artifactCall!)).to.include({ userId: VALID_OID, orgId: VALID_OID3 })
-      expect(artifactCall!.timeoutMs).to.equal(3000)
+      // Of a view's 3 s, what its store lookups (1 s at most) left.
+      expect(artifactCall!.timeoutMs).to.be.within(2000, 3000)
       expect(artifactCall!.maxAttempts).to.equal(1)
 
       expect(next.called).to.be.false
@@ -1595,6 +1604,19 @@ describe('Enterprise Search Controller', () => {
           ],
         },
       ])
+      // Who attached a cited file is read from all of the chat's messages.
+      sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves([
+        { messageType: 'user_query', senderId: VALID_OID, attachments: [{ recordId: 'att-chip' }], citations: [] },
+        {
+          messageType: 'bot_response',
+          requestedBy: VALID_OID,
+          attachments: [],
+          citations: [
+            { citationId: { metadata: { recordId: 'att-cite', connector: 'ATTACHMENTS' } } },
+            { citationId: { metadata: { recordId: 'kb-doc', connector: 'KNOWLEDGE_BASE' } } },
+          ],
+        },
+      ])
       stubUsersFindForSharedBy()
 
       useConversationExtensions({ acl: testAcl })
@@ -1623,7 +1645,8 @@ describe('Enterprise Search Controller', () => {
         userId: VALID_OID,
         orgId: VALID_OID3,
       })
-      expect(attachmentCall!.timeoutMs).to.equal(3000)
+      // Of a view's 3 s, what its store lookups (1 s at most) left.
+      expect(attachmentCall!.timeoutMs).to.be.within(2000, 3000)
       expect(attachmentCall!.maxAttempts).to.equal(1)
 
       expect(next.called).to.be.false
@@ -1646,13 +1669,15 @@ describe('Enterprise Search Controller', () => {
       sinon.stub(ChatSession, 'findOne').returns(findOneChain as any)
       restoreIfStubbed(ChatSessionMessage, 'countDocuments')
       sinon.stub(ChatSessionMessage, 'countDocuments').resolves(40)
-      stubGetMessages(ChatSessionMessage, [
+      const messages = [
         {
           messageType: 'user_query',
           content: 'old ss',
           attachments: [{ recordId: 'att-old' }],
         },
-      ])
+      ]
+      stubGetMessages(ChatSessionMessage, messages)
+      sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves(messages)
       stubUsersFindForSharedBy()
 
       useConversationExtensions({ acl: testAcl })
@@ -2355,7 +2380,7 @@ describe('Enterprise Search Controller', () => {
       // scoped to chat sessions only (never able to touch an agent session).
       expect(findOne.firstCall.args[0].sessionType).to.equal('chat')
       // ... and to a live chat (the write is conditional on what was read).
-      expect(update.firstCall.args[0]).to.deep.equal({ _id: VALID_OID, sessionType: 'chat', isDeleted: false, orgId: VALID_OID2 })
+      expect(update.firstCall.args[0]).to.deep.include({ _id: VALID_OID, sessionType: 'chat', isDeleted: false, orgId: VALID_OID2 })
 
       if (!next.called) {
         const response = res.json.firstCall.args[0]
@@ -3361,6 +3386,27 @@ describe('Enterprise Search Controller', () => {
       expect(response.searchResponse.records[0]).to.include({ _key: 'r1' })
     })
 
+    it('saves no history for a name-only answer storage left incomplete: the saved copy would keep neither', async () => {
+      const handler = search(createMockAppConfig())
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: {
+          searchResults: [], records: [], status: 'success', storageIncomplete: true,
+          unindexedMatches: [{ recordId: 'r1', recordName: 'Runbook' }],
+        },
+      } as any)
+      const saveStub = sinon.stub(EnterpriseSemanticSearch.prototype, 'save')
+      const res = createMockResponse()
+      await handler(
+        createMockRequest({ body: { query: 'q', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } }),
+        res, createMockNext(),
+      )
+      expect(saveStub.called).to.be.false
+      const response = res.json.firstCall.args[0]
+      expect(response).to.not.have.property('searchId')
+      expect(response.searchResponse.unindexedMatches).to.have.length(1)
+    })
+
     it('forwards the date bounds a caller set, and only those', async () => {
       const handler = search(createMockAppConfig())
       const sent: any[] = []
@@ -3773,6 +3819,7 @@ describe('Enterprise Search Controller', () => {
         citationIds: [VALID_OID3],
       } as any)
       sinon.stub(Citation, 'deleteMany').resolves({} as any)
+      sinon.stub(CitationVerificationModel, 'deleteMany').resolves({} as any)
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -4150,6 +4197,7 @@ describe('Enterprise Search Controller', () => {
       sinon.stub(EnterpriseSemanticSearch, 'find').returns(findChain as any)
       sinon.stub(EnterpriseSemanticSearch, 'deleteMany').resolves({} as any)
       sinon.stub(Citation, 'deleteMany').resolves({} as any)
+      sinon.stub(CitationVerificationModel, 'deleteMany').resolves({} as any)
 
       const req = createMockRequest({
         user: { userId: VALID_OID, orgId: VALID_OID2 },
@@ -4549,6 +4597,9 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: { deleted: true },
       } as any)
+      // the agent's chats, read for their change rows before they are marked deleted
+      restoreIfStubbed(ChatSession, 'find')
+      sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([]) } as any)
       const updateMany = sinon.stub(ChatSession, 'updateMany').resolves({ modifiedCount: 1 } as any)
 
       const req = createMockRequest({
@@ -5528,7 +5579,7 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: {
           searchResults: [],
-          records: [{ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open', linkedRecords: linked }],
+          records: [{ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open', linkedRecords: linked, headerDetails: ['Status: approved'], editionFields: { status: 'approved' } }],
         },
       } as any)
       let savedSearch: any
@@ -5551,6 +5602,62 @@ describe('Enterprise Search Controller', () => {
       expect(stored).to.deep.equal({ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open' })
       const body = res.json.firstCall.args[0]
       expect(body.searchResponse.records[0].linkedRecords).to.deep.equal(linked)
+      expect(body.searchResponse.records[0].headerDetails).to.deep.equal(['Status: approved'])
+    })
+
+    it('saves a record and its hits without the searcher\'s provenance (their own folder trail among it)', async () => {
+      // Provenance is worked out per reader when a saved search is read; the copy that is saved never holds it.
+      const handler = search(createMockAppConfig())
+      const trail = 'Box / Ops Drive / Board Restructuring'
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: {
+          searchResults: [{ content: 't', chunkIndex: 0, metadata: { recordId: 'rec1', location: trail, author: { name: 'x' } } }],
+          records: [{ _key: 'rec1', recordName: 'Thread', location: trail, author: { name: 'x' }, sourceCreatedAtTimestamp: 1 }],
+        },
+      } as any)
+      const insertMany = sinon.stub(Citation, 'insertMany').resolves([{ _id: new mongoose.Types.ObjectId() }] as any)
+      const save = sinon.stub(EnterpriseSemanticSearch.prototype, 'save').callsFake(async function (this: any) {
+        return this
+      })
+      const req = createMockRequest({ body: { query: 'test search', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } })
+      const next = createMockNext()
+
+      await handler(req, createMockResponse(), next)
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      const savedSearch: any = save.firstCall.thisValue
+      expect(JSON.parse(savedSearch.records.get('rec1'))).to.deep.equal({ _key: 'rec1', recordName: 'Thread' })
+      for (const call of insertMany.getCalls()) expect(JSON.stringify(call.args[0])).to.not.contain('Board Restructuring')
+      expect(JSON.stringify(savedSearch)).to.not.contain('Board Restructuring')
+    })
+
+    it('saves the organization with every hit', async () => {
+      const handler = search(createMockAppConfig())
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: {
+          searchResults: [
+            { content: 'a', chunkIndex: 0, metadata: { recordId: 'rec1', orgId: '' } },
+            { content: 'b', chunkIndex: 0, metadata: { recordId: 'rec2' } },
+          ],
+          records: [],
+        },
+      } as any)
+      const insertMany = sinon.stub(Citation, 'insertMany').resolves([] as any)
+      sinon.stub(EnterpriseSemanticSearch.prototype, 'save').callsFake(async function (this: any) {
+        return this
+      })
+      const req = createMockRequest({ body: { query: 'test search', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } })
+      const next = createMockNext()
+
+      await handler(req, createMockResponse(), next)
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      expect((insertMany.firstCall.args[0] as any[]).map((hit) => hit.metadata)).to.deep.equal([
+        { recordId: 'rec1', orgId: VALID_OID2 },
+        { recordId: 'rec2', orgId: VALID_OID2 },
+      ])
     })
 
     it('should handle search with records array in response', async () => {
@@ -7199,6 +7306,7 @@ describe('Enterprise Search Controller', () => {
         ],
       })
       sinon.stub(ChatSession, 'findOne').returns(resolvingTo(mockConversation))
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -7279,6 +7387,7 @@ describe('Enterprise Search Controller', () => {
         then: (resolve: any) => resolve(mockConversation),
       }
       sinon.stub(ChatSession, 'findOne').returns(thenableResult)
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -7312,6 +7421,7 @@ describe('Enterprise Search Controller', () => {
       const userQueryId = new mongoose.Types.ObjectId()
       const mockConversation = createMockConversationDoc({ messages: [] })
       sinon.stub(ChatSession, 'findOne').returns({ then: (resolve: any) => resolve(mockConversation) } as any)
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -9198,12 +9308,21 @@ describe('Enterprise Search Controller', () => {
       expect(sent.query).to.equal(query)
     })
 
-    it('still refuses format specifiers in the query', async () => {
+    it('passes a query with %s, %d and %x to the search service unchanged, as chat does', async () => {
       const handler = search(createMockAppConfig())
-      const executeStub = sinon.stub(AIServiceCommand.prototype, 'execute')
+      const query = 'raise ValueError("bad %s at %d (0x%x)" % (name, line, addr))'
+
+      const executeStub = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: { searchResults: [], records: [] },
+      } as any)
+      sinon.stub(Citation, 'insertMany').resolves([] as any)
+      sinon.stub(EnterpriseSemanticSearch.prototype, 'save').resolves({
+        _id: new mongoose.Types.ObjectId(),
+      } as any)
 
       const req = createMockRequest({
-        body: { query: 'show %n records' },
+        body: { query, limit: 5 },
         user: { userId: VALID_OID, orgId: VALID_OID2 },
       })
       const res = createMockResponse()
@@ -9211,9 +9330,10 @@ describe('Enterprise Search Controller', () => {
 
       await handler(req, res, next)
 
-      expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
-      expect(executeStub.called).to.be.false
+      expect(next.called).to.be.false
+      expect(res.status.calledWith(200)).to.be.true
+      const sent = JSON.parse((executeStub.firstCall.thisValue as any).body)
+      expect(sent.query).to.equal(query)
     })
   })
 
@@ -9957,6 +10077,7 @@ describe('Enterprise Search Controller', () => {
         previousStatus: 'Complete',
       }
       ;(searchUtils.reserveRun as sinon.SinonStub).resolves(reservation)
+      restoreIfStubbed(searchUtils, 'releaseRun')
       release = sinon.spy(searchUtils, 'releaseRun')
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       restore = sinon.stub(ChatSession, 'findOneAndUpdate').returns({ lean: () => Promise.resolve({}) } as any)
@@ -10481,6 +10602,7 @@ describe('Enterprise Search Controller', () => {
       stubMongooseFind(EnterpriseSemanticSearch, 'find', [{ _id: VALID_OID, citationIds: [VALID_OID3] }])
       sinon.stub(EnterpriseSemanticSearch, 'deleteMany').resolves({ deletedCount: 5 } as any)
       sinon.stub(Citation, 'deleteMany').resolves({ deletedCount: 10 } as any)
+      sinon.stub(CitationVerificationModel, 'deleteMany').resolves({} as any)
 
       const req = createMockRequest({
         user: { userId: VALID_OID, orgId: VALID_OID2 },
@@ -12408,7 +12530,7 @@ describe('Enterprise Search Controller', () => {
       {
         name: 'a 503 never shows the upstream text',
         response: { statusCode: 503, data: { detail: 'upstream connect error' }, msg: 'Service Unavailable' },
-        expected: CHAT_ERROR_MESSAGES.unavailable,
+        expected: CHAT_ERROR_MESSAGES.brieflyUnavailable,
       },
     ]
 
@@ -14755,6 +14877,71 @@ describe('Enterprise Search Controller', () => {
         fetchStub.restore()
       })
 
+      it('hands a 404 from the query service to the error middleware with its reason, not a bare status', async () => {
+        const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
+          new Response(JSON.stringify({ detail: 'Attachment not found' }), { status: 404, headers: { 'content-type': 'application/json' } }),
+        )
+        const res = createMockResponse()
+        const next = createMockNext()
+
+        await deleteChatAttachment(createMockAppConfig())(
+          createMockRequest({ params: { recordId: 'my-record-id' }, headers: { authorization: 'Bearer tok' } }),
+          res,
+          next,
+        )
+
+        expect(res.end.called).to.equal(false)
+        expect(next.calledOnce).to.equal(true)
+        expect(next.firstCall.args[0].statusCode).to.equal(404)
+        expect(next.firstCall.args[0].message).to.equal('Attachment not found')
+        fetchStub.restore()
+      })
+
+      // A 5xx is answered as every relay answers a failing service, with a body: a 500 or 502 is a 502, a 503 stays a
+      // 503. The service's own words stay out of it.
+      for (const [upstream, answered] of [[500, 502], [502, 502], [503, 503]] as const) {
+        it(`hands a query-service ${upstream} to the error middleware as a ${answered} with a reason, not a bare status`, async () => {
+          const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
+            new Response(JSON.stringify({ detail: 'boom' }), { status: upstream, headers: { 'content-type': 'application/json' } }),
+          )
+          const res = createMockResponse()
+          const next = createMockNext()
+
+          await deleteChatAttachment(createMockAppConfig())(
+            createMockRequest({ params: { recordId: 'my-record-id' }, headers: { authorization: 'Bearer tok' } }),
+            res,
+            next,
+          )
+
+          expect(res.end.called).to.equal(false)
+          expect(next.calledOnce).to.equal(true)
+          expect(next.firstCall.args[0].statusCode).to.equal(answered)
+          expect(next.firstCall.args[0].message).to.be.a('string').that.is.not.empty
+          expect(next.firstCall.args[0].message).to.not.include('boom')
+          fetchStub.restore()
+        })
+      }
+
+      it('answers a 4xx whose status the mapping would change with that bare status, as before', async () => {
+        // A 405 describes our call to the service, so the mapping makes it a 500; the route keeps the 405.
+        const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
+          new Response(JSON.stringify({ detail: 'Method Not Allowed' }), { status: 405, headers: { 'content-type': 'application/json' } }),
+        )
+        const res = createMockResponse()
+        const next = createMockNext()
+
+        await deleteChatAttachment(createMockAppConfig())(
+          createMockRequest({ params: { recordId: 'my-record-id' }, headers: { authorization: 'Bearer tok' } }),
+          res,
+          next,
+        )
+
+        expect(next.called).to.equal(false)
+        expect(res.status.calledWith(405)).to.equal(true)
+        expect(res.end.calledOnce).to.equal(true)
+        fetchStub.restore()
+      })
+
       it("sends the request's id and writes its call line", async () => {
         const fetchStub = sinon.stub(globalThis, 'fetch').resolves({ status: 204, ok: true } as Response)
         const debug = sinon.stub(Logger.prototype, 'debug')
@@ -15622,26 +15809,125 @@ describe('Enterprise Search Controller', () => {
     })
   })
 
+
+  // The run's measurement frames (`includeRetrievalContext`) carry per-call cache counts: each legacy chat controller sends
+  // the flag to the AI backend for an admin (stored role) and drops a member's.
+  describe('measurement frames on the legacy chat controllers', () => {
+
+    const asStored = (role: 'admin' | 'member') =>
+      sinon.stub(getUserRepository(), 'getRoleSnapshot').resolves({ role, kind: 'person' } as never)
+    const person = () => ({ userId: new mongoose.Types.ObjectId(VALID_OID), orgId: new mongoose.Types.ObjectId(VALID_OID2) })
+
+    const nonStreaming = async (): Promise<any> => {
+      const handler = createConversation(createMockAppConfig(), turnDeps())
+      const mockDoc = createMockConversationDoc({ messages: [{ messageType: 'user_query', content: 'hello' }] })
+      mockDoc.save.resolves(mockDoc)
+      mockDoc.toObject.returns({ _id: mockDoc._id, title: 'hello', messages: [] })
+      sinon.stub(ChatSession.prototype, 'save').resolves(mockDoc)
+      stubAppendMessages()
+      let captured: any
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: any) {
+        captured = JSON.parse(this.body)
+        return Promise.resolve({ statusCode: 200, data: { answer: 'a', citations: [], followUpQuestions: [] } } as any)
+      })
+      await handler(createMockRequest({ body: { query: 'hello', includeRetrievalContext: true }, user: person() }), createMockResponse(), createMockNext())
+      return captured
+    }
+
+    const firstSend = async (): Promise<any> => {
+      const handler = streamChat(createMockAppConfig(), turnDeps())
+      sinon.stub(ChatSession.prototype, 'save').resolves(createMockConversationDoc({ messages: [{ messageType: 'user_query', content: 'hello' }] }))
+      const stream = createMockStream()
+      let captured: any
+      let requested!: () => void
+      const asked = new Promise<void>((resolve) => { requested = resolve })
+      sinon.stub(AIServiceCommand.prototype, 'executeStream').callsFake(function (this: any) {
+        captured = JSON.parse(this.body)
+        requested()
+        return Promise.resolve(stream) as any
+      })
+      const res = createMockResponse()
+      res.flush = sinon.stub()
+      void handler(createMockRequest({ body: { query: 'hello', includeRetrievalContext: true }, user: person() }), res)
+      await asked
+      stream.emit('end')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      return captured
+    }
+
+    const followUp = async (): Promise<any> => {
+      const handler = addMessageStream(createMockAppConfig(), turnDeps())
+      const mockDoc = createMockConversationDoc({
+        messages: [{ messageType: 'user_query', content: 'prev' }, { messageType: 'bot_response', content: 'resp' }],
+        modelInfo: {},
+      })
+      mockDoc.messages = [...mockDoc.messages]
+      sinon.stub(ChatSession, 'findOne').returns({ then: (resolve: any) => resolve(mockDoc) } as any)
+      const stream = createMockStream()
+      let captured: any
+      let requested!: () => void
+      const asked = new Promise<void>((resolve) => { requested = resolve })
+      sinon.stub(AIServiceCommand.prototype, 'executeStream').callsFake(function (this: any) {
+        captured = JSON.parse(this.body)
+        requested()
+        return Promise.resolve(stream) as any
+      })
+      const res = createMockResponse()
+      res.flush = sinon.stub()
+      void handler(createMockRequest({ params: { conversationId: VALID_OID }, body: { query: 'follow up', includeRetrievalContext: true }, user: person() }), res)
+      await asked
+      stream.emit('end')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      return captured
+    }
+
+    for (const [name, send] of [['non-streaming chat', nonStreaming], ['first send (stream)', firstSend], ['follow-up (stream)', followUp]] as const) {
+      it(`${name}: drops a member's flag`, async () => {
+        asStored('member')
+        const body = await send()
+        expect(body, 'the AI backend was called').to.be.an('object')
+        expect(body).to.not.have.property('includeRetrievalContext')
+      })
+
+      it(`${name}: sends an admin's flag`, async () => {
+        asStored('admin')
+        expect((await send()).includeRetrievalContext).to.equal(true)
+      })
+
+      it(`${name}: still answers, without the flag, when the role cannot be read`, async () => {
+        sinon.stub(getUserRepository(), 'getRoleSnapshot').rejects(new Error('store down'))
+        const body = await send()
+        expect(body, 'the AI backend was called').to.be.an('object')
+        expect(body).to.not.have.property('includeRetrievalContext')
+      })
+    }
+  })
 })
 
 describe('assignRetrievalContextToPayload', () => {
-  it('forwards the flag when true', () => {
+  it('forwards the flag when true for a caller who may have it', () => {
     const payload: Record<string, unknown> = {}
-    assignRetrievalContextToPayload(payload, { includeRetrievalContext: true })
+    assignRetrievalContextToPayload(payload, { includeRetrievalContext: true }, true)
     expect(payload.includeRetrievalContext).to.equal(true)
+  })
+
+  it("drops a member's flag", () => {
+    const payload: Record<string, unknown> = {}
+    assignRetrievalContextToPayload(payload, { includeRetrievalContext: true }, false)
+    expect(payload).to.not.have.property('includeRetrievalContext')
   })
 
   it('omits the key entirely when absent or false', () => {
     for (const body of [{}, { includeRetrievalContext: false }]) {
       const payload: Record<string, unknown> = {}
-      assignRetrievalContextToPayload(payload, body)
+      assignRetrievalContextToPayload(payload, body, true)
       expect(payload).to.not.have.property('includeRetrievalContext')
     }
   })
 
   it('ignores non-boolean truthy values', () => {
     const payload: Record<string, unknown> = {}
-    assignRetrievalContextToPayload(payload, { includeRetrievalContext: 'yes' })
+    assignRetrievalContextToPayload(payload, { includeRetrievalContext: 'yes' }, true)
     expect(payload).to.not.have.property('includeRetrievalContext')
   })
 

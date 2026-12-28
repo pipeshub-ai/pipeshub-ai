@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 LUMOS_BASE_URL = "https://api.lumos.com"
 
@@ -158,7 +159,7 @@ class LumosClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Lumos client from services: {str(e)}")
+            logger.error(f"Failed to build Lumos client from services: {error_text(e)}")
             raise
 
     @classmethod
@@ -224,7 +225,7 @@ class LumosClient(IClient):
 
         except Exception as e:
             logger.error(
-                f"Failed to build Lumos client from toolset config: {str(e)}"
+                f"Failed to build Lumos client from toolset config: {error_text(e)}"
             )
             raise
 
@@ -244,7 +245,7 @@ class LumosClient(IClient):
                 )
             return config
         except Exception as e:
-            logger.error(f"Failed to get Lumos connector config: {e}")
+            logger.error(f"Failed to get Lumos connector config: {error_text(e)}")
             raise ValueError(
                 f"Failed to get Lumos connector configuration for instance {connector_instance_id}"
             ) from e

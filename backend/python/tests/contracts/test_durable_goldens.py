@@ -29,6 +29,7 @@ import pytest
 from app.harness.adapters.content_store import PipesHubContentStore
 from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.harness.assembly.model import ClassifiedModelPort, ResolvedModel
+from app.harness.labels import marks_unnamed
 from harness_core.contracts.generated.common import ContentRef
 from harness_core.driver import RunDriver
 from harness_core.failpoints import Arm, Nth, Raise
@@ -44,6 +45,7 @@ from harness_core.testing import ManualClock, armed
 from tests.contracts import golden_support
 from tests.contracts.golden_support import GOLDEN_DIR, GoldenTransport, Scenario
 from tests.contracts.scenarios import SCENARIOS
+from tests.harness_replay.wire import without_loop_wording
 from tests.unit.agents.adapter.conftest import FakeChatModel
 from tests.unit.harness.assembly import world as w
 
@@ -266,6 +268,23 @@ def _on_clock(clock: ManualClock) -> type[datetime]:
     return _Datetime
 
 
+def recorded_sources(events: list[JournalEvent]) -> list[dict[str, Any]]:
+    """What each ``x.pipeshub.citations.recorded`` brought. Every attempt also says there, once, that it marks what it
+    can't name (``marks_unnamed``): that is no source, and a run claimed twice holds it twice."""
+    found = []
+    for event in events:
+        if event.type != "x.pipeshub.citations.recorded":
+            continue
+        data = dict(event.data)
+        said = marks_unnamed(event.attempt_id or "")
+        labels = [entry for entry in data.pop("skillLabels", []) if entry != said]
+        if labels:
+            data["skillLabels"] = labels
+        if data:
+            found.append(data)
+    return found
+
+
 async def run_durably(
     scenario: Scenario,
     live: Callable[[InMemoryJournal], LiveSinkPort] | None = None,
@@ -444,21 +463,31 @@ async def test_pr1_the_react_pre_run_runs_once_across_a_crash_and_a_reclaim() ->
 
 def _requests(transport: ScriptedTransport) -> list[dict[str, Any]]:
     # UXR-B1's allowed difference (``plan_tool``): durable react offers write_todos, today's loop never did.
+    # The other allowed difference: how each loop words its limits (tests/harness_replay/wire.py).
     return [
         {
             "tools": [t.name for t in call["tools"] or [] if t.name != "write_todos"],
-            "messages": [m.model_dump(mode="json", exclude_none=True) for m in call["messages"]],
+            "messages": [_message(m) for m in call["messages"]],
         }
         for call in transport.calls
     ]
 
 
+def _message(message: Any) -> dict[str, Any]:  # noqa: ANN401 - a harness message
+    dumped = message.model_dump(mode="json", exclude_none=True)
+    return json.loads(without_loop_wording(json.dumps(dumped)))
+
+
 @pytest.mark.parametrize("scenario", DURABLE_SCENARIOS, ids=[s.name for s in DURABLE_SCENARIOS])
-async def test_hk4_every_model_request_is_the_legacy_request(scenario: Scenario) -> None:
+async def test_hk4_every_model_request_is_the_legacy_request(
+    scenario: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Request parity, call by call (the intent call included): the tools
     offered and the messages sent, after the goal replaces the input, the step
     footers and the PRE_MODEL shapers. The system prompt's parity is PR-2's
     (the two recordings run in different fixture environments)."""
+    # The golden world admits its runs at epoch 0: the legacy request, dated by the clock, is sent on that day too.
+    monkeypatch.setattr("app.utils.time_conversion._utc_reference_now_iso", lambda: "1970-01-01T00:00:00Z")
     legacy: list[ScriptedTransport] = []
     _ = await golden_support.record_stream(scenario, legacy)
     durable: list[ScriptedTransport] = []
@@ -468,7 +497,9 @@ async def test_hk4_every_model_request_is_the_legacy_request(scenario: Scenario)
     if scenario.route == "chat":
         # Both recordings run in the same world for chat: the whole prompt is
         # legacy's (mode addendum, custom instructions, prefetch context).
-        assert [c["system"] for c in durable[0].calls] == [c["system"] for c in legacy[0].calls]
+        assert [without_loop_wording(c["system"]) for c in durable[0].calls] == [
+            without_loop_wording(c["system"]) for c in legacy[0].calls
+        ]
         from app.agents.chat_modes.policy import resolve_chat_mode_policy
         from app.agents.chat_modes.setup import with_mode_instructions
 

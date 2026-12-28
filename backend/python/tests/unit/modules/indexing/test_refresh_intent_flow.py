@@ -24,6 +24,7 @@ from app.connectors.services.reindex_force import forced_by_user, user_forced_in
 from app.modules.indexing import refresh_intent as ri
 from app.modules.indexing.record_republish import is_parked_duplicate, record_event
 from app.modules.indexing.recovery_budget import recovery_tracking_id
+from app.plugins.telemetry.modules import indexing_metrics
 from app.services.paid_cache.locks import DELETED_TTL_MS
 from tests.support.refresh_intent_world import KEY, MINUTE_MS, ORG, World, patched
 
@@ -225,7 +226,7 @@ class _Counted:
 async def test_an_expired_request_on_a_completed_row_is_cleared_logged_and_counted(w: World, caplog: pytest.LogCaptureFixture) -> None:
     w.row.update(ri.intent_fields("old", w.now_ms - 25 * HOUR_MS))
     counted = _Counted()
-    with patch.object(ri, "REFRESH_INTENT_EVENTS", counted), caplog.at_level("WARNING"):
+    with patch.object(indexing_metrics.REFRESH_INTENT_EVENTS, "inc", counted.inc), caplog.at_level("WARNING"):
         await w.intent_sweep()
     assert ri.ID_FIELD not in w.row and ri.AT_FIELD not in w.row and not w.msgs
     assert "was not served within its life" in caplog.text
@@ -345,12 +346,15 @@ async def test_an_unstamped_refresh_for_a_record_that_is_gone_keeps_its_own_id(w
     assert run is not None and run.intent_id == "mine" and run.seen is None
 
 
-async def test_nothing_is_written_while_the_flag_is_off(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("REFRESH_INTENT_WRITE")
+async def test_nothing_is_written_while_the_flag_is_off(w: World) -> None:
     unstamped = {"recordId": KEY, "orgId": ORG, "forceReindex": True, "refreshPaidOutputs": True, "_delivery_id": "d-1"}
-    run = await w.handler._settle_refresh_intent(EventTypes.NEW_RECORD.value, unstamped, dict(w.row), KEY, parse_now=False)
-    assert run is not None and run.refresh and w.row.get(ri.ID_FIELD) is None
-    assert not ri.write_enabled()
+    # Undone inside the test: the monkeypatch fixture is undone after ``w`` has restored the environment, and would leave the flag on
+    # for every later test in the process.
+    with pytest.MonkeyPatch.context() as env:
+        env.delenv("REFRESH_INTENT_WRITE")
+        run = await w.handler._settle_refresh_intent(EventTypes.NEW_RECORD.value, unstamped, dict(w.row), KEY, parse_now=False)
+        assert run is not None and run.refresh and w.row.get(ri.ID_FIELD) is None
+        assert not ri.write_enabled()
 
 
 @pytest.mark.parametrize("payload", [
@@ -674,7 +678,7 @@ async def test_an_expired_request_is_rechecked_under_the_lease_before_it_is_clea
     assert w.row[ri.ID_FIELD] == "A"
     w.active = None
     counted = _Counted()
-    with patch.object(ri, "REFRESH_INTENT_EVENTS", counted):
+    with patch.object(indexing_metrics.REFRESH_INTENT_EVENTS, "inc", counted.inc):
         await w.intent_sweep()                                                             # idle and still expired: cleared, counted
     assert ri.ID_FIELD not in w.row and counted.events == ["expired"]
 
@@ -798,7 +802,7 @@ async def test_an_expired_request_that_was_already_served_is_cleared_without_an_
     w.row.update(ri.intent_fields("A", w.now_ms - 25 * HOUR_MS), indexingStatus=FAILED, reason="the file could not be read")
     w.row[ri.DONE_ID_FIELD] = "A"
     counted = _Counted()
-    with patch.object(ri, "REFRESH_INTENT_EVENTS", counted), caplog.at_level("WARNING"):
+    with patch.object(indexing_metrics.REFRESH_INTENT_EVENTS, "inc", counted.inc), caplog.at_level("WARNING"):
         await w.intent_sweep()
     assert ri.ID_FIELD not in w.row and w.row["reason"] == "the file could not be read"
     assert counted.events == [] and "was not served within its life" not in caplog.text

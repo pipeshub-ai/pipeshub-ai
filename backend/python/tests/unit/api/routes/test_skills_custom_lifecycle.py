@@ -98,7 +98,7 @@ class _LifecycleGraphProvider(FakeGraphProvider):
         return None
 
     async def get_edges_to_node(
-        self, node_id: str, edge_collection: str, transaction: str | None = None,
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         return [
             dict(e) for e in self._edges.get(edge_collection, [])
@@ -238,11 +238,11 @@ class TestCrossUserAndCrossOrgIsolation:
             await update_skill(req_b, "private-skill", SkillWriteRequest(description="hijacked", body="new body"))
         assert exc.value.status_code in (404, 409)
 
-    async def test_user_b_cannot_disable_user_as_skill_but_an_org_admin_can(
+    async def test_user_b_cannot_disable_user_as_skill_nor_can_an_org_admin(
         self, graph: _LifecycleGraphProvider,
     ) -> None:
-        """A co-worker's custom skill is invisible to a member (404, as GET).
-        An org admin, whose role the route checks, may mute it."""
+        """A co-worker's custom skill is invisible to a member (404, as GET),
+        and to an org admin too: only a share gives access to a skill."""
         req_a = _request("user-a", "org-1", graph)
         req_b = _request("user-b", "org-1", graph)
         await create_skill(req_a, SkillWriteRequest(name="private-skill", description="d", body="body"))
@@ -253,10 +253,10 @@ class TestCrossUserAndCrossOrgIsolation:
         assert exc.value.status_code == 404
         assert json.loads((await get_skill(req_a, "private-skill")).body)["status"] == "active"
 
-        with _as_role("admin"):
-            resp = await disable_skill(req_b, "private-skill")
-        assert resp.status_code == 200
-        assert json.loads((await get_skill(req_a, "private-skill")).body)["status"] == "disabled"
+        with _as_role("admin"), pytest.raises(HTTPException) as exc:
+            await disable_skill(req_b, "private-skill")
+        assert exc.value.status_code == 404
+        assert json.loads((await get_skill(req_a, "private-skill")).body)["status"] == "active"
 
     async def test_org_b_never_sees_org_as_skill_doc(self, graph: _LifecycleGraphProvider) -> None:
         graph.add_user("user-c", "user-c-key")

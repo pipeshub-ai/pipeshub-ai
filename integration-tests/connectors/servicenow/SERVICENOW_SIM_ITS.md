@@ -3,7 +3,7 @@
 The `servicenow_sim` suite (`servicenow_sim_*_test.py`, marker `servicenow_sim`) runs the real PipesHub stack
 against the connectors-simulator's ServiceNow simulator (`connsim serve servicenow`). It needs no ServiceNow
 account and no secrets, so it runs on every CI run that selects its shard. The live `servicenow` suite
-([README.md](README.md)) keeps running against a real instance when its secrets are set.
+([README.md](README.md)) runs against a real instance, by hand only (*Run workflow*).
 
 The simulator answers the Table, Aggregate and Attachment APIs of a Zurich instance over a generated instance:
 14 knowledge bases, one per access pattern (default criteria, a group, a department, roles, a location, a

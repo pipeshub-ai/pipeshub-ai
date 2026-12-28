@@ -343,6 +343,14 @@ export const useUploadStore = create<UploadStore>()(
 
 resetStoreOnSessionEnd(useUploadStore);
 
+/** An upload refused for missing setup leaves no rows or errors behind: the setup card says what to do. */
+export function dropRefusedUpload(uploadId: string, itemIds: string[]): void {
+  const { removeItem } = useUploadStore.getState();
+  itemIds.forEach(removeItem);
+  const { items, removeSession } = useUploadStore.getState();
+  if (!items.some((item) => item.uploadId === uploadId)) removeSession(uploadId);
+}
+
 // Selectors
 export const selectUploadItems = (state: UploadStore) => state.items;
 export const selectSessions = (state: UploadStore) => state.sessions;

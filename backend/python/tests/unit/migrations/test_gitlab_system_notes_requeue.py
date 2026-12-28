@@ -28,6 +28,7 @@ from app.migrations.gitlab_system_notes_requeue import (
     run_gitlab_system_notes_requeue_at_startup,
 )
 from app.models.entities import RecordType, TicketRecord
+from tests.support.config_double import bridge_cas_class
 from tests.support.log_capture import assert_not_logged, failure_line, logged_line
 
 DONE = ProgressStatus.COMPLETED.value
@@ -82,6 +83,7 @@ class FakeGraph:
         return next(r.indexing_status for r in self.records if r.id == key)
 
 
+@bridge_cas_class
 class FakeConfig:
     def __init__(self, *, fail: set[str] | None = None) -> None:
         self.values: dict[str, Any] = {}
@@ -275,6 +277,7 @@ async def test_the_event_the_migration_sends_makes_the_connector_reindex_the_rec
     assert len(kafka.events) == 1
 
     store = AsyncMock()
+    store.get_document = AsyncMock(return_value=GITLAB)
     store.get_typed_records_batch = AsyncMock(side_effect=lambda ids, **_: {r.id: r for r in records if r.id in ids})
     service = EventService(MagicMock(spec=logging.Logger), MagicMock(), store)
 

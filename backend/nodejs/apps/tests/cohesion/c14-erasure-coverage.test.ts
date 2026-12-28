@@ -51,7 +51,7 @@ const NO_CONVERSATION = { state: () => Promise.resolve('absent' as const) };
  */
 
 const SRC = join(__dirname, '../../src');
-const MODEL_DIRECTORIES = ['modules/enterprise_search/schema', 'modules/enterprise_search/citations'];
+const MODEL_DIRECTORIES = ['modules/enterprise_search/schema'];
 /** The harness's and the control plane's Mongo repositories: their models are in each store's `schema/`. */
 const REPOSITORY_ROOTS = ['libs/repositories/agent-harness', 'libs/repositories/control-plane'];
 const MODEL_FILES = [

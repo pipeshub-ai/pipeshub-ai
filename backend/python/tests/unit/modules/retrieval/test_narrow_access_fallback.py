@@ -31,11 +31,16 @@ from app.services.graph_db.interface.graph_db_provider import (
     AccessibleContainers,
 )
 from app.services.vector_db.const.const import CONNECTOR_IDS_FIELD
+from app.services.vector_db.filters import FilterTooLarge
 from app.services.vector_db.models import (
+    FieldCondition,
     HybridSearchRequest,
     SearchResult,
     VectorDBCapabilities,
 )
+
+# These tests describe the container path, which a deployment turns on.
+pytestmark = pytest.mark.usefixtures("container_filter_on")
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -80,6 +85,15 @@ def _corpus(seed: int, records: int = 240) -> _Corpus:
 
 
 @dataclass
+class _Filter:
+    clauses: dict[str, dict[str, Any]]
+    must_not: list[FieldCondition] = field(default_factory=list)
+
+    def __getitem__(self, name: str) -> dict[str, Any]:
+        return self.clauses[name]
+
+
+@dataclass
 class _FakeStore:
     """Applies `must` and `should` as every backend does, then cuts at `limit`."""
 
@@ -87,13 +101,17 @@ class _FakeStore:
     requests: list[HybridSearchRequest] = field(default_factory=list)
 
     async def filter_collection(
-        self, must: dict[str, Any] | None = None, should: dict[str, Any] | None = None
-    ) -> dict[str, dict[str, Any]]:
-        return {"must": dict(must or {}), "should": dict(should or {})}
+        self, must: dict[str, Any] | None = None, should: dict[str, Any] | None = None, must_not: dict[str, Any] | None = None,
+    ) -> "_Filter":
+        return _Filter(
+            {"must": dict(must or {}), "should": dict(should or {})}, [FieldCondition(k, values=v) for k, v in (must_not or {}).items()],
+        )
 
     @staticmethod
-    def _matches(point: SearchResult, flt: dict[str, Any]) -> bool:
+    def _matches(point: SearchResult, flt: _Filter) -> bool:
         metadata = point.payload["metadata"]
+        if any(metadata["virtualRecordId"] in c.values for c in getattr(flt, "must_not", ()) if c.key == "virtualRecordId"):
+            return False
         must, should = flt["must"], flt["should"]
         if metadata["orgId"] != must["orgId"]:
             return False
@@ -129,6 +147,8 @@ class _Access:
     readable: set[str]
     enumerated: set[str]
     enumerate_fails: bool = False
+    # Readable, but still being indexed: search does not show them yet.
+    unindexed: frozenset[str] = frozenset()
 
 
 def _graph(access: _Access) -> AsyncMock:
@@ -141,9 +161,9 @@ def _graph(access: _Access) -> AsyncMock:
 
     async def check(
         user_key: str, org_id: str, *, node_ids: Iterable[str] = (),
-        virtual_record_ids: Iterable[str] = (), **_: object,
+        virtual_record_ids: Iterable[str] = (), indexed_only: bool = False, **_: object,
     ) -> AccessCheck:
-        readable = access.readable if org_id == ORG else set()
+        readable = access.readable | (set() if indexed_only else access.unindexed) if org_id == ORG else set()
         nodes = frozenset(n for n in node_ids if n.removeprefix("rec-") in readable)
         return AccessCheck(
             node_ids=nodes,
@@ -151,7 +171,7 @@ def _graph(access: _Access) -> AsyncMock:
             node_ids_in_scope=nodes,
         )
 
-    async def records(record_ids: list[str], org_id: str) -> list[dict[str, Any]]:
+    async def records(record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         return [{
             "_key": rid, "virtualRecordId": rid.removeprefix("rec-"), "origin": "CONNECTOR",
             "recordName": f"{rid}.txt", "mimeType": "text/plain", "connectorName": "X",
@@ -233,7 +253,9 @@ async def _both(corpus: _Corpus, access: _Access, limit: int) -> tuple[dict, dic
     reference = await _search(_service(_FakeStore(list(corpus.points)), _graph(access), containers=False), limit)
     mod.narrow_access_memo.clear()
     store = _FakeStore(list(corpus.points))
-    candidate = await _search(_service(store, _graph(access)), limit)
+    graph = _graph(access)
+    candidate = await _search(_service(store, graph), limit)
+    graph.get_accessible_containers.assert_awaited()  # the candidate took the container path, or the comparison is empty
     return reference, candidate, store
 
 
@@ -313,6 +335,171 @@ class TestWhenTheContainerSearchStands:
         graph.get_accessible_virtual_record_ids.assert_not_awaited()
         assert store.used_record_ids() == [False]
         assert not mod.narrow_access_memo._entries
+
+    @pytest.mark.parametrize("share", [0.3, 0.5])
+    async def test_files_still_being_indexed_do_not_move_a_user_who_reads_everything(self, share: float) -> None:
+        """They are dropped from the page like unreadable ones, but the record-id list of this user is the whole workspace."""
+        corpus = _corpus(3, records=400)
+        waiting = frozenset(random.Random(3).sample(corpus.vrids, int(400 * share)))
+        indexed = set(corpus.vrids) - waiting
+
+        reference, page, store = await _both(corpus, _Access(indexed, set(indexed), unindexed=waiting), 10)
+
+        assert store.used_record_ids() and True not in store.used_record_ids()
+        assert not mod.narrow_access_memo._entries
+        assert _shown(page) == _shown(reference)
+        assert _vrids(page) <= indexed
+
+    async def test_files_being_indexed_that_fill_the_whole_page_do_not_hide_the_others(self) -> None:
+        """An upload on the subject asked about: its files hold every first place, and none of them can be shown yet."""
+        corpus = _corpus(6, records=400)
+        first = list(dict.fromkeys(p.payload["metadata"]["virtualRecordId"] for p in corpus.points[1:]))[:60]
+        waiting = frozenset(first)
+        indexed = set(corpus.vrids) - waiting
+
+        reference, page, store = await _both(corpus, _Access(indexed, set(indexed), unindexed=waiting), 10)
+
+        assert True not in store.used_record_ids()
+        assert _shown(page) == _shown(reference) != []
+        assert _vrids(page) <= indexed
+
+    @pytest.mark.parametrize("admitted", [0, 3], ids=["nothing_admitted", "some_admitted"])
+    @pytest.mark.parametrize("fails", ["access_check", "vector_search", "comes_back_empty", "finds_less"])
+    async def test_a_failed_search_without_them_is_no_empty_answer(
+        self, monkeypatch: pytest.MonkeyPatch, fails: str, admitted: int,
+    ) -> None:
+        """The first page holds ``admitted`` hits that can be shown. They stand; without any, the failure is reported as one."""
+        corpus = _corpus(6, records=400)
+        first = list(dict.fromkeys(p.payload["metadata"]["virtualRecordId"] for p in corpus.points[1:]))[:60]
+        waiting = frozenset(first[admitted:])
+        indexed = set(corpus.vrids) - waiting
+        store, graph = _FakeStore(list(corpus.points)), _graph(_Access(indexed, set(indexed), unindexed=waiting))
+        check, query, checks = graph.check_access.side_effect, store.query_nearest_points, []
+
+        async def check_once(*args: object, indexed_only: bool = False, **kwargs: object) -> AccessCheck:
+            checks.append(indexed_only)
+            if fails == "access_check" and checks.count(True) > 1:
+                raise PermissionVerificationUnavailableError("graph down")
+            return await check(*args, indexed_only=indexed_only, **kwargs)
+
+        async def query_once(collection_name: str, requests: list[HybridSearchRequest]) -> list[list[SearchResult]]:
+            if any(r.filter.must_not for r in requests):
+                if fails == "vector_search":
+                    raise RuntimeError("vector store down")
+                if fails in ("comes_back_empty", "finds_less"):
+                    shown = [p for p in store.points if p.payload["metadata"]["virtualRecordId"] in indexed]
+                    return [shown[:fails == "finds_less"] for _ in requests]
+            return await query(collection_name, requests)
+
+        graph.check_access.side_effect = check_once
+        monkeypatch.setattr(store, "query_nearest_points", query_once)
+
+        async def answer() -> dict:
+            return await _search(_service(store, graph), 10)
+
+        if admitted:
+            page = await answer()
+            assert page["status"] == mod.Status.SUCCESS.value
+            assert _vrids(page) == set(first[:admitted])
+        elif fails == "access_check":
+            assert (await answer())["status"] == mod.Status.PERMISSION_CHECK_UNAVAILABLE.value
+        elif fails == "vector_search":
+            assert (await answer())["status"] == mod.Status.ERROR.value
+        else:
+            page = await answer()
+            assert len(_vrids(page)) == (fails == "finds_less")
+            assert page["status"] == (mod.Status.SUCCESS if fails == "finds_less" else mod.Status.EMPTY_RESPONSE).value
+
+    async def test_a_further_search_that_is_not_served_does_not_move_the_user(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """It lost hits the first search had, and what it did find is mostly denied: no evidence of a narrow share."""
+        corpus = _corpus(6, records=400)
+        first = list(dict.fromkeys(p.payload["metadata"]["virtualRecordId"] for p in corpus.points[1:]))
+        waiting = frozenset(first[3:60])
+        store = _FakeStore(list(corpus.points))
+        lossy = _FakeStore([p for p in corpus.points if p.payload["metadata"]["virtualRecordId"] not in first[1:3]])
+        query = store.query_nearest_points
+
+        async def finds_less(collection_name: str, requests: list[HybridSearchRequest]) -> list[list[SearchResult]]:
+            further = any(r.filter.must_not for r in requests)
+            return await (lossy.query_nearest_points if further else query)(collection_name, requests)
+
+        monkeypatch.setattr(store, "query_nearest_points", finds_less)
+        service = _service(store, _graph(_Access(set(first[:3]), set(first[:3]), unindexed=waiting)))
+
+        page = await _search(service, 10)
+
+        assert lossy.requests
+        assert _vrids(page) == set(first[:3])
+        assert True not in store.used_record_ids()
+        assert not mod.narrow_access_memo._entries
+
+    async def test_a_page_larger_than_the_fetch_cap_is_filled_past_files_being_indexed(self) -> None:
+        corpus = _corpus(6, records=1500)
+        limit = mod._OVERFETCH_ABSOLUTE_CAP + 100
+        first = list(dict.fromkeys(p.payload["metadata"]["virtualRecordId"] for p in corpus.points[1:]))
+        waiting = frozenset(first[:120])
+        indexed = set(corpus.vrids) - waiting
+
+        _, page, store = await _both(corpus, _Access(indexed, set(indexed), unindexed=waiting), limit)
+
+        assert True not in store.used_record_ids()
+        assert min(r.limit for r in store.requests) >= limit
+        assert len(_shown(page)) == limit
+
+    @pytest.mark.parametrize("case", ["further_search_served", "first_page_kept", "nothing_being_indexed"])
+    async def test_only_the_page_that_is_served_is_compared_and_once(self, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+        corpus = _corpus(6, records=400)
+        first = list(dict.fromkeys(p.payload["metadata"]["virtualRecordId"] for p in corpus.points[1:]))[:60]
+        waiting = frozenset(() if case == "nothing_being_indexed" else first[3:])
+        indexed = set(corpus.vrids) - waiting
+        store = _FakeStore(list(corpus.points))
+        monkeypatch.setattr(store, "supports_scope_filter", True, raising=False)
+        service = _service(store, _graph(_Access(indexed, set(indexed), unindexed=waiting)))
+        service._shadow, service._planner, compared = object(), None, MagicMock()
+        monkeypatch.setattr(service, "_submit_shadow", compared)
+        if case == "first_page_kept":
+            query = store.query_nearest_points
+
+            async def finds_less(collection_name: str, requests: list[HybridSearchRequest]) -> list[list[SearchResult]]:
+                found = await query(collection_name, requests)
+                return [b[:1] for b in found] if any(r.filter.must_not for r in requests) else found
+
+            monkeypatch.setattr(store, "query_nearest_points", finds_less)
+
+        page = await _search(service, 10)
+
+        compared.assert_called_once()
+        compared_filter, accessible = compared.call_args.args[1], compared.call_args.args[-1]
+        assert bool(compared_filter.must_not) == (case == "further_search_served")
+        assert _vrids(page) and _vrids(page) <= set(accessible)
+
+    async def test_a_narrow_user_is_moved_though_files_are_being_indexed(self) -> None:
+        corpus = _corpus(4, records=400)
+        readable, waiting = set(corpus.vrids[:20]), frozenset(corpus.vrids[20:40])
+
+        reference, page, store = await _both(corpus, _Access(readable, set(readable), unindexed=waiting), 10)
+
+        assert True in store.used_record_ids()
+        assert _shown(page) == _shown(reference)
+        assert _vrids(page) <= readable
+
+    async def test_a_failed_look_at_the_dropped_files_moves_as_before(self) -> None:
+        corpus, readable = _half_readable(5)
+        graph = _graph(_Access(readable, set(readable)))
+        check = graph.check_access.side_effect
+
+        async def only_indexed(*args: object, indexed_only: bool = False, **kwargs: object) -> AccessCheck:
+            if not indexed_only and kwargs.get("virtual_record_ids"):
+                raise PermissionVerificationUnavailableError("graph down")
+            return await check(*args, indexed_only=indexed_only, **kwargs)
+
+        graph.check_access.side_effect = only_indexed
+        store = _FakeStore(list(corpus.points))
+
+        page = await _search(_service(store, graph), 10)
+
+        assert True in store.used_record_ids()
+        assert page["searchResults"] and _vrids(page) <= readable
 
     async def test_an_exhausted_corpus_is_not_moved(self) -> None:
         """Fewer points than asked for: the record-id filter selects a subset of
@@ -429,6 +616,21 @@ class _FailingIdStore(_FakeStore):
         return await super().query_nearest_points(collection_name, requests)
 
 
+class _RefusedIdStore(_FakeStore):
+    """Answers the container filter; refuses every record-id query as a list longer than the store's cap."""
+
+    async def query_nearest_points(
+        self, collection_name: str, requests: list[HybridSearchRequest]
+    ) -> list[list[SearchResult]]:
+        if any("virtualRecordId" in req.filter["must"] for req in requests):
+            self.requests.extend(requests)
+            raise FilterTooLarge("OpenSearch", 250_000, 200_000)
+        return await super().query_nearest_points(collection_name, requests)
+
+    def transient_search_error(self, error: BaseException) -> None:
+        return None
+
+
 def _half_readable(seed: int) -> tuple[_Corpus, set[str]]:
     """Half readable: the first container attempt admits about half, so the search moves."""
     corpus = _corpus(seed, records=400)
@@ -472,6 +674,20 @@ class TestFailures:
         assert True in store.used_record_ids()
         assert not mod.narrow_access_memo._entries
         assert "searchIncomplete" not in response
+
+    async def test_a_refused_record_list_keeps_the_page_and_says_it_may_be_short(self) -> None:
+        """The admitted hits are valid, so no 422; but the fill pass can never run for this scope, so the page says it may miss documents."""
+        corpus, readable = _half_readable(10)
+        store = _RefusedIdStore(list(corpus.points))
+
+        response = await _search(_service(store, _graph(_Access(readable, set(readable)))), 10)
+
+        assert response["status"] == mod.Status.SUCCESS.value
+        assert response["searchResults"]
+        assert _vrids(response) <= readable
+        assert True in store.used_record_ids()
+        assert not mod.narrow_access_memo._entries
+        assert response["searchIncomplete"] == mod.SEARCH_PARTIAL_MESSAGE
 
     async def test_an_empty_record_list_with_nothing_admitted_runs_no_vector_query(self) -> None:
         """The record list is empty and the access check admitted nothing: no

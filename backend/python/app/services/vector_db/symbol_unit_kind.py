@@ -42,5 +42,5 @@ async def is_backfilled(config_service: Any) -> bool:  # noqa: ANN401
 
 
 async def mark_backfilled(config_service: Any) -> None:  # noqa: ANN401
-    if not await config_service.set_config(MARKER_KEY, True):
+    if not await config_service.update_config(MARKER_KEY, lambda _current: True):
         raise RuntimeError("the symbol unit kind marker could not be written")

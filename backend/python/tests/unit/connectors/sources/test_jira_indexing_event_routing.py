@@ -57,6 +57,8 @@ def _connector_with_real_processor(existing_by_external_id):
     """
     published: list[tuple[str, str]] = []
     tx_store = AsyncMock()
+    tx_store.replace_record_refs = AsyncMock(return_value=[])
+    tx_store.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
     tx_store.get_record_by_external_id = AsyncMock(
         side_effect=lambda connector_id, external_id: existing_by_external_id.get(external_id)
     )

@@ -185,3 +185,34 @@ class TestRetryTrackerContract:
             assert await manager.get_count("msg-delivery") == 0
         finally:
             await manager.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_provider", PROVIDERS)
+class TestChargedAttemptContract:
+    """The crash charge on every transport: the keys it uses (a hash per record, a set per process epoch) are single-key
+    commands, so a cluster must accept them, and a settled record leaves nothing behind."""
+
+    async def test_a_crash_is_charged_by_the_records_its_process_was_running(self, make_provider) -> None:
+        from app.services.distributed.interface import ATTEMPT_UNIT, FIRST_CHARGE_FLOOR
+
+        manager = await _make_manager(make_provider)
+        for record in ("r1", "a", "b", "c", "d", "e"):
+            assert await manager.start_charged_attempt(record, "p0") == 0
+        assert await manager.unfinished_score("r1") == FIRST_CHARGE_FLOOR
+        await manager.finish_charged_attempt("r1", settled=False, epoch="p0")
+        assert await manager.unfinished_score("r1") == 0
+        await manager.start_charged_attempt("solo", "p1")
+        assert await manager.unfinished_score("solo") == ATTEMPT_UNIT
+
+    async def test_a_record_that_keeps_crashing_the_process_is_given_up_on(self, make_provider) -> None:
+        from app.services.messaging.consumer_concurrency import UNFINISHED_LIMIT
+
+        manager = await _make_manager(make_provider)
+        survived = 0
+        while await manager.start_charged_attempt("poison", f"p{survived}") < UNFINISHED_LIMIT:
+            survived += 1
+            assert survived < 20
+        assert survived == 2  # alone each time
+        await manager.finish_charged_attempt("poison", settled=True, epoch="p9")
+        assert await manager.unfinished_score("poison") == 0

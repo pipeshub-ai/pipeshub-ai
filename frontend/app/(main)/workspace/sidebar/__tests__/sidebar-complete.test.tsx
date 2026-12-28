@@ -19,6 +19,7 @@ import { workspacePagesElsewhere } from '@/config';
 import { workspacePagesElsewhere as noPagesElsewhere } from '../workspace-pages-elsewhere';
 
 let pathname = '/workspace/general';
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
 vi.mock('next/navigation', () => ({
   usePathname: () => pathname,
 }));
@@ -98,10 +99,10 @@ const ADMIN_WORKSPACE = [
   '/workspace/general', '/workspace/labs', '/workspace/users', '/workspace/teams',
   '/workspace/groups', '/workspace/tenants', '/workspace/enterprise/scim',
   '/workspace/ai-models', ...FLAGGED.ai, '/workspace/prompts', '/workspace/web-search',
-  '/workspace/connectors/team', '/workspace/actions/team', '/workspace/mcp-servers/team', '/workspace/bots',
+  '/workspace/connectors/team', '/workspace/actions/team', '/workspace/mcp-servers/team', '/workspace/bots', '/workspace/enterprise/webhooks',
   '/workspace/authentication', '/workspace/service-accounts', '/workspace/mcp-access',
   '/workspace/enterprise/audit-logs', '/workspace/enterprise/agent-activity',
-  '/workspace/license', '/workspace/mail', '/workspace/services',
+  '/workspace/license', '/workspace/mail', '/workspace/storage', '/workspace/services',
   '/workspace/enterprise/usage',
   '/workspace/developer-settings/oauth2',
   '/workspace/enterprise',

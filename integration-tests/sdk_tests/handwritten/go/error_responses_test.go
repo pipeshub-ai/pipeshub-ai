@@ -46,9 +46,9 @@ func TestHandwritten_ErrorResponses(t *testing.T) {
 	_, err = s.KnowledgeBase.GetRecordByID(ctx, noUUID, nil, nil)
 	requireStatus(t, 404, err)
 	_, err = s.Connector.GetRecordContent(ctx, operations.GetRecordContentRequest{RecordID: noUUID})
-	requireStatus(t, 403, err)
+	requireStatus(t, 404, err)
 	// ENABLE_SOFT_DELETE is off on the CI app (the default), so the trash refuses.
-	_, err = s.KnowledgeBase.ListTrash(ctx, noUUID, nil, nil, nil)
+	_, err = s.KnowledgeBase.ListTrash(ctx, noUUID, nil, nil)
 	requireStatus(t, 403, err)
 	_, err = s.KnowledgeBase.RestoreRecord(ctx, noUUID)
 	requireStatus(t, 403, err)
@@ -78,6 +78,8 @@ func TestHandwritten_ErrorResponses(t *testing.T) {
 	requireStatus(t, 404, err)
 	_, err = s.OAuthConfiguration.GetOAuthConfig(ctx, "Jira", noUUID, nil)
 	requireStatus(t, 404, err)
+	_, err = s.ConnectorOAuth.HandleOAuthCallback(ctx, "sdk-test-code", "sdk-test-state", nil, nil)
+	requireStatus(t, 400, err)
 
 	_, err = s.OAuthProvider.OauthToken(ctx, components.OAuthTokenRequest{
 		GrantType:    components.GrantTypeClientCredentials,
@@ -134,9 +136,9 @@ func TestHandwritten_SessionErrorResponses(t *testing.T) {
 		Credentials: components.CreateCredentialsPasswordCredentials(components.PasswordCredentials{
 			Password: "sdk-test-wrong-password",
 		}),
-	}, nil)
+	})
 	requireStatus(t, 401, err)
-	_, err = session.UserAccount.RefreshToken(ctx, operations.RefreshTokenSecurity{ScopedToken: pipeshub.Pointer("sdk-test-invalid-refresh-token")}, nil, nil, nil)
+	_, err = session.UserAccount.RefreshToken(ctx, operations.RefreshTokenSecurity{ScopedToken: pipeshub.Pointer("sdk-test-invalid-refresh-token")})
 	requireStatus(t, 401, err)
 
 	// A personal access token works on the API but not on the routes that manage tokens and apps.

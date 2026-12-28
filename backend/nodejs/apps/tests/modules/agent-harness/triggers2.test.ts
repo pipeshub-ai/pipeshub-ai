@@ -6,6 +6,7 @@
  */
 import { expect } from 'chai';
 import { createHash } from 'node:crypto';
+import { getCurrentOrgId } from '../../../src/libs/context/orgContext';
 import { InMemoryScheduleStore } from '../../../src/modules/agent-harness/adapters/in-memory-schedules';
 import {
   BrokerTriggerSource,
@@ -336,7 +337,7 @@ describe('TRIGGERS2 TR-04: webhook signature, payload cap and rate limit', () =>
   });
 
   it('TR-04: the right signature fires; a wrong one, a stale or missing timestamp, and a bare token answer alike', async () => {
-    const { service, created, sign, clock } = await signedHook();
+    const { service, created, sign, clock, store } = await signedHook();
     const id = created.schedule.id;
     const fired = await service.webhook(id, { ...sign(body), contentType: 'application/json' });
     expect(fired.firing).to.deep.include({ kind: 'event', status: 'admitted' });
@@ -346,6 +347,15 @@ describe('TRIGGERS2 TR-04: webhook signature, payload cap and rate limit', () =>
     expect(await refusal(service.webhook(id, { body, signature: good.signature }))).to.equal('SCHEDULE_TRIGGER_TOKEN_INVALID');
     expect(await refusal(service.webhook(id, sign(body, clock.value - 301_000)))).to.equal('SCHEDULE_TRIGGER_TOKEN_INVALID');
     expect(await refusal(service.webhook(id, { body, token: 'pxs_secret_1' }))).to.equal('SCHEDULE_TRIGGER_TOKEN_INVALID');
+    // The route has no sign-in, and a store refuses a call with no organisation bound.
+    const bound: Array<string | undefined> = [];
+    const count = store.countDelivery.bind(store);
+    store.countDelivery = (...args) => {
+      bound.push(getCurrentOrgId());
+      return count(...args);
+    };
+    await service.webhook(id, sign(Buffer.from('{"issue":"PH-3"}')));
+    expect(bound).to.deep.equal([ORG]);
     // A secret being rotated: either signature is accepted.
     clock.advance(60_000);
     const next = sign(body);

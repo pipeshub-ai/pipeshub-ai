@@ -9,8 +9,9 @@ and records which revision the stored record holds (``storedRev``) and the run
 it came from (``storedRun``), which the artifact reader compares with the pointer.
 
 The stored-write switch is a compare-and-set on ``{documentId, switchSeq}``: the
-second half of this file runs it on both engines, with ``retired`` (a list of
-maps, stored as a JSON string on Neo4j) kept out of every comparison.
+second half of this file runs it on both engines. ``retired`` (a list of maps,
+stored as a JSON string on Neo4j) is not part of that guard; a control shows a
+write guarded on the list as it was read applies on both engines all the same.
 
 Runs on Neo4j and ArangoDB (backend-matrix). Environment: NEO4J_IT_URI,
 NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
@@ -416,9 +417,10 @@ async def test_racing_switches_from_one_read_settle_on_one(graph: tuple[IGraphDB
 
 
 @pytest.mark.asyncio
-async def test_a_compare_and_set_on_the_retired_list_is_refused_where_it_is_stored_as_json(graph: tuple[IGraphDBProvider, str]) -> None:
-    """Control: Neo4j stores ``retired`` as a JSON string, so a CAS that compared the list
-    would refuse the second switch. The switch compares ``switchSeq`` instead."""
+async def test_a_compare_and_set_on_the_retired_list_applies_where_it_is_stored_as_json(graph: tuple[IGraphDBProvider, str]) -> None:
+    """Control: Neo4j stores ``retired`` as a JSON string. A CAS that compares the list as it was read applies there
+    as on ArangoDB (the expectation is compared in its stored form). The switch still compares ``switchSeq``: the
+    list grows with every switch, and a counter is the cheaper guard."""
     provider, run = graph
     vrid = f"{run}-vr"
     assert await _switch(provider, vrid, "d1", RUN_1)
@@ -426,15 +428,5 @@ async def test_a_compare_and_set_on_the_retired_list_is_refused_where_it_is_stor
     node = await _mapping(provider, vrid)
     assert isinstance(node["retired"], list)
 
-    if isinstance(provider, Neo4jProvider):
-        try:
-            applied = await provider.update_node_fields_if_match(
-                vrid, MAPPING, {"switchDoc": "x"}, {"retired": node["retired"]},
-            )
-        except Exception:
-            applied = False
-        assert not applied
-    else:
-        assert await provider.update_node_fields_if_match(
-            vrid, MAPPING, {"switchDoc": "x"}, {"retired": node["retired"]},
-        )
+    assert await provider.update_node_fields_if_match(vrid, MAPPING, {"switchDoc": "x"}, {"retired": node["retired"]})
+    assert not await provider.update_node_fields_if_match(vrid, MAPPING, {"switchDoc": "y"}, {"retired": node["retired"][:-1]})

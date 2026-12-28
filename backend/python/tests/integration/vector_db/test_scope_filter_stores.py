@@ -9,6 +9,7 @@ import uuid
 
 import pytest
 
+from app.plugins.telemetry.modules import permissions_metrics
 from app.services.vector_db.const.const import (
     PAYLOAD_KEYWORD_INDEXES,
     SCOPE_INTEGER_INDEXES,
@@ -61,7 +62,7 @@ def _point(org: str, vrid: str, i: int) -> VectorPoint:
 class _ScopeFilterContract:
     @pytest.fixture
     async def loaded(self, vector_service, monkeypatch):  # noqa: ANN202
-        monkeypatch.setenv("ACL_SCOPE_FIELDS", "true")                 # indexes and mappings of the scope fields are created while the fields are on
+        monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)                 # indexes and mappings of the scope fields are created while the fields are on
         svc, col = vector_service, make_collection(vector_service.get_service_name())
         await svc.create_collection(col, make_collection_config())
         for field, schema in (*PAYLOAD_KEYWORD_INDEXES, *SCOPE_KEYWORD_INDEXES, *SCOPE_INTEGER_INDEXES):
@@ -220,10 +221,9 @@ class TestRedisPreFilterIsExact(TestRedisScopeFilter):
 
     @pytest.fixture
     def dropped(self, monkeypatch):  # noqa: ANN201
-        from app.services.vector_db.redis import redis_vector
 
         rec = _Recorder()
-        monkeypatch.setattr(redis_vector, "SCOPE_PREFILTER_DROPPED", rec)
+        monkeypatch.setattr(permissions_metrics.SCOPE_PREFILTER_DROPPED, "inc", rec.inc)
         return rec
 
     async def _put(self, loaded, name: str, dense: list[float] | None = None, **fields) -> None:

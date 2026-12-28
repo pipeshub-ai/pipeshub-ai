@@ -35,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core import org_context
 from app.core.org_context import spawn_detached, spawn_in_request
+from app.utils.request_context import current_request_id
 from harness_core.journal.types import (
     CAPABILITY_ANNOUNCEMENTS,
     PRIORITY_PREEMPTION,
@@ -476,8 +477,13 @@ class RunClaimer:
                 engine = getattr(claim.spec.executor, "engine", None) is not None
                 self._held[claim.run_id] = (claim.priority_class, self._clock.monotonic(), engine)
                 self._asked[claim.run_id] = asked
-                # Detached: the run binds the org its claim names, never the poll's or the hint consumer's.
-                self._runs[claim.run_id] = spawn_detached(self._run(claim, sent_at), name=f"run-{claim.run_id}")
+                # Detached: the run binds the org its claim names, never the poll's or the hint consumer's. A hinted run
+                # keeps the id of the request that started it (the hint's envelope); a polled one gets its own sys- root.
+                self._runs[claim.run_id] = spawn_detached(
+                    self._run(claim, sent_at),
+                    name=f"run-{claim.run_id}",
+                    root_id=current_request_id() if via == "hint" else None,
+                )
                 started = True
                 if victim is not None and self._preempt is not None:
                     self._preempt.request(victim[0])

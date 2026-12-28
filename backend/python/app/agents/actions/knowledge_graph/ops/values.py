@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import json
 import logging
 import math
 import re
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +19,8 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    dated_cursor,
+    dates_note,
     limited_scope_note,
     load_entity_access_context,
 )
@@ -31,6 +34,7 @@ from app.agents.actions.knowledge_graph.ops.entity_search import (
     DEADLINE_SECONDS,
     accepted_caveats,
     build_linker,
+    names_look_alikes,
     unlinked_line,
 )
 from app.agents.actions.knowledge_graph.ops.time_range import parse_iso_to_epoch_ms
@@ -38,10 +42,13 @@ from app.agents.actions.knowledge_graph.views import _read_hint
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType
+from app.modules.agents.chat_extension import get_chat_extension
+from app.modules.agents.privacy.ledger import note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.domain.kinds import VALUE_KINDS, EntityKind
 from app.modules.named_entities.linking.mentions import parse_mentions
+from app.modules.retrieval.context.hit_choice import choice_note, shown_records
 from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
     UNKNOWN_KIND_PREFIX,
@@ -55,10 +62,11 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityAccessError,
     admitted_node_ids,
-    parse_cursor,
     readable_spellings,
 )
+from app.modules.retrieval.listing_cursor import BAD_CURSOR_MSG, CursorSealer
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
+from app.modules.retrieval.turn_filters import turn_window, unwindowed_cursor
 from app.utils.chat_helpers import (
     get_record_id_shortener_if_enabled,
     resolve_frontend_url,
@@ -68,6 +76,7 @@ from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
+    from app.modules.named_entities.graph_ops import NamedEntityQuery
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
@@ -95,6 +104,10 @@ TOO_MANY_RECORDS_MSG = (
     "with a tighter range or a name."
 )
 NO_MATCH_MSG = "No accessible records matched."
+NONE_LISTABLE_YET_MSG = (
+    "The records checked so far are outside what this conversation may list, and the lookup ran out of time "
+    "before the rest. More records may match:"
+)
 NO_FURTHER_RECORDS_MSG = "No further readable records match - the previous page was the last."
 _RECORD_TYPES_HINT = " To keep only some records, pass record_types=[...] (FILE, MAIL, TICKET, ...) or use search."
 _RECORD_TYPES = frozenset(record_type.value for record_type in RecordType)
@@ -200,21 +213,37 @@ async def execute_find_records_by_value(
         given["source_ids"] = wanted_sources
     bounded_limit = min(max(1, limit or _DEFAULT_LIMIT), _MAX_LIMIT)
     try:
-        resume = _parse_resume(cursor)
+        # A cursor is a place in one window's hits: in another it would skip the hits before it. Read before anything is
+        # loaded, so a bad cursor costs no reads. The window is the turn's, as the context below holds it.
+        resume = _parse_resume(unwindowed_cursor(cursor, turn_window(state)))
     except ValueError as exc:
         return False, str(exc)
     org_id = state.get("org_id") or ""
     user_id = knowledge_user_id_of(state)
+    sealer = _BoundarySealer(state, org_id, user_id)
+    if isinstance(resume, _SealedAt):
+        try:
+            resume = _ReadableAfter(await sealer.unseal(resume.blob))
+        except ValueError as exc:
+            return False, str(exc)
+        except EntityAccessError as exc:
+            logger.warning("find_records_by_value failed", extra={"error_type": type(exc).__name__, "cause_type": innermost_type(exc)})
+            return False, LOOKUP_FAILED_MSG
     graph = state["graph_provider"]
     shortener = get_record_id_shortener_if_enabled(state)
     ids = [shortener.resolve(item) if shortener is not None else item for item in asked_ids]
     caveats = ""
     try:
-        context = await load_entity_access_context(state)
+        # The turn's dates hold the name's link and every matched record, in the store's query.
+        context = await load_entity_access_context(state, turn_dates=True)
+        window = dict(context.time_range) if context.time_range else None
         if name:
             linked, failure, caveats = await _link_name(state, graph, context, name, kinds)
             if failure:
-                return False, failure
+                # A name that links to nothing inside the dates may link outside them; a slow or failed lookup, or a
+                # name that could not be read, says nothing of the dates.
+                unresolved = failure.startswith(_UNLINKED_PREFIX)
+                return False, " ".join(filter(None, (failure, dates_note(context) if unresolved else "")))
             ids.extend(linked)
             # Later pages list the same entities without linking the name again.
             given["entity_ids"] = list(dict.fromkeys([*asked_ids, *linked]))
@@ -226,7 +255,9 @@ async def execute_find_records_by_value(
             if rest:
                 raw["kinds"] = rest
         resolver = EntityFilterResolver(graph)
-        match = await resolver.match(org_id, raw)
+        # Every record the user can read, once read: only a too-broad match or a walk cut by its deadline needs it.
+        readable: frozenset[str] | None = None
+        match = await resolver.match(org_id, raw, time_range=window)
         if not match.error and not match.constrained:
             return False, NOTHING_TO_MATCH_MSG
         sources = context.app_ids & set(wanted_sources) if wanted_sources else context.app_ids
@@ -236,18 +267,13 @@ async def execute_find_records_by_value(
             if not sources:
                 # As a value nobody mentions answers below.
                 return True, NO_SOURCE_MSG if wanted_sources else NO_MATCH_MSG
-            match = await resolver.match(org_id, raw, limit=_SCAN_LIMIT)
+            match = await resolver.match(org_id, raw, limit=_SCAN_LIMIT, time_range=window)
             if match.error == TOO_BROAD_MESSAGE:
                 # Too many matches to list: count within the user's readable records,
                 # so "too many" is never decided by records they cannot read.
-                # shortcut: counted over the apps the turn touches, not only the
-                # selection inside them (the readable-record query has no
-                # selection filter); rows are still gated by the page walk below.
-                readable = await graph.get_accessible_virtual_record_ids(
-                    user_id, org_id, {"apps": sorted(context.app_ids)}, raise_on_error=True,
-                )
+                readable = await _readable_records(graph, sources, user_id, org_id, window)
                 match = await resolver.match(
-                    org_id, raw, within=list(dict.fromkeys(readable.values())), limit=_SCAN_LIMIT,
+                    org_id, raw, within=sorted(readable), limit=_SCAN_LIMIT, time_range=window,
                 )
                 if match.error == TOO_BROAD_MESSAGE:
                     return False, TOO_MANY_RECORDS_MSG
@@ -258,14 +284,37 @@ async def execute_find_records_by_value(
         # ordering, not a stored result set, so nothing is held between calls.
         if not sources:
             return True, NO_SOURCE_MSG if wanted_sources else NO_MATCH_MSG
-        hits = _ordered(match.hits, sources, wanted_types)
-        window = entity_query_from(raw) if "mentionedDate" in raw else None
-        if window is not None and window.date_start_ms is not None and hits:
-            hits = await _date_ranked(graph, org_id, hits, window.date_start_ms, window.date_end_ms)
-        start = resume if isinstance(resume, int) else bisect.bisect_right([_sort_key(h) for h in hits], resume)
-        page, next_cursor, budget_spent = await _readable_page(
-            graph, context, hits, user_id, org_id, start, bounded_limit,
-        )
+        dates = entity_query_from(raw) if "mentionedDate" in raw else None
+        hits = await _ranked(graph, org_id, match.hits, sources, wanted_types, dates)
+        if isinstance(resume, _ReadableAfter):
+            # A walk over readable records was cut before it listed one: carry on along that list, after the last hit
+            # it checked. A key, not a position: the list is read again here and may have lost records before it.
+            if readable is None:
+                readable = await _readable_records(graph, sources, user_id, org_id, window)
+            hits = [hit for hit in hits if hit.record_id in readable]
+            page, next_cursor, budget_spent = await _readable_page(
+                graph, context, hits, user_id, org_id, bisect.bisect_right([_sort_key(h) for h in hits], resume.after),
+                bounded_limit, sealer=sealer,
+            )
+        else:
+            start = 0 if resume is None else bisect.bisect_right([_sort_key(h) for h in hits], resume)
+            try:
+                page, next_cursor, budget_spent = await _readable_page(
+                    graph, context, hits, user_id, org_id, start, bounded_limit,
+                )
+            except _WalkUnfinished:
+                # Unreadable hits ran the walk out of time before a readable one. Neither "none" nor a cursor over
+                # them may answer: either says whether records this user cannot read mention the value. The same hits
+                # are walked again with only the records the user can read kept, in the same order, so the page is the
+                # one a world without the unreadable hits lists. ``hits`` is every match (a cut-off match failed
+                # above), so nothing is matched again.
+                if readable is None:
+                    readable = await _readable_records(graph, sources, user_id, org_id, window)
+                hits = [hit for hit in hits if hit.record_id in readable]
+                start = 0 if resume is None else bisect.bisect_right([_sort_key(h) for h in hits], resume)
+                page, next_cursor, budget_spent = await _readable_page(
+                    graph, context, hits, user_id, org_id, start, bounded_limit, sealer=sealer,
+                )
         records = await _details(graph, org_id, page)
     except (EntityAccessError, EntityFilterUnavailableError, PermissionVerificationUnavailableError) as exc:
         logger.warning(
@@ -279,14 +328,25 @@ async def execute_find_records_by_value(
     unconverted = UNCONVERTED_NOTE if "amount" in raw and not currency else ""
 
     if not records:
-        # One reply whatever stopped the walk: any other would say the value is
+        if next_cursor is not None:
+            # Only a walk over records the user can read hands back a cursor with no row: the ones it reached lie
+            # outside what this conversation may list (or a grant went since the readable set was read), so the
+            # rest is still to be walked.
+            return True, " ".join(filter(None, (
+                f"{NONE_LISTABLE_YET_MSG} {_continue_call(given, bounded_limit, dated_cursor(next_cursor, context))}",
+                unconverted, dates_note(context),
+            )))
+        # One reply whatever else stopped the walk: any other would say the value is
         # mentioned in records this user cannot read.
         if cursor:
-            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, unconverted)))
+            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, unconverted, dates_note(context))))
         return True, " ".join(filter(None, (
             NO_MATCH_MSG, unconverted, _percent_hint(percent_min, percent_max), limited_scope_note(context),
+            dates_note(context),
         )))
 
+    choice = get_chat_extension().hit_choice(state)
+    records = await shown_records(choice, records)
     record_ids = [r["_key"] for r in records]
     remember_record_ids(state, record_ids, names={r["_key"]: r.get("recordName") or "" for r in records})
     note_retrieved_by(state, "entity", graph_record_refs(records))
@@ -319,16 +379,22 @@ async def execute_find_records_by_value(
     lines.append("")
     if next_cursor is not None:
         more = "More records may match" if budget_spent else "More records match"
-        lines.append(f"{more}: {_continue_call(given, bounded_limit, next_cursor)}")
+        lines.append(f"{more}: {_continue_call(given, bounded_limit, dated_cursor(next_cursor, context))}")
     elif cursor:
         lines.append("That was the last page.")
-    else:
+    elif choice is None:
         lines.append(f"That is all {len(records)}.")
-    lines.append(
-        f"Next: {_read_hint(record_ids[:_MAX_READ_HINT_IDS], shortener)}, or "
-        "knowledgegraph__navigate(node_id=...) to see where a record sits."
-    )
-    return True, "\n".join(lines)
+    if note := dates_note(context):
+        lines.append(note)
+    if record_ids:
+        lines.append(
+            f"Next: {_read_hint(record_ids[:_MAX_READ_HINT_IDS], shortener)}, or "
+            "knowledgegraph__navigate(node_id=...) to see where a record sits."
+        )
+    return True, "\n".join(lines) + choice_note(choice)
+
+
+_UNLINKED_PREFIX = "name was not used: "
 
 
 async def _link_name(
@@ -357,16 +423,21 @@ async def _link_name(
         logger.warning("find_records_by_value: name lookup failed", exc_info=True)
         return [], LOOKUP_FAILED_MSG, ""
     result = linking.results[0]
+    if names_look_alikes(result):
+        note_unnamed(state)
     # A cut-short access check is never mentioned, beside an accepted name or not: only
     # candidates not yet found readable keep a check running, so saying so would hint
     # that unreadable ones exist.
     if result.accepted:
-        return [candidate.entity_id for candidate in result.accepted], None, accepted_caveats(result, linking.names)
+        caveats = accepted_caveats(
+            result, linking.names, say_how_many=get_chat_extension().hit_choice(state) is None,
+        )
+        return [candidate.entity_id for candidate in result.accepted], None, caveats
     # The ones it may be, with the ids to pass; each passed the permission check to be offered.
     options = [*result.namesakes, *result.unchecked]
     ids = "; ".join(f'{linking.names.get(c.entity_id, c.name)}: "{c.entity_id}"' for c in options)
     return [], (
-        f"name was not used: {unlinked_line(result, linking.names).removeprefix('- ')} "
+        f"{_UNLINKED_PREFIX}{unlinked_line(result, linking.names).removeprefix('- ')} "
         + (f"To use one, pass its id as entity_ids: {ids}." if ids else "Or pass entity_ids an entity search returned.")
     ), ""
 
@@ -506,19 +577,108 @@ def _cursor_of(hit: EntityFilterHit) -> str:
     return f"{hit.sort_ts}:{hit.record_id}" if hit.rank == 0 else f"r{hit.rank}:{hit.sort_ts}:{hit.record_id}"
 
 
-def _parse_resume(cursor: str | None) -> tuple[int, int, str] | int:
+@dataclass(frozen=True)
+class _SealedAt:
+    """A sealed continuation (cursor ``"s<base64url>"``), not yet opened."""
+
+    blob: str
+
+
+@dataclass(frozen=True)
+class _ReadableAfter:
+    """After this sort key in the hits the user can read: where a walk over them stopped before it listed one."""
+
+    after: tuple[int, int, str]
+
+
+_SEALED_PREFIX = "s"
+_BOUNDARY_KEY_LABEL = b"find-records-by-value-boundary-v1"
+_BAD_SEALED_CURSOR = "Invalid cursor - it was not issued to this user, or it was changed. Omit it to start from the first page."
+
+
+class _BoundarySealer:
+    """Seals the sort key of the last hit a walk over readable records checked, so the next call resumes after it
+    exactly however that list changed meanwhile. Sealed, not signed: the key holds a record id and a timestamp the
+    turn did not list (one outside its selection, or one whose grant went), and a signed payload is still readable.
+    Bound to the org and the reader, so another user's continuation opens nothing. The key is derived from the shared
+    ``scopedJwtSecret`` under its own label, as the knowledge hub's cursor does; no secret, or one that cannot be read,
+    fails the lookup rather than falling back to a cursor that could skip or reveal."""
+
+    def __init__(self, state: Any, org_id: str, user_id: str) -> None:  # noqa: ANN401
+        self._sealer = CursorSealer(state.get("config_service"), _BOUNDARY_KEY_LABEL, f"{org_id}\x00{user_id}".encode())
+
+    async def seal(self, after: tuple[int, int, str]) -> str:
+        return _SEALED_PREFIX + await self._sealer.seal(json.dumps(list(after), separators=(",", ":")).encode())
+
+    async def unseal(self, blob: str) -> tuple[int, int, str]:
+        try:
+            rank, neg_ts, record_id = json.loads(await self._sealer.unseal(blob))
+        except (ValueError, TypeError) as exc:
+            raise ValueError(_BAD_SEALED_CURSOR) from exc
+        if not (isinstance(rank, int) and isinstance(neg_ts, int) and isinstance(record_id, str)):
+            raise ValueError(_BAD_SEALED_CURSOR)
+        return rank, neg_ts, record_id
+
+
+def _parse_resume(cursor: str | None) -> tuple[int, int, str] | _SealedAt | None:
     """Where a page starts: after the ``"<sortTs>:<recordId>"`` (first tier) or
     ``"r<rank>:<sortTs>:<recordId>"`` this tool prints, so records changed between pages
-    neither repeat nor get skipped by a shifted position; or a plain position, as
-    other listings print one."""
+    neither repeat nor get skipped by a shifted position; after the sealed key of
+    ``"s<base64url>"``, where a walk over readable records stopped before it listed one.
+    None without a cursor: the first page. Anything else is refused."""
     text = (cursor or "").strip()
+    if text[:1] == _SEALED_PREFIX and len(text) > 1 and re.fullmatch(r"[A-Za-z0-9_-]+", text[1:]):
+        return _SealedAt(text[1:])
     parts = text.split(":", 2)
     if len(parts) == 3 and parts[2] and parts[0][:1] == "r" and parts[0][1:].isdigit() and parts[1].lstrip("-").isdigit():
         return int(parts[0][1:]), -int(parts[1]), parts[2]
     head, sep, record_id = text.partition(":")
     if sep and record_id and head.lstrip("-").isdigit():
         return 0, -int(head), record_id
-    return parse_cursor(cursor)
+    if cursor:
+        raise ValueError(BAD_CURSOR_MSG)
+    return None
+
+
+class _WalkUnfinished(Exception):
+    """The page walk reached its deadline before any readable hit."""
+
+
+async def _readable_records(
+    graph: "IGraphDBProvider",
+    apps: set[str] | frozenset[str],
+    user_id: str,
+    org_id: str,
+    window: dict[str, Any] | None,
+) -> frozenset[str]:
+    """Every record ``user_id`` can read in ``apps`` (the sources asked, inside the ones the turn touches), each copy
+    of a document kept: the one-record-per-document map keeps the smallest id, which can be a copy that does not
+    mention the value or lies outside the asked sources. Copies in other apps are left out, so they never count
+    towards the cap of a match within this set. A failed read fails the lookup; it is never an empty set.
+    shortcut: read over the apps, not only the selection inside them (the readable-record query has no
+    selection filter); rows are still gated by the page walk."""
+    try:
+        copies = await graph.get_accessible_virtual_record_copies(
+            user_id, org_id, {"apps": sorted(apps)}, **({"time_range": window} if window else {}),
+        )
+    except Exception as exc:
+        raise EntityAccessError("readable record lookup failed") from exc
+    return frozenset(record_id for ids in copies.values() for record_id in ids)
+
+
+async def _ranked(
+    graph: "IGraphDBProvider",
+    org_id: str,
+    found: tuple[EntityFilterHit, ...],
+    sources: set[str] | frozenset[str],
+    record_types: list[str],
+    dates: "NamedEntityQuery | None",
+) -> list[EntityFilterHit]:
+    """The hits in the order a cursor offsets into: by date rank under a date window, then newest first."""
+    hits = _ordered(found, sources, record_types)
+    if dates is not None and dates.date_start_ms is not None and hits:
+        hits = await _date_ranked(graph, org_id, hits, dates.date_start_ms, dates.date_end_ms)
+    return hits
 
 
 async def _readable_page(
@@ -529,17 +689,27 @@ async def _readable_page(
     org_id: str,
     start: int,
     limit: int,
+    *,
+    sealer: _BoundarySealer | None = None,
 ) -> tuple[list[EntityFilterHit], str | None, bool]:
     """Up to ``limit`` readable hits from position ``start``; the cursor to continue
     after them (``None`` when no readable hit is left); and whether the page
-    stopped at ``_MAX_SCAN`` checked hits rather than at a readable one. Only the
-    window walked is checked, so a later page never re-checks earlier ones.
+    stopped at ``_MAX_SCAN`` checked hits rather than at a readable one. A later
+    page starts after the last hit listed, so it may check again hits this one
+    checked and did not list.
     ``filter_accessible_record_ids`` also drops placeholders and internal records,
     which the entity gate alone would not.
 
     Until a readable hit is found the walk is bounded by the deadline, not by
-    ``_MAX_SCAN``, and stopping there returns an empty page with no cursor, as
-    a value with no readable hit gets."""
+    ``_MAX_SCAN``, and stopping there raises ``_WalkUnfinished``: the caller
+    must not read it as "no readable hit". With a ``sealer`` (``hits`` holds only
+    records the user could read when the set was read) it hands back an empty page
+    and the sealed key of the last hit it checked instead: never that key in the
+    clear, which would show a record outside the turn's limit or one whose grant has
+    gone, and never a position in the list, which is read again on the next call and
+    may have shrunk before it.
+
+    Every key cursor is the last listed hit's, for the same reason."""
     page: list[EntityFilterHit] = []
     deadline = time.monotonic() + LISTING_DEADLINE_SECONDS
     counted_from = start
@@ -549,13 +719,14 @@ async def _readable_page(
                 "find_records_by_value: walk stopped at its deadline with no readable hit org=%s checked=%d",
                 org_id, offset - start,
             )
-            return [], None, False
+            if sealer is not None:
+                return [], await sealer.seal(_sort_key(hits[offset - 1])), True
+            raise _WalkUnfinished
         batch = hits[offset:offset + _CHECK_BATCH]
-        readable = set(await graph.filter_accessible_record_ids(
+        opened = set(await graph.filter_accessible_record_ids(
             [hit.record_id for hit in batch], user_id, org_id,
         ))
-        if context.row_scopes:
-            readable &= await admitted_node_ids(graph, context, readable)
+        readable = opened & await admitted_node_ids(graph, context, opened) if context.row_scopes else opened
         for index, hit in enumerate(batch):
             if hit.record_id not in readable:
                 continue
@@ -567,7 +738,9 @@ async def _readable_page(
             page.append(hit)
         checked = offset + len(batch) - counted_from
         if page and checked >= _MAX_SCAN and offset + len(batch) < len(hits):
-            return page, _cursor_of(batch[-1]), True
+            # After the last listed hit, not the batch's last: that one may be a record the user cannot read. The
+            # next page checks the hits after it again; its walk to a first readable hit is bounded by the deadline.
+            return page, _cursor_of(page[-1]), True
     return page, None, False
 
 

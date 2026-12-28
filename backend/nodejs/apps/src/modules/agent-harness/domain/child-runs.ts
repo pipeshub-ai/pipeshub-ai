@@ -1,3 +1,4 @@
+import { MEMORY_UNAVAILABLE_FEATURE } from './memory';
 import type { ResolvedRunConfig } from '../../control-plane';
 import { runPolicyFields } from './run-policy-fields';
 import { PinnedModelAccess } from './model-access';
@@ -34,6 +35,7 @@ import {
   CHILD_MODELS_FEATURE,
   INHERITED_GRANTS_FEATURE,
   INHERITED_LABELS_FEATURE,
+  INHERITED_UNNAMED_READS_FEATURE,
   VENDOR_SIGNIN_FEATURE,
   type WorkerFeature,
 } from './worker-compat';
@@ -624,6 +626,10 @@ export const childFeatures = (
     ...(extension?.inheritedLabel !== undefined
       ? ([INHERITED_LABELS_FEATURE] as const)
       : []),
+    // An older worker's strict spec model refuses the label's field.
+    ...(extension?.inheritedLabel?.unnamedReads !== undefined
+      ? ([INHERITED_UNNAMED_READS_FEATURE] as const)
+      : []),
     // An older worker's strict spec model refuses the field (FLOWASK).
     ...(extension?.inheritedGrants !== undefined
       ? ([INHERITED_GRANTS_FEATURE] as const)
@@ -659,6 +665,10 @@ export const childFeatures = (
     // An older worker's strict spec model refuses the field (ADR-RUN-01 D1).
     ...(extension?.deliverable !== undefined
       ? ([DELIVERABLE_PIN_FEATURE] as const)
+      : []),
+    // An older worker's strict spec model refuses a memory pin marked unavailable, which a child inherits.
+    ...(extension?.memory?.unavailable === true
+      ? [MEMORY_UNAVAILABLE_FEATURE]
       : []),
     // SIGNGAP: a worker without the sign-in add-on refuses it in the engine (`signin_unavailable`).
     ...(pinned.spec.model.policy.some(
@@ -1242,7 +1252,8 @@ export function childRunDocument(
     ...(parent.agentKey !== undefined ? { agentKey: parent.agentKey } : {}),
     // A group chat turn's child is its asker's alone, as the turn is (`HarnessRun.askerOnly`).
     ...(parent.askerOnly === true ||
-    (parent.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE)
+    (parent.historyWithheld !== true &&
+      (parent.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE))
       ? { askerOnly: true as const }
       : {}),
     userMessageKey: `child:${subject.childRunId}`,

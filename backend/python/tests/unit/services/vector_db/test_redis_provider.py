@@ -1,11 +1,12 @@
 """Unit tests for the Redis vector DB provider."""
 
 import asyncio
-import contextlib
+import dataclasses
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from redis.exceptions import ResponseError
 
 from app.services.vector_db.errors import OrgRequired
 from app.services.vector_db.models import (
@@ -20,7 +21,8 @@ from app.services.vector_db.models import (
 )
 from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.redis_vector import RedisVectorService, _check_version
-from tests.support.redis_schema import with_schema
+from tests.support.redis_schema import deleted_keys, with_schema
+from tests.unit.services.vector_db.redis_mocks import holding
 
 # ---------------------------------------------------------------------------
 # Version check helper
@@ -62,7 +64,7 @@ def redis_config() -> RedisVectorConfig:
 
 @pytest.fixture
 def mock_redis_client() -> AsyncMock:
-    client = AsyncMock()
+    client = holding(AsyncMock())
     client.ping = AsyncMock(return_value=True)
     client.info = AsyncMock(return_value={"redis_version": "8.4.0"})
     client.execute_command = AsyncMock()
@@ -286,15 +288,9 @@ class TestRedisUpsert:
 
 class TestRedisHybridQuery:
     @pytest.mark.asyncio
-    async def test_ft_hybrid_called_with_correct_args(self, service, mock_redis_client) -> None:
-        """Verify FT.HYBRID is built with the correct parameter-count convention.
-
-        Spec (ON HASH):
-          FT.HYBRID idx SEARCH q VSIM @dense_embedding $vec KNN 2 K <w>
-          [FILTER fq] COMBINE RRF 4 WINDOW <w> CONSTANT 60
-          LIMIT 0 k LOAD 2 @__key @__score PARAMS 2 vec <bytes>
-        """
-        # FT.HYBRID returns an empty map; HGETALL (pipelined) returns empty dict.
+    async def test_hybrid_search_is_a_lexical_and_a_knn_search_fused_here(self, service, mock_redis_client) -> None:
+        """Each leg is its own FT.SEARCH (FT.HYBRID ranks a tie inside a leg by where Redis holds the points, which moves the fused
+        scores): the lexical one with BM25 scores and no content, the KNN one with its distance; the payloads come from HGETALL."""
         mock_redis_client.execute_command = AsyncMock(return_value=[0])
         hgetall_pipeline = MagicMock()
         hgetall_pipeline.hgetall = MagicMock()
@@ -308,42 +304,25 @@ class TestRedisHybridQuery:
         )
         await service.query_nearest_points("coll", [req])
 
-        calls = mock_redis_client.execute_command.call_args_list
-        hybrid_calls = [c for c in calls if c.args[0] == "FT.HYBRID"]
-        assert len(hybrid_calls) == 1
+        calls = [list(c.args) for c in mock_redis_client.execute_command.call_args_list]
+        assert not [c for c in calls if c[0] == "FT.HYBRID"]
+        searches = [c for c in calls if c[0] == "FT.SEARCH"]
+        assert len(searches) == 2
+        (lexical,) = [c for c in searches if "WITHSCORES" in c]
+        (knn,) = [c for c in searches if c is not lexical]
 
-        args = list(hybrid_calls[0].args)
-
-        assert "coll_idx" in args
-        assert "SEARCH" in args
+        assert lexical[1] == "coll_idx" and knn[1] == "coll_idx"
         # Each word is its own term, unioned: escaping the space would fuse them
         # into one token, and a bare space would require every word to match.
-        assert args[args.index("SEARCH") + 1] == "(hello | world)"
-        assert "VSIM" in args
-        assert "@dense_embedding" in args
-        assert "COMBINE" in args
-        assert "RRF" in args
-
-        # Argument-count convention: KNN 2 K <value>, COMBINE RRF 4 WINDOW <w> CONSTANT <c>
-        knn_idx = args.index("KNN")
-        assert args[knn_idx + 1] == "2", f"KNN arg-count must be '2', got {args[knn_idx + 1]!r}"
-        assert args[knn_idx + 2] == "K", f"Expected 'K' after KNN 2, got {args[knn_idx + 2]!r}"
-
-        rrf_idx = args.index("RRF")
-        assert args[rrf_idx + 1] == "4", f"COMBINE RRF arg-count must be '4', got {args[rrf_idx + 1]!r}"
-        assert args[rrf_idx + 2] == "WINDOW"
-
-        # LOAD must request @__key and @__score (no $ JSON blob for ON HASH)
-        assert "LOAD" in args, "LOAD must be present in FT.HYBRID command"
-        assert "@__key" in args, "LOAD must request @__key for the point id"
-        assert "@__score" in args, "LOAD must request @__score for the RRF score"
-        assert "$" not in args, "ON HASH: no JSON $ blob in LOAD"
-        assert "WITHSCORES" not in args, "WITHSCORES is not a valid FT.HYBRID option"
-        assert "RETURN" not in args, "RETURN is not a valid FT.HYBRID option"
-        # PARAMS uses the bare name 'vec' (the '$' sigil only appears in the
-        # VSIM query expression, never in the PARAMS block).
-        params_idx = args.index("PARAMS")
-        assert args[params_idx + 2] == "vec", "PARAMS name must be bare 'vec'"
+        assert lexical[2] == "(hello | world)"
+        assert "NOCONTENT" in lexical and lexical[lexical.index("LIMIT") + 2] == "22"         # 2 * limit, at least 20, and the margin
+        assert knn[2] == "*=>[KNN $k @dense_embedding $vec AS __knn_distance]"
+        assert knn[knn.index("SORTBY") + 1:knn.index("SORTBY") + 3] == ["__knn_distance", "ASC"]
+        assert knn[knn.index("RETURN"):knn.index("RETURN") + 3] == ["RETURN", "1", "__knn_distance"]
+        # PARAMS uses bare names ('k', 'vec'); the '$' sigil only appears in the query.
+        params = knn[knn.index("PARAMS"):]
+        assert params[:4] == ["PARAMS", "4", "k", "22"] and params[4] == "vec"
+        assert knn[knn.index("DIALECT") + 1] == "2" and lexical[lexical.index("DIALECT") + 1] == "2"
 
     @pytest.mark.asyncio
     async def test_ft_hybrid_hash_reply_parsing(self, service, mock_redis_client) -> None:
@@ -368,16 +347,9 @@ class TestRedisHybridQuery:
         assert abs(pairs[0][1] - 0.0167) < 1e-6
 
     @pytest.mark.asyncio
-    async def test_ft_hybrid_hgetall_provides_full_payload(self, service, mock_redis_client) -> None:
-        """Full payload must be fetched via HGETALL pipeline after FT.HYBRID key/score."""
-        hybrid_reply = [
-            b"total_results", 1,
-            b"results", [
-                [b"__key", b"coll:abc-123", b"__score", b"0.0167"],
-            ],
-            b"warnings", [],
-        ]
-        mock_redis_client.execute_command = AsyncMock(return_value=hybrid_reply)
+    async def test_hgetall_provides_full_payload(self, service, mock_redis_client) -> None:
+        """Full payload must be fetched via HGETALL pipeline after the KNN leg's keys."""
+        mock_redis_client.execute_command = AsyncMock(return_value=[1, b"coll:abc-123", [b"__knn_distance", b"0.25"]])
 
         hgetall_result = {
             b"page_content": b"hello",
@@ -395,7 +367,7 @@ class TestRedisHybridQuery:
 
         assert len(results) == 1
         assert results[0].id == "abc-123"
-        assert abs(results[0].score - 0.0167) < 1e-6
+        assert results[0].score == pytest.approx(1 / 61)     # first on its one leg: RRF with the constant 60
         assert results[0].payload["page_content"] == "hello"
         assert results[0].payload["metadata"]["orgId"] == "org1"
         # dense_embedding must not leak into metadata
@@ -492,10 +464,9 @@ def _make_redis_service() -> RedisVectorService:
     from app.services.vector_db.redis.redis_vector import RedisVectorService
     svc = RedisVectorService.__new__(RedisVectorService)
     svc.config = MagicMock()
-    svc.client = MagicMock()
+    svc.client = holding(MagicMock())
     svc.client.pipeline = MagicMock()
     svc.client.execute_command = AsyncMock()
-    svc.client.delete = AsyncMock()
     svc.client.info = AsyncMock()
     svc.client.ping = AsyncMock()
     svc._dense_dtype = "FLOAT16"
@@ -566,29 +537,19 @@ class TestRedisDeletePointsPaged:
         filt = FilterExpression(
             must=[FieldCondition(key="metadata.orgId", value="o1"), FieldCondition(key="metadata.virtualRecordId", value="vr-1")]
         )
-        # Simulate: page 1 → 2 keys, page 2 → 2 keys, page 3 → 0 keys (stop)
+        fields = [b"metadata_orgId", b"o1", b"metadata_virtualRecordId", b"vr-1"]
+        # page 1 → 2 keys, page 2 → 2 keys, page 3 → 0 keys (stop); each page's delete script (EVAL) leaves none alone
         responses = [
-            [4, b"records:k1", b"records:k2"],   # page 1 (total=4)
-            [4, b"records:k3", b"records:k4"],   # page 2 (still 4 remaining after first delete)
-            [0],                                  # page 3 (nothing left)
+            [4, b"records:k1", fields, b"records:k2", fields], 0,
+            [2, b"records:k3", fields, b"records:k4", fields], 0,
+            [0],
         ]
         svc = _make_redis_service()
         svc.client.execute_command = AsyncMock(side_effect=responses)
 
-        svc.client.delete = AsyncMock()
+        await svc.delete_points("records", filt)
 
-        with MagicMock() as _:
-            pass
-
-        # Actually run: the third side_effect raises StopIteration which pytest
-        # wraps; instead ensure delete called per non-empty page
-        # The third call returns nothing, which is fine for this test.
-        with contextlib.suppress(StopIteration):
-            await svc.delete_points("records", filt)
-
-        assert svc.client.delete.await_count >= 1, (
-            "client.delete must be called at least once per non-empty page"
-        )
+        assert deleted_keys(svc.client.execute_command) == [b"records:k1", b"records:k2", b"records:k3", b"records:k4"]
 
         # Verify all LIMIT offsets in FT.SEARCH calls start at 0
         ft_calls = [
@@ -852,7 +813,7 @@ class TestConnectionLifecycle:
             await svc.connect()
 
         assert svc.client is not None
-        mock_redis_client.ping.assert_called_once()
+        assert mock_redis_client.ping.await_count == 2          # the client and the search legs' RESP3 client
 
     @pytest.mark.asyncio
     async def test_connect_failure_raises(self, redis_config) -> None:
@@ -941,9 +902,12 @@ class TestPerLoopClients:
             # connect() verified the calling loop's client, which that loop then keeps.
             client_a.ping.assert_awaited_once()
             assert a.run_until_complete(_current_client(svc)) is client_a
-            (first,), (second,) = (c.args for c in provider.create_client.call_args_list)
+            options = [c.args[0] for c in provider.create_client.call_args_list]
+            first, second = (o for o in options if o.protocol is None)
             assert first is second
             assert first.decode_responses is False
+            # the search legs' RESP3 client of loop a, the same options otherwise
+            assert [o for o in options if o.protocol is not None] == [dataclasses.replace(first, protocol=3)]
             assert (client_a.closed_on, client_b.closed_on) == (None, None)
         finally:
             a.close()
@@ -984,6 +948,36 @@ class TestPerLoopClients:
 
         assert client.closed_on is asyncio.get_running_loop()
         assert svc.client is None
+
+
+    @pytest.mark.asyncio
+    async def test_a_search_client_that_cannot_speak_resp3_fails_the_connect_and_closes_both(self, redis_config) -> None:
+        plain, search = _recording_redis_client(), _recording_redis_client()
+        search.ping = AsyncMock(side_effect=ResponseError("unknown command 'HELLO'"))
+        provider = MagicMock()
+        provider.create_client = MagicMock(side_effect=lambda options: search if options.protocol == 3 else plain)
+        svc = with_schema(RedisVectorService(redis_config))
+
+        with patch(_GET_PROVIDER, return_value=provider), pytest.raises(ResponseError):
+            await svc.connect()
+
+        assert plain.closed_on is asyncio.get_running_loop() and search.closed_on is asyncio.get_running_loop()
+        assert svc.client is None and svc.search_client is None
+
+    @pytest.mark.asyncio
+    async def test_a_connect_cancelled_during_a_ping_closes_both_clients(self, redis_config) -> None:
+        """Cancellation is not an Exception: the clients built for the connect are closed on it too, since none is stored yet."""
+        plain, search = _recording_redis_client(), _recording_redis_client()
+        search.ping = AsyncMock(side_effect=asyncio.CancelledError())
+        provider = MagicMock()
+        provider.create_client = MagicMock(side_effect=lambda options: search if options.protocol == 3 else plain)
+        svc = with_schema(RedisVectorService(redis_config))
+
+        with patch(_GET_PROVIDER, return_value=provider), pytest.raises(asyncio.CancelledError):
+            await svc.connect()
+
+        assert plain.closed_on is asyncio.get_running_loop() and search.closed_on is asyncio.get_running_loop()
+        assert svc.client is None and svc.search_client is None
 
 
 # ---------------------------------------------------------------------------
@@ -1220,9 +1214,11 @@ class TestRedisFailuresAreLoud:
         leaving the surviving points orphaned and undiscoverable."""
         calls = {"n": 0}
 
-        full_page = [f"records:{i}".encode() for i in range(500)]
+        full_page = [part for i in range(500) for part in (f"records:{i}".encode(), [b"metadata_orgId", b"o1"])]
 
-        async def _search(*args: object, **kwargs: object) -> list:
+        async def _search(*args: object, **kwargs: object) -> list | int:
+            if args[0] == "EVAL":
+                return 0
             calls["n"] += 1
             if calls["n"] == 1:
                 # A full page keeps the loop going to a second query.
@@ -1230,12 +1226,11 @@ class TestRedisFailuresAreLoud:
             raise Exception("connection reset")
 
         mock_redis_client.execute_command = AsyncMock(side_effect=_search)
-        mock_redis_client.delete = AsyncMock()
 
         filter_expr = FilterExpression(
             must=[FieldCondition(key="metadata.orgId", value="o1"), FieldCondition(key="metadata.virtualRecordId", value="vr-1")]
         )
-        with pytest.raises(RuntimeError, match="aborted after"):
+        with pytest.raises(RuntimeError, match="aborted after 500 point"):
             await service.delete_points("records", filter_expr)
 
     @pytest.mark.asyncio
@@ -1520,6 +1515,10 @@ class _TimeoutPronePoints:
         if args[0] == "FT.AGGREGATE":  # the key scan: same silent truncation without TIMEOUT 0
             matches = self.keys if args[args.index("TIMEOUT") + 1:][:1] == ("0",) else self.keys[: self.TRUNCATED_AT]
             return [[len(matches), *[[b"__key", k] for k in matches]], 0]
+        if args[0] == "EVAL":  # the delete script; no point changed since the search read it
+            taken = args[3:3 + args[2]]
+            self.keys = [k for k in self.keys if k not in taken]
+            return 0
         assert args[0] == "FT.SEARCH"
         offset, num = int(args[args.index("LIMIT") + 1]), int(args[args.index("LIMIT") + 2])
         matches = self.keys
@@ -1529,9 +1528,6 @@ class _TimeoutPronePoints:
         return [len(matches), *page] if "NOCONTENT" in args else [
             len(matches), *[x for k in page for x in (k, [b"page_content", b"c"])]
         ]
-
-    async def delete(self, *keys) -> None:
-        self.keys = [k for k in self.keys if k not in keys]
 
 
 class TestRedisFilterOpsSeeEveryMatch:
@@ -1557,12 +1553,12 @@ class TestRedisFilterOpsSeeEveryMatch:
         """A page below the page size is not proof that nothing is left."""
         svc = self._svc()
         real = svc.client.execute_command
-        pages = iter([3])  # first reply carries 3 rows although 40 match
+        pages = iter([3])  # first reply carries 3 rows (key and fields each) although 40 match
 
         async def short_first(*args) -> list:
             raw = await real(*args)
-            n = next(pages, None)
-            return [raw[0], *raw[1:1 + n]] if n else raw
+            n = next(pages, None) if args[0] == "FT.SEARCH" else None
+            return [raw[0], *raw[1:1 + 2 * n]] if n else raw
 
         svc.client.execute_command = short_first
         await svc.delete_points("records", self.FILT)

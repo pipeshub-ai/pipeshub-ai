@@ -78,17 +78,22 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+/** Save is offered only once the form changed: change the description first. */
+function editDescription() {
+  fireEvent.change(screen.getByDisplayValue('Reads PDFs'), { target: { value: 'Reads PDFs, edited' } });
+}
+
 async function openEditorAndSave(putReply: { status: number; data: unknown }) {
   const reloaded = { ...SKILL, version: '1.0.3', updatedAt: CONFLICT_FIELDS.currentUpdatedAt };
   const api = fakeApi({
     [`GET ${BASE}/${NAME}`]: [{ status: 200, data: SKILL }, { status: 200, data: reloaded }],
-    [`GET ${BASE}/commands/share-targets`]: { status: 200, data: { org: false, teams: [] } },
     [`PUT ${BASE}/${NAME}`]: [putReply, { status: 200, data: reloaded }],
     [`GET ${BASE}`]: { status: 200, data: { skills: [reloaded] } },
   });
   renderInTheme(<SkillEditorPanel />);
   act(() => useSkillsStore.getState().openEditEditor(NAME));
   await screen.findByDisplayValue('Reads PDFs');
+  editDescription();
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(api.count(`PUT ${BASE}/${NAME}`)).toBe(1));
   await waitFor(() => expect(shown()).toHaveLength(1));
@@ -117,6 +122,8 @@ describe('skill editor › save that lost a race', () => {
 
       act(() => useToastStore.getState().toasts[0].action!.onClick!());
       await waitFor(() => expect(api.count(`GET ${BASE}/${NAME}`)).toBe(2));
+      // The reload replaced the form: the edit is made again before saving.
+      editDescription();
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       await waitFor(() => expect(api.count(`PUT ${BASE}/${NAME}`)).toBe(2));
       const puts = api.sent.filter((r) => r.method === 'PUT');
@@ -131,12 +138,12 @@ describe('skill editor › save that lost a race', () => {
     const api = fakeApi({
       [`GET ${BASE}/${NAME}`]: { status: 200, data: SKILL },
       [`GET ${BASE}/${OTHER}`]: { status: 200, data: other },
-      [`GET ${BASE}/commands/share-targets`]: { status: 200, data: { org: false, teams: [] } },
       [`PUT ${BASE}/${NAME}`]: { status: 409, data: { detail: { message: CONFLICT_MESSAGE, ...CONFLICT_FIELDS } } },
     });
     renderInTheme(<SkillEditorPanel />);
     act(() => useSkillsStore.getState().openEditEditor(NAME));
     await screen.findByDisplayValue('Reads PDFs');
+    editDescription();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(shown().map((t) => t.action)).toEqual(['Reload']));
     const reload = useToastStore.getState().toasts[0].action!.onClick!;
@@ -166,12 +173,12 @@ describe('skill editor › save that lost a race', () => {
           answerReload = () => resolve({ status: 200, data: stale });
         });
       },
-      [`GET ${BASE}/commands/share-targets`]: { status: 200, data: { org: false, teams: [] } },
       [`PUT ${BASE}/${NAME}`]: { status: 409, data: { detail: { message: CONFLICT_MESSAGE, ...CONFLICT_FIELDS } } },
     });
     renderInTheme(<SkillEditorPanel />);
     act(() => useSkillsStore.getState().openEditEditor(NAME));
     await screen.findByDisplayValue('Reads PDFs');
+    editDescription();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(shown().map((t) => t.action)).toEqual(['Reload']));
     act(() => useToastStore.getState().toasts[0].action!.onClick!());
@@ -190,32 +197,19 @@ describe('skill editor › save that lost a race', () => {
     expect(screen.queryByDisplayValue('Reloaded elsewhere')).toBeNull();
   });
 
-  it('a Reload takes the sharing scope saved elsewhere, so choosing "Only you" again is saved', async () => {
-    const command = { ...SKILL, invocation: { user: true, model: true }, scope: 'personal' };
-    const reloaded = { ...command, scope: 'org', updatedAt: CONFLICT_FIELDS.currentUpdatedAt };
-    const api = fakeApi({
-      [`GET ${BASE}/${NAME}`]: [{ status: 200, data: command }, { status: 200, data: reloaded }],
-      [`GET ${BASE}/commands/share-targets`]: { status: 200, data: { org: true, teams: [] } },
-      [`PUT ${BASE}/${NAME}`]: [{ status: 409, data: { detail: { message: CONFLICT_MESSAGE, ...CONFLICT_FIELDS } } }, { status: 200, data: reloaded }],
-      [`POST ${BASE}/${NAME}/publish`]: { status: 200, data: {} },
-      [`GET ${BASE}`]: { status: 200, data: { skills: [reloaded] } },
+  it('a skill shared with the reader as a viewer opens read-only: no Save, no Delete', async () => {
+    fakeApi({
+      [`GET ${BASE}/${NAME}`]: { status: 200, data: { ...SKILL, role: 'viewer', author: 'Asha', scope: 'org' } },
     });
     renderInTheme(<SkillEditorPanel />);
     act(() => useSkillsStore.getState().openEditEditor(NAME));
     await screen.findByDisplayValue('Reads PDFs');
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(shown().map((t) => t.action)).toEqual(['Reload']));
-    act(() => useToastStore.getState().toasts[0].action!.onClick!());
-    await waitFor(() => expect(api.count(`GET ${BASE}/${NAME}`)).toBe(2));
-    act(() => useSkillsStore.getState().setEditorTab('command'));
 
-    await waitFor(() =>
-      expect((screen.getByRole('radio', { name: 'Everyone in your organization' }) as HTMLButtonElement).getAttribute('data-state')).toBe('checked')
-    );
-    fireEvent.click(screen.getByRole('radio', { name: 'Only you' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(api.count(`POST ${BASE}/${NAME}/publish`)).toBe(1));
-    expect(api.sent.find((r) => r.method === 'POST')?.body).toEqual({ scope: 'personal' });
+    expect(screen.getByText('Shared with you by Asha to read and use. Only its owner or an editor can change it.')).toBeTruthy();
+    expect((screen.getByDisplayValue('Reads PDFs') as HTMLTextAreaElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    act(() => useSkillsStore.getState().setEditorTab('metadata'));
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
   });
 
   it("any other refusal keeps the server's reason under the editor's title", async () => {

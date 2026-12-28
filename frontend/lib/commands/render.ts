@@ -39,7 +39,8 @@ export const COMMAND_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const TYPED = /^\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\s+([\s\S]*))?$/;
 const TOKEN = /(?:([a-z][a-z0-9_]*)=)?(?:"((?:[^"\\]|\\[\s\S])*)"|(\S+))/g;
 const ESCAPE = /\\(["\\])/g;
-const PLACEHOLDER = /\$(ARGUMENTS|[1-9]|[a-z][a-z0-9_]*)/g;
+// `$1`-`$9` are positional only when no digit, or decimal or thousands part, follows: `$500,000` and `$1.2M` stay text.
+const PLACEHOLDER = /\$(ARGUMENTS|[1-9](?![0-9]|[.,][0-9])|[a-z][a-z0-9_]*)/g;
 
 /** `/name rest of line` as its name and rest; null when the text is not a command invocation. */
 export function parseTyped(text: string): { name: string; args: string } | null {

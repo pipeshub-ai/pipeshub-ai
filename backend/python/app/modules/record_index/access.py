@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
+from app.services.permissions.mode import graph_serves_scope_fields
 from app.services.permissions.projector import Projection, ScopeProjector
 from app.services.permissions.scope_fields import ScopeFields, Stamp
 from app.services.vector_db.const.const import (
@@ -44,6 +45,9 @@ class AccessOutcome:
     skipped: set[str] = field(default_factory=set[str])
     #: Records written ``legacy`` (refused by the stamp rules, or a read failed): hidden from index reads.
     legacy: set[str] = field(default_factory=set[str])
+    #: Of ``legacy``, those no rule refused: a read failed, or the record moved between two reads. Their refusal is not a
+    #: decision, so it must not be stored as one: they stay where the sweep reads them again.
+    undecided: set[str] = field(default_factory=set[str])
 
 
 def _payload(connector_id: str, groups: Sequence[str], root: str | None, fields: ScopeFields) -> dict[str, Any]:
@@ -81,7 +85,7 @@ async def resolve_access(
     memberships: dict[str, RecordMembership] = {}
     for key, rec, edges in zip(keys, records, edge_lists):
         if isinstance(edges, BaseException):
-            out.legacy.add(key)
+            out.undecided.add(key)
             memberships[key] = await record_membership(graph_provider, rec, (), root_cache)
             continue
         memberships[key] = await record_membership(graph_provider, rec, edges, root_cache)
@@ -92,22 +96,25 @@ async def resolve_access(
             by_app[m.connector_id].append(key)
         else:
             out.legacy.add(key)
-    if projector is None:
+    if projector is None and graph_serves_scope_fields(graph_provider):
         projector = ScopeProjector(graph_provider.permission_stamp_graph())
     stamps: dict[str, ScopeFields] = {}
     moved = 0
     for app_id, ids in by_app.items():
+        if projector is None:      # the store does not serve scope fields: no stamp is written
+            out.undecided.update(ids)
+            continue
         try:
             projections = await projector.project(org_id, app_id, ids)
         except Exception as exc:
             logger.warning("record index %s: scope fields not computed for %d records of %s (%s); written legacy",
                            correlation_id, len(ids), app_id, type(exc).__name__)
-            out.legacy.update(ids)
+            out.undecided.update(ids)
             continue
         for rid in ids:
             p = projections.get(rid)
             if p is None:
-                out.legacy.add(rid)
+                out.undecided.add(rid)
             elif p.skipped:
                 out.skipped.add(rid)
             else:
@@ -115,7 +122,7 @@ async def resolve_access(
                 if p.refused or not p.fields.exact:
                     out.legacy.add(rid)
                 elif p.fields.stamp is Stamp.CONTAINER and _moved(memberships[rid], p):
-                    out.legacy.add(rid)
+                    out.undecided.add(rid)
                     moved += 1
     if moved:
         logger.info("record index %s: %d records changed groups or root while their access was read; written legacy",
@@ -124,8 +131,10 @@ async def resolve_access(
     for key, m in memberships.items():
         if key in out.skipped:
             continue
-        fields = ScopeFields.legacy() if key in out.legacy or not m.root_resolved else stamps.get(key, ScopeFields.legacy())
         if not m.root_resolved:
+            out.undecided.add(key)
+        fields = ScopeFields.legacy() if key in out.legacy or key in out.undecided else stamps.get(key, ScopeFields.legacy())
+        if key in out.undecided:
             out.legacy.add(key)
         out.payloads[key] = _payload(m.connector_id or "", m.record_group_ids, m.root_record_group_id, fields)
     logger.debug("record index %s: access for %d records (%d legacy, %d skipped)",

@@ -16,6 +16,7 @@ import {
   createLegacyConversationDropTask,
   withConversationLeftovers,
 } from '../../../../src/modules/enterprise_search/lifecycle/janitor-tasks';
+import { createInterruptedChatsTask } from '../../../../src/modules/enterprise_search/lifecycle/interrupted-chats-task';
 import { silentLogger } from '../../../libs/services/janitor/fake-kv';
 
 const DAY = 24 * 3600_000;
@@ -313,6 +314,59 @@ describe('chat janitor task registration', () => {
     expect(ossJanitorTasks(deps).map((t) => t.name)).to.not.include('conversationPurge');
     const names = ossJanitorTasks({ ...deps, appConfig: {} as never }).map((t) => t.name);
     expect(names).to.include.members(['conversationPurge', 'conversationDeletedAtBackfill', 'legacyConversationDrop']);
+  });
+});
+
+describe('interruptedChats janitor task', () => {
+  const MINUTE = 60_000;
+  /** Ticks at the given minutes; `activityAt` is the chat's last sign of life as each tick reads it. */
+  const run = async (minutes: number[], activityAt: (minute: number) => number, fail = async () => true) => {
+    const start = NOW.getTime();
+    const marked: number[] = [];
+    let minute = 0;
+    const task = createInterruptedChatsTask(
+      () => ({
+        isConnected: () => true,
+        listIdleRuns: async (_since: number, until: number) =>
+          [{ orgId: ORG, id: 's1', userId: 'u1', lastActivityAt: start + activityAt(minute) * MINUTE }].filter((c) => c.lastActivityAt <= until),
+      }),
+      async () => {
+        marked.push(minute);
+        return fail();
+      },
+    );
+    let cursor: Record<string, unknown> = {};
+    for (minute of minutes) {
+      const out = await task.runBatch(ctx({ now: new Date(start + minute * MINUTE), cursor }));
+      // The runner stores the cursor as JSON.
+      cursor = JSON.parse(JSON.stringify(out.cursor)) as Record<string, unknown>;
+    }
+    return marked;
+  };
+
+  it('marks a chat whose run stopped beating, at the third look', async () => {
+    expect(await run([1, 2, 3, 4], () => 0)).to.deep.equal([4]);
+  });
+
+  it('never marks a live run, however long it takes, nor one that beats again after a database outage', async () => {
+    const hour = Array.from({ length: 60 }, (_, i) => i + 1);
+    expect(await run(hour, (m) => m - 0.5)).to.deep.equal([]);
+    // Away from minute 10 to 20: the first looks after it see the last beat before it, then the run beats again.
+    expect(await run([9, 20, 21, 22, 23], (m) => (m < 21 ? 8.5 : m - 0.5))).to.deep.equal([]);
+  });
+
+  it('looks closer together than a heartbeat count once', async () => {
+    expect(await run([3, 3.1, 3.2, 3.3], () => 0)).to.deep.equal([]);
+  });
+
+  it('tries again when the chat could not be marked', async () => {
+    let calls = 0;
+    const marked = await run([2, 3, 4, 5], () => 0, async () => {
+      calls += 1;
+      if (calls === 1) throw new Error('database away');
+      return true;
+    });
+    expect(marked).to.deep.equal([4, 5]);
   });
 });
 

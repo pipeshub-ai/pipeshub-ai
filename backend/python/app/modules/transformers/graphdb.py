@@ -10,6 +10,7 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.data_store.data_store import TransactionStore
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.models.blocks import SemanticMetadata
 from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
 from app.modules.entity_resolution.keys import taxonomy_node_key
@@ -29,10 +30,14 @@ from app.modules.entity_resolution.organizations import searchable_organizations
 from app.modules.transformers.transformer import TransformContext, Transformer
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.taxonomy import edge_spellings
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Fields an edge read returns that are not edge properties to write back.
 _EDGE_READ_ONLY_FIELDS = frozenset({"_from", "_to", "_key", "_id", "_rev", "name"})
+# Tries of one record's write when a taxonomy node it links is deleted under it: each of the
+# record's nodes can go once, one after the other.
+_NODE_GONE_ATTEMPTS = 10
 
 
 @dataclass
@@ -117,7 +122,7 @@ class GraphDBTransformer(Transformer):
                     if skip_reason:
                         status_doc["reason"] = skip_reason
                     self.logger.debug(
-                        "🎯 Upserting extraction status for document"
+                        "Upserting extraction status for document"
                     )
                     # batch_update_nodes returns bool only (not updated docs): True if all
                     # nodes matched, False if any record was missing (see provider warning log).
@@ -126,13 +131,13 @@ class GraphDBTransformer(Transformer):
                     )
                     if not success:
                         self.logger.warning(
-                            "⚠️ Failed to update indexing status for record %s - record may not exist",
+                            "Failed to update indexing status for record %s - record may not exist",
                             record_id,
                         )
                         return []
                     record.extraction_status = status_doc["extractionStatus"]
             except Exception as e:
-                self.logger.error(f"❌ Error saving metadata to graph database: {str(e)}")
+                self.logger.error(f"Error saving metadata to graph database: {error_text(e)}")
                 raise
             return []
         else:
@@ -257,8 +262,9 @@ class GraphDBTransformer(Transformer):
             extracted_names=list(dict.fromkeys(entry.extracted_names)) or [entry.extracted_name],
         )
 
-    async def _write_canonical_nodes(self, resolution: EntityResolution) -> None:
-        """Create this record's new canonical nodes and add its new aliases,
+    async def _write_canonical_nodes(self, resolution: EntityResolution, *, all_nodes: bool = False) -> None:
+        """Create this record's new canonical nodes (``all_nodes``: also the ones it
+        found, one of which has been deleted since) and add its new aliases,
         before the record's transaction opens.
 
         Both writes are idempotent and shared by every record that resolves
@@ -271,7 +277,7 @@ class GraphDBTransformer(Transformer):
             if entity.kind is ORGANIZATION:
                 continue  # link_organizations
             collection = entity.kind.collection
-            if entity.is_new:
+            if entity.is_new or all_nodes:
                 await provider.create_taxonomy_node_if_absent(
                     collection,
                     {
@@ -282,13 +288,15 @@ class GraphDBTransformer(Transformer):
                         "createdAtTimestamp": get_epoch_timestamp_in_ms(),
                     },
                 )
-            if entity.new_aliases:
+            # A node made again has lost the aliases it had.
+            aliases = list(dict.fromkeys([*entity.aliases, *entity.new_aliases])) if all_nodes else list(entity.new_aliases)
+            if aliases:
                 try:
                     await provider.add_taxonomy_aliases(
                         collection,
                         entity.key,
-                        list(entity.new_aliases),
-                        [normalize_name(alias) for alias in entity.new_aliases],
+                        aliases,
+                        [normalize_name(alias) for alias in aliases],
                         org_id=resolution.org_id,
                     )
                 except Exception as exc:
@@ -296,7 +304,7 @@ class GraphDBTransformer(Transformer):
                     # record's taxonomy over it would cost far more.
                     self.logger.warning(
                         "entity_resolution: aliases not recorded for %s/%s: %s",
-                        collection, entity.key, exc,
+                        collection, entity.key, error_text(exc),
                     )
 
     async def link_organizations(self, record: object, resolution: EntityResolution) -> list[EntityRecord]:
@@ -323,29 +331,32 @@ class GraphDBTransformer(Transformer):
                     await provider.create_organization_if_absent(
                         org_id, {"id": entity.key, "name": entity.name, "normalizedName": entity.normalized},
                     )
-            await provider.delete_record_entity_relations(
-                record_id, CollectionNames.ORGS.value, EntityOrigin.EXTRACTED.value,
+            # One replace, run again when another writer holds the record: a conflict only logged here would leave the
+            # old links until the record's content changes.
+            await self.graph_data_store.execute_idempotent_in_transaction(
+                lambda tx_store: tx_store.replace_record_entity_relations(
+                    record_id, [CollectionNames.ORGS.value], EntityOrigin.EXTRACTED.value, [
+                        {
+                            "_from": f"{CollectionNames.RECORDS.value}/{record_id}",
+                            "_to": f"{CollectionNames.ORGS.value}/{entity.key}",
+                            "edgeType": EntityRelations.MENTIONS.value,
+                            "origin": EntityOrigin.EXTRACTED.value,
+                            "source": "extraction",
+                            "extractedName": entity.extracted_name,
+                            "createdAtTimestamp": now,
+                            "updatedAtTimestamp": now,
+                        }
+                        for entity in entities
+                    ],
+                ),
             )
             if not entities:
                 return []
-            await provider.batch_create_entity_relations([
-                {
-                    "_from": f"{CollectionNames.RECORDS.value}/{record_id}",
-                    "_to": f"{CollectionNames.ORGS.value}/{entity.key}",
-                    "edgeType": EntityRelations.MENTIONS.value,
-                    "origin": EntityOrigin.EXTRACTED.value,
-                    "source": "extraction",
-                    "extractedName": entity.extracted_name,
-                    "createdAtTimestamp": now,
-                    "updatedAtTimestamp": now,
-                }
-                for entity in entities
-            ])
             searchable = await searchable_organizations(provider, org_id, [e.key for e in entities])
         except Exception as exc:
             self.logger.warning(
                 "entity_resolution: organisations of record %s not linked (%d): %s",
-                record_id, len(entities), exc,
+                record_id, len(entities), error_text(exc),
             )
             return []
         points = [
@@ -364,7 +375,7 @@ class GraphDBTransformer(Transformer):
                 [{"id": p.entity_id, "type": EntityType.ORGANIZATION.value} for p in points], org_id,
             )
         except Exception as exc:
-            self.logger.warning("entity_resolution: organisation membership not read for record %s: %s", record_id, exc)
+            self.logger.warning("entity_resolution: organisation membership not read for record %s: %s", record_id, error_text(exc))
             return points
         out = []
         for point in points:
@@ -587,9 +598,9 @@ class GraphDBTransformer(Transformer):
             if plan.stale:
                 deleted_count = await tx_store.batch_delete_edges(plan.stale, plan.collection)
                 for edge in plan.stale:
-                    self.logger.info(f"🗑️ Deleted stale {plan.label} edge: {record_id} -> {edge['to_collection']}/{edge['to_id']}")
-                self.logger.info(
-                    f"🧹 Deleted {deleted_count} stale {plan.label} edges for record {record_id}"
+                    self.logger.debug(f"Deleted stale {plan.label} edge: {record_id} -> {edge['to_collection']}/{edge['to_id']}")
+                self.logger.debug(
+                    f"Deleted {deleted_count} stale {plan.label} edges for record {record_id}"
                 )
 
     # ------------------------------------------------------------------
@@ -627,19 +638,28 @@ class GraphDBTransformer(Transformer):
         entity nodes referenced during this call (newly created or reused).
         The caller uses these to sync entities to the vector store.
         """
-        self.logger.debug("🚀 Saving metadata to graph database")
-        if resolution is not None:
-            await self._write_canonical_nodes(resolution)
-            await self._write_hierarchy_edges(metadata, resolution)
-        # Records sharing taxonomy nodes collide on them (Neo4j deadlocks,
-        # ArangoDB errorNum 1200); the write below re-reads the record's edges
-        # and writes only the difference, so it is safe to run again.
-        return await self.graph_data_store.execute_idempotent_in_transaction(
-            self._write_record_metadata,
-            record_id, metadata, virtual_record_id,
-            is_vlm_ocr_processed=is_vlm_ocr_processed, resolution=resolution,
-            write_status=write_status,
-        )
+        self.logger.debug("Saving metadata to graph database")
+        attempt = 1
+        while True:
+            if resolution is not None:
+                await self._write_canonical_nodes(resolution, all_nodes=attempt > 1)
+                await self._write_hierarchy_edges(metadata, resolution)
+            # Records sharing taxonomy nodes collide on them (Neo4j deadlocks,
+            # ArangoDB errorNum 1200); the write below re-reads the record's edges
+            # and writes only the difference, so it is safe to run again.
+            try:
+                return await self.graph_data_store.execute_idempotent_in_transaction(
+                    self._write_record_metadata,
+                    record_id, metadata, virtual_record_id,
+                    is_vlm_ocr_processed=is_vlm_ocr_processed, resolution=resolution,
+                    write_status=write_status,
+                )
+            except TaxonomyNodeGoneError:
+                # The delete of a connector takes the nodes only its records linked: one this
+                # record had found went before the link to it was written. It is written again.
+                if attempt >= _NODE_GONE_ATTEMPTS:
+                    raise
+                attempt += 1
 
     async def write_taxonomy(
         self,
@@ -669,8 +689,10 @@ class GraphDBTransformer(Transformer):
         await self.graph_data_store.execute_idempotent_in_transaction(
             self._clear_classification_edges, record_id,
         )
-        await self.graph_data_store.graph_provider.delete_record_entity_relations(
-            record_id, CollectionNames.ORGS.value, EntityOrigin.EXTRACTED.value,
+        await self.graph_data_store.execute_idempotent_in_transaction(
+            lambda tx_store: tx_store.delete_record_entity_relations(
+                record_id, CollectionNames.ORGS.value, EntityOrigin.EXTRACTED.value,
+            ),
         )
 
     async def _clear_classification_edges(self, tx_store: TransactionStore, record_id: str) -> None:
@@ -703,7 +725,7 @@ class GraphDBTransformer(Transformer):
             )
 
             if record is None:
-                self.logger.error(f"❌ Record {record_id} not found in database")
+                self.logger.error(f"Record {record_id} not found in database")
                 raise Exception(f"Record {record_id} not found in database")
 
             # Use orgId stored on the record node for entity metadata
@@ -745,7 +767,7 @@ class GraphDBTransformer(Transformer):
                         record_group_ids=record_group_ids_placeholder,
                     ))
                 else:
-                    self.logger.warning(f"⚠️ No department found for: {department}")
+                    self.logger.warning(f"No department found for: {department}")
 
             if metadata.departments is not None:
                 dept_plan = await self._plan_edges(
@@ -765,7 +787,7 @@ class GraphDBTransformer(Transformer):
                 )
             else:
                 category_node = None
-                self.logger.warning("⚠️ No category extracted for record %s", record_id)
+                self.logger.warning("No category extracted for record %s", record_id)
             if category_node is not None:
                 category_key = category_node.key
                 cat_to = f"{CollectionNames.CATEGORIES.value}/{category_node.key}"
@@ -915,7 +937,7 @@ class GraphDBTransformer(Transformer):
             )
 
             self.logger.debug(
-                "🚀 Metadata saved successfully for document"
+                "Metadata saved successfully for document"
             )
             if not write_status:
                 return touched_entities
@@ -938,22 +960,22 @@ class GraphDBTransformer(Transformer):
                 status_doc["isVLMOcrProcessed"] = True
 
             self.logger.debug(
-                "🎯 Upserting extraction status (COMPLETED) for document"
+                "Upserting extraction status (COMPLETED) for document"
             )
             success = await tx_store.batch_update_nodes(
                 [status_doc], CollectionNames.RECORDS.value
             )
             if not success:
                 self.logger.warning(
-                    "⚠️ Failed to update extraction status for record %s - record may not exist",
+                    "Failed to update extraction status for record %s - record may not exist",
                     record_id,
                 )
                 return touched_entities
 
         except Exception as e:
-            # execute_idempotent_in_transaction retries and logs write conflicts.
-            if not self.graph_data_store.graph_provider.is_write_conflict(e):
-                self.logger.error(f"❌ Error saving metadata to graph database: {str(e)}")
+            # execute_idempotent_in_transaction retries and logs write conflicts; save_metadata_to_db runs again when a node went.
+            if not isinstance(e, TaxonomyNodeGoneError) and not self.graph_data_store.graph_provider.is_write_conflict(e):
+                self.logger.error(f"Error saving metadata to graph database: {error_text(e)}")
             raise
 
         return touched_entities

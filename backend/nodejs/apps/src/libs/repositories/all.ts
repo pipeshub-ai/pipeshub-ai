@@ -2,6 +2,7 @@ import { DocStoreNotReady, mongoFallbacks } from './store-select';
 import { Logger } from '../services/logger.service';
 import { getActivityRepository } from './activity';
 import { getConnectorsConfigRepository } from './connectors-config';
+import { getCitationVerificationReader } from './citation-verification';
 import { getConversationRepository } from './conversation';
 import { getCredentialRepository } from './credential';
 import { getDelegationRepository } from './delegation';
@@ -32,6 +33,7 @@ import { getUserRepository } from './user';
 export const REPOSITORIES: Record<string, () => unknown> = {
   activity: getActivityRepository,
   'connectors-config': getConnectorsConfigRepository,
+  'citation-verification': getCitationVerificationReader,
   conversation: getConversationRepository,
   credential: getCredentialRepository,
   delegation: getDelegationRepository,

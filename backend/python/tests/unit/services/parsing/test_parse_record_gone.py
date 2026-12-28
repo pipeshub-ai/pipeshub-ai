@@ -38,10 +38,12 @@ class Rig:
         self.client = object.__new__(ParsingClient)
         self.locks = InProcessLocks()
         self.sent: list[dict[str, str]] = []
+        self.earlier: list[bool] = []
         self.replies = list(replies)
 
         async def once(*_args: Any, extra_fields: dict[str, str], **_kw: Any) -> ParseResult:  # noqa: ANN401
             self.sent.append(dict(extra_fields))
+            self.earlier.append(bool(_kw.get("earlier_delivered", False)))
             reply = self.replies.pop(0)
             if isinstance(reply, Exception):
                 raise reply
@@ -130,3 +132,14 @@ async def test_after_the_reparse_cap_the_consumers_own_checks_still_stop_a_real_
     rig.guard.clock = lambda: 10_000.0
     with pytest.raises(RecordGone):
         await ensure_record_alive(ORG, REC, "embed")
+
+
+async def test_a_reparse_after_a_410_remembers_that_an_earlier_answer_of_the_call_reached_the_service() -> None:
+    """503 then 410, the record is live, the parse is sent again: a refusal answered then is not "nothing was sent"."""
+    gone = ParsingClientError(code=ParseErrorCode.RECORD_GONE, message="the delete marker changed", earlier_delivered=True)
+    rig = Rig([gone, _ok()], AsyncMock(return_value=ProbeResult(True, True, 1)), wm="100")
+    await rig.parse()
+    assert rig.earlier == [False, True]
+    rig = Rig([_gone(), _ok()], AsyncMock(return_value=ProbeResult(True, True, 1)), wm="100")
+    await rig.parse()
+    assert rig.earlier == [False, False], "a 410 that nothing preceded leaves the next refusal uncounted"

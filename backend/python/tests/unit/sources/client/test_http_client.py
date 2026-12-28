@@ -368,7 +368,7 @@ class TestExecute:
         assert call_args[1]["json"] == {"a": 1}
         assert "files" not in call_args[1]
 
-    def test_to_json_omits_files_when_unset(self) -> None:
+    def test_to_json_omits_files_mode(self) -> None:
         request = HTTPRequest(url="https://api.example.com/items", method="GET")
         assert "files" not in request.to_json()
 
@@ -466,7 +466,7 @@ class TestResilience:
         assert HTTPClient(token="t").resilience is None
 
     @pytest.mark.asyncio
-    async def test_no_resilience_when_unset(self):
+    async def test_no_resilience_mode(self):
         """Regression guard for the 40+ HTTPClient subclasses that pass nothing."""
         from app.sources.client.http.address_guard import AddressGuardTransport
 

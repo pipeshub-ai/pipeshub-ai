@@ -18,7 +18,7 @@ const RUNTIME_EXPORTS: Record<string, readonly string[]> = {
   'agent-erasures': ['AGENT_DELETION_STATES'],
   'approval-rules': ['usualApprovalRules'],
   'approver-directory': ['actorOnlyApprovers'],
-  'chat-path-metrics': ['noChatPathMetrics'],
+  'chat-path-metrics': ['CHAT_PATHS', 'CHAT_SURFACES', 'CHAT_TURN_OUTCOMES', 'noChatPathMetrics'],
   'cost-ledger': ['noSharedBudgets', 'noCostEraser'],
   'data-eraser-extension': ['DATA_ERASER_EXTENSION', 'noDataEraserExtension'],
   'journal-store': ['validatingPreparer'],
@@ -28,6 +28,8 @@ const RUNTIME_EXPORTS: Record<string, readonly string[]> = {
   'engine-signins': ['ENGINE_SIGNIN_ERASER', 'everyOrgAllowsSignIns'],
   inbox: ['INBOX_ERASER'],
   'model-accounts': ['MODEL_ACCOUNT_ERASER'],
+  // The run input fields that keep a run's history (inline, sealed, or sealed by reference), which a record redaction rewrites.
+  'run-history-redaction': ['HISTORY_FIELDS'],
   'personal-instances': ['PERSONAL_INSTANCE_ERASER'],
   'rated-answers': ['noRatedAnswerSink'],
   'record-access': ['RecordAccessUnavailableError'],

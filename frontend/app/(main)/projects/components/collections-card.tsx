@@ -8,6 +8,7 @@ import { ChatApi, type KnowledgeBaseForChat } from '@/chat/api';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters } from '@/chat/types';
 import type { ProjectKnowledgeScope } from '@/chat/project-types';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const COLLECTIONS_PAGE_LIMIT = 100;
 
@@ -129,12 +130,14 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
           .filter(({ saved }) => saved?.connector === 'KB')
           .map(({ id, saved }) => ({
             id,
-            name: saved?.name ?? id,
+            name: saved?.name ?? '',
+            // The server could not check it: shown as loading, never as a blank row, and not saved as its name.
+            label: saved?.name || t('chat.sourceLoading', { defaultValue: 'Loading…' }),
             nodeType: saved?.nodeType || BELOW_APPS[key],
             connector: 'KB',
           })),
       ),
-    [knowledgeScope, appliedFilters, metaCache],
+    [knowledgeScope, appliedFilters, metaCache, t],
   );
 
   const persist = useCallback(
@@ -197,16 +200,10 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
     [appliedFilters, catalogById, knowledgeScope, onChange],
   );
 
-  if (isLoading) {
-    return (
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
-        {t('common.loading', { defaultValue: 'Loading…' })}
-      </Text>
-    );
-  }
+  if (isLoading) return <ListSkeleton variant="menu-row" count={3} />;
   if (loadError) {
     return (
-      <Text size="2" style={{ color: '#ef4444' }}>
+      <Text size="2" style={{ color: 'var(--red-11)' }}>
         {t('chat.projects.workspace.failedToLoadCollections', {
           defaultValue: 'Failed to load collections',
         })}

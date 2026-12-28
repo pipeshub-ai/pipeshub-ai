@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Flex, Button } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 
@@ -17,7 +18,7 @@ export interface SettingsSaveBarProps {
   onSave: () => void | Promise<void>;
   /** External loading state (e.g. from an API call in the parent) */
   isSaving?: boolean;
-  /** Label for the save button — defaults to "Save" */
+  /** Label for the save button — defaults to the translated "Save" */
   saveLabel?: string;
 }
 
@@ -45,8 +46,9 @@ export function SettingsSaveBar({
   onDiscard,
   onSave,
   isSaving = false,
-  saveLabel = 'Save',
+  saveLabel,
 }: SettingsSaveBarProps) {
+  const { t } = useTranslation();
   const [localSaving, setLocalSaving] = useState(false);
 
   const isActuallySaving = isSaving || localSaving;
@@ -94,16 +96,16 @@ export function SettingsSaveBar({
         disabled={isActuallySaving}
         style={{ cursor: 'pointer' }}
       >
-        Discard changes
+        {t('common.discardChanges')}
       </Button>
       <LoadingButton
         size="2"
         variant="solid"
         onClick={handleSave}
         loading={isActuallySaving}
-        loadingLabel="Saving..."
+        loadingLabel={t('common.saving')}
       >
-        {saveLabel}
+        {saveLabel ?? t('common.save')}
       </LoadingButton>
     </Flex>
   );

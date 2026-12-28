@@ -36,6 +36,8 @@ from app.config.constants.service import config_node_constants
 from app.harness.assembly.services import HarnessServices
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.config.configuration_service import ConfigurationService
 
 KEY = config_node_constants.AGENT_HARNESS_APPROVALS.value
@@ -52,8 +54,15 @@ async def _document(config: Any) -> dict[str, Any]:
     return dict(current)
 
 
-async def _stored(config: Any, document: dict[str, Any]) -> dict[str, Any]:
-    if not await config.set_config(KEY, document):
+async def _stored(config: Any, merge: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+    """``merge`` applied to the document as the compare-and-set reads it, so a change made since the seed's own read
+    is kept, and a retry merges into what is stored then."""
+    def mutate(current: Any) -> dict[str, Any]:  # noqa: ANN401
+        if current is not None and not isinstance(current, dict):
+            raise SystemExit(f"{KEY} holds {type(current).__name__}, not a document")
+        return merge(dict(current or {}))
+
+    if not await config.update_config(KEY, mutate):
         raise SystemExit(f"{KEY} was not written")
     stored = await config.get_config(KEY, default=None, use_cache=False)
     if not isinstance(stored, dict):
@@ -64,10 +73,12 @@ async def _stored(config: Any, document: dict[str, Any]) -> dict[str, Any]:
 async def write_rules(fields: dict[str, Any], config: ConfigurationService | None = None) -> dict[str, Any]:
     """The deployment's rule with ``fields`` set (a None removes its key), as stored and read back."""
     config = config or HarnessServices().config_service()
-    document = await _document(config)
-    rules = {**dict(document.get("default") or {}), **fields}
-    document["default"] = {key: value for key, value in rules.items() if value is not None}
-    stored = (await _stored(config, document)).get("default") or {}
+
+    def merge(document: dict[str, Any]) -> dict[str, Any]:
+        rules = {**dict(document.get("default") or {}), **fields}
+        return {**document, "default": {key: value for key, value in rules.items() if value is not None}}
+
+    stored = (await _stored(config, merge)).get("default") or {}
     if any(stored.get(key) != value for key, value in fields.items()):
         raise SystemExit(f"{KEY} reads back as {json.dumps(stored)[:200]}")
     return stored
@@ -100,7 +111,13 @@ async def write_human(instance_id: str, *, keep_class_rules: bool, config: Any =
     rules = dict(document.get("default") or {})
     merged, removed = human_rules(rules, tool_id, keep_class_rules=keep_class_rules)
     if merged != rules:
-        stored = await _stored(config, {**document, "default": merged})
+        def merge(current: dict[str, Any]) -> dict[str, Any]:
+            now, gone = human_rules(dict(current.get("default") or {}), tool_id, keep_class_rules=keep_class_rules)
+            removed.clear()
+            removed.update(gone)  # what this write removed, read as it was written
+            return {**current, "default": now}
+
+        stored = await _stored(config, merge)
         rule = stored.get("default") or {}
         if rule.get("tools", {}).get(tool_id) != "ask" or any(key in rule for key in removed):
             raise SystemExit(f"{KEY} reads back as {json.dumps(stored)[:400]}")
@@ -112,6 +129,15 @@ async def write_human(instance_id: str, *, keep_class_rules: bool, config: Any =
 
 INSTANCES_KEY = "/services/toolset-instances"
 GITHUB_INSTANCE_NAME = "GitHub"
+
+
+def _with_instance(current: Any, instance: dict[str, Any]) -> list[Any]:  # noqa: ANN401
+    """The stored list with ``instance`` added, every other row as it is stored now (one list holds every org's)."""
+    if not isinstance(current, list):
+        raise SystemExit(f"{INSTANCES_KEY} holds {type(current).__name__}, not a list")
+    if any(isinstance(i, dict) and i.get("_id") == instance["_id"] for i in current):
+        return list(current)
+    return [*current, instance]
 
 
 async def write_github(org_id: str, user_id: str) -> None:
@@ -134,7 +160,7 @@ async def write_github(org_id: str, user_id: str) -> None:
             "authType": "OAUTH", "orgId": org_id, "createdBy": user_id, "scope": "org",
             "createdAtTimestamp": now, "updatedAtTimestamp": now,
         }
-        if not await config.set_config(INSTANCES_KEY, [*instances, found]):
+        if not await config.update_config(INSTANCES_KEY, lambda current: _with_instance(current, found), default=[]):
             raise SystemExit(f"{INSTANCES_KEY} was not written")
     toolset_path = f"/services/toolsets/{found['_id']}/{user_id}"
     auth = {
@@ -142,7 +168,7 @@ async def write_github(org_id: str, user_id: str) -> None:
         "userId": user_id, "credentials": {"access_token": token, "token_type": "bearer"},
         "updatedAtTimestamp": int(time.time() * 1000),
     }
-    if not await config.set_config(toolset_path, auth):
+    if not await config.update_config(toolset_path, lambda _current: auth):
         raise SystemExit(f"{toolset_path} was not written")
     stored = await config.get_config(toolset_path, default=None, use_cache=False)
     if not isinstance(stored, dict) or stored.get("isAuthenticated") is not True:

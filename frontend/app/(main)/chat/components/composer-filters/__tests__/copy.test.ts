@@ -4,7 +4,7 @@ import path from 'node:path';
 
 const LOCALES = path.resolve(__dirname, '../../../../../../lib/i18n/locales');
 // Names of controls and file formats keep their capital inside a sentence.
-const PROPER = new Set(['Author']);
+const PROPER = new Set(['Author', 'Last']);
 
 function leaves(node: unknown, prefix = ''): Array<[string, string]> {
   if (typeof node === 'string') return [[prefix, node]];

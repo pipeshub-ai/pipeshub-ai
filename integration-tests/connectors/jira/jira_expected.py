@@ -11,6 +11,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     PermissionModel,
 )
+from app.connectors.sources.atlassian.jira.work_fields import work_field_ids, work_fields_of
 from app.connectors.sources.atlassian.jira_cloud.connector import (
     PLACEHOLDER_REVISION_PREFIX,
 )
@@ -25,9 +26,20 @@ from app.models.entities import (
     RecordType,
     TicketRecord,
 )
+from app.models.work_state import StateCategory, state_category_of
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
 from connectors.jira.constants import connector_base_url
 from connectors.jira.jira_test_utils import parse_jira_timestamp
+
+
+# Jira's own category of a status, by its key.
+_STATE_CATEGORIES = {
+    "new": StateCategory.NOT_STARTED,
+    "indeterminate": StateCategory.IN_PROGRESS,
+    "done": StateCategory.DONE,
+}
+# A done issue closed with one of these was not carried out.
+_CANCELLED_RESOLUTIONS = {"Won't Do", "Won't Fix", "Duplicate", "Cannot Reproduce", "Declined"}
 
 
 class JiraExpected:
@@ -117,6 +129,9 @@ class JiraExpected:
         status_obj = fields.get("status", {}) or {}
         source_status = status_obj.get("name") if status_obj else None
         status = vm.map_status(source_status)
+        category = _STATE_CATEGORIES.get(((status_obj or {}).get("statusCategory") or {}).get("key"))
+        if category is StateCategory.DONE and (fields.get("resolution") or {}).get("name") in _CANCELLED_RESOLUTIONS:
+            category = StateCategory.CANCELLED
 
         priority_obj = fields.get("priority", {}) or {}
         priority = vm.map_priority(priority_obj.get("name") if priority_obj else None)
@@ -142,6 +157,11 @@ class JiraExpected:
             or connector_base_url()
         ).rstrip("/")
         weburl = f"{base_url}/browse/{key}" if base_url and key else None
+
+        # Sprints and story points are custom fields with ids of their own on every site.
+        site_fields = await datasource.get_fields()
+        assert site_fields.status == 200, f"get_fields() failed: HTTP {site_fields.status}"
+        custom = work_fields_of(fields, work_field_ids(site_fields.json()))
 
         # As apply_issue_access_settled writes it for a team connector: an issue with
         # a security level is limited to the level's members, and an explicit null
@@ -188,6 +208,13 @@ class JiraExpected:
             parent_node_id=None,
             status=status,
             source_status=source_status,
+            state_category=state_category_of(status, category),
+            labels=fields.get("labels") or [],
+            components=[c["name"] for c in fields.get("components") or []],
+            fix_versions=[v["name"] for v in fields.get("fixVersions") or []],
+            iterations=custom.get("iterations", []),
+            iteration_ids=custom.get("iteration_ids", []),
+            story_points=custom.get("story_points"),
             resolved_at=resolved_at,
             due_date=due_date,
             priority=priority,
@@ -219,6 +246,9 @@ class JiraExpected:
         rec.external_revision_id = f"{PLACEHOLDER_REVISION_PREFIX}{rec.source_updated_at}"
         rec.mime_type = MimeTypes.UNKNOWN.value
         rec.is_placeholder = True
+        # A stub is kept for its place in the hierarchy: of the work fields it holds the category only.
+        rec.labels, rec.components, rec.fix_versions, rec.iterations, rec.iteration_ids = [], [], [], [], []
+        rec.story_points = None
         return rec
 
     @staticmethod

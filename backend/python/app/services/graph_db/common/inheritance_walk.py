@@ -13,8 +13,10 @@ for memory and split. Accepted: the cost gate holds wherever the single statemen
 
 Guarantee: the same set as a single read-committed statement ``(seed)<-[:INHERIT_PERMISSIONS*0..depth]-(r)`` returns, and no
 stronger. A node no writer touches while the walk runs is found. A node moved between its old and its new parent at the moment
-the walk is between the two may be missed, as it may be by the single statement. Whatever the walk returns is decided again per
-record by ``check_access``, so a hit can never be an over-admit.
+the walk is between the two may be missed, as it may be by the single statement. A reader may read a parent's two edge chains one
+after the other (Neo4j's set plan reads the hierarchy chain whole, then the inheritance chain): a child whose edges are written in
+between, a window as long as the first read (about a second at a million children), may then be missed too. Whatever the walk
+returns is decided again per record by ``check_access``, so a hit can never be an over-admit.
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ class WalkBounds:
 
     frontier_chunk: int = 1000  # parents (and seeds) one statement reads
     child_page: int = 250000  # children one statement returns. Parents are packed into statements up to it; a parent with more is paged
+    # children one page of a paged parent returns (None: ``child_page``), for a reader whose paged statement holds more a child
+    paged_page: int | None = None
 
 
 DEFAULT_BOUNDS = WalkBounds()
@@ -60,7 +64,9 @@ class Read:
 # Reads the nodes with these ids themselves (the seeds, level 0).
 ReadNodes = Callable[[Sequence[str]], Awaitable[Read]]
 # Reads the children of these parents. With ``page`` None, all of them, in one pass (a node more than one of the parents has comes
-# once for each). With a page: in ascending node id, after ``after``, at most ``page`` of them; ``count`` and ``last`` say how many.
+# once for each, and a reader may return a child joined to its parent by two edges twice). With a page: in ascending node id, after
+# ``after``, at most ``page`` of them; ``count`` and ``last`` say how many children the page read, which may be more than it returns
+# (a reader may check part of what it reads only on the page).
 ReadChildren = Callable[[Sequence[str], str, int | None], Awaitable[Read]]
 
 
@@ -96,6 +102,31 @@ def _statements(parents: Sequence[str], degrees: dict[str, int], page: int, most
         yield group, False
 
 
+async def read_pages(
+    read_page: Callable[[str, int], Awaitable[Read]], page: int, take: Callable[[Read], Awaitable[None] | None], *,
+    done: Callable[[], bool] | None = None,
+) -> None:
+    """Every page of one read in ascending node id, each after the last id of the page before, handed to ``take`` (awaited when
+    it returns an awaitable); a page the store refuses for memory is read again in smaller pages. Stops early once ``done()``."""
+    after = ""
+    while True:
+        try:
+            got = await read_page(after, page)
+        except StatementTooLarge:
+            if page <= 1:
+                raise
+            page = max(1, page // 2)  # the same rows, in smaller pages
+            continue
+        taken = take(got)
+        if taken is not None:
+            await taken
+        if got.count < page or (done is not None and done()):
+            return
+        if got.last <= after:  # a cursor that does not move would read the same page for ever
+            raise RuntimeError(f"the page after {after!r} ended at {got.last!r}: the cursor did not advance")
+        after = got.last
+
+
 async def walk_inheritance(
     seeds: Iterable[str],
     read_nodes: ReadNodes,
@@ -105,8 +136,9 @@ async def walk_inheritance(
     bounds: WalkBounds = DEFAULT_BOUNDS,
 ) -> list[tuple[Any, ...]]:
     """The payload of every matched node among the seeds and everything within ``depth`` inheritance steps below them. A node with
-    children comes once; a node without comes once for each parent it was read under (the caller keeps one)."""
-    if bounds.frontier_chunk < 1 or bounds.child_page < 1:
+    children comes once; a node without comes once each time a read returned it (under two parents, or twice under one: the caller
+    keeps one)."""
+    if bounds.frontier_chunk < 1 or bounds.child_page < 1 or (bounds.paged_page is not None and bounds.paged_page < 1):
         raise ValueError("a walk's bounds must be positive")
     seeds = list(dict.fromkeys(seeds))
     visited: set[str] = set()  # the nodes with children already read (a leaf is never read again)
@@ -127,21 +159,7 @@ async def walk_inheritance(
         take(await read_nodes(chunk), degrees)
 
     async def read_paged(parent: str, degree: int, page: int, below: dict[str, int]) -> None:
-        after = ""
-        while True:
-            try:
-                got = await read_children([parent], after, page)
-            except StatementTooLarge:
-                if page <= 1:
-                    raise
-                page = max(1, page // 2)  # the same children, in smaller pages
-                continue
-            take(got, below)
-            if got.count < page:
-                return
-            if got.last <= after:  # a cursor that does not move would read the same page for ever
-                raise RuntimeError(f"the page of children after {after!r} ended at {got.last!r}: the cursor did not advance")
-            after = got.last
+        await read_pages(lambda after, size: read_children([parent], after, size), page, lambda got: take(got, below))
 
     async def read_group(parents: Sequence[str], below: dict[str, int]) -> None:
         try:
@@ -160,7 +178,7 @@ async def walk_inheritance(
         below: dict[str, int] = {}
         for parents, paged in _statements(list(degrees), degrees, bounds.child_page, bounds.frontier_chunk):
             if paged:
-                await read_paged(parents[0], degrees[parents[0]], bounds.child_page, below)
+                await read_paged(parents[0], degrees[parents[0]], bounds.paged_page or bounds.child_page, below)
             else:
                 await read_group(parents, below)
         degrees = below

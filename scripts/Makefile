@@ -34,6 +34,12 @@ THIS_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 ROOT_DIR := $(abspath $(dir $(THIS_MAKEFILE))/..)
 PYTHON_ENV_FILE := $(ROOT_DIR)/backend/python/.env
 
+# Where the docker-* targets publish their ports. Docker publishes past the host's firewall and these stores have a
+# default password or none, so this computer only; `make docker-redis DEV_BIND_ADDRESS=0.0.0.0` opens one.
+DEV_BIND_ADDRESS ?= 127.0.0.1
+# An empty address would publish to every network, so it means the default, as it does in the Compose files.
+PUBLISH_ON := $(or $(strip $(DEV_BIND_ADDRESS)),127.0.0.1)
+
 # Helper function to source .env file
 # This is used at the start of shell commands to load environment variables
 # Usage: $(LOAD_ENV) && your_command
@@ -176,11 +182,11 @@ docker-redis: ## Start Redis container (reads REDIS_PASSWORD from .env)
 	REDIS_PASSWORD=$${REDIS_PASSWORD:-}; \
 	if [ -n "$$REDIS_PASSWORD" ]; then \
 		echo "$(YELLOW)Using REDIS_PASSWORD from .env$(NC)"; \
-		docker run -d --name redis --restart always -p 6379:6379 \
+		docker run -d --name redis --restart always -p $(PUBLISH_ON):6379:6379 \
 			redis:bookworm --requirepass "$$REDIS_PASSWORD" 2>/dev/null || echo "$(YELLOW)Redis container already exists or running$(NC)"; \
 	else \
 		echo "$(YELLOW)No REDIS_PASSWORD set, starting Redis without authentication$(NC)"; \
-		docker run -d --name redis --restart always -p 6379:6379 \
+		docker run -d --name redis --restart always -p $(PUBLISH_ON):6379:6379 \
 			redis:bookworm 2>/dev/null || echo "$(YELLOW)Redis container already exists or running$(NC)"; \
 	fi
 	@echo "$(GREEN)Redis container started on port 6379$(NC)"
@@ -191,12 +197,12 @@ docker-qdrant: ## Start Qdrant container (reads QDRANT_API_KEY from .env)
 	QDRANT_API_KEY=$${QDRANT_API_KEY:-}; \
 	if [ -n "$$QDRANT_API_KEY" ]; then \
 		echo "$(YELLOW)Using QDRANT_API_KEY from .env$(NC)"; \
-		docker run -d --name qdrant --restart always -p 6333:6333 -p 6334:6334 \
+		docker run -d --name qdrant --restart always -p $(PUBLISH_ON):6333:6333 -p $(PUBLISH_ON):6334:6334 \
 			-e QDRANT__SERVICE__API_KEY="$$QDRANT_API_KEY" \
 			qdrant/qdrant:v1.13.6 2>/dev/null || echo "$(YELLOW)Qdrant container already exists or running$(NC)"; \
 	else \
 		echo "$(YELLOW)No QDRANT_API_KEY set, starting Qdrant without authentication$(NC)"; \
-		docker run -d --name qdrant --restart always -p 6333:6333 -p 6334:6334 \
+		docker run -d --name qdrant --restart always -p $(PUBLISH_ON):6333:6333 -p $(PUBLISH_ON):6334:6334 \
 			qdrant/qdrant:v1.13.6 2>/dev/null || echo "$(YELLOW)Qdrant container already exists or running$(NC)"; \
 	fi
 	@echo "$(GREEN)Qdrant container started on ports 6333, 6334$(NC)"
@@ -209,7 +215,7 @@ docker-etcd: ## Start etcd container (reads ETCD_USERNAME, ETCD_PASSWORD from .e
 	if [ -n "$$ETCD_USERNAME" ] && [ -n "$$ETCD_PASSWORD" ]; then \
 		echo "$(YELLOW)Using ETCD_USERNAME and ETCD_PASSWORD from .env$(NC)"; \
 		docker run -d --name etcd-server --restart always \
-			-p 2379:2379 -p 2380:2380 \
+			-p $(PUBLISH_ON):2379:2379 -p $(PUBLISH_ON):2380:2380 \
 			-e ETCD_ROOT_PASSWORD="$$ETCD_PASSWORD" \
 			quay.io/coreos/etcd:v3.5.17 /usr/local/bin/etcd \
 			--name etcd0 \
@@ -220,7 +226,7 @@ docker-etcd: ## Start etcd container (reads ETCD_USERNAME, ETCD_PASSWORD from .e
 	else \
 		echo "$(YELLOW)No ETCD_USERNAME/ETCD_PASSWORD set, starting etcd without authentication$(NC)"; \
 		docker run -d --name etcd-server --restart always \
-			-p 2379:2379 -p 2380:2380 \
+			-p $(PUBLISH_ON):2379:2379 -p $(PUBLISH_ON):2380:2380 \
 			quay.io/coreos/etcd:v3.5.17 /usr/local/bin/etcd \
 			--name etcd0 \
 			--data-dir /etcd-data \
@@ -235,7 +241,7 @@ docker-arango: ## Start ArangoDB container (reads ARANGO_PASSWORD from .env)
 	@$(LOAD_ENV); \
 	ARANGO_PASSWORD=$${ARANGO_PASSWORD:-your_password}; \
 	echo "$(YELLOW)Using ARANGO_PASSWORD from .env (or default)$(NC)"; \
-	docker run -d --name arango --restart always -p 8529:8529 \
+	docker run -d --name arango --restart always -p $(PUBLISH_ON):8529:8529 \
 		-e ARANGO_ROOT_PASSWORD="$$ARANGO_PASSWORD" \
 		arangodb:3.12.4 2>/dev/null || echo "$(YELLOW)ArangoDB container already exists or running$(NC)"
 	@echo "$(GREEN)ArangoDB container started on port 8529$(NC)"
@@ -248,12 +254,12 @@ docker-neo4j: ## Start Neo4j container (reads NEO4J_USERNAME, NEO4J_PASSWORD fro
 	NEO4J_PASSWORD=$${NEO4J_PASSWORD:-}; \
 	if [ -n "$$NEO4J_PASSWORD" ]; then \
 		echo "$(YELLOW)Using NEO4J_USERNAME and NEO4J_PASSWORD from .env$(NC)"; \
-		docker run -d --name neo4j --restart always -p 7474:7474 -p 7687:7687 \
+		docker run -d --name neo4j --restart always -p $(PUBLISH_ON):7474:7474 -p $(PUBLISH_ON):7687:7687 \
 			-e NEO4J_AUTH="$$NEO4J_USERNAME/$$NEO4J_PASSWORD" \
 			neo4j:5.26.2-community 2>/dev/null || echo "$(YELLOW)Neo4j container already exists or running$(NC)"; \
 	else \
 		echo "$(YELLOW)No NEO4J_PASSWORD set, starting Neo4j with authentication disabled$(NC)"; \
-		docker run -d --name neo4j --restart always -p 7474:7474 -p 7687:7687 \
+		docker run -d --name neo4j --restart always -p $(PUBLISH_ON):7474:7474 -p $(PUBLISH_ON):7687:7687 \
 			-e NEO4J_AUTH=none \
 			neo4j:5.26.2-community 2>/dev/null || echo "$(YELLOW)Neo4j container already exists or running$(NC)"; \
 	fi
@@ -269,7 +275,7 @@ docker-mongo: ## Start MongoDB container (reads MONGO_URI from .env to extract c
 	MONGO_PASSWORD=$${MONGO_PASSWORD:-password}; \
 	echo "$(YELLOW)Using MongoDB credentials from MONGO_URI in .env$(NC)"; \
 	echo "$(YELLOW)Username: $$MONGO_USERNAME$(NC)"; \
-	docker run -d --name mongodb --restart always -p 27017:27017 \
+	docker run -d --name mongodb --restart always -p $(PUBLISH_ON):27017:27017 \
 		-e MONGO_INITDB_ROOT_USERNAME="$$MONGO_USERNAME" \
 		-e MONGO_INITDB_ROOT_PASSWORD="$$MONGO_PASSWORD" \
 		mongo:8.0.6 2>/dev/null || echo "$(YELLOW)MongoDB container already exists or running$(NC)"
@@ -277,7 +283,7 @@ docker-mongo: ## Start MongoDB container (reads MONGO_URI from .env to extract c
 
 docker-zookeeper: ## Start Zookeeper container
 	@echo "$(BLUE)Starting Zookeeper container...$(NC)"
-	@docker run -d --name zookeeper --restart always -p 2181:2181 \
+	@docker run -d --name zookeeper --restart always -p $(PUBLISH_ON):2181:2181 \
 		-e ZOOKEEPER_CLIENT_PORT=2181 \
 		-e ZOOKEEPER_TICK_TIME=2000 \
 		confluentinc/cp-zookeeper:7.9.0 2>/dev/null || echo "$(YELLOW)Zookeeper container already exists or running$(NC)"
@@ -292,7 +298,7 @@ docker-kafka: docker-zookeeper ## Start Kafka container (reads KAFKA_SASL_* from
 	KAFKA_SASL_PASSWORD=$${KAFKA_SASL_PASSWORD:-}; \
 	if [ "$$KAFKA_SASL_ENABLED" = "true" ] && [ -n "$$KAFKA_SASL_USERNAME" ] && [ -n "$$KAFKA_SASL_PASSWORD" ]; then \
 		echo "$(YELLOW)Starting Kafka with SASL authentication$(NC)"; \
-		docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 9092:9092 \
+		docker run -d --name kafka --restart always --link zookeeper:zookeeper -p $(PUBLISH_ON):9092:9092 \
 			-e KAFKA_BROKER_ID=1 \
 			-e KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181 \
 			-e KAFKA_ADVERTISED_LISTENERS=SASL_PLAINTEXT://localhost:9092 \
@@ -306,7 +312,7 @@ docker-kafka: docker-zookeeper ## Start Kafka container (reads KAFKA_SASL_* from
 			confluentinc/cp-kafka:7.9.0 2>/dev/null || echo "$(YELLOW)Kafka container already exists or running$(NC)"; \
 	else \
 		echo "$(YELLOW)Starting Kafka without SASL (KAFKA_SASL_ENABLED not set or missing credentials)$(NC)"; \
-		docker run -d --name kafka --restart always --link zookeeper:zookeeper -p 9092:9092 \
+		docker run -d --name kafka --restart always --link zookeeper:zookeeper -p $(PUBLISH_ON):9092:9092 \
 			-e KAFKA_BROKER_ID=1 \
 			-e KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181 \
 			-e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://localhost:9092 \
