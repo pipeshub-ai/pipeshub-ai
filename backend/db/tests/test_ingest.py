@@ -1,6 +1,7 @@
 """The custom sources' schema (branch ``ingest``): up, down and up again, with a clean catalog and surface each way."""
 import pytest
 
+from db.lib import keep_rows
 from db.tests.test_integration import MIGRATE, connect, epochs, run_migrate
 
 TABLES = ["ingest_details", "ingest_ledger", "ingest_sessions", "ingest_uploads", "ingest_waiting"]
@@ -61,3 +62,22 @@ def test_the_way_down_refuses_while_it_would_lose_rows(db):
             assert c.execute("SELECT version_num FROM kernel.alembic_version WHERE version_num LIKE 'ingest%'").fetchall() == [("ingest_0002",)]
             assert c.execute(f"SELECT count(*) FROM ingest.{table}").fetchone()[0] == 1
             c.execute(f"DELETE FROM ingest.{table}")
+
+
+@pytest.mark.parametrize("given", [
+    {"table": "ingest.x; DROP TABLE y"}, {"revision": "ingest_0001' --"}, {"where": "true OR 1=1"}, {"lost": "a $$ b"}, {"advice": "a\\'"},
+])
+def test_the_way_down_check_sends_nothing_for_an_argument_that_is_not_plain(monkeypatch, given):
+    sent = []
+    monkeypatch.setattr(keep_rows.op, "execute", sent.append, raising=False)
+    args = {"revision": "ingest_0001", "table": "ingest.ingest_ledger", "lost": "rows", **given}
+    with pytest.raises(ValueError):
+        keep_rows.refuse_while_rows(**args)
+    assert sent == []
+
+
+def test_a_quote_in_a_message_stays_inside_its_literal(monkeypatch):
+    sent = []
+    monkeypatch.setattr(keep_rows.op, "execute", sent.append, raising=False)
+    keep_rows.refuse_while_rows("ingest_0001", "ingest.ingest_ledger", "the source's rows")
+    assert "it would lose the source''s rows'" in sent[1]
