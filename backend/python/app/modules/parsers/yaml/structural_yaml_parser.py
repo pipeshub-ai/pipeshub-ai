@@ -16,7 +16,8 @@ cut along the YAML structure that indentation reveals:
   fits in a block, otherwise it becomes a group named after its condition;
 - every block is prefixed with a comment carrying its dotted path and the
   template scopes open at its first line, so a chunk taken from inside
-  ``{{- else }}`` still says which condition it belongs to.
+  ``{{- else }}`` still says which condition it belongs to (the scopes are
+  left out once a file has used up its allowance for them).
 
 Nothing is rewritten, so the meaning of the template is exactly what is in
 the file; values are references (``{{ .Values.replicaCount }}``), not the
@@ -60,6 +61,9 @@ MAX_SCOPE_LABEL_CHARS = 200
 # The same for the dotted path: its outermost keys and list positions, each key with at most this length.
 MAX_PATH_SEGMENTS = 32
 MAX_PATH_SEGMENT_CHARS = 200
+# The scope text in all block headers of a file adds up to at most the length of the file, or this
+# much for a shorter one: a scope that is never closed is open in every later document, however small.
+MIN_SCOPE_CONTEXT_CHARS = 16_384
 
 _BLOCK_SCALAR = re.compile(r"^[|>][-+0-9]*(\s+#.*)?$")
 _MASK_CHAR = ""
@@ -127,6 +131,7 @@ class _Unit:
 class _Context:
     record_name: str
     lines: list[_Line]
+    scope_chars_left: int  # what block headers may still spend on naming open scopes
     blocks: list[Block] = field(default_factory=list)
     groups: list[BlockGroup] = field(default_factory=list)
 
@@ -190,7 +195,11 @@ class StructuralYAMLParser:
     ) -> StructuralParse:
         spec = DIALECTS[dialect] if dialect else None
         lines = self._analyze(text, spec)
-        ctx = _Context(record_name=record_name, lines=lines)
+        ctx = _Context(
+            record_name=record_name,
+            lines=lines,
+            scope_chars_left=max(len(text), MIN_SCOPE_CONTEXT_CHARS),
+        )
         root = BlockGroup(
             index=0,
             type=GroupType.KEY_VALUE_AREA,
@@ -520,10 +529,14 @@ class StructuralYAMLParser:
         own = next((x for x in lines if x.kind == "content" and x.indent <= level), None)
         path = parent_path if merged or own is None else own.path
         scopes = [label for label, opener in anchor.scopes if opener < start]
+        scope_context = "scope: " + " > ".join(scopes) if scopes else ""
+        if len(scope_context) > ctx.scope_chars_left:
+            scope_context = ""
+        ctx.scope_chars_left -= len(scope_context)
 
         # Top-level blocks are self-describing; nested ones need their path.
         shown_path = path if parent_path else ""
-        context = [part for part in (shown_path, "scope: " + " > ".join(scopes) if scopes else "") if part]
+        context = [part for part in (shown_path, scope_context) if part]
         if context:
             text = "# " + " | ".join(context) + "\n" + text
 

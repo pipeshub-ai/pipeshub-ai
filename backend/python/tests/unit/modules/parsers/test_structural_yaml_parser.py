@@ -222,6 +222,22 @@ class TestScopeContextIsBounded:
         assert f"{{{{ {condition} }}}}" in blocks[0]
         assert blocks[1].split("\n")[0] == f"# scope: {condition[:MAX_SCOPE_LABEL_CHARS - 3]}..."
 
+    def test_open_scopes_are_not_copied_into_every_document(self, parser) -> None:
+        opener = "{{ if " + "a" * MAX_SCOPE_LABEL_CHARS + " }}\n"
+        text = opener * MAX_NAMED_SCOPES + "\n---\n".join(["a"] * 5_000)
+        blocks = [b.data for b in parser.parse_text(text, "open.yaml", TemplateDialect.GO).container.blocks]
+        assert len(blocks) == 5_000
+        assert sum(map(len, blocks)) < 3 * len(text)
+        # The scopes are named while the allowance lasts; after that a block is its source alone.
+        assert blocks[1].startswith("# scope: if aaa")
+        assert blocks[-1] == "a"
+
+    def test_a_small_file_names_its_scope_in_every_document(self, parser) -> None:
+        text = "{{ if .Values.enabled }}\n" + "\n---\n".join(["a: 1"] * 100) + "\n{{ end }}\n"
+        blocks = [b.data for b in parser.parse_text(text, "small.yaml", TemplateDialect.GO).container.blocks]
+        assert len(blocks) == 100
+        assert all(b.startswith("# scope: if .Values.enabled\n") for b in blocks[1:])
+
 
 class TestPathIsBounded:
 
