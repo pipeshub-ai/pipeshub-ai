@@ -83,6 +83,21 @@ def chart_version_problems(version: str, repo: Path = REPO) -> list[str]:
             "(deployment/docker-compose/RELEASE.md)."]
 
 
+def publishing_problems(environment: object, token_outside: bool) -> list[str]:
+    """Why this run may not have the Docker Hub push token; empty when each job that uses it waits for a reviewer."""
+    problems = []
+    limited = isinstance(environment, dict) and environment.get("deployment_branch_policy")
+    if not (limited and has_required_reviewer(environment)):
+        problems.append("The environment 'dockerhub-publish' does not exist, cannot be read, has no required reviewer, "
+                        "or is open to every branch and tag. Create it with a maintainer as required reviewer, limited "
+                        "to main, the release branches and v* tags (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
+    if token_outside:
+        problems.append("DOCKERHUB_TOKEN is set as a repository or organization secret. Keep it only in "
+                        "the environments 'dockerhub-publish' and 'release-signing' and delete that copy "
+                        "(docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
+    return problems
+
+
 def preflight(version: str, promote: bool, ref_type: str, ref_name: str, signing: str,
               environment: object, rulesets: object, repository: str = "") -> list[str]:
     """Why this run may not go ahead; empty when it may. A stable release that publishes moves :latest, so it must be
@@ -135,6 +150,8 @@ def _preflight_command() -> int:
     problems = preflight(env["VERSION"], env.get("PROMOTE") == "true", env.get("REF_TYPE", ""), env.get("REF_NAME", ""),
                          env.get("SIGNING", ""), environment, _json_values(env.get("TAG_RULESETS_JSON", "")),
                          env.get("GITHUB_REPOSITORY", ""))
+    publishing = (_json_values(env.get("PUBLISH_ENVIRONMENT_JSON", "")) or [None])[0]
+    problems += publishing_problems(publishing, env.get("HUB_TOKEN_OUTSIDE") != "false")
     if env.get("REF_TYPE") == "tag":
         problems += chart_version_problems(env["VERSION"])
     for problem in problems:

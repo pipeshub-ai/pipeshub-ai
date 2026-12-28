@@ -30,6 +30,7 @@ import release_artifacts as release  # noqa: E402
 COMPOSE_DIR = ROOT / "deployment" / "docker-compose"
 D1, D2, D3 = ("sha256:" + c * 64 for c in "123")
 REVIEWED = {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "Team"}]}]}
+GUARDED = {**REVIEWED, "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}
 RULED = [{"target": "tag", "enforcement": "active",
           "conditions": {"ref_name": {"include": ["refs/tags/v*", "refs/tags/v*/**/*"], "exclude": []}},
           "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}]}]
@@ -185,12 +186,14 @@ class Preflight(Sandbox):
 
     def signing_step(self, tree: Path, rulesets: list[dict[str, Any]] | None = RULED, environment: bool = True,
                      ref_type: str = "tag", signing: str = "keyless",
-                     repository: str = "o/r") -> subprocess.CompletedProcess[str]:
+                     repository: str = "o/r", publishing: Any = GUARDED,
+                     token_outside: str = "false") -> subprocess.CompletedProcess[str]:
         found = json.dumps(REVIEWED if environment else {"message": "Not Found"})
         listed = "\n".join(str(n) for n in range(len(rulesets or [])))
         for n, ruleset in enumerate(rulesets or []):
             (self.dir / f"ruleset-{n}.json").write_text(json.dumps(ruleset))
         self.stub("gh", f"""case "$2" in
+  */environments/dockerhub-publish) echo '{json.dumps(publishing)}' ;;
   */environments/*) echo '{found}'; exit {0 if environment else 1} ;;
   *'/rulesets?'*) {f"printf '%s\\n' {listed.replace(chr(10), ' ')}" if rulesets else ('true' if rulesets == [] else 'exit 1')} ;;
   */rulesets/*) cat "{self.dir}/ruleset-${{2##*/}}.json" ;;
@@ -198,7 +201,28 @@ esac""")
         return self.bash(step_script("release-publish.yml", "preflight", "Release signing is ready"), cwd=tree,
                          VERSION="1.4.0", PROMOTE="true", REF_TYPE=ref_type, REF_NAME="v1.4.0", SIGNING=signing,
                          GITHUB_REPOSITORY=repository, ENVIRONMENT_JSON=str(self.dir / "environment.json"),
-                         TAG_RULESETS_JSON=str(self.dir / "rulesets.json"))
+                         TAG_RULESETS_JSON=str(self.dir / "rulesets.json"),
+                         PUBLISH_ENVIRONMENT_JSON=str(self.dir / "publishing.json"), HUB_TOKEN_OUTSIDE=token_outside)
+
+    def test_no_run_gets_the_push_token_without_a_reviewer(self) -> None:
+        tree = self.tagged_tree("1.4.0", "1.4.0")
+        refused = [({"publishing": p}, "dockerhub-publish") for p in ({"message": "Not Found"}, REVIEWED, {**GUARDED, "protection_rules": []})]
+        for kw, words in (*refused, ({"token_outside": "true"}, "DOCKERHUB_TOKEN"), ({"token_outside": ""}, "DOCKERHUB_TOKEN")):
+            for ref_type in ("tag", "branch"):
+                with self.subTest(kw=kw, ref_type=ref_type):
+                    done = self.signing_step(tree, ref_type=ref_type, **kw)
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertIn(words, done.stdout)
+
+    def test_each_job_with_the_push_token_is_in_a_reviewed_environment(self) -> None:
+        release_jobs = jobs("release-publish.yml")
+        signing = {"sign", "mirror-ghcr", "chart", "offline-bundle"}
+        # The preflight only asks whether the token is set where it must not be.
+        holders = {name for name, job in release_jobs.items() if "secrets.DOCKERHUB_TOKEN }}" in str(job)}
+        self.assertEqual(holders - signing, {"build", "build-sandbox", "build-stores", "promote"})
+        for name in holders:
+            self.assertIn("release-signing" if name in signing else "dockerhub-publish",
+                          release_jobs[name].get("environment", ""), name)
 
     def test_the_workflow_step_fails_closed(self) -> None:
         tree = self.tagged_tree("1.4.0", "1.4.0")
