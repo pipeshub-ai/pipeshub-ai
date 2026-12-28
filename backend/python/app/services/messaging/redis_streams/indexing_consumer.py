@@ -2086,9 +2086,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 self._downstream_backpressure_active = True
                 self.logger.warning(
                     "Downstream backpressure from %s: pausing new stream "
-                    "reads for %.1fs",
+                    "reads for %.1fs; consumer group %s",
                     ", ".join(concurrency.read_pausing_services(self, scoped=self._scheduler is not None)),
                     remaining,
+                    self.config.group_id,
                 )
             # Buffered entries stay un-ACKed through a pause of any length;
             # keep their ownership confirmed, or the sweep would read a long
@@ -2101,7 +2102,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             await asyncio.sleep(min(_DELAY_POLL_INTERVAL_SECONDS, remaining) if remaining > 0 else _DELAY_POLL_INTERVAL_SECONDS)
         if self._downstream_backpressure_active:
             self._downstream_backpressure_active = False
-            self.logger.info("Downstream backpressure cleared; resuming stream reads")
+            self.logger.info(
+                "Downstream backpressure cleared; resuming stream reads; consumer group %s", self.config.group_id
+            )
 
     async def __recover_entry(
         self, topic: str, message_id: str, fields: dict[str, str], *, owned: bool
@@ -3570,14 +3573,18 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
     def __log_backpressure(self, waiting: str, *, saturated: bool, buffer_full: bool = False) -> None:
         """Say what stopped the reads, as the Kafka consumer does. With every index permit out nobody has to be waiting,
-        so the waiter counts alone would read as an idle queue."""
+        so the waiter counts alone would read as an idle queue. The group says whose reads: one process runs several
+        of these consumers on one logger."""
         if saturated:
             reason = "both index pools saturated (no permit free to start another record)"
         elif buffer_full:
             reason = "fair-scheduling buffer full"
         else:
             reason = "too many tasks waiting for indexing admission"
-        self.logger.warning("Backpressure engaged: %s; tasks waiting for indexing admission %s", reason, waiting)
+        self.logger.warning(
+            "Backpressure engaged: %s; tasks waiting for indexing admission %s; consumer group %s",
+            reason, waiting, self.config.group_id,
+        )
 
     async def __read_phase(self) -> None:
         """Read a batch and enqueue each entry into the DRR scheduler."""
@@ -3605,7 +3612,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             return
         self._backpressure_active = False
         if self._backpressure_episode.cleared(time.monotonic()):
-            self.logger.info("Backpressure cleared: %s", budget.describe())
+            self.logger.info("Backpressure cleared: %s; consumer group %s", budget.describe(), self.config.group_id)
 
         await self.__reclaim_while_reading()
         if not self.__buffer_has_room():
@@ -4315,7 +4322,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     self._backpressure_active = False
                     if self._backpressure_episode.cleared(time.monotonic()):
                         self.logger.info(
-                            "Backpressure cleared: %s", budget.describe()
+                            "Backpressure cleared: %s; consumer group %s", budget.describe(), self.config.group_id
                         )
 
                     await self.__recover_while_reading()
