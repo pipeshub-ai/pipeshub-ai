@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from app.connectors.core.attributes.kit import AttributeKit, source_field_id
+from app.connectors.core.attributes.kit import AttributeKit, field_ref, source_field_id
 from app.connectors.core.attributes.source import AttributeSource, FieldSpec
 from app.connectors.sources.atlassian.jira.custom_attributes import (
     attribute_kit_for,
@@ -51,3 +51,32 @@ def test_jira_keys_are_the_field_id_alone() -> None:
                "custom": "com.atlassian.jira.plugin.system.customfieldtypes:textfield", "customId": n}} for n in (10010, 7)]
     found = attribute_kit_for("jira-1", "JIRA").definitions(fields)
     assert {d.key for d in found.definitions} == {"jira-1/customfield_10010", "jira-1/customfield_7"}
+
+
+class _PerKind(_Kinds):
+    field_ids_per_kind = True
+
+    def record_fields(self, record: Mapping[str, Any]) -> Mapping[str, Any]:
+        return {field_ref(record["kind"], fid): value for fid, value in record["values"].items()}
+
+
+def test_a_field_id_repeated_across_kinds_is_two_fields_with_their_own_values() -> None:
+    kit = AttributeKit(_PerKind(), "conn-1", "TEST")
+    found = kit.definitions([{"id": "title", "kind": "ds:a"}, {"id": "title", "kind": "ds-b"}])
+    assert [d.key for d in found.definitions] == ["conn-1/ds%3Aa:title", "conn-1/ds-b:title"]
+    assert set(found.fetched) == {"ds%3Aa:title", "ds-b:title"}
+    assert kit.values({"kind": "ds-b", "values": {"title": "x"}}, found.fetched) == {"conn-1/ds-b:title": "x"}
+    assert kit.values({"kind": "ds:a", "values": {"title": "y"}}, found.fetched) == {"conn-1/ds%3Aa:title": "y"}
+
+
+def test_a_source_with_unique_ids_keeps_naming_fields_by_id() -> None:
+    found = AttributeKit(_Kinds(), "conn-1", "TEST").definitions([{"id": "7", "kind": "labelgroup"}])
+    assert set(found.fetched) == {"7"} and [d.key for d in found.definitions] == ["conn-1/labelgroup:7"]
+
+
+def test_a_source_whose_ids_repeat_across_kinds_refuses_a_field_with_no_kind() -> None:
+    """Without its kind, such a field's id names nothing on its own: two of them would share one key."""
+    found = AttributeKit(_PerKind(), "conn-1", "TEST").definitions(
+        [{"id": "title"}, {"id": "title"}, {"id": "title", "kind": "ds-b"}])
+    assert [d.key for d in found.definitions] == ["conn-1/ds-b:title"]
+    assert found.refused == 2 and set(found.fetched) == {"ds-b:title"}
