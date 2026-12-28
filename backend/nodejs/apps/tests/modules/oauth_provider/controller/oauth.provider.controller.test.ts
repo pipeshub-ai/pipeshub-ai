@@ -329,6 +329,32 @@ describe('OAuthProviderController', () => {
       })
     }
 
+    it('redirects with invalid_scope, and asks no consent, when scope is left out and the app may hold none', async () => {
+      const realController = new OAuthProviderController(
+        mockLogger,
+        mockOAuthAppService,
+        mockOAuthTokenService,
+        mockAuthCodeService,
+        new ScopeValidatorService(),
+        passThroughDcr(),
+      )
+      mockOAuthAppService.getAppByClientId.resolves({
+        orgId: 'o1', name: 'App', allowedScopes: [],
+        isConfidential: true, createdBy: { toString: () => 'u1' },
+      })
+      const req = {
+        query: { client_id: 'cid', redirect_uri: 'https://example.com/cb', state: 'state1' },
+        user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
+      } as any
+
+      await asCaller(req, () => realController.authorize(req, mockRes, mockNext))
+
+      const response = mockRes.json.firstCall.args[0]
+      expect(response.requiresConsent).to.be.undefined
+      expect(response.redirectUrl).to.include('error=invalid_scope')
+      expect(response.redirectUrl).to.include('state=state1')
+    })
+
     it('redirects with invalid_scope when no requested scope is allowed', async () => {
       const realController = new OAuthProviderController(
         mockLogger,

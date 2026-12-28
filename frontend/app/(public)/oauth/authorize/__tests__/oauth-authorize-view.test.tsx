@@ -320,6 +320,25 @@ describe('OAuthAuthorizeView scope choice', () => {
     expect((post.mock.calls[0][1] as { scope: string }).scope).toBe('offline_access kb:read kb:write team:read');
   });
 
+  it('names the offered scopes on Deny when the request left scope out', async () => {
+    const asked = params.get('scope')!;
+    params.delete('scope');
+    try {
+      get.mockResolvedValue(consentResponse([], true, scopes));
+      post.mockResolvedValue({ data: {} });
+      render(h(Theme, null, h(OAuthAuthorizeView, null)));
+
+      fireEvent.click(await screen.findByRole('button', { name: en.oauthConsent.deny }));
+
+      await waitFor(() => expect(post).toHaveBeenCalled());
+      const body = post.mock.calls[0][1] as { scope: string; consent: string };
+      expect(body.consent).toBe('denied');
+      expect(body.scope).toBe(scopes.map((s) => s.name).join(' '));
+    } finally {
+      params.set('scope', asked);
+    }
+  });
+
   it('keeps openid ticked, so an OIDC sign-in always gets it', async () => {
     const withOpenid: Scope[] = [
       { name: 'openid', description: 'OpenID Connect authentication', category: 'Identity' },

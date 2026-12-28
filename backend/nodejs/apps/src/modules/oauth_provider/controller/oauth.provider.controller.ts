@@ -195,6 +195,10 @@ export class OAuthProviderController {
         scope !== ''
           ? this.scopeValidatorService.parseScopes(scope)
           : [...app.allowedScopes];
+      // Nothing to offer: refused here, since a consent page with no scope could neither approve nor deny.
+      if (scope === '' && requestedScopes.length === 0) {
+        throw new InvalidScopeError('The app is not allowed any scope');
+      }
       const { granted, notGranted } =
         this.scopeValidatorService.resolveGrantedScopes(
           requestedScopes,

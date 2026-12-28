@@ -304,11 +304,12 @@ export function OAuthAuthorizeView() {
 
   const handleConsent = async (consent: 'granted' | 'denied') => {
     if (!clientId || !redirectUri) return;
-    // The server re-checks these against the app, so the person can only narrow the request.
+    // The server re-checks these against the app, so the person can only narrow the request. A request
+    // without scope was offered the app's scopes, and a Deny names those, since the POST needs a scope.
     const postedScope =
       consent === 'granted' && listedScopes.length > 0
         ? tickedScopes.join(' ')
-        : normalizeScopeForPost(scope);
+        : normalizeScopeForPost(scope) || listedScopes.join(' ');
 
     setSubmitting(true);
     try {
