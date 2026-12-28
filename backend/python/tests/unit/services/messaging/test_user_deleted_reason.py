@@ -56,6 +56,20 @@ async def test_no_reason_keeps_legacy_behaviour(steps: dict[str, AsyncMock]) -> 
         steps[name].assert_not_called()
 
 
+async def test_a_removal_closes_custom_sources_before_answers_are_read_again_and_a_suspension_does_not(
+    steps: dict[str, AsyncMock], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(entity, "notify_principals_changed", AsyncMock(side_effect=lambda org: order.append(f"read again {org}")))
+    svc = _service()
+    svc.graph_provider.close_push_doors.side_effect = lambda org, users: order.append(f"close {org} {users}")
+    await svc._handle_user_deleted(_event())
+    assert order[:2] == ["close org-1 ['u1']", "read again org-1"]
+    order.clear()
+    await svc._handle_user_deleted(_event(reason="suspend"))
+    assert not [step for step in order if step.startswith("close")]
+
+
 async def test_suspend_disables_connectors_without_transfer(steps: dict[str, AsyncMock]) -> None:
     svc = _service()
     assert await svc._handle_user_deleted(_event(reason="suspend")) is True

@@ -3093,7 +3093,7 @@ class TestDuplicateAndSyncOperations:
         self, neo4j_provider: Neo4jProvider
     ):
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED") == 0
+        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", run_md5="m1") == 0
 
     @pytest.mark.asyncio
     async def test_update_queued_duplicates_status_without_org_promotes_nothing(
@@ -3102,7 +3102,7 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.client.execute_query = AsyncMock(
             return_value=[{"record": {"id": "rec-1", "md5Checksum": "m1"}}]
         )
-        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED") == 0
+        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", run_md5="m1") == 0
         assert neo4j_provider.client.execute_query.await_count == 1
 
     @pytest.mark.asyncio
@@ -3112,7 +3112,7 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.client.execute_query = AsyncMock(
             side_effect=[[{"record": {"id": "rec-1", "orgId": "org-1", "md5Checksum": "m1", "extractionStatus": "COMPLETED"}}], []]
         )
-        await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED")
+        await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", run_md5="m1")
         call = neo4j_provider.client.execute_query.await_args_list[1]
         assert "record.orgId = $org_id" in call.args[0]
         assert call.kwargs["parameters"]["org_id"] == "org-1"
@@ -3139,6 +3139,7 @@ class TestDuplicateAndSyncOperations:
                 "COMPLETED",
                 virtual_record_id="v-1",
                 transaction="txn-upd",
+                run_md5="m1",
             )
 
         assert updated_count == 2
@@ -3182,7 +3183,7 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
         promoted = ["earlier"]
 
-        updated = await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", "v-1", promoted_ids=promoted)
+        updated = await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", "v-1", promoted_ids=promoted, run_md5="m1")
 
         assert updated == 1 and promoted == ["earlier", "rec-2"]
 
@@ -3200,13 +3201,13 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
         neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
-        await neo4j_provider.update_queued_duplicates_status("rec-1", "FAILED")
+        await neo4j_provider.update_queued_duplicates_status("rec-1", "FAILED", run_md5="m1")
         failed_payload = neo4j_provider._promote_queued_copies.await_args_list[0].args[0]
         assert failed_payload[0]["extractionStatus"] == "FAILED"
         # A failed primary has no taxonomy to copy (KG-51): no flag batch at all.
         neo4j_provider.batch_update_nodes.assert_not_awaited()
 
-        await neo4j_provider.update_queued_duplicates_status("rec-1", "EMPTY")
+        await neo4j_provider.update_queued_duplicates_status("rec-1", "EMPTY", run_md5="m1")
         empty_payload = neo4j_provider._promote_queued_copies.await_args_list[1].args[0]
         assert empty_payload[0]["extractionStatus"] == "EMPTY"
         assert neo4j_provider.batch_update_nodes.await_args.args[0][0]["duplicateReconcilePending"] is True
@@ -3223,7 +3224,8 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
         assert await neo4j_provider.update_queued_duplicates_status(
-            "rec-1", "COMPLETED", virtual_record_id="v-1", entities_owed=True
+            "rec-1", "COMPLETED", virtual_record_id="v-1", entities_owed=True,
+            run_md5="m1",
         ) == 1
 
         written = neo4j_provider._promote_queued_copies.await_args.args[0][0]
@@ -3240,7 +3242,7 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
         neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
-        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", virtual_record_id="v-1") == 1
+        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", virtual_record_id="v-1", run_md5="m1") == 1
 
         assert neo4j_provider._promote_queued_copies.await_args.args[0][0]["extractionStatus"] == "COMPLETED"
 
@@ -3259,7 +3261,7 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
         neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
-        await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", virtual_record_id="v-1")
+        await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", virtual_record_id="v-1", run_md5="m1")
 
         written = neo4j_provider._promote_queued_copies.await_args.args[0][0]
         assert written["extractionStatus"] == "NOT_STARTED" and written["classifyOwed"] is True
@@ -3282,6 +3284,7 @@ class TestDuplicateAndSyncOperations:
             "rec-1",
             "FAILED",
             reason="Primary duplicate indexing failed: Rate limit exceeded",
+            run_md5="m1",
         )
 
         payload = neo4j_provider._promote_queued_copies.await_args.args[0]
@@ -3292,7 +3295,7 @@ class TestDuplicateAndSyncOperations:
         self, neo4j_provider: Neo4jProvider
     ):
         neo4j_provider.client.execute_query = AsyncMock(side_effect=RuntimeError("queue fail"))
-        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED") == -1
+        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", run_md5="m1") == -1
 
     @pytest.mark.asyncio
     async def test_copy_document_relationships_copies_expected_edge_types(

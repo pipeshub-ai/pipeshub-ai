@@ -40,7 +40,7 @@ async def test_arango_promotion_fails_closed_when_the_files_read_fails() -> None
     provider.get_document = _files_read_that_fails()  # type: ignore[method-assign]
     provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
 
-    result = await provider.update_queued_duplicates_status(record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1")
+    result = await provider.update_queued_duplicates_status(record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1", run_md5=REF["md5Checksum"])
 
     assert result == -1
     provider.batch_update_nodes.assert_not_awaited()
@@ -55,7 +55,7 @@ async def test_neo4j_promotion_fails_closed_when_the_files_read_fails() -> None:
     provider.get_document = _files_read_that_fails()  # type: ignore[method-assign]
     provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
 
-    result = await provider.update_queued_duplicates_status("r1", "COMPLETED", virtual_record_id="v-1")
+    result = await provider.update_queued_duplicates_status("r1", "COMPLETED", virtual_record_id="v-1", run_md5=REF["md5Checksum"])
 
     assert result == -1
     provider.batch_update_nodes.assert_not_awaited()

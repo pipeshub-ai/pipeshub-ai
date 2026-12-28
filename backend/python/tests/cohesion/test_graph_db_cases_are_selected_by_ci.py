@@ -1,0 +1,181 @@
+"""Every case of ``tests/integration/graph_db`` is selected by a CI job, or listed below with the reason it is not.
+
+A real-graph suite takes its store as a parameter (``neo4j``, ``arango``, ``postgres``). backend-matrix.yml selects the
+first two with ``-k``; pg-runtime.yml runs the folder ``graph_db/postgres`` and, of the suites beside it, only the files it
+names. So the PostgreSQL cases of a new suite run in no job until its file is added there, and nothing says so.
+
+The commands are read from the workflows, and pytest's own ``-m`` and ``-k`` rules decide each case, in one collection.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from typing import TYPE_CHECKING, Any
+
+import pytest
+import yaml
+
+from tests.cohesion.support import PYTHON_ROOT, REPO_ROOT
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
+
+SUITE = "tests/integration/graph_db"
+# This module as the collection below loads it. ``__name__`` is ``cohesion.…`` (``tests`` has no ``__init__.py``), which a
+# new interpreter started in ``backend/python`` cannot import.
+PLUGIN = f"tests.cohesion.{__name__.rpartition('.')[2]}"
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+CASES_OUT = "GRAPH_DB_CASES_OUT"
+
+_OFFLINE = "needs no store: python-integration-offline in unit-test.yml runs it"
+_NO_JOB = "its PostgreSQL cases have no job yet"
+# "<file>" or "<file>::<function>", with "[<word of the case id>]" for some of its cases only -> why no job selects them.
+NOT_SELECTED: dict[str, str] = {
+    "test_backend_env.py": _OFFLINE,
+    "test_content_state_real_backends.py[postgres]": _NO_JOB,
+    "test_claim_writes_real_backends.py::test_every_classified_writer_has_a_recipe_here": _OFFLINE,
+    "test_custom_source_graph_writes.py::test_a_custom_source_is_open_to_the_licence_gate": _OFFLINE,
+    "test_custom_source_writer.py::test_new_content_waits_while_the_change_log_is_long_and_growing": _OFFLINE,
+    "test_custom_source_writer.py::test_removals_get_the_next_turn_before_writes_that_waited_longer": _OFFLINE,
+    "test_deletion_log_real_backends.py::test_the_logged_collections_are_the_subjects_of_the_record_index": _OFFLINE,
+    "test_record_query_attributes_real_backends.py::test_postgres_refuses_the_record_query_as_a_whole": _OFFLINE,
+    "test_stored_row_equality.py::test_the_scenarios_cover_the_states_the_classifier_distinguishes": _OFFLINE,
+    "test_attribute_adapter_conformance_real_backends.py[postgres]": _NO_JOB,
+    "test_file_type_requeue_real_backend.py[postgres]": _NO_JOB,
+    "test_gitlab_system_notes_requeue_real_backend.py[postgres]": _NO_JOB,
+    "test_graph_view_paging_real_backends.py[postgres]": _NO_JOB,
+    "test_graph_view_real_backends.py[postgres]": _NO_JOB,
+    "test_linear_access_real_backends.py[postgres]": _NO_JOB,
+    "test_linear_label_groups_real_backends.py[postgres]": _NO_JOB,
+    "test_reindex_sync_ordering_real_backend.py[postgres]": _NO_JOB,
+    "test_resolved_values_real_backends.py[postgres]": _NO_JOB,
+    "test_confluence_cloud_recreated_account_real_backends.py": "no job yet: neither its ids nor its name say neo4j",
+    "test_graph_memory_limit_real_neo4j.py": "by hand, on a server started at the small memory preset",
+    "test_replace_edges_to_memory_real_neo4j.py": "by hand, on a server started at the small memory preset",
+    "test_merge_people_real_backends.py::test_a_batch_of_moves_reads_no_further_than_its_limit": "no job yet: its id does not name the store",
+    "test_people_lookup_real_backends.py::test_broad_prefix_at_scale": "a stress case, by hand",
+    "postgres/test_gitlab_deletion_state.py": "no job yet",
+}
+
+
+def _commands(run: str) -> Iterator[list[str]]:
+    """Each pytest selection of a workflow step: a bash array ``name=(...)`` or the arguments of a ``pytest`` command."""
+    text = re.sub(r"\\\n", " ", re.sub(r"\$\{\{.*?\}\}|\$\{?\w+\}?", "X", re.sub(r"(?m)(^|\s)#.*$", "", run)))
+    for start in re.finditer(r"\w+=\((?=\s*tests/)|\bpytest (?=.*tests/)", text):
+        lexer = shlex.shlex(text[start.end():], posix=True, punctuation_chars="()")
+        lexer.whitespace_split = True
+        if not start.group().endswith("("):
+            lexer.whitespace = " \t"
+        words = []
+        for word in lexer:
+            if word.startswith((")", "\n")):
+                break
+            words.append(word.split("\n", 1)[0])
+            if "\n" in word:
+                break
+        yield words
+
+
+def _selection(words: list[str]) -> dict[str, Any] | None:
+    paths, ignore, marks, names = [], [], [], []
+    rest = iter(words)
+    for word in rest:
+        if word == "-m":
+            marks.append(next(rest))
+        elif word == "-k":
+            names.append(next(rest))
+        elif word.startswith("--ignore="):
+            ignore.append(word.partition("=")[2])
+        elif word.startswith("tests/"):
+            path, _, case = word.partition("::")
+            found = sorted(glob.glob(path, root_dir=PYTHON_ROOT))
+            paths += [f"{p}::{case}" if case else p for p in found]
+    if not any(p.startswith(SUITE) for p in paths):
+        return None
+    return {"paths": paths, "ignore": ignore, "m": marks[-1] if marks else "", "k": names[-1] if names else ""}
+
+
+def _graph_jobs() -> Iterator[dict[str, Any]]:
+    """backend-matrix's graph shards: the files scripts/graph_shards.py finds, ``-m`` of the run step, ``-k`` of the job."""
+    text = (WORKFLOWS / "backend-matrix.yml").read_text(encoding="utf-8")
+    marks = re.search(r'^\s*MARKS="(.+)"$', text, re.MULTILINE)
+    assert marks, "backend-matrix.yml no longer sets MARKS: read the graph jobs' -m from where it is now"
+    for job in yaml.safe_load(text)["jobs"]["backend"]["strategy"]["matrix"]["include"]:
+        if job["suite"] == "graph" and job.get("shard"):
+            files = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "graph_shards.py"), job["shard"]],
+                                   capture_output=True, text=True, check=True).stdout.split()
+            yield {"paths": files, "ignore": [], "m": marks[1], "k": job["select"]}
+
+
+def selections() -> list[dict[str, Any]]:
+    """What the CI jobs select of the suite, without the job that runs on a bare runner, where a case that needs a store skips."""
+    found = list(_graph_jobs())
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for name, job in (yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs") or {}).items():
+            if name == "python-integration-offline":
+                continue
+            for step in job.get("steps") or []:
+                found += [s for words in _commands(step.get("run") or "") if (s := _selection(words))]
+    return found
+
+
+def _under(node: str, path: str) -> bool:
+    file = node.partition("::")[0]
+    return node == path or node.startswith((f"{path}::", f"{path}[")) or file == path or file.startswith(f"{path.rstrip('/')}/")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """As a plugin of the collection below: writes each case no job selects."""
+    if not (out := os.environ.get(CASES_OUT)):
+        return
+    from _pytest.mark import KeywordMatcher, MarkMatcher
+    from _pytest.mark.expression import Expression
+
+    jobs = [(s, *(Expression.compile(s[f]) if s[f] else None for f in "mk")) for s in selections()]
+    unselected = []
+    for item in items:
+        marks, names = MarkMatcher.from_markers(item.iter_markers()), KeywordMatcher.from_item(item)
+        if not any(
+            any(_under(item.nodeid, p) for p in job["paths"]) and not any(_under(item.nodeid, p) for p in job["ignore"])
+            and (m is None or m.evaluate(marks)) and (k is None or k.evaluate(names))
+            for job, m, k in jobs
+        ):
+            unselected.append(item.nodeid)
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump({"collected": len(items), "unselected": unselected}, f)
+
+
+def _covers(entry: str, node: str) -> bool:
+    name, _, word = entry.partition("[")
+    case = node.removeprefix(f"{SUITE}/")
+    if not (case.startswith((f"{name}::", f"{name}[")) or case == name):
+        return False
+    return not word or word.rstrip("]") in re.split(r"[-\[\]]", case.partition("[")[2])
+
+
+@pytest.mark.timeout(600)
+def test_every_graph_db_case_is_selected_by_a_ci_job(tmp_path: Path) -> None:
+    out = tmp_path / "cases.json"
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", SUITE, "--collect-only", "-q", "-p", "no:cacheprovider", "-p", PLUGIN],
+        cwd=PYTHON_ROOT, env={**os.environ, CASES_OUT: str(out)}, capture_output=True, text=True, check=False,
+    )
+    assert run.returncode == 0, f"{SUITE} does not collect:\n{run.stdout[-3000:]}{run.stderr[-3000:]}"
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert result["collected"], "nothing was collected"
+    missing = [n for n in result["unselected"] if not any(_covers(e, n) for e in NOT_SELECTED)]
+    assert not missing, (
+        f"{len(missing)} cases run in no CI job. Add the file to a job (PostgreSQL cases: the list in pg-runtime.yml, "
+        "step 'PostgreSQL deletion log, claim write and record query suites'), or to NOT_SELECTED with the reason:\n"
+        + "\n".join(missing[:60])
+    )
+    stale = [e for e in NOT_SELECTED if not any(_covers(e, n) for n in result["unselected"])]
+    assert not stale, f"a job selects these now, or they are gone: take them out of NOT_SELECTED: {stale}"

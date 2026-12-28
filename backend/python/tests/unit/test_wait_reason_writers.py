@@ -165,6 +165,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/indexing/rate_limit_deferral.py', 'dict', 'reason'): 1,
     ('modules/indexing/rate_limit_deferral.py', 'dict', 'None'): 1,  # clears the wait text when a hold ends
     ('modules/indexing/rate_limit_deferral.py', 'keyword', "''"): 1,  # the same clearing: replaced by None before it is written
+    ('modules/indexing/replaced_content.py', 'dict', 'None'): 1,  # cleared when a record's text was taken away
     ('modules/indexing/scope_sweep_loop.py', 'dict', "'graph_store_has_no_stamp_graph'"): 1,  # a log field: why the scope sweep did not start
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "reason or 'done'"): 1,
@@ -292,14 +293,19 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', 'str(e)'): 10,
     ('services/graph_db/arango/arango_http_provider.py', 'subscript', 'reason'): 2,
     ('services/graph_db/arango/arango_http_provider.py', 'text', 'COLLECT recordType2 = recordType, indexingStatus2 = indexing'): 1,  # the stats read the stored reason to group byReason; writes nothing
+    # The bind parameter of the statement that sets ``lastError`` and ``accessState`` 'unresolved' on rows of a custom source's ledger: a fixed
+    # code, which the source's list of problems gives. Never a record's reason. PostgreSQL's twin names its column ``last_error`` and binds by position,
+    # so the scan sees no writer there.
+    ('services/graph_db/arango/ingest_rows.py', 'dict', 'reason'): 1,
     ('services/graph_db/common/utils.py', 'dict', 'reason'): 1,  # byReason's key in the stats reply, read from records; writes nothing
     ('services/graph_db/common/utils.py', 'dict', "'Not found, already deleted, or outside this connector'"): 1,
     ('services/graph_db/common/utils.py', 'dict', "f'Record not found: {record_id}'"): 1,
     ('services/graph_db/interface/graph_db_provider.py', 'dict', "'not supported by this backend'"): 1,
+    ('services/graph_db/neo4j/ingest_rows.py', 'text', 'MATCH (n:<<ledger>>) WHERE n.id IN $ids AND <<owned>> SET n.'): 1,  # the same ledger write
     ('services/graph_db/neo4j/kh_scope.py', 'attribute', 'reason'): 1,
-    ('services/graph_db/neo4j/kh_scope.py', 'dict', "'a KB'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', "'a sync is running'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', "'a sync started while stamping'"): 1,
+    ('services/graph_db/neo4j/kh_scope.py', 'dict', "'listed by the full query'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', "'no such App'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', 'reason'): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'subscript', "'a sync started while stamping; stays on the full query until the next stamp'"): 1,
@@ -404,6 +410,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'fields_only'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'folder'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'in_trash'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_content'"): 1,  # the run note of an event whose record has no content, never a record's
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_stage_state'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'no_virtual_record_id'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'not_found'"): 1,
@@ -422,7 +429,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FOLDER_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'RETRIES_EXHAUSTED'): 3,
-    ('services/messaging/kafka/handlers/record.py', 'keyword', 'stored_reason'): 2,  # a terminal FAILED reason, never shown queued
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'stored_reason'): 3,  # a terminal FAILED reason, never shown queued
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'file_too_large_to_read(extension)'): 1,
     # a stream 413: the record's AUTO_INDEX_OFF reason and the parse-now marker's FILE_TYPE_NOT_SUPPORTED reason; never shown queued
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'too_large'): 2,
@@ -450,6 +457,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/principal_lifecycle/org_purge.py', 'dict', "'orgActive'"): 1,
     ('services/principal_lifecycle/org_purge.py', 'dict', "'projector'"): 1,  # the org erase's busy answer while the record-index projector quiesces; never a record's
     ('services/principal_lifecycle/org_purge.py', 'dict', "'residual'"): 1,
+    ('services/principal_lifecycle/org_purge.py', 'dict', "'sourceFiles'"): 1,  # the org erase's busy answer while uploaded files are deleted; never a record's
     ('services/resource_governor/explain.py', 'dict', 'reason.value'): 1,
     ('services/resource_governor/controller.py', 'dict', "reasons.get(pool, 'static' if tick is None or not tick.active else 'start')"): 1,  # the capacity stats' reason for a pool's limit; never a record's
     ('services/resource_governor/explain.py', 'dict', 'brake_reason(reason).value if isinstance(reason, str) else None'): 1,  # the same explanation, for the index pools

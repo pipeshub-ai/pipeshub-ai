@@ -1,6 +1,9 @@
 """The commit of a replacement copy, the take-over, the twins and the release of the old copy (real code, in-memory stores)."""
+import asyncio
+
 import pytest
 
+from app.config.constants.arangodb import Connectors
 from app.exceptions.indexing_exceptions import IndexingError, SupersededRun
 from app.modules.indexing import keep_old_copy, run_copy
 from tests.support.swap_world import FakeGraph, committer, ctx_for
@@ -576,6 +579,31 @@ async def test_twins_stay_on_their_copy_when_the_committed_copy_is_empty() -> No
     swap.finish.assert_awaited_once()
     assert swap.finish.await_args.kwargs == {"repoint_twins": False}
     assert g.records["B"]["virtualRecordId"] == "X"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names", ["r1", "r2"])
+async def test_an_empty_result_moves_a_pushed_item_only_while_it_names_the_text_that_was_read(names: str) -> None:
+    from contextvars import copy_context
+    from unittest.mock import AsyncMock
+
+    from app.modules.indexing.connector_off_events import begin_run_revision
+
+    g = FakeGraph({"A": rec(
+        "X", "IN_PROGRESS", pendingVirtualRecordId="Y", connectorId="k1", connectorName=Connectors.CUSTOM_SOURCE.value, externalRevisionId=names,
+    )})
+    swap, _ = committer(g)
+    swap.finish = AsyncMock()  # type: ignore[method-assign]
+    context = copy_context()
+    context.run(begin_run_revision, {"_key": "A", "externalRevisionId": "r1"})
+    end = swap.commit_document(dict(g.records["A"]), keep_old_copy.SwapRun("A", "o", "X", "Y", True), {"indexingStatus": "EMPTY"})
+    if names == "r1":
+        assert await asyncio.create_task(end, context=context)
+        assert (g.records["A"]["virtualRecordId"], g.records["A"]["indexingStatus"]) == ("Y", "EMPTY")
+    else:
+        with pytest.raises(SupersededRun):
+            await asyncio.create_task(end, context=context)
+        assert (g.records["A"]["virtualRecordId"], g.records["A"]["indexingStatus"]) == ("X", "IN_PROGRESS")
 
 
 @pytest.mark.asyncio

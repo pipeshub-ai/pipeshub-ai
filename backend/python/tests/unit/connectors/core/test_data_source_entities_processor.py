@@ -6686,6 +6686,7 @@ def _make_code_record(
     rec.virtual_record_id = None
     rec.origin = OriginTypes.CONNECTOR.value
     rec.to_kafka_record = MagicMock(return_value={"id": record_id})
+    rec.take_from_stored = lambda name, value: setattr(rec, name, value)
     return rec
 
 
@@ -7877,9 +7878,12 @@ class TestProcessRecordCompletedReindex:
             record_name="doc",
             mime_type="text/plain",
             file_path=None,
+            md5_hash=None,
         )
         tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
         record = MagicMock()
+        record.md5_hash = None
+        record.take_from_stored = lambda name, value: setattr(record, name, value)
         # Same type and path as the stored row: only the revision decides here.
         record.mime_type = "text/plain"
         record.file_path = None
@@ -10187,6 +10191,10 @@ class TestMovesAgainstTheTransactionCache:
                     return row
             return None
 
+        async def get_records_by_connector_external_ids(connector_id, external_ids, transaction=None, visibility=None) -> dict:
+            found = {e: await get_record_by_external_id(connector_id, e) for e in external_ids}
+            return {e: row for e, row in found.items() if row is not None}
+
         async def batch_upsert_records(records, transaction=None, release_trashed_external_ids=False):
             for r in records:
                 row = graph.rows.get(r.id) or SimpleNamespace(id=r.id, connector_id=r.connector_id)
@@ -10198,6 +10206,7 @@ class TestMovesAgainstTheTransactionCache:
                 graph.rows.pop(key, None)
 
         graph.get_record_by_external_id = get_record_by_external_id
+        graph.get_records_by_connector_external_ids = get_records_by_connector_external_ids
         graph.batch_upsert_records = batch_upsert_records
         graph.delete_nodes = delete_nodes
         graph.get_edges_from_node = AsyncMock(return_value=[])

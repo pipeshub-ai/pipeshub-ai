@@ -43,9 +43,12 @@ def graph() -> InMemoryGraph:
         ("drive-bob", "DRIVE", "personal", "u-bob", None),
         ("drive-limited", "DRIVE", "team", "u-bob", "CREATOR"),
         ("drive-team", "DRIVE", "team", "u-bob", None),
+        ("feed", "Custom Source", "team", "u-bob", None),  # alice's door to it is closed
     ):
         g.add_node("apps", {"_key": key, "name": f"{key} name", "type": kind, "scope": scope, "orgId": "org-1",
                             "createdBy": owner, "accessLimit": limit})
+    g.add_node("apps", {"_key": "their-drive", "name": "their-drive name", "type": "DRIVE", "scope": "team",
+                        "orgId": "org-2", "createdBy": "u-eve", "accessLimit": None})
     g.add_agent("private", "alice")
     g.add_agent("sa", "alice", share_with_org=True, isServiceAccount=True)
     g.add_agent("sa-bound", "alice", share_with_org=True, isServiceAccount=True, serviceAccountUserId="u-svc")
@@ -80,7 +83,7 @@ def _share_with_alice(graph: InMemoryGraph, source: str) -> None:
 
 
 @pytest.mark.parametrize("fields", SERVICE_AGENT, ids=["agent", "service agent"])
-@pytest.mark.parametrize("source", ["kb-bob", "drive-bob", "drive-limited"])
+@pytest.mark.parametrize("source", ["kb-bob", "drive-bob", "drive-limited", "feed", "their-drive"])
 def test_create_answers_a_source_the_caller_cannot_open_as_a_missing_one(client, graph, source, fields) -> None:
     status, detail = _create(client, [{"connectorId": source}], **fields)
     missing_status, missing_detail = _create(client, [{"connectorId": "made-up"}], **fields)
@@ -96,7 +99,7 @@ def test_create_answers_a_source_the_caller_cannot_open_as_a_missing_one(client,
     [("private", {}), ("private", {"isServiceAccount": True}), ("sa", {}), ("sa", {"isServiceAccount": True}), ("sa-bound", {})],
     ids=["agent", "becomes a service agent", "unbound service agent", "unbound service agent, said again", "bound service agent"],
 )
-@pytest.mark.parametrize("source", ["kb-bob", "drive-bob", "drive-limited"])
+@pytest.mark.parametrize("source", ["kb-bob", "drive-bob", "drive-limited", "feed", "their-drive"])
 def test_update_answers_a_source_the_caller_cannot_open_as_a_missing_one(client, graph, source, agent, fields) -> None:
     status, detail = _update(client, agent, [{"connectorId": source}], **fields)
     missing_status, missing_detail = _update(client, agent, [{"connectorId": "made-up"}], **fields)
@@ -173,7 +176,7 @@ def test_a_save_that_adds_nothing_reads_nothing_to_check_it(client, graph) -> No
     assert [read for read in reads if graph.calls_to(read)] == []
 
 
-CLOSED = ["gone", "kb-bob", "drive-bob", "drive-limited"]
+CLOSED = ["gone", "kb-bob", "drive-bob", "drive-limited", "feed", "their-drive"]
 
 
 def test_every_source_the_caller_cannot_open_is_looked_up_the_same_way(client, graph) -> None:
@@ -315,3 +318,31 @@ def test_a_rollback_whose_sources_cannot_be_checked_is_an_outage(client, graph) 
     assert status == 503
     assert "couldn't be checked" in detail
     assert _sources(graph, "private") == []
+
+
+def test_a_custom_source_behind_an_open_door_is_accepted(client, graph) -> None:
+    graph.open_doors.add("u-alice")
+    assert _create(client, [{"connectorId": "feed"}])[0] == 200
+
+
+@pytest.mark.parametrize("admin", [False, True], ids=["member", "administrator"])
+def test_no_role_attaches_a_custom_source_behind_a_closed_door(client, graph, admin) -> None:
+    """The limit passes an administrator; a custom source's door does not."""
+    with patch("app.api.routes.agent.is_request_admin", return_value=admin):
+        answers = {i: _create(client, [{"connectorId": i}]) for i in ("feed", "made-up")}
+        assert _create(client, [{"connectorId": "drive-limited"}])[0] == (200 if admin else 400)
+
+    assert answers["feed"] == (400, answers["made-up"][1].replace("made-up", "feed"))
+
+
+def test_a_door_that_closes_later_leaves_the_source_on_the_agent_and_unnamed(client, graph) -> None:
+    graph.open_doors.add("u-alice")
+    _attach(graph, "private", "feed", '{"records": ["feed-item"]}')
+    graph.open_doors.clear()
+
+    shown = client.get("/api/v1/agent/private", headers=as_user("alice"))
+    assert shown.status_code == 200
+    assert "feed name" not in shown.text
+
+    assert _update(client, "private", [{"connectorId": "feed", "filters": {"records": ["feed-item"]}}])[0] == 200
+    assert _sources(graph, "private") == ["feed"]

@@ -75,6 +75,7 @@ class InMemoryGraph:
         self.nodes: dict[str, dict[str, dict[str, Any]]] = {}
         self.edges: dict[str, list[dict[str, Any]]] = {}
         self.failures: dict[str, BaseException] = {}
+        self.open_doors: set[str] = set()  # userIds whose door to custom sources is open
         self.calls: list[tuple[str, tuple, dict]] = []
         self.opens: dict[str, set[str]] = {}
         self.committed: list[str] = []
@@ -406,6 +407,8 @@ class InMemoryGraph:
         return [
             copy.deepcopy(doc) for doc in self.nodes.get(collection, {}).values()
             if doc.get("orgId") == org_id and admitted(doc)
+            # As the real queries: a custom source whose door is closed is in nobody's list, limited or not.
+            and (str(doc.get("type") or "").upper() != "CUSTOM SOURCE" or user_id in self.open_doors)
             and (doc.get("scope") == team_scope or (doc.get("scope") == personal_scope and doc.get("createdBy") == user_id))
         ]
 
