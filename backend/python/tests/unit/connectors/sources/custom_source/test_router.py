@@ -669,6 +669,18 @@ async def test_a_source_that_is_not_the_caller_s_is_not_found(bound_source: Worl
     assert bound_source.writer.calls == [] and bound_source.graph.stats_calls == 0
 
 
+async def test_a_key_left_over_from_a_removed_source_opens_no_route(bound_source: World) -> None:
+    """A source being removed, and then gone: the client it accepted, with its token, is refused on every push route."""
+    bound_source.graph.apps[0]["status"] = "DELETING"
+    removing = {reason(await bound_source.send(method, path, body={} if method != "GET" else None))[1] for method, path in ROUTES}
+
+    bound_source.graph.apps.clear()
+    gone = {reason(await bound_source.send(method, path, body={} if method != "GET" else None)) for method, path in ROUTES}
+
+    assert removing == {"source_deleting"} and gone == {(404, "not_found")}
+    assert bound_source.writer.calls == [] and bound_source.graph.stats_calls == 0
+
+
 @pytest.mark.parametrize("claims", [
     {"tokenType": "access", "client_id": None}, {"client_id": "some-app"}, {"scope": f"{INGEST_SCOPE} connector:write"},
 ], ids=["a person", "an ordinary app", "a second scope"])
