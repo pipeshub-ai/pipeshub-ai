@@ -30,6 +30,13 @@ def test_not_while_the_org_keeps_user_context_from_the_model() -> None:
     assert "Answer briefly." not in _prompt(DOC, False)
 
 
+def test_not_while_the_user_context_setting_cannot_be_read() -> None:
+    # Names still fall back to on (as before); the free text waits for a setting that was read.
+    prompt = _prompt(DOC, RuntimeError("config store down"))
+    assert "Jane Doe" in prompt
+    assert "Answer briefly." not in prompt
+
+
 def test_a_user_without_instructions_or_an_unreadable_user_adds_none() -> None:
     assert "Personal Instructions" not in _prompt({"_key": "k1", "fullName": "Jane Doe"}, True)
     assert "Personal Instructions" not in _prompt(RuntimeError("graph down"), True)
