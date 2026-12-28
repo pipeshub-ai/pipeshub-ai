@@ -5,8 +5,8 @@ cascade, so correctness never depends on this key. The finisher reads it only to
 avoid starting a second copy of work that is already under way; a lost or stale
 lease costs at most one extra pass or one TTL of delay.
 
-A connector's delete event puts the connector back when it fails, so there the key also keeps the event and the
-finisher apart (``hold_delete_lease``).
+A connector's delete runs only with the lease (``exclusive``), so one process works on it. What keeps a connector that
+was put back from being deleted is the state of its storage-release intent, not this key.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 LEASE_TTL_SECONDS = 120
-# How the storage-release finisher signs its lease on a connector: a delete event waits its turn behind it.
+# How a connector's delete signs its lease. Read by the delete event of an earlier version, which overwrites any other lease.
 FINISHER_OWNER = "delete-finisher:"
 RENEW_SECONDS = 30.0
 
@@ -82,13 +82,11 @@ async def hold_delete_lease(
 ) -> AsyncIterator[bool]:
     """Take (or overwrite) the lease and renew it while the body runs. Never raises.
 
-    Yields whether the caller may go on. A finisher's lease is never overwritten, and with ``exclusive`` (the finisher
-    itself) no lease is: a connector's delete event puts the connector back when it fails, so it and the finisher must
-    not both be at work. A lease that is held by who cannot be read counts as the finisher's. Any other delete's lease is
-    overwritten: a delete event that died leaves its own behind, and its redeliveries end before that expires. A store
-    that does not take the lease stops only an ``exclusive`` caller; a delete event asks again (``finisher_holds``)
-    before it puts the connector back. Only a lease this call took is renewed and removed, and only while it is still this
-    call's: read, then written, so two holders can still cross within that moment; the graph delete itself is idempotent."""
+    Yields whether the caller may go on. A lease of a connector's delete (``FINISHER_OWNER``) is never overwritten, and
+    with ``exclusive`` (that delete itself) no lease is: of a connector's delete only one run is at work. A lease that is
+    held by who cannot be read counts as such a one. A store that does not take the lease stops only an ``exclusive``
+    caller. Only a lease this call took is renewed and removed, and only while it is still this call's: read, then
+    written, so two holders can still cross within that moment; the graph delete itself is idempotent."""
     value = {"owner": owner, "startedAt": int(time.time() * 1000)}
     task: asyncio.Task | None = None
     taken = False

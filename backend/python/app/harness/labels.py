@@ -108,6 +108,9 @@ MARKS_UNNAMED: Final = "harness/marks_unnamed"
 #: The name under which a run, right before its answer, lists every record that reached the answer: what no step says of
 #: code it ran. It brings the model nothing, so it is no label of what the run was given. No list: not known.
 ANSWER_SOURCES: Final = "harness/answer_sources"
+#: The name under which a call lists, among its ``skillLabels``, the records its result only counted: it told the model
+#: nothing in them, so the answer outlives them (``remember_counted``).
+COUNTED: Final = "harness/counted"
 SourceKind = Literal["indexed", "attachment", "generated", "live"]
 ToolKind = Literal["records", "none", "public", "opaque"]
 
@@ -258,7 +261,7 @@ def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
         return []
     labels: list[TurnLabel] = []
     for entry in entries:
-        if isinstance(entry, dict) and entry.get("skill") == ANSWER_SOURCES:
+        if isinstance(entry, dict) and entry.get("skill") in (ANSWER_SOURCES, COUNTED):
             continue
         label = label_from_wire(entry.get("label")) if isinstance(entry, dict) else None
         labels.append(label if label is not None else unknown_label())
@@ -283,6 +286,20 @@ def answer_sources(records: Collection[str]) -> dict[str, JsonValue] | None:
         return None
     sources: list[JsonValue] = [{"kind": "indexed", "recordId": rid} for rid in sorted(records)]
     return {"skill": ANSWER_SOURCES, "label": {"complete": True, "sources": sources, UNNAMED_READS_KEY: False}}
+
+
+def counted_entry(records: Collection[str]) -> dict[str, JsonValue]:
+    """The ``skillLabels`` entry that lists the records a call only counted (``COUNTED``), which ``knownRecordIds`` names."""
+    sources: list[JsonValue] = [{"kind": "indexed", "recordId": rid} for rid in sorted(records)]
+    return {"skill": COUNTED, "label": {"complete": True, "sources": sources, UNNAMED_READS_KEY: False}}
+
+
+def counted_in(data: Mapping[str, JsonValue]) -> set[str]:
+    """The records one ``x.pipeshub.citations.recorded`` says a call only counted (``counted_entry``)."""
+    entries = data.get("skillLabels")
+    counted = [e for e in entries if isinstance(e, dict) and e.get("skill") == COUNTED] if isinstance(entries, list) else []
+    labels = [label_from_wire(entry.get("label")) for entry in counted]
+    return {source.record_id for label in labels if label is not None for source in label.sources if source.record_id}
 
 
 def _is_sub_agent(tool_id: str) -> bool:

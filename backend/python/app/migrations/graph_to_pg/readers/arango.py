@@ -29,6 +29,7 @@ from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
     NODE_COLLECTIONS,
 )
+from app.services.graph_db.arango.connector_delete import DELETE_NOTES
 from app.services.graph_db.attr_rev import RECORD_VALUES
 from app.services.graph_db.deletion_log import DELETION_LOG
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
@@ -61,6 +62,8 @@ class ArangoReader:
 
     async def streams(self) -> list[Stream]:
         names = await self._aql("FOR c IN COLLECTIONS() FILTER !STARTS_WITH(c.name, '_') RETURN c.name", {})
+        # Not graph data: a connector delete's own, made by the first one and empty when none is running (``preflight``).
+        names = [n for n in names if n != DELETE_NOTES]
         unknown = sorted(n for n in names if n not in _NODES and n not in _EDGES and n not in _NOT_COPIED)
         if unknown:
             raise UnknownShape(f"collections with no mapping to the PostgreSQL graph: {unknown}")
@@ -90,6 +93,9 @@ class ArangoReader:
         streams = await self.streams()
         foreign = {s.name: (await self._aql(_FOREIGN, {"@c": s.coll, "org": org}))[0] for s in streams}
         problems = [Problem("foreign_org", f"{name}: {n} rows name another org") for name, n in foreign.items() if n]
+        if await self._c.collection_exists(DELETE_NOTES, raise_on_error=True) and await self.count(Stream(NODE, DELETE_NOTES)):
+            # The notes hold the ids the delete stashed before deleting; a retry on PostgreSQL would not find the ones already gone.
+            problems.append(Problem("connector_delete_running", "connector deletes are running or failed partway: finish or retry them, then copy"))
         edges = {s.coll for s in streams if s.kind == EDGE}
         candidates = []          # edges sharing a pair with another: the rows that may become one PostgreSQL row
         for coll in sorted(edges):

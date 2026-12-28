@@ -69,12 +69,14 @@ def test_hosts_that_share_an_explicit_executor_id_do_not_share_a_lease(monkeypat
 @pytest.mark.asyncio
 async def test_a_wait_for_the_lease_is_logged_once_not_every_tick() -> None:
     outcomes = iter(["not_leader", "not_leader", "idle", "not_leader"])
+    searched: list[bool] = []
 
     class Reconciler:
         def __init__(self, **_kwargs: object) -> None:
             pass
 
-        async def tick(self) -> str:
+        async def tick(self, *, search: bool) -> str:
+            searched.append(search)
             return next(outcomes)
 
     sleeps = iter([None, None, None, None, asyncio.CancelledError()])
@@ -95,3 +97,5 @@ async def test_a_wait_for_the_lease_is_logged_once_not_every_tick() -> None:
     waits = [c for c in logger.info.call_args_list if "waits for its leader lease" in c.args[0]]
     assert len(waits) == 2
     assert waits[0].args[1] == storage_release.LEASE_TTL_SECONDS
+    # Deletes without an intent are looked for at the first tick that leads, not again right after it.
+    assert searched == [True, True, True, False]
