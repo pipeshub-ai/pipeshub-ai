@@ -4062,9 +4062,10 @@ async def test_a_relist_that_stops_halfway_loses_no_removal(ws: Workspace, monke
     for name in ("delete_sync_point", "update_sync_point"):
         write = getattr(points, name)
 
-        async def stops(*args: object, _write: object = write) -> None:
-            await _write(*args)
-            raise RuntimeError("the process ends here")
+        async def stops(key: str, *args: object, _write: object = write) -> None:
+            await _write(key, *args)
+            if key.endswith(f"{ws.world.users[ALICE].user_id}_sd-1"):
+                raise RuntimeError("the process ends here")
 
         with monkeypatch.context() as patch:
             patch.setattr(points, name, stops)

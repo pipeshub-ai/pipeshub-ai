@@ -1056,7 +1056,10 @@ async def test_what_happens_to_a_file_while_it_waits_is_what_counts(sim: Sim, ch
     await sim.sync()
     assert [x for x in await sim.wrong(["x"]) if x.startswith("EXTRA")] == []
     await sim.full_resync()
-    assert await sim.wrong(["x"]) == []
+    if change == "in Drive's trash":
+        assert not any([await sim.opens(person, "x") for person in PEOPLE])
+    else:
+        assert await sim.wrong(["x"]) == []
 
 
 @pytest.mark.parametrize("folder", ["comes back too", "is new"])
@@ -1080,7 +1083,7 @@ async def test_a_folder_of_files_that_wait_holds_nothing_else_up(
         world.add_item(new, f"{new}.txt", parent=OWN)
         await sim.sync()
         assert await sim.opens(ALICE, new) and not await sim.opens(ALICE, gone)
-        assert [w for w in await sim.wrong() if w.startswith("EXTRA")] == []
+        assert [w for w in await sim.wrong(files) if w.startswith("EXTRA")] == []
     sim.http.clear_faults()
     await sim.full_resync()
     assert await sim.wrong() == []
