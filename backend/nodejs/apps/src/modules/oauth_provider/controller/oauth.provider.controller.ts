@@ -200,9 +200,10 @@ export class OAuthProviderController {
           requestedScopes,
           app.allowedScopes,
         );
-      // Nothing to offer (the app may hold no scope, or only retired ones): refused here, since a consent page with
-      // no scope could neither approve nor deny.
-      if (granted.length === 0) {
+      // Scope left out and nothing to offer (the app may hold no scope, or only retired ones): refused here, since
+      // such a consent page would have no scope to post for approve or deny. A request that names its scopes keeps its
+      // consent page, whose Deny posts them back.
+      if (scope === '' && granted.length === 0) {
         throw new InvalidScopeError('The app is not allowed any scope');
       }
 

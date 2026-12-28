@@ -360,6 +360,32 @@ describe('OAuthProviderController', () => {
     })
     }
 
+    it('still asks consent, with nothing to grant, when the request names only a retired scope', async () => {
+      stubOrgLookup(null)
+      const realController = new OAuthProviderController(
+        mockLogger,
+        mockOAuthAppService,
+        mockOAuthTokenService,
+        mockAuthCodeService,
+        new ScopeValidatorService(),
+        passThroughDcr(),
+      )
+      mockOAuthAppService.getAppByClientId.resolves({
+        orgId: 'o1', name: 'App', allowedScopes: ['config:write'],
+        isConfidential: true, createdBy: { toString: () => 'u1' },
+      })
+      const req = {
+        query: { client_id: 'cid', redirect_uri: 'https://example.com/cb', scope: 'config:write', state: 'state1' },
+        user: { userId: 'u1', orgId: 'o1', email: 'u@e.com' },
+      } as any
+
+      await asCaller(req, () => realController.authorize(req, mockRes, mockNext))
+
+      const response = mockRes.json.firstCall.args[0]
+      expect(response.requiresConsent).to.equal(true)
+      expect(response.consentData.scopes).to.deep.equal([])
+    })
+
     it('redirects with invalid_scope when no requested scope is allowed', async () => {
       const realController = new OAuthProviderController(
         mockLogger,
