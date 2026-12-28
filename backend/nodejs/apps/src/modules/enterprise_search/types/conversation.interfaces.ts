@@ -394,6 +394,11 @@ export interface IMessage {
    */
   sourcesGiven?: SourcesGiven;
   /**
+   * A question sent with what its Slack thread says, of which the row keeps the typed words (`storedQuestion`). Read
+   * with a row's label only, and never leaves the server. Absent on rows written before it was recorded.
+   */
+  carriedThread?: true;
+  /**
    * The run that wrote the row: the activity panel finds a durable run after a reload (UX5), the row's archived label
    * keeps it, and a file the run wrote names it.
    */

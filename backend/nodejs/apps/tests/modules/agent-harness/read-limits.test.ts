@@ -289,13 +289,13 @@ describe('C24: a longer request bound for upload routes only', () => {
 
   it('C24 any other route still answers 408 at the ordinary bound', async function () {
     this.timeout(HANG_MS + 5_000);
-    const server = boundedServer(listener(app()), LIMITS);
+    // The long bound is out of reach here, so a 408 can only come from the ordinary one.
+    const server = boundedServer(listener(app()), { ...LIMITS, longRequestTimeoutMs: 100 * HANG_MS });
     const port = await listen(server);
     try {
       const r = await slowPost(port, '/other', 100);
       expect(r.sent).to.match(REQUEST_TIMEOUT_ANSWER);
       expect(r.ms).to.be.at.least(LIMITS.requestTimeoutMs);
-      expect(r.ms).to.be.lessThan(LIMITS.longRequestTimeoutMs!);
     } finally {
       await close(server);
     }

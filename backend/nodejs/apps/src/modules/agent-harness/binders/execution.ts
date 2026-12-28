@@ -439,6 +439,8 @@ function bindMemories(
                 orgId,
                 messageIds,
               ),
+            threadTextReached: (orgId, sessionId) =>
+              getConversationRepository().threadTextReached(orgId, sessionId),
             markAnswerServable: (orgId, sessionId, runId, question) =>
               getConversationRepository().markAnswerServable(
                 orgId,

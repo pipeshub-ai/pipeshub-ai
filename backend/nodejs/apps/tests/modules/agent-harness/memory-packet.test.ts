@@ -38,6 +38,7 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
   let authorized: number;
   let actorRefused: boolean;
   let logger: MockLogger;
+  let ownQuestion: string;
   const fail = (what: string): void => {
     if (failing.has(what)) throw new Error(`${what} down: secret words`);
   };
@@ -185,7 +186,7 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
     authorized = 0;
     actorRefused = false;
     logger = createMockLogger();
-    said('run-msg', 'run-chat', 'what did I decide about the venue?');
+    ownQuestion = said('run-msg', 'run-chat', 'what did I decide about the venue?');
   });
 
   it('a probe with no keys says whether the run may be given memory and the partition\'s sequence, asking no credential', async () => {
@@ -205,6 +206,15 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
         { contentKey: date, text: 'the date is the 14th', speaker: 'user', saidAt: SAID, origin: 'typed' },
       ],
     });
+  });
+
+  it("never serves the run its own question, pushed or recalled; an earlier message of the same chat still is", async () => {
+    const earlier = said('m0', 'run-chat', 'we picked the lakeside venue');
+    for (const via of ['push', 'tool'] as const) {
+      const answer = await service().serve(ORG, 'run-1', [ownQuestion, earlier], via);
+      expect(answer.outcome === 'checked' && answer.parts.map((p) => p.contentKey), via).to.deep.equal([earlier]);
+      expect(await service().serve(ORG, 'run-1', [ownQuestion], via), via).to.deep.equal({ outcome: 'checked', seq: 7, parts: [] });
+    }
   });
 
   for (const via of ['push', 'tool'] as const) {

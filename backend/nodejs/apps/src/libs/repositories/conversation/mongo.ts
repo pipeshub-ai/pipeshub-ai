@@ -33,6 +33,7 @@ import type {
 } from '../../../modules/enterprise_search/types/conversation.interfaces';
 import type { Tx } from '../uow';
 import { withTiebreak } from '../sort';
+import { THREAD_OPENING } from '../../utils/thread-text';
 import { MESSAGE_LABEL_FIELDS, STEP_KEYS } from './message-label-fields';
 import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
@@ -3223,7 +3224,8 @@ export class MongoConversationRepository implements ConversationRepository {
     ).sort({
       seq: order === 'desc' ? -1 : 1,
     });
-    if (withLabels) query = query.select('+label') as typeof query;
+    if (withLabels)
+      query = query.select('+label +carriedThread') as typeof query;
     if (skip) query = query.skip(skip);
     if (limit !== undefined) query = query.limit(limit);
     if (withCitations) {
@@ -3236,7 +3238,11 @@ export class MongoConversationRepository implements ConversationRepository {
     const session = sessionOf(tx);
     if (session) query = query.session(session);
     const rows = await query.lean().exec();
-    const messages = rows.map(msgOf);
+    const messages = rows.map((row) => ({
+      ...msgOf(row),
+      // Selected with the labels alone, and left out of every other row that leaves the store.
+      ...(row.carriedThread && { carriedThread: true as const }),
+    }));
     if (neverHandedOver) return messages.map(toRow);
     return (
       await withTheirOwners(messages, orgId, {
@@ -3649,6 +3655,21 @@ export class MongoConversationRepository implements ConversationRepository {
         throw new PartVersionsUnsettledError(versions, moved);
       }
     }
+  }
+
+  async threadTextReached(orgId: string, sessionId: string): Promise<boolean> {
+    if (!validIds(sessionId, orgId)) return false;
+    const opens = { $regex: `^${THREAD_OPENING}` };
+    const found = await ChatSessionMessage.exists({
+      sessionId,
+      orgId: oid(orgId),
+      $or: [
+        { carriedThread: true },
+        { messageType: 'user_query', content: opens },
+        { parts: { $elemMatch: { type: 'user_input', content: opens } } },
+      ],
+    }).read('primary');
+    return found !== null;
   }
 
   async markAnswerServable(
