@@ -111,7 +111,7 @@ async def test_the_last_try_leaves_a_file_on_a_storage_no_longer_in_use_and_says
     assert await made.remove_data("org-1", "source-1", float("inf"), last_try=True) is None
 
     rows.delete_uploads.assert_awaited_once()
-    assert "custom_source.files_left source=source-1 count=1 reason=storage_changed" in caplog.text
+    assert "custom_source.files_left source=source-1 count=1 reason=storage_changed uploads=up_1" in caplog.text
 
 
 async def test_the_last_try_gives_up_no_file_whose_delete_failed() -> None:

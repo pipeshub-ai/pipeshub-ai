@@ -62,8 +62,10 @@ health and the janitor task's state. Pausing the source does not help: the rows 
 ### Files stay on a storage that is no longer in use
 
 **Means:** the file storage of the installation was changed, and files of a source are on the old one. After five tries they
-stay there. **Find it:** the warning `custom_source.files_left`, with the source and the number of files. **Do:** delete them on
-the old storage, under `<organization id>/PipesHub/ingest/<source id>/`. **Over when:** the folder is gone.
+stay there, and the product keeps no list of them. **Find it:** the warning `custom_source.files_left`, with the source, the
+number of files and their upload ids. **Do:** keep those lines, and delete the files on the old storage, under
+`<organization id>/PipesHub/ingest/<source id>/`. For a source that was not removed, delete only the files of the upload ids
+named. **Over when:** they are gone.
 
 ### A source is closed without a reason
 

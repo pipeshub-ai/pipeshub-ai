@@ -140,6 +140,7 @@ class CustomSourceCleanupTask:
         due = await rows.page_unfinished_uploads(org, ctx.now_ms - _DAY_MS, _UPLOADS_PAGE)
         counts = {"processed": len(due), "deleted": 0, "failed": 0, "skipped": 0}
         left: Counter[str] = Counter()
+        given_up: dict[str, list[str]] = {}
         if due:
             ctx.logger.info(
                 "%s: %d upload(s) due, the oldest for %d s", self.name, len(due),
@@ -163,6 +164,7 @@ class CustomSourceCleanupTask:
                     ctx.attempts.fail(item)
                 if full or ctx.attempts.blocked(item):
                     left[row.connector_id] += await self._forget(content, rows, store, row)
+                    given_up.setdefault(row.connector_id, []).append(row.upload_id)
                     ctx.attempts.ok(item)
                 else:
                     counts["failed"] += 1
@@ -174,7 +176,7 @@ class CustomSourceCleanupTask:
                 await self._put_off(content, rows, store, row, ctx.now_ms - _DAY_MS + RETRY_MS)
         for connector_id, files in left.items():
             counts["skipped"] += files
-            watch.log_files_left(connector_id, files)
+            watch.log_files_left(connector_id, files, given_up[connector_id])
         # What was taken is deleted, given up or put off, so a full page means there is more behind it.
         return counts, "more" if len(due) == _UPLOADS_PAGE else None
 
