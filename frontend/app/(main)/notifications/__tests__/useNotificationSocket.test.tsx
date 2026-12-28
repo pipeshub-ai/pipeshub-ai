@@ -6,7 +6,6 @@ import { resetCatchUp } from '../catch-up';
 import { useNotificationStore } from '../store';
 import type { NotificationListItem } from '../api';
 import { useToastStore } from '@/lib/store/toast-store';
-import { clearSessionCache } from '@/lib/api/session-cache';
 import { resetChatSharedPopUpsForTests } from '../chat-shared';
 
 const authState = {
@@ -17,6 +16,7 @@ const authState = {
 
 const onMissedMock = vi.fn();
 const onStartMock = vi.fn();
+const onForceLogoutMock = vi.fn();
 
 vi.mock('@/config', async () => ({
   useAuthStore: (fn: (s: typeof authState) => unknown) => fn(authState),
@@ -26,13 +26,8 @@ vi.mock('@/config', async () => ({
       .defaultNotificationExtension,
     onMissedNotifications: (...args: unknown[]) => onMissedMock(...args),
     onUnreadAtStart: (...args: unknown[]) => onStartMock(...args),
+    onForceLogout: (...args: unknown[]) => onForceLogoutMock(...args),
   },
-}));
-
-const requestAccessTokenMock = vi.fn();
-vi.mock('@/lib/auth/session-credential', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/auth/session-credential')>()),
-  requestAccessToken: () => requestAccessTokenMock(),
 }));
 
 const socketHandlers = new Map<string, (...a: unknown[]) => unknown>();
@@ -219,45 +214,22 @@ describe('useNotificationSocket', () => {
   });
 
   describe('the server ends the session', () => {
-    const forceLogout = () => {
+    it('hands on why, signs out and stops the socket on force_logout session_ended', () => {
       renderHook(() => {
         useNotificationSocket();
       });
+      const sock = connectMock.mock.results[0].value as { on: ReturnType<typeof vi.fn> };
+      const onForceLogout = sock.on.mock.calls.find(([event]) => event === 'force_logout')?.[1] as (p: unknown) => void;
+
       disconnectMock.mockClear();
-      socketHandlers.get('force_logout')?.({ reason: 'session_ended' });
+      onForceLogout({ reason: 'session_ended', message: 'This account is disabled' });
+
+      expect(logoutAndRedirect).toHaveBeenCalledTimes(1);
+      expect(onForceLogoutMock).toHaveBeenCalledWith('This account is disabled');
+      expect(onForceLogoutMock.mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(logoutAndRedirect).mock.invocationCallOrder[0]!,
+      );
       expect(disconnectMock).toHaveBeenCalled();
-    };
-
-    it('asks for the reason, then signs out', async () => {
-      let refuse = (_: unknown): void => undefined;
-      requestAccessTokenMock.mockReturnValueOnce(new Promise((resolve) => (refuse = resolve)));
-      forceLogout();
-      expect(requestAccessTokenMock).toHaveBeenCalledTimes(1);
-      expect(logoutAndRedirect).not.toHaveBeenCalled();
-      refuse({ outcome: 'refused' });
-      await vi.waitFor(() => expect(logoutAndRedirect).toHaveBeenCalledTimes(1));
-    });
-
-    it('signs out when the server does not answer', async () => {
-      vi.useFakeTimers();
-      try {
-        requestAccessTokenMock.mockReturnValueOnce(new Promise(() => undefined));
-        forceLogout();
-        await vi.advanceTimersByTimeAsync(3_000);
-        expect(logoutAndRedirect).toHaveBeenCalledTimes(1);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it('does not sign out again once another request did', async () => {
-      requestAccessTokenMock.mockImplementationOnce(async () => {
-        clearSessionCache();
-        return { outcome: 'refused' };
-      });
-      forceLogout();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(logoutAndRedirect).not.toHaveBeenCalled();
     });
   });
 

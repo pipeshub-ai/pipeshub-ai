@@ -7,8 +7,6 @@ import {
   ensureNotificationSocketConnected,
 } from '@/lib/socket/notification-socket';
 import { logoutAndRedirect, useAuthStore, notificationExtension } from '@/config';
-import { captureSession } from '@/lib/api/session-cache';
-import { requestAccessToken } from '@/lib/auth/session-credential';
 import { useNotificationStore } from './store';
 import { NotificationsApi, type NotificationListItem } from './api';
 import { isCatchUpPrimed, noteSeen, resetCatchUp, takeMissed } from './catch-up';
@@ -58,22 +56,6 @@ async function syncNotificationsFromServer(): Promise<void> {
   }
 }
 
-/** How long a sign-out the server asked for waits to hear why. */
-const REASON_WAIT_MS = 3_000;
-
-/**
- * Signs out a session the server ended. Its refresh is asked for once first: the refusal says why, which the sign-in
- * page may repeat. The sign-out happens whatever the answer, unless another request already did it.
- */
-async function signOutEnded(): Promise<void> {
-  const current = captureSession();
-  await Promise.race([
-    requestAccessToken().catch(() => undefined),
-    new Promise((resolve) => setTimeout(resolve, REASON_WAIT_MS)),
-  ]);
-  if (current()) logoutAndRedirect();
-}
-
 /** Subscribes to real-time notifications when authenticated. Mount once under the main app shell. */
 export function useNotificationSocket(): void {
   const accessToken = useAuthStore((s) => s.accessToken);
@@ -110,9 +92,10 @@ export function useNotificationSocket(): void {
       }
     };
 
-    const onForceLogout = () => {
+    const onForceLogout = (payload?: { message?: string }) => {
       disconnectNotificationSocket();
-      void signOutEnded();
+      notificationExtension.onForceLogout(payload?.message);
+      logoutAndRedirect();
     };
 
     sock.on('connect', onConnect);
