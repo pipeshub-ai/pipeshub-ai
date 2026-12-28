@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, NamedTuple
 
-from app.config.constants.arangodb import MimeTypes
+from app.config.constants.arangodb import CollectionNames, MimeTypes
 from app.connectors.core.registry.filters import (
     Filter,
     FilterCollection,
@@ -841,7 +841,11 @@ def folder_marker_revision(bucket_name: str, key: str) -> str:
 
 
 def legacy_marker_id(bucket_name: str, key: str) -> str:
-    """The ID a folder marker's record had before it was the folder its key stands for: its raw key."""
+    """The ID a folder marker's record had before it was the folder its key stands for: its raw key.
+
+    A marker beside a file of its folder's name ("report.pdf/" and "report.pdf") still has it:
+    both would otherwise share the file's ID, and one object would overwrite the other's record.
+    """
     return f"{bucket_name}/{key.lstrip('/')}"
 
 
@@ -897,6 +901,45 @@ def is_folder_record(record: Record) -> bool:
         return False
     revision = record.external_revision_id or ""
     return (record.external_record_id or "").endswith("/") or not revision or revision.endswith("|")
+
+
+def holds_a_file(record: Record | None) -> bool:
+    """Whether the record at a folder's ID is a file's: "report.pdf" beside its marker "report.pdf/".
+
+    A record with no MIME type is not known to be a file, so it stays the folder's.
+    """
+    if record is None or str(record.external_record_id or "").endswith("/"):
+        return False
+    return isinstance(record.mime_type, str) and bool(record.mime_type) and not is_folder_record(record)
+
+
+async def file_record_by_revision(
+    processor: DataSourceEntitiesProcessor, connector_id: str, revision: str,
+) -> Record | None:
+    """A live file's record with the content ``revision``, or None; never a folder marker's.
+
+    Every empty object has the same content revision, and a marker stored before
+    ``folder_marker_revision`` still carries it. The lookup answers one record, so it can answer
+    that marker and hide the file: only then are the other records of the revision read.
+    """
+    def is_folder(external_id: object) -> bool:
+        # No file's key ends in "/", and a base record (Arango, PostgreSQL) has no is_file.
+        return str(external_id or "").endswith("/")
+
+    record = await processor.get_record_by_external_revision_id(connector_id, revision)
+    if record is None or not (getattr(record, "is_file", None) is False or is_folder(record.external_record_id)):
+        return record
+    # Strict: read as empty, a failure would give a renamed file a new record.
+    nodes = await processor.get_nodes_by_filters(
+        collection=CollectionNames.RECORDS.value,
+        filters={"connectorId": connector_id, "externalRevisionId": revision},
+        raise_on_error=True,
+    )
+    for node in nodes:
+        external_id = node.get("externalRecordId")
+        if external_id and is_live_record(node) and not is_folder(external_id):
+            return await processor.get_record_by_external_id(connector_id, external_id)
+    return None
 
 
 class AwaitsItsMarker(RuntimeError):

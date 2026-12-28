@@ -621,8 +621,8 @@ class TestS3EmptyPathSegments:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mime_type", ["application/pdf", MimeTypes.FOLDER.value])
-    async def test_a_file_record_at_a_markers_folder_id_stays(self, s3_connector, mime_type) -> None:
-        # "report.pdf" and its marker "report.pdf/" share the ID "bucket/report.pdf".
+    async def test_a_file_record_at_a_markers_folder_id_stays_the_files(self, s3_connector, mime_type) -> None:
+        # "report.pdf" holds the folder ID of its marker "report.pdf/", which keeps its raw key.
         # A file can carry the folder MIME type as its content type; its revision is still its content's.
         stored_file = _stored_record("file", "bucket/report.pdf", "bucket/E", mime_type=mime_type)
         legacy = _stored_record("legacy", "bucket/report.pdf/", "bucket/x")
@@ -633,7 +633,8 @@ class TestS3EmptyPathSegments:
 
         record, _ = await s3_connector._process_s3_object({"Key": "report.pdf/", "ETag": '"e"', "Size": 0}, "bucket")
 
-        assert record.id == "file"
+        assert (record.id, record.external_record_id) == ("legacy", "bucket/report.pdf/")
+        assert (record.record_name, record.path) == ("report.pdf", "report.pdf")
         processor.on_record_deleted.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -715,6 +716,7 @@ class TestS3EmptyPathSegments:
         processor = s3_connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(return_value=None)
         processor.get_record_by_external_revision_id = AsyncMock(return_value=MagicMock(id="folder", **folder))
+        processor.get_nodes_by_filters = AsyncMock(return_value=[])
         s3_connector._still_in_bucket = AsyncMock(return_value=False)
 
         record, _ = await s3_connector._process_s3_object({"Key": "c.txt", "ETag": '"e"', "Size": 0}, "bucket")

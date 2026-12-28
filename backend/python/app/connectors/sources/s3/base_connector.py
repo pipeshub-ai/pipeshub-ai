@@ -73,9 +73,11 @@ from app.connectors.core.registry.folder_scope import (
     AwaitsItsMarker,
     FolderScope,
     clean_up_scope,
+    file_record_by_revision,
     folder_marker_revision,
     folder_record_name,
     folders_above,
+    holds_a_file,
     is_folder_record,
     legacy_marker_id,
     legacy_marker_record,
@@ -1149,7 +1151,7 @@ class S3CompatibleBaseConnector(BaseConnector):
             try:
                 revision = make_s3_composite_revision(bucket_name, key.lstrip("/"), obj.get("ETag", "").strip('"') or None)
                 holder = (
-                    await self.data_entities_processor.get_record_by_external_revision_id(self.connector_id, revision)
+                    await file_record_by_revision(self.data_entities_processor, self.connector_id, revision)
                     if revision else None
                 )
                 if holder is not None:
@@ -1338,11 +1340,14 @@ class S3CompatibleBaseConnector(BaseConnector):
                                 self.progress.note_filtered("date")
                                 continue
 
+                            folder_id = f"{bucket_name}/{marker_folder_path(key)}" if is_folder else ""
+                            # Listed already: most likely the file "d" beside the marker "d/", which may share no ID.
+                            beside_file = folder_id in listed
                             # Kept before processing: an object that fails to process still exists.
                             listed |= listed_record_ids(bucket_name, key)
                             judged = True
                             if is_folder:
-                                self._seen_marker_folders.add(f"{bucket_name}/{marker_folder_path(key)}")
+                                self._seen_marker_folders.add(folder_id)
                             if is_folder and legacy_marker_id(bucket_name, key) in recorded:
                                 # Its raw key's ID: a record of this marker from before it was the folder
                                 # its key stands for, or the folder an empty segment implies ("d//x").
@@ -1381,6 +1386,15 @@ class S3CompatibleBaseConnector(BaseConnector):
                                     batch_records = []
                                 await self._ensure_parent_folders_exist(bucket_name, path_segments, key)
 
+                            own_id = folder_id or f"{bucket_name}/{key.lstrip('/')}"
+                            if (is_folder or own_id in self._listed_marker_ids) and any(
+                                queued.external_record_id == own_id for queued, _ in batch_records
+                            ):
+                                # The file "d" is queued and this is its marker "d/", or the other way round:
+                                # saved first, so the lookup by ID finds it.
+                                await self._save_records(*self._split_moves(batch_records, bucket_name))
+                                batch_records = []
+
                             own_processing = True
                             record, permissions = await self._process_s3_object(
                                 obj, bucket_name
@@ -1391,6 +1405,12 @@ class S3CompatibleBaseConnector(BaseConnector):
                                     # This marker's own record: a converted one is no longer under the ID;
                                     # one the move leaves where it is (in the trash) stays.
                                     listed.add(legacy_id)
+                                if is_folder and record.external_record_id == legacy_marker_id(bucket_name, key):
+                                    # Kept at its raw key beside a file's record. That one stays only while
+                                    # its file is listed: the marker does not stand for it.
+                                    listed.add(record.external_record_id)
+                                    if not beside_file:
+                                        listed.discard(folder_id)
                                 batch_records.append((record, permissions))
 
                                 if len(batch_records) >= self.batch_size:
@@ -1558,7 +1578,9 @@ class S3CompatibleBaseConnector(BaseConnector):
         try:
             await self.record_sync_point.update_sync_point(sync_point_key, {"continuation_token": None})
         except Exception as clear_error:
-            self.logger.error(f"Failed to clear the resume token for bucket {bucket_name}: {clear_error}")
+            log_skipped_part(
+                self.logger, clear_error, f"Failed to clear the resume token for bucket {bucket_name}: {clear_error}"
+            )
 
     async def _process_parked(
         self, bucket_name: str, parked: list[tuple[dict, list[str], str, int | None]], failed: FailedItems,
@@ -1582,11 +1604,14 @@ class S3CompatibleBaseConnector(BaseConnector):
                 await self._ensure_parent_folders_exist(bucket_name, segments)
                 record, permissions = await self._process_s3_object(obj, bucket_name)
             except Exception as e:
-                self.logger.error(f"Error processing object {key}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing object {key}: {e}")
                 record, permissions = None, []
             if record:
                 if legacy_id in self._legacy_markers_found:
                     listed.add(legacy_id)
+                if key.endswith("/") and record.external_record_id == legacy_marker_id(bucket_name, key):
+                    # Kept at its raw key beside a file's record.
+                    listed.add(record.external_record_id)
                 records.append((record, permissions))
                 if len(records) >= self.batch_size:
                     await self._save_records(*self._split_moves(records, bucket_name))
@@ -1752,6 +1777,14 @@ class S3CompatibleBaseConnector(BaseConnector):
                 # Already moving away from this ID in this batch (a legacy marker "d/" leaving
                 # "bucket/d/" for "bucket/d"): not this object's record, which would share its id.
                 existing_record = None
+            beside_file = is_folder and holds_a_file(existing_record)
+            if beside_file:
+                # The file "d" and the marker "d/" are two objects: the file keeps its ID, and the
+                # marker the raw key it was always stored under, until the file's record is gone.
+                external_record_id = legacy_marker_id(bucket_name, normalized_key)
+                existing_record = await self.data_entities_processor.get_record_by_external_id(
+                    self.connector_id, external_record_id
+                )
             if is_folder and external_record_id in self._failed_legacy_ids:
                 # Its ID still holds the record of a marker that failed to convert this run ("d/" under
                 # "bucket/d/" when this is "d//"): taking it over would hand that marker's record to this
@@ -1759,10 +1792,10 @@ class S3CompatibleBaseConnector(BaseConnector):
                 self.logger.warning(f"Not syncing {normalized_key} yet: its folder ID still holds an unconverted marker")
                 return None, []
             occupant = None
-            if (is_folder and existing_record and is_folder_record(existing_record)
+            if (is_folder and not beside_file and existing_record and is_folder_record(existing_record)
                     and existing_record.external_revision_id not in (None, "", composite_revision)):
                 # Another marker's record from before markers were their folders ("d/" still under
-                # "bucket/d/" when this is "d//"). A file's record shares the ID by design and stays.
+                # "bucket/d/" when this is "d//").
                 if bucket_name in self._resumed_buckets and await occupant_awaits_its_marker(
                     self.data_entities_processor, self.connector_id, bucket_name, existing_record,
                     self._listed_marker_ids,
@@ -1773,7 +1806,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     self.logger.warning(f"Not syncing {normalized_key} yet: its folder ID still holds an unconverted marker")
                     return None, []
                 occupant, existing_record = existing_record, None
-            if existing_record is None and is_folder:
+            if existing_record is None and is_folder and not beside_file:
                 # A marker stored under its raw key is moved to its folder's ID in place, so what
                 # points at its record (a saved selection) still finds it. The move retires an occupant.
                 legacy = await legacy_marker_record(
@@ -1789,7 +1822,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 # No record of this marker's own to move in: the one there stays its record. Deleting it
                 # frees no ID (a save restores a trashed record at its ID) and detaches its children.
                 existing_record = occupant
-            if is_folder:
+            if is_folder and not beside_file:
                 self._listed_marker_ids.add(external_record_id)
 
             if existing_record:
@@ -1813,17 +1846,9 @@ class S3CompatibleBaseConnector(BaseConnector):
             elif is_file:
                 # A folder is its key alone: no content to follow, and a marker's record id is
                 # not its key, so a presence check of that id would not find the marker.
-                existing_record = await self.data_entities_processor.get_record_by_external_revision_id(
-                    self.connector_id, composite_revision
+                existing_record = await file_record_by_revision(
+                    self.data_entities_processor, self.connector_id, composite_revision
                 )
-                if existing_record and (
-                    getattr(existing_record, "is_file", None) is False
-                    or str(existing_record.external_record_id or "").endswith("/")
-                ):
-                    # A folder holds no content, so a file cannot have moved from one. A marker's
-                    # revision is its key; one stored before that is under its raw key ("a/"),
-                    # which no file has, and a base record (Arango, PostgreSQL) has no is_file.
-                    existing_record = None
                 if existing_record and (
                     existing_record.id in self._moved_record_ids.get(bucket_name, {}) or await self._still_in_bucket(existing_record)
                 ):

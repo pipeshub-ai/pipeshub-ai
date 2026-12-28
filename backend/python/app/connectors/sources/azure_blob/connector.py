@@ -50,6 +50,8 @@ from app.connectors.core.registry.folder_scope import (
     clean_up_scope,
     folder_record_name,
     folders_above,
+    holds_a_file,
+    legacy_marker_id,
     listed_record_ids,
     marker_folder_path,
     path_in_container,
@@ -1327,15 +1329,35 @@ class AzureBlobConnector(BaseConnector):
                         # marker 'a//' is the folder 'a/', named "/" inside 'a'.
                         folder = marker_folder_path(blob_name)
                         if folder and scope.includes_folder(f"{folder}/"):
+                            folder_id = f"{container_name}/{folder}"
+                            # A marker 'a/' beside a blob 'a' is kept under its raw key: the two may share no id.
+                            # An ADLS directory has its blob's own name, so no other blob can have it.
+                            is_marker = blob_name.endswith("/")
+                            raw_id = legacy_marker_id(container_name, blob_name)
+                            beside_file = is_marker and folder_id in listed
                             listed |= listed_record_ids(container_name, f"{folder}/")
                             judged = True
                             # An ADLS directory unchanged since the last sync already has its folder.
                             if not (last_sync_time and not self._pass_date_filters(
                                 blob_dict, modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
                             )):
+                                if any(queued.external_record_id == folder_id for queued, _ in batch_records):
+                                    # The blob 'a' of this marker 'a/': saved first, so the lookup by id finds it.
+                                    await self._save(batch_records)
+                                    batch_records = []
+                                held = await self.data_entities_processor.get_record_by_external_id(
+                                    self.connector_id, folder_id
+                                ) if is_marker else None
+                                blob_holds_id = holds_a_file(held)
                                 await self._ensure_parent_folders_exist(
                                     container_name, [*folders_above(folder), folder], recorded, blob_dict,
+                                    leaf_id=raw_id if blob_holds_id else None,
                                 )
+                                if blob_holds_id:
+                                    # The blob's record stays only while the blob is listed: the marker does not stand for it.
+                                    listed.add(raw_id)
+                                    if not beside_file:
+                                        listed.discard(folder_id)
                         continue
 
                     if not scope.includes_file(blob_name):
@@ -1490,7 +1512,7 @@ class AzureBlobConnector(BaseConnector):
 
     async def _ensure_parent_folders_exist(
         self, container_name: str, path_segments: list[str],
-        recorded: Container[str] | None = None, blob: dict | None = None,
+        recorded: Container[str] | None = None, blob: dict | None = None, *, leaf_id: str | None = None,
     ) -> None:
         """Ensure folder records exist for each path segment (root to leaf).
 
@@ -1503,6 +1525,8 @@ class AzureBlobConnector(BaseConnector):
         Azure keeps no folder times. A new folder is dated by ``blob``, the blob that implies
         it; a folder in ``recorded`` is sent without times, so the processor keeps the stored
         ones instead of moving them to every write.
+
+        ``leaf_id`` is the id of the last folder when a blob of its name holds the usual one.
         """
         if not path_segments:
             return
@@ -1512,6 +1536,8 @@ class AzureBlobConnector(BaseConnector):
         )
         for i, segment in enumerate(path_segments):
             external_id = f"{container_name}/{segment}"
+            if leaf_id and i == len(path_segments) - 1:
+                external_id = leaf_id
             if external_id in self._folders_written:
                 continue
             # Root folder: first segment has no parent. Others: parent is previous segment.

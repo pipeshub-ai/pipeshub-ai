@@ -393,11 +393,14 @@ class FakeRecordsDb:
         self, collection: str, filters: dict[str, Any], return_fields: list[str] | None = None,
         *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
-        """Stored documents, camelCase keys as the graph providers return them; record groups only."""
+        """Stored documents, camelCase keys as the graph providers return them; record groups and records only."""
         self._check("get_nodes_by_filters")
-        if collection != "recordGroups":
+        if collection == "recordGroups":
+            docs = [g.to_arango_base_record_group() for g in self.record_groups.values()]
+        elif collection == "records":
+            docs = [r.to_arango_base_record() for r in self.records.values()]
+        else:
             raise NotImplementedError(collection)
-        docs = [g.to_arango_base_record_group() for g in self.record_groups.values()]
         return [d for d in docs if all(d.get(k) == v for k, v in filters.items())]
 
     async def on_record_group_deleted(self, external_group_id: str, connector_id: str) -> bool:
