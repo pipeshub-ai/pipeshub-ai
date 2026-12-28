@@ -104,6 +104,7 @@ from app.modules.indexing.page_limit import (
     apply_keep,
     apply_refuse,
     check_page_limit,
+    normalise_md5,
 )
 from app.modules.indexing.parse_now_marker import (
     current_run,
@@ -2520,8 +2521,9 @@ class EventProcessor:
         """``copy_is_of`` for the page limit. An older copy names the checksum in the form the source sent, which can be base64."""
         sink = self.sink_orchestrator or getattr(self.processor, "sink_orchestrator", None)
         shown = await copy_is_of(sink, org_id, virtual_record_id, md5)
-        if shown is False and md5:
-            shown = await copy_is_of(sink, org_id, virtual_record_id, base64.b64encode(bytes.fromhex(md5)).decode())
+        # None for a pushed text's checksum: it has a prefix and only one form.
+        if shown is False and (hexdigest := normalise_md5(md5)):
+            shown = await copy_is_of(sink, org_id, virtual_record_id, base64.b64encode(bytes.fromhex(hexdigest)).decode())
         return shown
 
     async def vrid_has_points(self, org_id: str, virtual_record_id: str) -> bool:
