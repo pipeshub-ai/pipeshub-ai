@@ -62,11 +62,6 @@ async def topics_left(w: World) -> set[str]:
     return {r["id"] for r in rows}
 
 
-async def blocks_another(w: World, pid: int) -> bool:
-    """Whether another session waits for a lock the session ``pid`` holds."""
-    return await w.p._q(lambda tx: tx.fetchval("SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE NOT l.granted AND $1 = ANY(pg_blocking_pids(l.pid)))", pid), None)
-
-
 async def _links(w: World, transaction: str) -> None:
     await w.p.batch_create_edges([{"from_collection": "records", "from_id": "new", "to_collection": "topics", "to_id": "t0"}], "belongsToTopic", transaction=transaction)
 
@@ -97,7 +92,7 @@ async def test_a_link_to_a_label_that_is_being_removed_waits_and_then_is_refused
     assert await w.p._q(lambda tx: delete_module._remove_unlinked_labels(tx, w.org, "topics", ["t0"]), delete) == 1
     pid = await w.p._q(lambda tx: tx.fetchval("SELECT pg_backend_pid()"), delete)
     link = asyncio.create_task(w.p.batch_create_edges([{"from_collection": "records", "from_id": "new", "to_collection": "topics", "to_id": t} for t in ("t0", "mine")], "belongsToTopic"))
-    waits = await until(lambda: blocks_another(w, pid), timeout=4)
+    waits = await until(lambda: w.p._q(lambda tx: tx.fetchval("SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE NOT l.granted AND $1 = ANY(pg_blocking_pids(l.pid)))", pid), None), timeout=4)
     await w.p.commit_transaction(delete)
     with pytest.raises(TaxonomyNodeGoneError):
         await link
@@ -150,32 +145,6 @@ async def test_the_labels_go_a_few_at_a_time_each_once_in_transactions_of_their_
     assert len({x for x, _ in steps}) == 4
 
 
-async def test_a_second_delete_counts_the_labels_the_first_is_still_removing(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The first delete has removed the topic and not committed yet; it goes on once the second one waits for it or has ended."""
-    await two_connectors(w)
-    real = delete_module._remove_unlinked_labels
-    removing: asyncio.Future[int] = asyncio.get_running_loop().create_future()      # the first delete's session
-    go_on = asyncio.Event()
-
-    async def removed(tx: Tx, org: str, coll: str, keys: list[str]) -> int:
-        n = await real(tx, org, coll, keys)
-        if not removing.done():
-            removing.set_result(await tx.fetchval("SELECT pg_backend_pid()"))
-            await go_on.wait()
-        return n
-    monkeypatch.setattr(delete_module, "_remove_unlinked_labels", removed)
-    first = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
-    await asyncio.wait({removing, first}, return_when=asyncio.FIRST_COMPLETED)
-    assert removing.done(), await first
-    pid = removing.result()
-    second = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
-    met = await until(lambda: second.done() or blocks_another(w, pid))
-    go_on.set()
-    got = [await first, await second]
-    assert met and [g["deleted_orphan_taxonomy_count"] for g in got if g["success"]] == [1], got
-    assert await topics_left(w) == {"mine"}
-
-
 async def test_a_step_that_fails_once_leaves_no_label_behind(w: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     await two_connectors(w, topics=5)
     monkeypatch.setattr(delete_module, "_LABELS", 2, raising=False)
@@ -212,46 +181,76 @@ async def test_labels_that_cannot_be_removed_stay_and_the_connector_goes(w: Worl
     assert line["step"] == "unlinked_labels" and line["connector_id"] == "c1"
 
 
+@pytest.mark.parametrize("first_one", ["commits", "stops"])
+async def test_a_delete_does_not_finish_past_a_label_that_another_run_of_it_is_removing(w: World, monkeypatch: pytest.MonkeyPatch, first_one: str) -> None:
+    """The first run has removed the label and not committed when the second one gets there. Whichever of them answers counts the label, and it is gone, also when the first
+    run stops there: its transaction is rolled back, and nothing else would remove the label once the connector and its stash are gone."""
+    await two_connectors(w)
+    real = delete_module._remove_unlinked_labels
+    held, go_on, pids = asyncio.Event(), asyncio.Event(), []
+
+    async def holds(tx: Tx, org: str, coll: str, keys: list[str]) -> int:
+        removed = await real(tx, org, coll, keys)
+        if not pids:
+            pids.append(await tx.fetchval("SELECT pg_backend_pid()"))
+            held.set()
+            await go_on.wait()
+        return removed
+    monkeypatch.setattr(delete_module, "_remove_unlinked_labels", holds)
+    first = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
+    await held.wait()
+    second = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
+
+    async def there() -> bool:
+        return second.done() or await w.p._q(lambda tx: tx.fetchval("SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE NOT l.granted AND $1 = ANY(pg_blocking_pids(l.pid)))", pids[0]), None)
+    reached = await until(there, timeout=4)
+    if first_one == "stops":
+        first.cancel()
+    else:
+        go_on.set()
+    got = await asyncio.gather(first, second, return_exceptions=True)
+    assert reached and isinstance(got[0], asyncio.CancelledError) is (first_one == "stops"), got
+    won = [g for g in got if isinstance(g, dict) and g["success"]]
+    assert len(won) == 1 and (won[0]["deleted_orphan_taxonomy_count"], await topics_left(w)) == (1, {"mine"}), got
+
+
 async def test_labels_nobody_could_look_at_are_kept_for_the_call_that_finishes_the_delete(w: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    """Another transaction holds the connector's row through every try of the label step and lets it go before the last unit."""
+    """Another run holds the stash row through every try of the label step and lets it go before the last unit."""
     await two_connectors(w, topics=5)
     monkeypatch.setattr(delete_module, "_LABELS", 1)
-    real_batch, real_lock, held = delete_module._label_batch, delete_module._lock_app, []
+    real, tries = delete_module._label_batch, []
 
     async def batch(tx: Tx, *args: Any) -> None:      # noqa: ANN401
-        async def lock(tx: Tx, org: str, connector_id: str) -> Any:      # noqa: ANN401
-            held.append(connector_id)
+        async def execute(*_: Any) -> None:      # noqa: ANN401
+            tries.append(args)
             raise LockTimeout(STORE_TEXT)
-        monkeypatch.setattr(delete_module, "_lock_app", lock)
-        try:
-            await real_batch(tx, *args)
-        finally:
-            monkeypatch.setattr(delete_module, "_lock_app", real_lock)
+        monkeypatch.setattr(tx, "execute", execute)
+        await real(tx, *args)
     monkeypatch.setattr(delete_module, "_label_batch", batch)
     got = await w.p.delete_connector_instance("c1", w.org)
     assert got["success"] is False and got["partial"] is True and STORE_TEXT not in got["error"]
     line = failure_line(caplog.records, "graph.provider.failed", "timeout", logging.WARNING, STORE_TEXT)
     assert line["op"] == "delete_connector_instance" and line["connector_id"] == "c1" and line["partial"] is True
-    assert len(held) == delete_module._LABEL_FAILURES and len(await topics_left(w)) == 6
+    assert len(tries) == delete_module._LABEL_FAILURES and len(await topics_left(w)) == 6
 
-    monkeypatch.setattr(delete_module, "_label_batch", real_batch)
+    monkeypatch.setattr(delete_module, "_label_batch", real)
     got = await w.p.delete_connector_instance("c1", w.org)
     assert got["success"] is True and got["deleted_orphan_taxonomy_count"] == 5 and await topics_left(w) == {"mine"}
 
 
-async def test_a_held_connector_that_a_later_try_got_past_does_not_keep_the_delete_open(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``t0`` meets the held row once and goes on its second try; ``t1`` cannot be removed at all, which does not keep the connector."""
+async def test_held_labels_that_a_later_try_got_past_do_not_keep_the_delete_open(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``t0`` meets the held stash row once and goes on its second try; ``t1`` cannot be removed at all, which does not keep the connector."""
     await two_connectors(w, topics=2)
     monkeypatch.setattr(delete_module, "_LABELS", 1)
     real, tries = delete_module._label_batch, []
 
-    async def batch(tx: Tx, org: str, connector_id: str, coll: str, keys: list[str], stash_id: str) -> None:
+    async def batch(tx: Tx, org: str, coll: str, keys: list[str], stash_id: str) -> None:
         tries.append(keys[0])
         if keys == ["t1"]:
             raise RuntimeError(STORE_TEXT)
         if tries.count("t0") == 1:
-            raise delete_module._AppHeldError("held")
-        await real(tx, org, connector_id, coll, keys, stash_id)
+            raise delete_module._LabelsHeldError("held")
+        await real(tx, org, coll, keys, stash_id)
     monkeypatch.setattr(delete_module, "_label_batch", batch)
     got = await w.p.delete_connector_instance("c1", w.org)
     assert tries == ["t0", "t1", "t0", "t1"]

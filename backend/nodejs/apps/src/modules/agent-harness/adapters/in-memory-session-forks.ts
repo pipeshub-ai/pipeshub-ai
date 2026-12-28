@@ -2,6 +2,7 @@ import type { StoredAnswer } from '../domain/started-actions';
 import type { TurnLabel } from '../domain/turn-labels';
 import { randomUUID } from 'node:crypto';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
+import { holdsThreadText } from '../../../libs/utils/thread-text';
 import {
   copiedParts,
   ForkCitationData,
@@ -148,6 +149,10 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
             }),
             fields: message.fields,
             ...(message.earlier !== undefined && { earlier: message.earlier }),
+            ...(holdsThreadText({
+              ...message,
+              parts: message.parts ?? message.extra?.['parts'],
+            }) && { holdsThread: true as const }),
             label: message.label ?? null,
             ...(message.stored !== undefined && { stored: message.stored }),
             ...(message.copied === true ? { copied: true } : {}),

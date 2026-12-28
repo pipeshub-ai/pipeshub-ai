@@ -80,8 +80,14 @@ export const cameWithThreadText = (row: {
   content?: unknown;
   parts?: unknown;
   carriedThread?: unknown;
+}): boolean => row.carriedThread === true || holdsThreadText(row);
+
+/** Whether a stored row still holds what a thread says: a copy that loses it says nothing of it but by a mark. */
+export const holdsThreadText = (row: {
+  messageType?: unknown;
+  content?: unknown;
+  parts?: unknown;
 }): boolean =>
-  row.carriedThread === true ||
   (row.messageType === 'user_query' &&
     typeof row.content === 'string' &&
     opensWithThreadText(row.content)) ||

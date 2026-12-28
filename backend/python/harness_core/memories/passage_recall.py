@@ -88,7 +88,7 @@ class RecalledPassages:
     # for "off" (nothing was searched) and for results the index could not vouch for (lagging, a leg down).
     complete: bool = False
     # Passages left out because the request held their words: the answer depends on the request, not only the query.
-    echoed: int = 0
+    echoed: tuple[Passage, ...] = ()
 
 
 class PassageRecall:
@@ -170,7 +170,7 @@ class PassageRecall:
         given_only = not fresh or (bool(echoed) and not allowed)
         return RecalledPassages(outcome, packet, found.outside, all_given=bool(found.candidates) and given_only,
                                 complete=outcome != "incomplete" and found.outcome != "incomplete" and found.complete,
-                                echoed=len(echoed))
+                                echoed=tuple(echoed))
 
     async def _reranked(self, query: str, passages: list[Passage]) -> list[Passage]:
         if self._ranker is None or len(passages) < 2:

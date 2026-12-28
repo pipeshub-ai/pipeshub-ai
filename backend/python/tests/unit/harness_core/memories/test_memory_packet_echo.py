@@ -279,10 +279,13 @@ async def test_pe15_recall_leaves_out_what_the_current_request_holds_and_gives_b
     await shaper.shape(first, 1, state)
     text = str((await tool.execute(query="offsite")).data)
     assert DATE.text in text and VENUE.text not in text
+    # Asked again while the request still holds VENUE: nothing changed, so it was searched already.
+    await shaper.shape(first, 2, state)
+    assert str((await tool.execute(query="offsite")).data) == REPEATED_NOTE
     # The request after a compaction: the turn is a summary now, so its words are memory again. The same query is not
     # "searched already" (the first answer left out what the request held); DATE was given by the first call.
     summary = UserMessage(content=f"summary: {VENUE.text}", injected=True)
-    await shaper.shape(_call([summary, UserMessage(content="offsite?")]), 2, state)
+    await shaper.shape(_call([summary, UserMessage(content="offsite?")]), 3, state)
     text = str((await tool.execute(query="offsite")).data)
     assert VENUE.text in text and DATE.text not in text
 

@@ -26,7 +26,7 @@ import {
   searchHistory,
   getSearchById,
   deleteSearchById,
-  shareSearch,
+  shareSearch as shareSearchHandler,
   unshareSearch,
   archiveSearch,
   unarchiveSearch,
@@ -85,6 +85,7 @@ const addMessageStream = (...args: Parameters<typeof addMessageStreamHandler>) =
 const regenerateAnswers = (...args: Parameters<typeof regenerateAnswersHandler>) => inRequestOrg(regenerateAnswersHandler(...args))
 const shareConversationById = (...args: Parameters<typeof shareConversationByIdHandler>) => inRequestOrg(shareConversationByIdHandler(...args))
 const unshareConversationById = (...args: Parameters<typeof unshareConversationByIdHandler>) => inRequestOrg(unshareConversationByIdHandler(...args))
+const shareSearch = (...args: Parameters<typeof shareSearchHandler>) => inRequestOrg(shareSearchHandler(...args))
 const archiveAgentConversation = inRequestOrg(archiveAgentConversationHandler)
 const getConversationById = (...args: Parameters<typeof getConversationByIdHandler>) => inRequestOrg(getConversationByIdHandler(...args))
 const getAgentConversationById = (...args: Parameters<typeof getAgentConversationByIdHandler>) => inRequestOrg(getAgentConversationByIdHandler(...args))
@@ -3894,10 +3895,12 @@ describe('Enterprise Search Controller', () => {
       const res = createMockResponse()
       const next = createMockNext()
 
-      await inRequestOrg(handler)(req, res, next)
+      await handler(req, res, next)
 
       expect(next.called).to.be.false
-      expect(res.status.calledWith(200)).to.be.true
+      expect(res.status.calledOnceWithExactly(200)).to.be.true
+      expect(res.json.calledOnce).to.be.true
+      expect(res.json.firstCall.args[0]).to.include({ _id: VALID_OID, isShared: true })
     })
 
     it('should call next when search not found', async () => {
@@ -9246,7 +9249,7 @@ describe('Enterprise Search Controller', () => {
       const res = createMockResponse()
       const next = createMockNext()
 
-      await inRequestOrg(handler)(req, res, next)
+      await handler(req, res, next)
 
       expect(next.calledOnce).to.be.true
     })
