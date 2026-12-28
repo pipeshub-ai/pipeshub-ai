@@ -1220,6 +1220,28 @@ async def test_a_file_refused_again_and_again_is_asked_about_once(drives: Worksp
     assert others < set(_owed(ws)) and len(_owed(ws)) == len(others) + 1
 
 
+async def test_a_check_only_in_memory_that_is_answered_leaves_a_later_one_listed(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The later one is listed by another connector object while this one asks."""
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    connector = ws.connector
+    connector._checks_to_list["f"] = "f::00000001"
+    later, ask = "f::00000002", connector._drop_grants_of_people_who_cannot_open
+
+    async def listed_meanwhile(*args: object, **kwargs: object) -> None:
+        await ask(*args, **kwargs)
+        waiting, connector._checks_to_list = connector._checks_to_list, {}
+        await connector._change_owed_checks(owed={later})
+        connector._checks_to_list = waiting
+
+    monkeypatch.setattr(connector, "_drop_grants_of_people_who_cannot_open", listed_meanwhile)
+    await connector._recheck_parked_holders()
+    assert _owed(ws) == [later] and not connector._checks_to_list
+
+
 @pytest.mark.parametrize("then", ["the next round asks", "another write lists it"])
 async def test_a_check_that_could_not_be_listed_is_asked_all_the_same(
     drives: Workspace, monkeypatch: pytest.MonkeyPatch, then: str,

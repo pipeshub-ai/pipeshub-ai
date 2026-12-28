@@ -1486,7 +1486,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             answered = None
         async with self._holder_recheck_lock:
             if owed or answered:
-                refused = dict(self._checks_to_list)
+                # One that was answered replaces nothing: a later one may be listed by now.
+                refused = {f: e for f, e in self._checks_to_list.items() if e not in (answered or ())}
 
                 def others(stored: dict) -> set[str]:
                     """The list without the earlier checks of these files that leave out nobody: the new one asks the same."""
@@ -1501,9 +1502,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                     },
                     unless_synced=unless_synced,
                 )
-                for file_id, entry in refused.items():
-                    if self._checks_to_list.get(file_id) == entry:
-                        del self._checks_to_list[file_id]
+                done = {*refused.values(), *(answered or ())}
+                self._checks_to_list = {f: e for f, e in self._checks_to_list.items() if e not in done}
             else:
                 point = await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}
             self._owed_after_move = {str(x) for x in point.get("items") or [] if str(x).endswith(":moved")}
