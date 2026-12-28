@@ -3,8 +3,8 @@ partial index graph.nodes_record_group_status (graph_0027); row-level security k
 from alembic import op
 from db.lib.vetted import run_vetted
 
-revision = "graph_0046"
-down_revision = "graph_0045"
+revision = "graph_0056"
+down_revision = "graph_0055"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds a function only; older code does not call it"

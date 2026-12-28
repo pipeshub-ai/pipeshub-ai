@@ -523,7 +523,14 @@ async def test_a_build_with_files_missing_facts_keeps_the_earlier_commit() -> No
 @pytest.mark.asyncio
 async def test_an_unreadable_record_group_fails_the_build_rather_than_stamping() -> None:
     runner, graph = _runner({**OWED, "graphCommit": "A"})
-    graph.get_document = AsyncMock(side_effect=ConnectionError("graph down"))
+    live = graph.get_document
+
+    async def get_document(key, collection, *a, **k) -> dict | None:
+        if collection == CollectionNames.RECORD_GROUPS.value:
+            raise ConnectionError("graph down")
+        return await live(key, collection, *a, **k)
+
+    graph.get_document = get_document
     with pytest.raises(ConnectionError):
         await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))
     point = _point(graph)
@@ -545,9 +552,11 @@ async def test_a_build_that_finds_nothing_new_still_names_the_synced_commit() ->
 async def test_a_group_read_that_fails_like_a_provider_fails_the_build() -> None:
     """The providers answer None on an outage unless asked to raise; None must not read as 'no commit, build ready'."""
     runner, graph = _runner({**OWED, "graphCommit": "A"})
+    live = graph.get_document
 
     async def get_document(key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
-        assert collection == CollectionNames.RECORD_GROUPS.value
+        if collection != CollectionNames.RECORD_GROUPS.value:
+            return await live(key, collection, transaction, raise_on_error=raise_on_error)
         if raise_on_error:
             raise ConnectionError("graph down")
         return None
