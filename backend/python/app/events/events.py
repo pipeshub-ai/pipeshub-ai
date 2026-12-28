@@ -333,7 +333,7 @@ def _pushed_checksum(pieces: Iterable[bytes], mime_type: str | None, record_name
     text could spell). A binary file is hashed as its bytes, like the same file anywhere else. ``None`` for blank content.
     """
     way = f"{(mime_type or '').lower()}\0{PurePosixPath(record_name or '').suffix.lower()}\0"
-    plain, typed = hashlib.md5(), hashlib.md5(way.encode())
+    plain, typed = hashlib.md5(usedforsecurity=False), hashlib.md5(way.encode(), usedforsecurity=False)
     decoder = codecs.getincrementaldecoder("utf-8")()
     is_text = blank = True
     size = 0

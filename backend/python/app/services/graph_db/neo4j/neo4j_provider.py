@@ -24504,7 +24504,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 n.scope = $team_scope OR
                 (n.scope = $personal_scope AND n.createdBy = $user_id)
               )
-              AND {(_cypher_access_limit_keeps if apply_access_limit else _cypher_door_keeps)("n")}
+              AND {_cypher_access_limit_keeps("n") if apply_access_limit else _cypher_door_keeps("n")}
             RETURN n
             """
             results = await self.client.execute_query(
