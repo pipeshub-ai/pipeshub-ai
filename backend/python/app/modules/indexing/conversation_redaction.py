@@ -118,7 +118,30 @@ async def container_ids(graph: IGraphDBProvider, ids: Iterable[str]) -> set[str]
     return found
 
 
+async def gone_container_ids(graph: IGraphDBProvider, ids: Iterable[str]) -> list[str]:
+    """Those of ``ids``, each once a record group's or an app's, that the graph holds as neither. A failed read raises."""
+    asked = _unique(ids)
+    held = await container_ids(graph, asked)
+    return [i for i in asked if i not in held]
+
+
+async def connector_container_ids(graph: IGraphDBProvider, connector_id: str) -> list[str]:
+    """What an answer can name of a connector or knowledge base beside its records: itself and its record groups. For a
+    delete, before the graph rows go. A failed read raises."""
+    ids, after = [connector_id], ""
+    while True:
+        page = await graph.get_documents_paginated(
+            CollectionNames.RECORD_GROUPS.value, limit=GRAPH_PAGE, filters={"connectorId": connector_id}, sort_field="_key",
+            after_key=after, return_fields=["_key"], raise_on_error=True,
+        )
+        keys = [str(row["_key"]) for row in page]
+        ids += keys
+        if len(keys) < GRAPH_PAGE:
+            return ids
+        after = keys[-1]
+
+
 __all__ = [
-    "CONTAINER_COLLECTIONS", "MAX_RECORD_IDS_PER_CALL", "REDACT_PATH", "container_ids", "gone_record_ids",
-    "redact_record_text",
+    "CONTAINER_COLLECTIONS", "MAX_RECORD_IDS_PER_CALL", "REDACT_PATH", "connector_container_ids", "container_ids",
+    "gone_container_ids", "gone_record_ids", "redact_record_text",
 ]

@@ -26,7 +26,7 @@ It fails closed: a graph read or a Node call that fails raises, so the runner ke
 retries, with nothing redacted. In the sweep, an org whose graph holds no record at all is skipped, not redacted: that is
 a graph not filled yet (a store being moved or restored), except the records a redaction was already asked for (Node
 keeps them: the org's last records were deleted, and a run still going wrote their text after, cited or only read). A
-delete's own records are never left to this guard: its intent names them.
+delete's own records and containers are never left to this guard: its intent names them.
 
 A cited record no delete ever asked to redact was deleted before deletes did so. Emptying those answers cannot be undone,
 so the sweep only counts them (``skipped``) until an admin sets this task's ``dryRun`` switch to false (or
@@ -39,6 +39,7 @@ citing it.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
@@ -57,6 +58,7 @@ from app.modules.indexing.conversation_redaction import (
 from app.services.janitor.node_call import NodeTransport, post_to_node
 from app.services.janitor.task import BatchResult
 from app.services.janitor.tasks.orgs import advance, org_ids, position
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -196,6 +198,9 @@ class ConversationRecordRedactionTask:
                     self._transport,
                 )
             except Exception as exc:
+                if phase == "finished":
+                    self._left_for_the_next_run(ctx, result, exc)
+                    return advance(orgs, phases, org, phase, None, page_full=False)
                 raise SweepFailedError("Node could not list the records it holds text of") from exc
             record_ids = answer.get("recordIds") if isinstance(answer, dict) else None
             nxt = answer.get("next") if isinstance(answer, dict) else None
@@ -209,7 +214,12 @@ class ConversationRecordRedactionTask:
             missing = ids if phase in _REQUESTED else await gone_record_ids(graph, ids)
             containers = await container_ids(graph, missing)
             if containers and not ctx.dry_run:
-                await self._take_back(ctx, graph, org, sorted(containers))
+                try:
+                    result.deleted += await self._take_back(ctx, graph, org, sorted(containers))
+                except Exception as exc:
+                    if phase != "finished":
+                        raise
+                    self._left_for_the_next_run(ctx, result, exc)
             # A finished redaction is not run again: its record may have come back since, with new answers on it.
             gone = [r for r in missing if r not in containers] if phase != "finished" else []
             if gone and phase != "unfinished" and len(missing) == len(record_ids) and not await _holds_a_record(graph, org):
@@ -267,8 +277,15 @@ class ConversationRecordRedactionTask:
                 raise SweepFailedError(f"Node answered no list of {key} records")
         return answer
 
-    async def _take_back(self, ctx: JanitorContext, graph: IGraphDBProvider, org: str, containers: list[str]) -> None:
-        """Takes back the redactions asked for these containers, which the graph holds."""
+    def _left_for_the_next_run(self, ctx: JanitorContext, result: BatchResult, exc: Exception) -> None:
+        """Taking finished redactions back is upkeep: a failure is counted, and the walk goes on, so it never holds back
+        another org's unfinished redactions or the walks after it. The next run reads the finished ones again."""
+        result.failed += 1
+        log_failure(ctx.logger, "janitor.conversation_redaction.not_taken_back", exc, include_error_text=False, level=logging.WARNING)
+
+    async def _take_back(self, ctx: JanitorContext, graph: IGraphDBProvider, org: str, containers: list[str]) -> int:
+        """Takes back the redactions asked for these containers, which the graph holds. How many it asked for again."""
+        again = 0
         for i in range(0, len(containers), REDACTED_PAGE):
             requests = (await self._redacted(ctx, org, containers[i:i + REDACTED_PAGE]))["requests"]
             if not requests:
@@ -292,7 +309,9 @@ class ConversationRecordRedactionTask:
             held = await container_ids(graph, asked)
             if deleted := [i for i in asked if i not in held]:
                 await redact_record_text(ctx.raw_config_service, org, deleted, self._transport)
+                again += len(deleted)
                 ctx.logger.info("janitor.conversation_redaction.redacted", extra={"records": len(deleted)})
+        return again
 
 
 async def _holds_a_record(graph: IGraphDBProvider, org: str) -> bool:

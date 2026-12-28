@@ -915,10 +915,37 @@ async def test_a_container_deleted_as_its_redaction_is_taken_back_is_asked_for_a
         graph.docs[GROUPS].pop("group-1", None)
 
     node.on_withdraw = deleted
-    await _run(ConversationRecordRedactionTask(node), graph)
+    result = await _run(ConversationRecordRedactionTask(node), graph)
+
+    assert result.deleted == 1
 
     assert sorted(node.withdrawn) == ["group-1", "group-2"]
     assert node.redacted == [("org-a", ["group-1"])]
+
+
+@pytest.mark.parametrize("listing", [True, False])
+async def test_finished_redactions_that_cannot_be_taken_back_hold_nothing_else_back(listing: bool) -> None:
+    graph = _graph("live-1", orgs=["org-a", "org-b"])
+    graph.put(GROUPS, "group-1", orgId="org-a")
+    node = Node({"org-b": ["gone-1"]}, redacted_before={"group-1", "gone-1"}, unfinished={"org-b": ["late"]})
+    post = node.post
+
+    async def refusing(url: str, *, json: dict, headers: dict) -> tuple[int, Any]:
+        path = url.removeprefix("http://node")
+        if (path == UNFINISHED_PATH and json.get("finished")) if listing else path == WITHDRAW_PATH:
+            return 503, None
+        return await post(url, json=json, headers=headers)
+
+    node.post = refusing
+    task, cursor, failed = ConversationRecordRedactionTask(node), None, 0
+    for _ in range(30):
+        result = await _run(task, graph, cursor)
+        cursor, failed = result.cursor, failed + result.failed
+        if not result.more:
+            break
+    assert not result.more and failed >= 1 and node.withdrawn == []
+    # The next org's unfinished redaction, and the walks after this one.
+    assert ("org-b", ["late"]) in node.redacted and ("org-b", ["gone-1"]) in node.redacted
 
 
 async def test_a_redaction_that_cannot_be_taken_back_keeps_the_cursor() -> None:
