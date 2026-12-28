@@ -1091,3 +1091,28 @@ async def test_a_limited_folder_a_reindex_could_not_list_is_left_to_the_sync(dri
     with pytest.raises(ReindexSuperseded):
         await ws.connector.reindex_records([ws.records.records["dir"]])
     assert "dir" not in ws.connector._limited_subtrees.get("sd-1", ())
+
+
+@pytest.mark.parametrize("owed", ["before the run", "after its list was stored"])
+async def test_a_plain_check_is_settled_by_a_list_read_after_it_came_to_be_owed(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, owed: str,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    connector, recheck = ws.connector, type(ws.connector)._recheck_parked_holders
+    if owed == "before the run":
+        await connector._change_owed_checks(owed={"f:"})
+    ws.world.rename("f", "g.txt")
+    asked = AsyncMock()
+    monkeypatch.setattr(connector, "_drop_grants_of_people_who_cannot_open", asked)
+
+    async def owed_late(self: object) -> None:
+        assert "f" in self._notes.sharing_read
+        if owed != "before the run":
+            await self._change_owed_checks(owed={"f:"})
+        await recheck(self)
+
+    monkeypatch.setattr(type(connector), "_recheck_parked_holders", owed_late)
+    await ws.sync()
+    assert asked.await_count == (owed != "before the run") and not _owed(ws)
