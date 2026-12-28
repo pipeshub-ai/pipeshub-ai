@@ -1149,6 +1149,10 @@ under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet'
   built only if passages of other conversations are measured as crowded out. (3) Words typed again in another
   conversation are left out with the echo: only their earlier date is lost. (4) With the context compiler on, no host
   seam sees the compiled request, so `recall_memories` leaves out no echo there; the pushed packet still does.
+  (5) On the shaped path the history read at pre-run is not yet the first request: the turn shaper's in-request
+  compaction and sliding window (never journaled) run after it, so a turn they summarise or evict still counts as held
+  and the packet withholds it. `recall_memories` reads the request after the shaper and gives it back; the packet's
+  filter moves to the first request if measurement shows this.
 
 - **`recall_memories` journals the passages' words** (B2), against E13 and ADR-MEM-05 D11, which want tool-result
   events of memory to hold references. No tool-result note exists in the kernel (it would be a new fold version), and

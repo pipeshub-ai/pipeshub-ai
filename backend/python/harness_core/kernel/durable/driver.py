@@ -2433,6 +2433,8 @@ class _ClaimedRun:
         the steps' ``noted_refs``, and resolving them here would cost a call to the resolver before every run."""
         # shortcut: rendered at pre-run, so a reduction journaled between pre-run and the first request can compact a
         # turn the step treated as held; recall and the next run give it back. Render per request if that is seen.
+        # shortcut: in-request shaping after this can summarise or evict a turn counted as held; `recall_memories` gives
+        # it back; move the packet's filter to the first request if measurement shows it.
         try:
             messages, _ = await self._shaped_history(resolve=False)
         except Exception as exc:

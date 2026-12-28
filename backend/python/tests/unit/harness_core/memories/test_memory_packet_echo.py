@@ -42,6 +42,7 @@ from tests.unit.harness_core.memories.test_memory_packet import (
     VENUE,
     Gate,
     Index,
+    _passage,
 )
 
 if TYPE_CHECKING:
@@ -163,16 +164,25 @@ async def test_pe9_driver_imported_history_holds_its_words() -> None:
     assert _refs(slot) == (DATE.candidate.ref,)
 
 
-async def test_pe10_driver_pinned_turns_hold_their_words_and_a_dropped_turn_is_given() -> None:
+async def _pinned_run(*pinned_texts: str) -> Any:  # noqa: ANN401
     world = World()
     world.admit("run-1", text=VENUE.text, spec=_spec())
     _, port = scripted(reply("noted"))
     assert (await world.run(world.kernel(port), "run-1")).status == "completed"
     world.admit("run-2", text="and the answer?", spec=_spec())
+    pinned = tuple(
+        row for text in pinned_texts
+        for row in ({"role": "user_query", "content": text}, {"role": "bot_response", "content": "Noted."})
+    )
+    return await _packet_run(world, "run-2", [VENUE, DATE], pinned_history=pinned)
+
+
+async def test_pe10_driver_pinned_turns_hold_their_words_and_a_dropped_turn_is_given() -> None:
     # The host pinned only the date turn: run-1's question is not in the request, so it is memory again.
-    pinned = ({"role": "user_query", "content": DATE.text}, {"role": "bot_response", "content": "Noted."})
-    slot = await _packet_run(world, "run-2", [VENUE, DATE], pinned_history=pinned)
-    assert _refs(slot) == (VENUE.candidate.ref,)
+    assert _refs(await _pinned_run(DATE.text)) == (VENUE.candidate.ref,)
+    # The same run with run-1's turn pinned too: its words are in the request, so they are not memory.
+    slot = await _pinned_run(VENUE.text, DATE.text)
+    assert _refs(slot) == () and isinstance(slot, dict) and slot["outcome"] == "none"
 
 
 async def test_pe11_driver_answers_only_history_holds_the_questions_and_answers() -> None:
@@ -197,7 +207,10 @@ async def test_pe12_driver_a_compacted_turn_is_given_again() -> None:
     assert (await world.run(world.kernel(port, context=compiler(strategy=Summaries())), "run-2")).status == "completed"
     assert world.events("context.compacted", run_id="run-2"), "run-1's turn was compacted"
     world.admit("run-3", text="and the venue?", spec=_spec())
-    slot = await _packet_run(world, "run-3", [VENUE, DATE], context=compiler())
+    # Run-2's question is still in run-3's request word for word: the filter is live on this path.
+    per_diem = _passage(5, "and the per diem?", day=2)
+    slot = await _packet_run(world, "run-3", [VENUE, DATE, per_diem], context=compiler())
+    assert per_diem.candidate.ref not in _refs(slot), "a turn the request still holds is not memory"
     assert _refs(slot) == (DATE.candidate.ref, VENUE.candidate.ref), "a summary's words are not the turn's"
 
 
