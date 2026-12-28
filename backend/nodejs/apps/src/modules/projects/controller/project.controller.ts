@@ -20,7 +20,10 @@ import {
   markClientSafe,
   serverFailureMessage,
 } from '../../../libs/errors/reader-friendly';
-import { withoutOwnerOnlyFields } from '../../enterprise_search/utils/utils';
+import {
+  withDisplayTitle,
+  withoutOwnerOnlyFields,
+} from '../../enterprise_search/utils/utils';
 import {
   CreateProjectInput,
   ProjectService,
@@ -694,9 +697,13 @@ export const getProjectConversations =
           return decorate({
             ...lists.redactRecipients(
               ctx,
-              row.userId === userId
-                ? conversationExtensions().views.viewRunFailures(row, userId)
-                : withoutOwnerOnlyFields(row),
+              withDisplayTitle(
+                row.userId === userId
+                  ? conversationExtensions().views.viewRunFailures(row, userId)
+                  : withoutOwnerOnlyFields(row),
+                row,
+                userId,
+              ),
             ),
             ...(view && { access: view }),
           });

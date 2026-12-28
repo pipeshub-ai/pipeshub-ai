@@ -9,6 +9,7 @@ Runs in backend-matrix on both graph jobs. Environment: NEO4J_IT_URI, NEO4J_IT_P
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -152,3 +153,38 @@ async def test_a_record_moved_after_the_set_is_read_is_not_admitted_by_it(store:
         assert {"inS", "f", "att"} <= {ns.local(r) for r in ids.values()}      # the set still admits what the walk reaches now
     finally:
         await layer.release([w])
+
+
+@pytest.mark.parametrize("store", ["neo4j"], indirect=True)  # ArangoDB sends AQL: nothing of the ids read exists there
+async def test_the_read_of_an_app_sends_no_id_function_and_pages_as_before(store: tuple[Any, GraphCheckLayer]) -> None:
+    """The walk from the App and the pages of its records stay on the statements they were written with: no ``id()``, which the connector walk's
+    ids read uses (a paged parent there). Pages of three, so the App's four hierarchy children are paged."""
+    from app.services.graph_db.common.inheritance_walk import WalkBounds
+
+    provider, layer = store
+    w = world()
+    await layer.preload([w])
+    ns = Namespace(layer._prefix[w])
+    sent: list[str] = []
+    run = provider.client.execute_query
+
+    async def spy(query: str, *a: Any, **k: Any) -> Any:  # noqa: ANN401
+        sent.append(query)
+        return await run(query, *a, **k)
+
+    provider.client.execute_query = spy
+    provider._enumeration_bounds = WalkBounds(frontier_chunk=1000, child_page=3)
+    try:
+        with world_org(ns):
+            ids = await provider.get_accessible_virtual_record_ids(ns.id(VIEWER), ns.org, raise_on_error=True)
+        admitted = await layer.admitted(w, VIEWER, records(w))
+        local = {ns.local(v): ns.local(r) for v, r in ids.items()}
+        assert local == {f"v-{r}": r for r in admitted}  # what check_access admits, whichever way the records were asked
+    finally:
+        del provider.client.execute_query
+        vars(provider).pop("_enumeration_bounds", None)
+        await layer.release([w])
+    uses_id = re.compile(r"(?<![A-Za-z])id\(")
+    assert uses_id.search(neo4j_provider._CYPHER_WALK_CHILD_IDS) and uses_id.search(neo4j_provider._CYPHER_WALK_BY_ID), "the check cannot see id()"
+    assert [q for q in sent if "LIMIT $page" in q and "$after" in q], "no page of the app's records or of the walk from the app was read"
+    assert not [q for q in sent if uses_id.search(q)], "a statement of the App's read uses id()"

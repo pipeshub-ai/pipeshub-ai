@@ -73,20 +73,20 @@ async def test_opensearch_scores_every_filtered_document_with_the_exact_knn_scor
     client.indices.get_mapping = AsyncMock(return_value=_mapping("cosinesimil", encoder))
     await svc.query_nearest_points("col", [_exact()])
     bodies = [c.kwargs["body"] for c in client.search.await_args_list]
-    [dense] = [b for b in bodies if "script_score" in b["query"]]
+    [lexical, dense] = sorted((b for b in bodies if "script_score" in b["query"]), key=lambda b: b["query"]["script_score"]["script"]["source"] == "knn_score")
     script = dense["query"]["script_score"]
     assert script["script"]["source"] == "knn_score" and script["script"]["params"]["space_type"] == "cosinesimil"
     assert script["query"]["bool"]["filter"], "the exact scan runs over the filter's documents only"
     assert "rescore" not in dense and not [b for b in bodies if "knn" in b["query"]]
-    [lexical] = [b for b in bodies if "script_score" not in b["query"]]
-    assert "bool" in lexical["query"]
+    assert len(bodies) == 2 and "termFreq" in lexical["query"]["script_score"]["script"]["source"]
 
 
 async def test_opensearch_without_the_flag_keeps_the_knn_leg() -> None:
     svc, client = sr._opensearch()
     client.indices.get_mapping = AsyncMock(return_value=_mapping())
     await svc.query_nearest_points("col", [_exact(exact=False)])
-    assert not [c for c in client.search.await_args_list if "script_score" in c.kwargs["body"]["query"]]
+    assert not [c for c in client.search.await_args_list if "knn_score" in str(c.kwargs["body"]["query"].get("script_score"))]
+    assert [c for c in client.search.await_args_list if "knn" in c.kwargs["body"]["query"]]
 
 
 @pytest.mark.parametrize("request_filter", [{"terms": {"metadata.virtualRecordId": ["r1"]}}, None])
