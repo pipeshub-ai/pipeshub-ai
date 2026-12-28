@@ -32,6 +32,8 @@ services:
     image: apache/kafka:3.9.1@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed
     labels: *e2e-labels
     restart: "no"
+    # The base file's entrypoint ends in the Confluent image's start script; this image starts by its own.
+    entrypoint: !reset null
     depends_on: !reset {}
     volumes: !reset []
     environment: !override

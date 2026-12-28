@@ -52,7 +52,10 @@ export interface RunPlace {
   audience?: AudienceDescriptor;
   /** The org's policy lets agent-wide memories be served. */
   agentMemoryOn: boolean;
-  /** The person's memory may reach this run's agent: the built-in assistant, or an agent the person opted in for. */
+  /**
+   * The person's memory may reach this run's agent: the built-in assistant, an agent the person owns and published the
+   * running version of, or one they opted in for at that version (`PersonalAgentConsent`).
+   */
   agentMayReadPerson: boolean;
 }
 

@@ -336,6 +336,7 @@ where:      Condition                     # optional; AND of the top-level list
             | person(role?, name | ids)   # a full name, an email or "me"; or person entity ids
             | organization(ids)
             | linked_to(record ids, relation?)
+            | attached_to(record ids)     # the files those records carry
             | entity(type, id)            # any entity find_records_by_entity takes
             | mentions(kind?, name?, amount?, quantity?, date?, percent?)  # a value in the text
 aggregate:  count | sum(field) | min(field) | max(field) | avg(field)
@@ -924,6 +925,28 @@ work record (an epic, a project, a sprint) see Hierarchy below.
 - **Turning it off.** Remove its path from `record_query_extensions`; the
   condition is then unknown, and find_records reads exactly as without it.
 
+### `attached_to`: the files a record carries
+
+`{"attached_to": {"ids": [record ids]}}` (`record_query/attached.py`) keeps the
+files attached to those records: a ticket's, page's, mail's or message's
+attachments. The sync stores a file under a record of
+`ATTACHMENT_CARRIER_TYPES` (`models/entities.py`) as its attachment and a
+file under anything else (a folder) as its child, and both the processor and
+this condition read that one list. It is a walk one level down over the
+`ATTACHMENT` relation alone (`Walk.relations`, pushed to the store as the
+walk's `containment`) that enters file records only. So a ticket's sub-tasks
+and comments are never counted, nor is a folder synced under a page: that
+folder is a file record too, but it is the page's child, not its attachment.
+`inside` on a work record (which enters work records only) never lists the
+files that `attached_to` does.
+
+- Roots go through the access check first: a root the asker cannot open
+  names nothing, and a file they cannot open is not counted.
+- A root that is not a carrier (a folder, a file) is refused with a pointer
+  to `inside`, rather than answering a zero the source never meant.
+- It walks, so it does not combine with `inside` or `parent in [ids]` in one
+  query.
+
 ### Hierarchy: `inside` on work records, and the `parent` field
 
 On a work record (an epic, a story, a project, an iteration, a release, a
@@ -983,7 +1006,12 @@ asker.
 
 **Zero guards.** `linked_to` a record with no links the asker can open but
 with sub-items adds "it has N sub-items you can open: use inside"; `inside`
-a record with no sub-items but with links adds the reverse pointer. N counts
+a record with no sub-items but with links adds the reverse pointer. A zero
+over a person id that is not a member's adds "find the person again with
+search_entities": an id from an earlier turn stops matching when the person
+becomes a member or is merged. The line is the same whether the id names a
+person only records name or nothing at all, so it never tells the asker which
+ids exist; a member's id and `me` get no line. N counts
 only admitted records of the apps the request reads (from the depth-1 walk,
 under its cap, else "at least N"), and no line is said when it is 0, so a
 hidden record never changes the answer. Archived records are in N only when

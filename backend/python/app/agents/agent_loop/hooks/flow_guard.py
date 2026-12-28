@@ -113,10 +113,12 @@ def _unresolved(ctx: ToolCallContext) -> bool:
 
 def _history(context: Any) -> Sensitivity:  # noqa: ANN401 - the request's AgentContext
     """What the conversation's history read, by the label Node joined over its messages; none sent, or one that
-    cannot be read, is unknown (today's loop gets its history from the client and cannot vouch for it)."""
-    if not getattr(context, "previous_conversations", None):
+    cannot be read, is unknown (today's loop gets its history from the client and cannot vouch for it). A label counts
+    with no history sent too: the question can carry what earlier turns said."""
+    wire = getattr(context, "history_label", None)
+    if wire is None and not getattr(context, "previous_conversations", None):
         return "public"
-    label = label_from_wire(getattr(context, "history_label", None))
+    label = label_from_wire(wire)
     if label is None or not label.complete:
         return "unknown"
     return "private" if label.sources else "public"

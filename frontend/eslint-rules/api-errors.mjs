@@ -3,11 +3,11 @@
  *
  * `apiClient` rejects with a `ProcessedError` (`lib/api/api-error.ts`): a plain
  * object, not an `Error` or an `AxiosError`, and it has already toasted the
- * server's reason. Only one toast shows at a time. So in a `catch`:
+ * server's reason. So in a `catch`:
  * - `err instanceof Error ? err.message : fallback` always takes the fallback;
  * - `isAxiosError(err)`, `err instanceof AxiosError` and `err.response.data`
  *   never match;
- * - a `toast.error(...)` that ignores `err` replaces the toast that said why.
+ * - a `toast.error(...)` that ignores `err` is a second notice without the reason.
  *
  * Each rule looks only at a caught value: a `catch (err)` parameter, the
  * parameter of a `.catch(fn)` / `.then(_, fn)` rejection handler, or a variable
@@ -260,12 +260,12 @@ const noToastWithoutError = {
     type: 'problem',
     docs: {
       description:
-        'Disallow an error toast in a catch (or rejection handler) that never uses the caught error: it replaces the API client toast that showed the server reason.',
+        'Disallow an error toast in a catch (or rejection handler) that never uses the caught error: it is a second notice without the server reason.',
     },
     schema: [],
     messages: {
       toastWithoutError:
-        'This error toast ignores the caught error and replaces the API client toast that showed the server reason (one toast shows at a time). Use toastApiFailure(err, title, fallback) from @/lib/api.',
+        "This error toast ignores the caught error, so it is a second notice without the server's reason. Use toastApiFailure(err, title, fallback) from @/lib/api.",
     },
   },
   create(context) {
