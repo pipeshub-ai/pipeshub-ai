@@ -12,7 +12,7 @@ Use it for a system PipesHub has no connector for, such as an in-house CRM, wiki
 
 ## 1. Create a source
 
-1. An administrator turns on **Custom sources** in the workspace settings under **Labs** (`ENABLE_CUSTOM_SOURCES`, off by default).
+1. An administrator turns on **Custom sources** in the workspace settings under **Labs** (`ENABLE_CUSTOM_SOURCES`, off by default). Until it is on, creating a source is answered with `Connector type 'Custom Source' not found in registry`.
 2. The administrator opens **Custom sources** on the **Connectors** page of the workspace settings, chooses **New source** and gives it a name.
 3. On the page of the source, **Create credential** shows the **client ID** and **client secret**. The secret is shown once. If you lose it, choose **Renew**: the old one stops working at once.
 
@@ -66,6 +66,8 @@ Maya reads the folder, so she reads the item. Leo reads the item only.
 
 After an item is indexed it can take up to about half a minute until search shows it; opening it works at once. Access that is given shows in search within a few seconds. Access that is taken away ends at once.
 
+Sending the same content again does not index it again. If an item failed to index, someone who can read it opens it in PipesHub and selects **Retry indexing**.
+
 ## 4. The rules to know
 
 **Ids** are yours. Use the stable id of your own system. The same id is the same item for good.
@@ -114,7 +116,7 @@ Text up to 1 MB goes into the item. Longer texts and files are uploaded first, w
 3. `POST /uploads/complete` with `{"uploads": ["<uploadId>"]}`. The answer holds a `contentRef`, which works for a day.
 4. Send the item with `"content": {"contentRef": "<contentRef>"}`.
 
-Accepted: PDF; Word (`.docx`, `.docm`, `.dotx`); Excel (`.xlsx`, `.xlsm`); PowerPoint (`.pptm`, `.potx`, not `.pptx`); `.csv`, `.tsv`, `.txt`, `.md`, `.html`, `.json`, `.yaml`, `.epub`, `.eml`, `.msg`, `.log` and common program files. Images (`.png`, `.jpg`, `.webp`, `.gif`, `.bmp`, `.tiff`, `.svg`) are accepted too, but their text is found only if your administrator has added an AI model that reads images. The full list is `x-ingest-file-types` in the OpenAPI file.
+Accepted: PDF; Word (`.docx`, `.docm`, `.dotx`); Excel (`.xlsx`, `.xlsm`); PowerPoint (`.pptm`, `.potx`, not `.pptx`); `.csv`, `.tsv`, `.txt`, `.md`, `.html`, `.json`, `.yaml`, `.epub`, `.eml`, `.msg`, `.log` and common program files. Images (`.png`, `.jpg`, `.webp`, `.gif`, `.bmp`, `.tiff`, `.svg`) are accepted too, but their text is found only if your administrator has added an AI model that reads images. The exact list of an installation is `x-ingest-file-types` in its API description.
 
 Every other type is refused with `type_not_allowed`. Send older Office files (`.doc`, `.xls`, `.ppt`) and `.pptx` as PDF.
 
@@ -142,7 +144,7 @@ A request takes up to 100 entries, 10,000 grants and 8 MB, or 1 MB for `/items/a
 | Answer | What to do |
 | --- | --- |
 | `408`, `429`, `500`, `502`, `503`, `504`, no answer | Wait (`Retry-After` if there is one), then send the same request again |
-| `401` | Get a new token, then send again |
+| `401` | Get a new token, then send again. If the new token is answered `401` too, stop and ask your administrator: custom sources may be switched off |
 | Other `4xx` | Mend the request. Sending it again changes nothing |
 | `200`, an entry with `error.retryable: true` | Send only that entry again, after a pause |
 | `200`, an entry with `error.retryable: false` | Mend that entry; `error.code` says what is wrong |

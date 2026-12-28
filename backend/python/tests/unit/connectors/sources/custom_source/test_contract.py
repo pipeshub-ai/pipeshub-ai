@@ -227,7 +227,13 @@ def test_the_guide_names_only_file_types_that_are_accepted() -> None:
     [refused] = [line for line in guide.splitlines() if line.startswith("Every other type is refused")]
     named, not_taken = (set(re.findall(r"`\.([a-z0-9]+)`", line)) for line in (accepted, refused))
     assert {"docx", "xlsx", "eml", "png"} <= named
-    assert named - set(contract.FILE_TYPES) == {"pptx"}  # "not .pptx"
+    optional = {"eml"}  # an installation may not take it, and the guide says where its own list is
+    assert "The exact list of an installation is `x-ingest-file-types`" in accepted
+    assert named - set(contract.FILE_TYPES) - optional == {"pptx"}  # "not .pptx"
+    in_words = {"pdf", "markdown", "mdx", "htm", "jpeg", "tif", "yml"}  # "PDF", and other spellings of a named one
+    program_files = set(
+        "cfg py js jsx mjs cjs ts tsx java c h cpp cc cxx hpp hxx cs go rs rb php swift kt kts dart scala groovy lua sh bash".split())
+    assert set(contract.FILE_TYPES) - named <= in_words | program_files, "a type the guide does not name"
     assert not_taken == {"doc", "xls", "ppt", "pptx"}
     assert not not_taken & set(contract.FILE_TYPES)
 

@@ -147,7 +147,7 @@ A restore brings back access that was taken away since the backup. Do these step
 
 Turn off the platform setting `ENABLE_CUSTOM_SOURCES`.
 
-- The push routes answer as if they did not exist, so no new content or access arrives. **Removals pushed by a client are refused
+- Every push is answered `401`, even with a new token, so no new content or access arrives. **Removals pushed by a client are refused
   too.** To take access away while the setting is off, delete the source, or turn the setting on again.
 - What is already indexed keeps its permissions and stays searchable.
 - The janitor tasks keep running.
