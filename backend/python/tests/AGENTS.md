@@ -17,6 +17,7 @@ flowchart LR
 ```
 
 - `conftest.py` runs before any test module is collected. It registers `tests.support.sys_modules_guard` and `tests.support.search_route_guard` as plugins, blanks settings a checkout's `.env` could leak in, installs `_MockFinder` for optional packages that are not installed, and resets process-wide state around each test with autouse fixtures (backpressure coordinator, retry budget, `log_once`, lane assignments; `skill_blobs` gives each test in-memory skill file storage and drops the shipped pack index, `bundled_files._index`, after it).
+- `conftest.py` also clears, before each test, what the model transports learned about how each endpoint ends a reply (`REPLY_ENDS`, `harness_core/models/transports/reply_end.py`).
 - The marker on a test decides which job runs it (see "Markers").
 
 ## Files

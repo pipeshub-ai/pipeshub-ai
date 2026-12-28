@@ -88,6 +88,7 @@ export const REFUSAL_KEYS: Record<string, string> = {
   [harnessHttpCode('EDIT_HAS_SECRET')]: 'approvalCard.editHasSecret',
   [harnessHttpCode('EDIT_NOT_ALLOWED')]: 'approvalCard.edit.refusedNotAllowed',
   [harnessHttpCode('EDIT_NOT_OFFERED')]: 'approvalCard.edit.refusedNotOffered',
+  [harnessHttpCode('ACCESS_LOST')]: 'approvalCard.refusedAccessLost',
   // 8f: approving can't make it run from this chat; Deny still ends it.
   [harnessHttpCode('APPROVAL_NOT_POSSIBLE')]: 'approvalCard.notApprovable.refused',
 };
