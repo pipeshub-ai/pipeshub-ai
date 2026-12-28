@@ -18,8 +18,15 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
 from app.agents.actions.knowledge_graph.navigator import (
+    ListingFailedError,
     cursor_keeps_to,
     cursor_page_held_to_dates,
+)
+from app.agents.actions.knowledge_graph.ops.page_handles import (
+    ListingPages,
+    call_text,
+    cannot_go_on,
+    is_page_handle,
 )
 from app.agents.actions.knowledge_graph.ops.time_range import (
     records_only,
@@ -28,6 +35,8 @@ from app.agents.actions.knowledge_graph.ops.time_range import (
 from app.agents.actions.knowledge_graph.views import (
     CITE_NOTE,
     PREPARING,
+    REST_CALL,
+    not_the_whole_list,
     unnamed_sources_note,
 )
 from app.config.constants.arangodb import FOLDER_MIME_TYPES
@@ -54,7 +63,6 @@ from app.modules.retrieval.turn_filters import (
     TURN_DATES_NOTE,
     turn_window,
     unwindowed_cursor,
-    window_cursor,
 )
 from app.services.graph_db.interface.graph_db_provider import SCOPE_CARRIED_FILTER_KEYS
 from app.utils.error_class import error_text
@@ -130,14 +138,23 @@ _NOT_THIS_LISTING_CURSOR = (
 )
 
 
-def _next_page_hint(page: int) -> str:
-    return f"(More items follow: call again with page={page + 1}.)"
+_LIST_FILES_TOOL_NAME = "knowledgegraph__list_files"
 
 
-def _more_matches_hint(response: KnowledgeHubNodesResponse, page: int) -> str:
-    next_cursor = getattr(getattr(response, "pagination", None), "nextCursor", None)
-    call = f'cursor="{next_cursor}"' if next_cursor else f"page={page + 1}"
-    return f"(Later pages may hold more matches: call again with {call}.)"
+def _rest_line(page: int, response: KnowledgeHubNodesResponse | None = None, *, matches: bool = False) -> str:
+    """The last line of a page with more of the list after it: how much of it was shown, and the call for the rest.
+    ``matches``: the page was narrowed after it was read, so its totals and positions are not shown."""
+    pagination = getattr(response, "pagination", None)
+    next_cursor = getattr(pagination, "nextCursor", None)
+    first, total = getattr(pagination, "startIndex", None), getattr(pagination, "totalItems", None)
+    shown = not_the_whole_list(None, None, "")
+    if first and not matches:
+        of = f" of {'at least ' if getattr(pagination, 'totalCapped', False) else ''}{total}" if total else ""
+        shown = not_the_whole_list(first, first + len(response.items or []) - 1, of)
+    # The cursor resumes where this page ended; page numbers stop at 50.
+    at = f'cursor="{next_cursor}"' if next_cursor else f"page={page + 1}"
+    call = f"{_LIST_FILES_TOOL_NAME} again with the same arguments and {at} for more"
+    return f"{shown} {REST_CALL.format(call=call + (' (later pages may hold matches)' if matches else ''))}"
 
 
 async def _chosen(choice: HitChoice, items: list[Any], query: str | None) -> list[Any]:
@@ -183,7 +200,9 @@ def _render_flat_text(
     if not items and getattr(response, "preparing", None) is True:
         return PREPARING
     if not items and more_matches:
-        return f"No matching items on this page. {_more_matches_hint(response, page)}"
+        return f"No matching items on this page. {_rest_line(page, response, matches=True)}"
+    if not items and page > 1:
+        return "No more items: this list ended on an earlier page."
     if not items:
         if query:
             return f'No items found matching "{query}".'
@@ -215,25 +234,24 @@ def _render_flat_text(
         lines.append(line)
 
     lines.append("")
+    rest = ""
     total = getattr(response, "total", None)
     if more_matches is not None:
         if more_matches:
-            lines.append(_more_matches_hint(response, page))
-            lines.append("")
+            rest = _rest_line(page, response, matches=True)
     elif total and total > len(items):
         remaining = total - len(items)
         lines.append(f"({remaining} more items — increase page or limit to see them)")
         lines.append("")
     elif getattr(getattr(response, "pagination", None), "hasNext", False):
-        next_cursor = getattr(response.pagination, "nextCursor", None)
-        # The cursor resumes where this page ended; page numbers stop at 50.
-        lines.append(f'(More items follow: call again with cursor="{next_cursor}".)' if next_cursor else _next_page_hint(page))
-        lines.append("")
+        rest = _rest_line(page, response)
 
     lines.append(
         "Next: pass record_id to knowledgegraph__navigate() to see its children, "
         "or to knowledgegraph__fetch_record() to read its content."
     )
+    if rest:
+        lines.extend(("", rest))
     return "\n".join(lines)
 
 
@@ -277,7 +295,7 @@ async def _page_inside_bounds(
         return read.first, None
     items = read.kept[(page - 1) * limit:page * limit]
     if len(read.kept) > page * limit:
-        hint = _next_page_hint(page)
+        hint = _rest_line(page)
     elif read.stop is not None:
         narrow = "Narrow the query or name one selected id in source_ids" if in_selection else "Narrow the query"
         hint = (
@@ -613,7 +631,8 @@ async def execute_list_files(
     # A cursor printed in a dated turn names its dates (the selection's too): one from other dates, or none, would
     # resume a listing of another set.
     try:
-        cursor = unwindowed_cursor(cursor, turn_window(state))
+        # A handle's cursor was read under this turn's dates, and is not printed.
+        cursor = cursor if is_page_handle(cursor) else unwindowed_cursor(cursor, turn_window(state))
     except ValueError as exc:
         return False, str(exc)
 
@@ -634,10 +653,29 @@ async def execute_list_files(
         org_id = state.get("org_id", "")
         page = max(1, page)
         limit = min(max(1, limit), 50)
+        # The sources and dates are the turn's as much as the call's: a cursor of a turn with others is of another list.
+        question = {
+            "query": planned.query, "source_ids": _normalize_list(source_ids), "node_types": _normalize_list(node_types),
+            "record_types": _normalize_list(record_types), "sort_by": sort_by, "sort_order": sort_order,
+        }
+        pages = ListingPages(state, org_id, "list_files", [question, sorted(planned.connector_ids), planned.dates])
+        handle, cursor, number = pages.resume(cursor, page)
+
+        async def read_again(page_number: int, rows: int) -> tuple[list[str], Callable[[str], str | None]]:
+            again = await planned.fetch(page_number, rows)
+            if not again.success:
+                raise ListingFailedError(again.error or "The listing did not complete.", again.errorCode)
+            return [item.id for item in again.items or []], again.cursor_after
+
+        if handle and cursor is None and planned.inside is None:
+            # Printed for an earlier question, or by a process that is gone.
+            cursor = await pages.reopen(handle, read_again)
+            if cursor is None:
+                return False, cannot_go_on(handle, call_text(_LIST_FILES_TOOL_NAME, **question, limit=limit))
 
         hint: str | None = None
         if planned.inside is not None:
-            if cursor:
+            if cursor or handle:
                 return False, _NOT_THIS_LISTING_CURSOR
             # Batches are read by page number; the rows a bound drops leave no keyset to resume from.
             response, hint = await _page_inside_bounds(
@@ -661,6 +699,8 @@ async def execute_list_files(
                 # Nor one issued outside the turn's dates, whatever this call would list.
                 return False, _NOT_THIS_LISTING_CURSOR
 
+        # Before any is left out below: a handle counts the rows of the listing.
+        listed_ids = [item.id for item in response.items or []]
         from app.agents.actions.knowledge_graph.ops.scope import hide_placeholder_names
         from app.agents.actions.knowledge_graph.ops.turn_people import (
             ids_by_turn_people,
@@ -715,10 +755,15 @@ async def execute_list_files(
         record_id_shortener = get_record_id_shortener_if_enabled(state)
 
         pagination = getattr(response, "pagination", None)
-        if pagination is not None and getattr(pagination, "nextCursor", None):
-            pagination.nextCursor = window_cursor(pagination.nextCursor, turn_window(state))
+        if pagination is not None and get_chat_extension().hit_choice(state) is not None:
+            # Others read the answer, and may not be able to open all that the total counts.
+            pagination.totalItems = 0
+        if next_cursor := getattr(pagination, "nextCursor", None):
+            place = getattr(pagination, "endIndex", None) if listed_ids and not narrowed else None
+            pagination.nextCursor = pages.handle(place, listed_ids[-1] if listed_ids else None, came_by=handle or cursor)
+            pages.keep(pagination.nextCursor, next_cursor, page=number, cut=False)
         text = _render_flat_text(
-            response, planned.query, record_id_shortener, cite_refs, page=page,
+            response, planned.query, record_id_shortener, cite_refs, page=2 if cursor else page,
             more_matches=more_pages if narrowed else None,
         )
         if unnamed_sources:

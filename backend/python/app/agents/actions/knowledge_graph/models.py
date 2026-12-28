@@ -98,6 +98,9 @@ class NavigationView(BaseModel):
     depth: int = 1
     # Row id -> the cursor that goes on after that row (``KnowledgeHubNodesResponse.cursor_after``).
     cursor_after: Callable[[str], str | None] | None = Field(default=None, exclude=True, repr=False)
+    # The agent reads the page: that the list goes on, and the call for the rest, is the answer's last line too, not only
+    # one hint among the others.
+    for_agent: bool = Field(default=False, exclude=True, repr=False)
 
 
 class LookupMatch(BaseModel):

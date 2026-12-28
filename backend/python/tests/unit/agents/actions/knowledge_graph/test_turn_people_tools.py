@@ -814,7 +814,7 @@ class TestTotalsUnderPeople:
     async def test_list_files_shows_no_unfiltered_count_only_that_more_may_match(self) -> None:
         text = await self._list(DOMINIC, total=40)
         assert "more items" not in text and "38" not in text
-        assert "Later pages may hold more matches" in text
+        assert "later pages may hold matches" in text
 
     async def test_list_files_without_people_keeps_its_count(self) -> None:
         text = await self._list(None, total=40)
@@ -823,7 +823,7 @@ class TestTotalsUnderPeople:
     @pytest.mark.parametrize(("total", "page"), [(2, 1), (22, 2)])
     async def test_list_files_on_the_last_page_offers_no_more(self, total: int, page: int) -> None:
         text = await self._list(DOMINIC, total=total, page=page)
-        assert "Later pages" not in text and "more items" not in text
+        assert "later pages" not in text and "more items" not in text
 
     def _view(self, *, rows_filtered: bool, rows: list[str]) -> NavigationView:
         return NavigationView(

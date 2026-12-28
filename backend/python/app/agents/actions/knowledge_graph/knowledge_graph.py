@@ -53,7 +53,6 @@ from app.modules.retrieval.turn_filters import (
     TURN_TIME_RANGE_STATE_KEY,
     turn_window,
     unwindowed_cursor,
-    window_cursor,
 )
 from app.utils.chat_helpers import (
     keep_context_blocks_inside_connection,
@@ -61,6 +60,7 @@ from app.utils.chat_helpers import (
     resolve_frontend_url,
 )
 from app.utils.error_class import error_text, log_failure
+from app.utils.logging_fields import log_event
 from app.utils.record_access import knowledge_user_id_of
 from harness_core.context.results import RESULT_CAP_STATE, running_result_cap
 
@@ -71,6 +71,7 @@ from .navigator import GraphNavigator, ListingFailedError
 from .ops import INVALID_CALL
 from .ops.entity_filters import remember_record_groups
 from .ops.entity_records import LOOKUP_FAILED_MSG
+from .ops.page_handles import ListingPages, call_text, cannot_go_on
 from .ops.people_args import people_parameter
 from .ops.record_query import MENTIONS_CONDITION_TEXT as _MENTIONS_CONDITION_TEXT
 from .ops.record_query import added_aggregates_text as _added_aggregates_text
@@ -105,6 +106,7 @@ from .resolver import RecordResolver
 from .views import (
     LISTING_RESERVE_CHARS,
     MIN_PAGE_ROWS,
+    NAVIGATE_TOOL_NAME,
     NO_CURSOR_NOTE,
     NO_ROOM_NOTE,
     NO_SHORTER_PAGE_NOTE,
@@ -116,7 +118,7 @@ from .views import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from app.agent_loop_lib.core.messages import Part
     from app.agent_loop_lib.core.types import ToolResult
@@ -746,10 +748,36 @@ class KnowledgeGraph:
         )
 
         app_names = {c.id: c.name for c in catalog.connectors}
+        listing: dict[str, Any] = {
+            "node_id": node_id, "connector_ids": connector_ids or None, "depth": depth, "created_at": created_at,
+            "updated_at": updated_at, "node_types": node_types, "author_ids": author_ids,
+        }
+        pages = ListingPages(state, org_id, "navigate", [listing | {"connector_ids": sorted(connector_ids or ())}])
+        shown_id = record_id_shortener.shorten_if_known(node_id) if node_id and record_id_shortener else node_id
+        levels = depth if depth > 1 else None
+        first_page_call = call_text(
+            NAVIGATE_TOOL_NAME, node_id=shown_id, limit=limit if limit != MIN_PAGE_ROWS else None, depth=levels,
+            node_types=node_types, created_after=created_after, created_before=created_before,
+            modified_after=modified_after, modified_before=modified_before,
+        )
+
+        handle, cursor, number = pages.resume(cursor, page)
+
+        def way_on() -> str:
+            if pages.last and pages.last != handle:
+                return f"Go on with {call_text(NAVIGATE_TOOL_NAME, node_id=shown_id, cursor=pages.last, depth=levels)}"
+            return f"Start the list again now: {first_page_call}"
+
+        if not (handle or cursor) and pages.cannot_count_to(page):
+            return ToolOutput(success=False, error_code=INVALID_CALL, error=(
+                f"Page {page} of this list is not known yet: its pages showed fewer rows than asked for, and a page starts "
+                f"where the one before it ended. {way_on()}"
+            ))
         # A cursor printed in a dated turn names its dates: one from other dates (or none) resumes another listing.
         listing_window = turn_window(state) if state.get(TURN_TIME_RANGE_STATE_KEY) else None
         try:
-            cursor = unwindowed_cursor(cursor, listing_window)
+            # A handle's cursor was read under this turn's dates, and is not printed.
+            cursor = cursor if handle else unwindowed_cursor(cursor, listing_window)
         except ValueError as exc:
             return False, str(exc)
         cursor = cursor.strip() if cursor else None
@@ -759,20 +787,24 @@ class KnowledgeGraph:
                 state, graph_provider, user_key, org_id, ancestor_ids=[], row_ids=[], related_ids=ids,
             ))[2]
 
+        async def read_again(page_number: int, rows: int) -> tuple[list[str], Callable[[str], str | None] | None]:
+            again = await navigator.navigate(page=page_number, limit=rows, app_names=app_names, **listing)
+            return [row.id for row in again.rows], again.cursor_after
+
         try:
+            if handle and cursor is None:
+                # Printed for an earlier question, or by a process that is gone.
+                cursor = await pages.reopen(handle, read_again)
+                log_event(logger, "navigate.page_handle_reopened", node_id=node_id, reopened=cursor is not None)
+                if cursor is None:
+                    return ToolOutput(success=False, error=cannot_go_on(handle, first_page_call), error_code=INVALID_CALL)
             view = await navigator.navigate(
-                node_id=node_id,
                 name_filter=None,
                 page=page,
                 limit=limit,
-                connector_ids=connector_ids or None,
-                depth=depth,
-                created_at=created_at,
-                updated_at=updated_at,
-                node_types=node_types,
                 app_names=app_names,
                 cursor=cursor,
-                author_ids=author_ids,
+                **listing,
                 **({"cursor_dates": cursor_dates} if cursor_dates else {}),
                 # The turn's dates hold the opened record's links too: a link outside them is never named or fetchable.
                 **({"related_dates": _bounds_only(created_at, updated_at)} if turn_dated else {}),
@@ -780,6 +812,8 @@ class KnowledgeGraph:
             )
             if node_id and view.current is None:
                 return False, NODE_NOT_FOUND_MESSAGE
+            # Before any row is left out below: a handle counts the rows of the listing.
+            listed_ids = [row.id for row in view.rows]
             # The listing names every ancestor the user can open, and every
             # child under the opened node. Neither is the conversation's
             # limit: a parent above a selected group would be named and
@@ -830,6 +864,8 @@ class KnowledgeGraph:
                     f"Listing failed: {exc} knowledgegraph__list_files with a name query, "
                     "or search, can reach its records instead."
                 )
+            if cursor and exc.status_code == HTTPStatus.BAD_REQUEST:
+                return False, f"Listing failed: {exc}. This call listed nothing. {way_on()}"
             return False, f"Listing failed: {exc}"
         except Exception:
             logger.exception("navigate failed for node_id=%s", node_id)
@@ -840,15 +876,31 @@ class KnowledgeGraph:
         # Before the fit below: a page it shortens is not a sparse one.
         rows_read = len(view.rows)
         # Before it too: the fit measures the cursors as they are printed.
+        first_place = view.pagination.start_index if view.pagination and not view.rows_filtered else None
+        cursors: dict[str, str] = {}
+
+        def as_handle(next_cursor: str | None, row_id: str | None) -> str | None:
+            """What is printed for the cursor that goes on after ``row_id``."""
+            if not next_cursor:
+                return None
+            place = first_place + listed_ids.index(row_id) if first_place and row_id in listed_ids else None
+            printed = pages.handle(place, row_id, came_by=handle or cursor)
+            cursors[printed] = next_cursor
+            return printed
+
+        view.for_agent = True
         if view.pagination is not None:
-            view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
+            view.pagination.next_cursor = as_handle(view.pagination.next_cursor, listed_ids[-1] if listed_ids else None)
             if get_chat_extension().hit_choice(state) is not None:
                 # Others read the answer, and may not be able to open all that the total counts.
                 view.pagination.total = 0
         if (cursor_after := view.cursor_after) is not None:
-            view.cursor_after = lambda row_id: window_cursor(cursor_after(row_id), listing_window)
+            view.cursor_after = lambda row_id: as_handle(cursor_after(row_id), row_id)
         if not _keep_rows_that_fit(state, view, shown_page):
             return False, NO_ROOM_NOTE
+        if view.pagination is not None and (view.pagination.next_cursor or not view.pagination.has_next):
+            printed = view.pagination.next_cursor
+            pages.keep(printed, cursors.get(printed), page=number, cut=len(view.rows) < rows_read)
         fetchable = set(_record_ids_in_view(view))
         facts = _listed_facts(view, fetchable)
         renders: list[tuple[str, list[str]]] = []
