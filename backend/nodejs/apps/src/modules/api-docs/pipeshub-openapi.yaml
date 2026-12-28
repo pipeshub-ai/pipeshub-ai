@@ -107399,7 +107399,10 @@ paths:
         - Sharing again with a user who already has access updates that
           user's `accessLevel` instead of adding a second entry.
         - Every id in `userIds` is looked up before anything is written;
-          one unknown user fails the whole request with `400`.
+          one unknown user fails the whole request with `400`, which names
+          the id. So a token with `semantic:write` learns whether an id is a
+          user of the organization, without `user:read`; no profile is
+          returned.
 
         A successful call marks the search as shared and sets its
         `shareLink`.
@@ -107503,8 +107506,11 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The token lacks the `semantic:write` scope, or it is a service token: those are
-            read-only.
+            The token lacks the `semantic:write` scope, or it is a service token or a token
+            exchanged from one: neither can change who a search is shared with, whatever
+            scopes it holds. Also when the token is limited to some knowledge and
+            cannot read all the search found (or it found nothing): whoever it is shared with
+            would read more than the token does.
           content:
             application/json:
               schema:
@@ -107530,6 +107536,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            What a limited token can read could not be checked. Nothing was shared; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /search/{searchId}/unshare:
     patch:
       tags:
@@ -107546,7 +107559,10 @@ paths:
         - `accessLevel` is accepted in the body because both share routes
           use one validator, but it has no effect here.
         - Every id in `userIds` is looked up before anything is written;
-          one unknown user fails the whole request with `400`.
+          one unknown user fails the whole request with `400`, which names
+          the id. So a token with `semantic:write` learns whether an id is a
+          user of the organization, without `user:read`; no profile is
+          returned.
       operationId: unshareSearch
       security:
         - bearerAuth: []
@@ -107648,8 +107664,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            The token lacks the `semantic:write` scope, or it is a service token: those are
-            read-only.
+            The token lacks the `semantic:write` scope, or it is a service token or a token
+            exchanged from one: neither can change who a search is shared with, whatever
+            scopes it holds.
           content:
             application/json:
               schema:

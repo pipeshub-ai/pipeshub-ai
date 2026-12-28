@@ -70,6 +70,7 @@ import {
 } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
 import {
+  ForbiddenError,
   BadRequestError,
   ConflictError,
   GatewayTimeoutError,
@@ -151,6 +152,7 @@ import {
   redactMessagesFor,
   withoutProvenance,
   connectionLimitOf,
+  readsWholeSearch,
   redactSearchesFor,
   redactWithTurns,
   givenWithPicks,
@@ -5933,6 +5935,14 @@ export const shareSearch =
         throw new NotFoundError('Search Id not found');
       }
 
+      // Whoever it is shared with reads the whole of it, the text included: a limited token gives no more than it reads.
+      const viewer = viewerOf(userId, orgId, connectionLimitOf(req.user));
+      if (!(await readsWholeSearch(appConfig, viewer, search as never))) {
+        throw new ForbiddenError(
+          'This token is limited to some knowledge and cannot read all of this search, so it cannot share it',
+        );
+      }
+
       const shareLink = `${appConfig.frontendUrl}/api/v1/search/${search._id}`;
 
       const recipientIds = await assertKnownPeople(
@@ -5998,11 +6008,9 @@ export const shareSearch =
         toJSON?: () => Record<string, unknown>;
       };
       // The stored row is from when the search ran: what its owner may read now decides, as when it is opened.
-      const [sharedView] = await redactSearchesFor(
-        appConfig,
-        viewerOf(userId, orgId, connectionLimitOf(req.user)),
-        [shared.toJSON?.() ?? shared],
-      );
+      const [sharedView] = await redactSearchesFor(appConfig, viewer, [
+        shared.toJSON?.() ?? shared,
+      ]);
       res.status(HTTP_STATUS.OK).json(sharedView);
     } catch (error: any) {
       next(error);
