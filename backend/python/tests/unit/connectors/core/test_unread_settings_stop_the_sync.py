@@ -56,11 +56,14 @@ def _jira(connector: Any, start: Callable[..., None]) -> None:  # noqa: ANN401
 
 
 def _gitlab(connector: Any, start: Callable[..., None]) -> None:  # noqa: ANN401
+    # Before all else it puts right what an older version stored, and no filter has a say in that. So does Salesforce.
+    connector.bring_item_keys_in_line = AsyncMock()
     connector.repos = MagicMock(cancel_timestamp_backfill=AsyncMock(), forget_targets=start)
     connector.runtime = MagicMock(refresh_token_if_needed=AsyncMock())
 
 
 def _salesforce(connector: Any, start: Callable[..., None]) -> None:  # noqa: ANN401
+    connector._file_with_their_records = AsyncMock()
     connector._reinitialize_token_if_needed = AsyncMock()
     connector._get_api_version = start
 
