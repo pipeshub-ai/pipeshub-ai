@@ -77,6 +77,7 @@ PINNED = {
     # recorded here only; 23 is above both.
     23: "876d5d04fc9de6cd32872b66ea9f91d0b1cc4ce4e3aea88f427034f078e8b857",  # 22 + linkKeysDigest, linkRefsDigest, linksJoinPending (links between records of different connectors)
     24: "edddba1fe138fe81cae83495ed14ef0a84cf8d3a3c9a81ef22a216bc83a38151",  # + contentState
+    25: "a85f0e966e06e56ed4ee13f8d8d7b514ffe8f12e326f9fd7166d52454c566e39",  # + commenterCount
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -129,6 +130,7 @@ APPS_PINNED = {
     # cd403930d101d369cdb139128ea11816c9f8196fd00edc8f08c632a7da646271). They collide with main's own; 19 is above them all.
     19: "775998681be994d9a97d899cea30b7859cec488af3c3c0327632899608598fb1",  # + accessLimitKept
     20: "f2d5a3f30aa713dcd2ae67f2d148832a408d1330ae03411c71a813369d794dc7",  # + accessLimitHeldBy
+    21: "d7e8c0d8b7f5a0c11a842a6aceb844462753ad005dd958a863e7e5bd5f642720",  # + commentersBackfilled
 }
 
 
