@@ -365,6 +365,7 @@ describe('custom source push door', function () {
         'globalLimiter',
         'pluginProbe',
         'operatorKeyGuardMiddleware',
+        '<anonymous>', // a settings reload, repeated in the other API processes
         'bound dispatch', // the probe this test added
       ]);
       expect(
