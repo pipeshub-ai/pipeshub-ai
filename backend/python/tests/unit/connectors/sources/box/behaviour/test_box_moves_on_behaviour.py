@@ -117,21 +117,25 @@ def dillons_state(dillon: str) -> dict[str, Any]:
 class TestOutOfAFolderItsOwnerCannotBeAskedAbout:
     @pytest.mark.parametrize("dillon", [LEFT, REFUSED])
     @pytest.mark.parametrize("target", ["the top of his files", "a new folder of his", "a stored folder of his"])
-    async def test_a_file_that_leaves_a_shared_folder_leaves_its_readers(self, box_api, graph, checkpoints, target, dillon) -> None:
-        """plan.txt leaves Board, inside dillon's own files. carol reads Board, and plan.txt no more."""
+    @pytest.mark.parametrize("what", ["file-p", "fold-plans"], ids=["a file", "a folder with a file in it"])
+    async def test_what_leaves_a_shared_folder_leaves_its_readers(self, box_api, graph, checkpoints, what, target, dillon) -> None:
+        """An admin takes plan.txt, or the folder it is in, out of Board, inside dillon's own files. carol reads Board, and
+        plan.txt no more."""
         everyone = world(box_api, graph, dillon="active")
-        box_api.add_file("file-p", "plan.txt", DILLON, parent="fold-board")
+        if what == "fold-plans":
+            box_api.add_folder("fold-plans", "Plans", DILLON, parent="fold-board")
+        box_api.add_file("file-p", "plan.txt", DILLON, parent="fold-plans" if what == "fold-plans" else "fold-board")
         box_api.add_folder("fold-private", "Private", DILLON)
         connector = await synced(box_api, graph, checkpoints, dillon)
-        assert "file-p" in graph.readable(EMAIL[CAROL])
+        assert {what, "file-p"} <= graph.readable(EMAIL[CAROL])
         if target == "the top of his files":
-            box_api.items["file-p"]["parent"] = "0"
+            box_api.items[what]["parent"] = "0"
         elif target == "a new folder of his":
             box_api.add_folder("fold-new", "New", DILLON)
-            move_into(box_api, "file-p", "fold-new")
+            move_into(box_api, what, "fold-new")
         else:
-            move_into(box_api, "file-p", "fold-private")
-        moved(box_api, "file-p", ALICE)
+            move_into(box_api, what, "fold-private")
+        moved(box_api, what, ALICE)
 
         assert await extra_after(connector, box_api, graph, everyone) == [{}, {}, {}]
 

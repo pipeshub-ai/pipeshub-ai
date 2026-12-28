@@ -391,11 +391,13 @@ class TestAStoreFaultAtTheEndLeavesNoUnlink:
         assert connector.full_sync_coverage().complete is (fault != "first read")
         assert "file-plan" not in db.readable(mail(BOB))
 
+    @pytest.mark.parametrize("carol", ["none", "outside"])
     @pytest.mark.parametrize("item", ["file", "folder"])
-    async def test_what_was_set_aside_is_written(self, box_api, db, checkpoints, item) -> None:
+    async def test_what_was_set_aside_is_written(self, box_api, db, checkpoints, item, carol) -> None:
         """The re-read cannot vouch for the folder Box moved the item to, and leaves it to the unlink. With no unlink it is
-        written at its stored place with its own list: alice, whose share Box removed, reads nothing."""
-        top, inside = await world(box_api, db, item=item, carol="none", group="none")
+        written at its stored place with its own list: alice, whose share Box removed, reads nothing. Only an item whose
+        list still names somebody (carol) waits for that step; the grants of the other go with the re-read itself."""
+        top, inside = await world(box_api, db, item=item, carol=carol, group="none")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         await away_and_move(box_api, db, connector, top)

@@ -803,6 +803,7 @@ class TestBoxRunSync:
         box_connector._walk_users = AsyncMock()
         box_connector._sweep_unreached = AsyncMock(return_value=(True, set()))
         box_connector._get_date_filters = MagicMock(return_value=(None, None, None, None))
+        box_connector.data_entities_processor.owe_full_sync = AsyncMock()
 
         with patch(
             "app.connectors.sources.box.connector.load_connector_filters",
@@ -812,6 +813,7 @@ class TestBoxRunSync:
             await box_connector.run_sync()
 
         box_connector._sync_users.assert_awaited_once()
+        box_connector.data_entities_processor.owe_full_sync.assert_awaited_once_with("box-conn-1")
 
     async def test_run_sync_raises_on_error(self, box_connector):
         box_connector.box_cursor_sync_point.read_sync_point = AsyncMock(
