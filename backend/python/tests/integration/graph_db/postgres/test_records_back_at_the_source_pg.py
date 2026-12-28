@@ -351,6 +351,7 @@ each_source = pytest.mark.parametrize("kind", RETURNS, ids=lambda k: k.__name__)
 def graph(pg_service_provider: Any, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], OrgBound]:  # noqa: ANN401
     if not os.environ.get("SECRET_KEY"):
         monkeypatch.setenv("SECRET_KEY", "simulated")
+    assert OrgBound(pg_service_provider, "any").opens_explicit_transaction(None) is True, "the blocks run as in a deployment: in one real transaction"
     return lambda org: OrgBound(pg_service_provider, org)
 
 

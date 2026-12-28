@@ -3572,7 +3572,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
 
     it("finds an owner's live chats that hold a file: attached, cited as a chat file, or the chat it was made in", async () => {
       const org = fx.newId(), user = fx.newId(), someone = fx.newId();
-      const att = (recordId: string) => ({ ...userMsg('with file'), attachments: [{ recordId, recordName: 'f' }] }) as NewMessage;
+      const att = (recordId: string, authorUserId = user) => ({ ...userMsg('with file'), authorUserId, attachments: [{ recordId, recordName: 'f' }] }) as NewMessage;
       const cite = async (recordId: string, connector: string, orgId = org) =>
         (await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId, recordId, connector, mimeType: 'm', recordName: 'n', origin: 'UPLOAD' } }]))[0]!;
       const cites = (c: { _id: string }) => botMsg('see', { citations: [{ citationId: c._id }] } as Partial<NewMessage>);
@@ -3588,7 +3588,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const agents = await open(org, user, { sessionType: 'agent', agentKey: 'agent-1' } as Partial<NewSession>, att('up-2'));
       const deleted = await open(org, user, {}, att('up-1'));
       await repo.softDelete(deleted._id, actor(org, user));
-      const foreign = await open(org, someone, {}, att('up-1'));
+      const foreign = await open(org, someone, {}, att('up-1', someone));
       const elsewhere = fx.newId();
       const otherOrg = await open(elsewhere, user, {}, att('up-1'));
       const ask = async (orgId: string, owner: string, recordIds: string[], sessionIds: string[] = []) =>
@@ -3600,7 +3600,12 @@ export function describeConversationContract(fx: ConversationFixture): void {
           .sort((x, y) => x.sessionId.localeCompare(y.sessionId));
       const held = (...rows: Array<[{ _id: string }, string[], string?]>) =>
         rows
-          .map(([s, recordIds, agentKey]) => ({ sessionId: s._id, ...(agentKey && { agentKey }), recordIds }))
+          .map(([s, recordIds, agentKey]) => ({
+            sessionId: s._id,
+            ...(agentKey && { agentKey }),
+            recordIds,
+            attached: s === copy || s === made ? [] : recordIds,
+          }))
           .sort((x, y) => x.sessionId.localeCompare(y.sessionId));
 
       expect(await ask(org, user, ['up-1', 'up-2', 'none'], [made._id, deleted._id, foreign._id, otherOrg._id])).to.deep.equal(

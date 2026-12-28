@@ -7,7 +7,10 @@ import {
 } from '../../conversation';
 import { withTheirOwners } from '../../conversation/hand-overs/rows';
 import type { Tx } from '../../uow';
-import { cameWithThreadText } from '../../../utils/thread-text';
+import {
+  cameWithThreadText,
+  holdsThreadText,
+} from '../../../utils/thread-text';
 import { takenOver } from '../chat-session-repository/mongo';
 import { parseTurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
 import { ClientSession, Types } from 'mongoose';
@@ -211,6 +214,7 @@ export function sourceMessage(
       ),
     }),
     ...(message['copied'] === true ? { copied: true } : {}),
+    ...(holdsThreadText(message) && { holdsThread: true as const }),
   };
 }
 

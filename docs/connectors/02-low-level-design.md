@@ -216,12 +216,31 @@ source shows the field to; `None` when the source does not say), `plain_value` r
 where a list-call item keeps its values, `field_order` is a stable order in which a new field sorts last, and
 `record_audiences` names every class of person who can open a record. `AttributeKit` (`kit.py`) does the rest:
 it keys each field `<connector id>/<field id>` (`<connector id>/<kind>:<field id>` when the `FieldSpec` names a `kind`, for
-a source whose typed fields are of several sorts; keys are stored with every value, so neither may change later), bounds the catalog with a count, takes the first values chunk from the
+a source whose typed fields are of several sorts; keys are stored with every value, so neither may change later). A
+source whose field ids repeat across kinds (a Notion property id is unique only within its data source) sets
+`field_ids_per_kind`: the kit then names each field `kit.field_ref(kind, field id)` in `field_order` and in what
+`record_fields` returns, and refuses a field that names no kind. It bounds the catalog with a count, takes the first values chunk from the
 list call already made, writes it as claims after the upsert, records coverage for every key, and decides visibility
 fail closed (`visibility.py`: open only when the source shows the field to every record audience). An adapter never
 writes a shared `*/` key, a mapping, a person or an edge; a proposed mapping to a shared name (`ProposedMapping`) is
 carried for review and read by nothing. `record_coverage` answers False when the coverage could not be saved: call it
 again with `complete=True` from a later run, and only while every value stored since is still of those fields. Jira's adapter (`atlassian/jira/custom_attributes.py`) is the reference.
+
+A field the source retires keeps its key. `FieldSpec.deprecated` marks one the source still lists as inactive (its
+values are still read), and an adapter that sets `deprecates_removed` keeps every field its definitions answer no longer
+lists as a deprecated, RESTRICTED definition placed after the live ones and never fetched. The catalog keeps its
+identity and the live keys keep their chunks; a field that returns is live again under the same key. Query visibility is
+separate: RESTRICTED keeps it out of what any asker may name (`record_query.attributes.visible`), so a filter on its
+key raises `UnknownAttribute` like any key the asker cannot see, and the values records still hold for it are shown to
+nobody. `register` reads the stored scope for that, so pass it only a complete definitions answer:
+a cut list would deprecate every field past the cut. When a pass does not finish (a cut walk, a malformed answer, a
+failed save or an auth failure), call `restrict_stored`: it keeps every stored key and chunk but makes each definition
+RESTRICTED, since a source can make a field staff-only without changing any record, and the stored visibility is no
+longer confirmed. Do the same when a run never starts the pass (it stops on an earlier stage), and run the pass in every
+sync rather than only when the record stage runs: a skipped pass leaves a field the source hid since open to every reader
+of the records that hold its values. The next pass that finishes sets each field's visibility again. A key the source stops listing, and one
+that returns to the scope, loses `indexed` in the coverage write `register` makes before it saves the scope. Zendesk's
+adapter (`zendesk/custom_fields.py`) uses all of these.
 
 Every adapter registers a case in `tests/unit/connectors/attributes/cases.py` and passes the conformance suite there
 (complete definitions, stable keys, values from the list call, fail-closed visibility with a hidden-twin per audience,
