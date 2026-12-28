@@ -21,6 +21,7 @@ import types
 import unittest
 from pathlib import Path
 from typing import ClassVar
+from unittest import mock
 
 import yaml
 
@@ -68,10 +69,32 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(got[ids[1]], 90.0)
 
     def test_every_file_of_the_folder_carries_the_marker_the_shards_select(self) -> None:
+        """A quick look at the text, on every pull request; `check --collect` looks at each case (`left_out`)."""
         files = list((shards.PYTHON / G).glob("test_*.py"))
         self.assertTrue(files)
         without = sorted(f.name for f in files if "pytest.mark.integration" not in f.read_text(encoding="utf-8"))
         self.assertEqual(without, [], "no shard runs these files: add `pytestmark = pytest.mark.integration`")
+
+    def test_a_case_without_the_marker_is_named_even_when_its_file_mentions_it(self) -> None:
+        marked = "import pytest\npytestmark = pytest.mark.integration\ndef test_runs(): pass\n"
+        files = {
+            "test_marked.py": marked,
+            "test_only_a_comment.py": "# pytest.mark.integration\ndef test_a(): pass\n",
+            "test_one_of_two.py": "import pytest\n@pytest.mark.integration\ndef test_runs(): pass\ndef test_b(): pass\n",
+            "test_load.py": "import pytest\n@pytest.mark.stress\ndef test_c(): pass\n",                    # left out on purpose
+        }
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(shards, "PYTHON", Path(tmp)):
+            suite = Path(tmp, G)
+            suite.mkdir(parents=True)
+            Path(tmp, "pytest.ini").write_text("[pytest]\nmarkers =\n    integration: x\n    stress: x\n", encoding="utf-8")
+            for name, text in files.items():
+                (suite / name).write_text(text, encoding="utf-8")
+            folder, problem = shards._collect([G, *shards.SELECT])
+            self.assertEqual((sorted(folder), problem), ([f"{G}/test_marked.py::test_runs", f"{G}/test_one_of_two.py::test_runs"], ""))
+            self.assertEqual(
+                sorted(p.rsplit(": ", 1)[1] for p in shards.left_out(folder)),
+                [f"{G}/test_one_of_two.py::test_b", f"{G}/test_only_a_comment.py::test_a"],
+            )
 
     def test_the_plan_does_not_depend_on_the_process(self) -> None:
         ids, durations = world(7)
