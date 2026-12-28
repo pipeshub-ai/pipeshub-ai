@@ -524,8 +524,6 @@ export class MongoDashboardRepository implements DashboardRepository {
     signal?: AbortSignal,
   ): Promise<number> {
     if (!allValid(orgId, userId)) return 0;
-    const id = oid(userId);
-    const text = String(id);
     let done = 0;
     const owned = { orgId, ownerUserId: userId };
     for (
@@ -537,6 +535,18 @@ export class MongoDashboardRepository implements DashboardRepository {
       done += (await Dashboard.deleteMany({ ...owned, _id: { $in: ids } }))
         .deletedCount;
     }
+    return done + (await this.forgetPerson(orgId, userId, signal));
+  }
+
+  async forgetPerson(
+    orgId: string,
+    userId: string,
+    signal?: AbortSignal,
+  ): Promise<number> {
+    if (!allValid(orgId, userId)) return 0;
+    const id = oid(userId);
+    const text = String(id);
+    let done = 0;
     const forget = (path: string): Record<string, unknown> => ({
       $cond: [{ $eq: [path, id] }, null, path],
     });

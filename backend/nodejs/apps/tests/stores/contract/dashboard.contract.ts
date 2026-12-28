@@ -344,9 +344,9 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         expect(await count(ada)).to.equal(MAX_DASHBOARDS - 1);
         for (let n = 0; n < 12; n += 1) {
           const same = await Promise.all(Array.from({ length: 6 }, () => repo.create({ owner: ada, definition: definition('last'), repeatKey: `last${String(n)}` })));
-          const ids = same.map((a) => (typeof a === 'string' ? a : a._id));
+          const ids = same.map((a) => dashboardOf(a)._id);
           expect(new Set(ids).size, `one request for the last place, sent six times: ${ids.join()}`).to.equal(1);
-          await repo.remove(ada, ids[0] as string);
+          expect(await repo.remove(ada, ids[0]!)).to.equal(true);
         }
         const answers = await Promise.all(Array.from({ length: 8 }, (_, n) => repo.create({ owner: ada, definition: definition(`late ${String(n)}`) })));
         expect(answers.filter((a) => a === 'too-many')).to.have.length(7);

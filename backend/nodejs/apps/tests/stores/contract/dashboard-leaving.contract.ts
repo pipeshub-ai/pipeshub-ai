@@ -18,7 +18,11 @@ import { resolveDataRetention } from '../../../src/libs/janitor/data-retention';
 import { AttemptLedger } from '../../../src/libs/services/janitor';
 import { createUserPurgeTask, eraseUserDocs, purgeResultKey } from '../../../src/modules/user_management/janitor/user-purge.task';
 import { deactivateUser, giveBackDashboards, handOverDashboards } from '../../../src/modules/user_management/services/user-lifecycle.service';
+import { outsideUnit } from '../../../src/libs/db/uow';
 import { definition } from './dashboard.contract';
+
+/** Beside the unit of work that is open where it is called, not in it. */
+const outside = outsideUnit;
 
 export interface LeavingFixture {
   /** Whether the store has transactions; false on a standalone MongoDB. */
@@ -272,6 +276,48 @@ export function describeDashboardLeaving(fx: () => LeavingFixture): void {
       expect([await count(ada), await count(admin)]).to.deep.equal([0, many]);
       expect(JSON.stringify(await fx().stored(orgId))).to.not.contain(ada);
     });
+
+    for (const deleteData of [false, true])
+      it(`a restore of an earlier removal that comes late brings nothing back, wherever the purge stands${deleteData ? '; private ones go with their owner' : ''}`, async () => {
+        // The last write of such a restore, as a server without transactions lets it through: before the first call of the purge, the second, …
+        for (let at = 1; ; at += 1) {
+          const person = await fx().account(orgId, 'member');
+          const names = ['Shared', 'Also shared', ...(deleteData ? [] : ['Private'])].map((n) => `${n} ${String(at)}`);
+          await make(person, names[0]!, bob);
+          await make(person, names[1]!, bob);
+          await make(person, `Private ${String(at)}`);
+          const removed = await removeAccount(person, { deleteData });
+          await handOver(removed);
+          const real = getDashboardRepository();
+          let calls = 0;
+          let came = false;
+          setDashboardRepository(
+            new Proxy(real, {
+              get: (target, name) => {
+                const method = Reflect.get(target, name) as unknown;
+                if (typeof method !== 'function') return method;
+                return async (...args: unknown[]) => {
+                  if ((calls += 1) === at) {
+                    came = true;
+                    await outside(() => as(() => target.giveBack(orgId, person)));
+                  }
+                  return (method as (...a: unknown[]) => unknown).apply(target, args);
+                };
+              },
+            }),
+          );
+          try {
+            await erase(removed, { heirUserId: admin, deleteData, requestedAt: 1 });
+          } finally {
+            setDashboardRepository(real);
+          }
+          expect(await as(() => real.giveBack(orgId, person)), 'and after it').to.equal(0);
+          expect((await titles(admin)).filter((t) => t.endsWith(` ${String(at)}`)), `before call ${String(at)}`).to.deep.equal(names.sort());
+          expect(JSON.stringify(await fx().stored(orgId)), `before call ${String(at)}`).to.not.contain(person);
+          if (!came) break;
+          expect(at, 'the purge ends').to.be.lessThan(40);
+        }
+      }).timeout(180_000);
 
     it('an heir who is an admin no longer gets no further step, and the next run gives the rest to somebody who is one', async () => {
       const many = 2 * STEP_SIZE + 3;

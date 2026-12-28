@@ -404,17 +404,9 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
   ): Promise<number> {
     const person = oidOf(userId);
     if (!person) return 0;
-    const unit = <T>(
-      write: boolean,
-      fn: (k: KernelTx) => Promise<T>,
-    ): Promise<T> =>
-      inUnit(undefined, { write }, (k) => {
-        assertOrg(k, orgId);
-        return fn(k);
-      });
     signal?.throwIfAborted();
     const eraseOwned = (): Promise<number> =>
-      unit(true, (k) =>
+      unitOf(orgId, true, (k) =>
         step(k, 'd.owner_user_id = $2', [person], async (held) => {
           const { rowCount } = await k.query(
             '/* pipeshub:dashboards.erase_owned */ DELETE FROM dashboards.dashboards WHERE org_id = $1 AND id = ANY($3::text[]) AND owner_user_id = $2',
@@ -428,11 +420,24 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
       done += n;
       signal?.throwIfAborted();
     }
-    const named = await unit(false, (k) => idsOf(k, NAMES, [person], null));
+    return done + (await this.forgetPerson(orgId, userId, signal));
+  }
+
+  async forgetPerson(
+    orgId: string,
+    userId: string,
+    signal?: AbortSignal,
+  ): Promise<number> {
+    const person = oidOf(userId);
+    if (!person) return 0;
+    let done = 0;
+    const named = await unitOf(orgId, false, (k) =>
+      idsOf(k, NAMES, [person], null),
+    );
     for (let at = 0; at < named.length; at += STEP_SIZE) {
       signal?.throwIfAborted();
       const ids = named.slice(at, at + STEP_SIZE);
-      await unit(true, async (k) => {
+      await unitOf(orgId, true, async (k) => {
         // All of them, whatever they say now: a save under way moves the person's id from the dashboard to an earlier version.
         await lock(k, ids);
         for (const statement of FORGET_PERSON)
@@ -443,6 +448,17 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
     return done;
   }
 }
+
+/** One step in a unit of its own, for this organisation. */
+const unitOf = <T>(
+  orgId: string,
+  write: boolean,
+  fn: (k: KernelTx) => Promise<T>,
+): Promise<T> =>
+  inUnit(undefined, { write }, (k) => {
+    assertOrg(k, orgId);
+    return fn(k);
+  });
 
 /** The dashboard `d` remembers a hand-over by the person `$2`. */
 const REMEMBERS =

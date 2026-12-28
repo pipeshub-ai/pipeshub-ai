@@ -7,6 +7,7 @@ export const noDashboards = (own: Partial<DashboardRepository> = {}): DashboardR
     readersOf: async () => [],
     handOver: async () => 0,
     giveBack: async () => 0,
+    forgetPerson: async () => 0,
     erasePerson: async () => 0,
     ...own,
   }) as DashboardRepository

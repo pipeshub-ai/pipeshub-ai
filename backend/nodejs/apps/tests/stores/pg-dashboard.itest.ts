@@ -58,13 +58,14 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       readersOf: 0,
       handOver: 0,
       giveBack: 0,
+      forgetPerson: 0,
       erasePerson: 0,
     });
 
     before(async () => {
+      docStore = process.env.DOC_STORE;
       stack = await startPgStack(bin, 'dashboard_store');
       world.stack = stack;
-      docStore = process.env.DOC_STORE;
       process.env.DOC_STORE = 'postgres';
     });
     after(async () => {

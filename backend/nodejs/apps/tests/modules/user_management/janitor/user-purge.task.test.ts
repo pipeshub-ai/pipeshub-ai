@@ -1339,6 +1339,7 @@ describe("userPurge: the person's own documents", () => {
           readersOf: async () => [stillThere, gone],
           // two steps, then none is left
           handOver: async (...args) => (calls.push(['handOver', ...args.slice(0, 4)]) < 3 ? 1 : 0),
+          forgetPerson: async (...args) => (calls.push(['forgetPerson', ...args.slice(0, 2)]), 0),
           erasePerson: async (...args) => {
             calls.push(['erasePerson', ...args.slice(0, 2)]);
             throw new Error('store down');
@@ -1352,7 +1353,11 @@ describe("userPurge: the person's own documents", () => {
       return { failed, calls };
     };
     const erase = ['erasePerson', ORG, U1];
-    const steps = (heir: string, which: unknown): unknown[][] => Array.from({ length: 3 }, () => ['handOver', ORG, U1, heir, which]);
+    // until none is left; then the person is taken out of all of them, and it looks once more for what came back meanwhile
+    const steps = (heir: string, which: unknown): unknown[][] => {
+      const step = ['handOver', ORG, U1, heir, which];
+      return [step, step, step, ['forgetPerson', ORG, U1], step];
+    };
     // the erase fails with it, so the account stays for the next run
     expect(await run({ heirUserId: HEIR }, [HEIR, other])).to.deep.equal({ failed: 'store down', calls: [...steps(HEIR, 'all'), erase] });
     expect((await run({ heirUserId: HEIR }, [other])).calls, 'the one it named is no admin any more').to.deep.equal([...steps(other, 'all'), erase]);

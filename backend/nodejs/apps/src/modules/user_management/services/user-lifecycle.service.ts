@@ -872,7 +872,8 @@ export async function giveBackProjects(
  * The dashboards a removal took from the person come back, also when no project did. False, moving nothing, when that
  * restore is not open any more, as in `giveBackProjects`. Can stop after any step and run again.
  * On a standalone MongoDB a new removal can come between the check and a step, which then takes what that removal handed over.
- * The check before the next step finds it, and what was taken goes to the new heir again.
+ * The check before the next step finds it, and what was taken goes to the new heir again. One that comes later still, beside
+ * the purge, is the purge's to find (`passOnDashboards`).
  */
 export async function giveBackDashboards(
   orgId: string,

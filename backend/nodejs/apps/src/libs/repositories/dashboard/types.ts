@@ -194,11 +194,18 @@ export interface DashboardRepository {
   giveBack(orgId: string, to: string, tx?: Tx): Promise<number>;
 
   /**
-   * Deletes what the person still owns and takes their id out of every other dashboard of the organisation: as author, reader,
-   * the one who shared it, or an earlier owner. Raises the share revision of those, so that a change of readers under way is
-   * refused instead of writing the person back. Takes all its steps itself, each in a unit of its own, and can run again after
-   * it was cut between two: no step starts once `signal` has aborted. The number of dashboards deleted or changed.
+   * Takes the person's id out of every dashboard of the organisation: as author, reader, the one who shared it, or an earlier
+   * owner, but not as the owner. So nothing can be given back to them any more. Raises the share revision of those, so that a
+   * change of readers under way is refused instead of writing the person back. Takes all its steps itself, each in a unit of its
+   * own, and can run again after it was cut between two: no step starts once `signal` has aborted. The number changed.
    */
+  forgetPerson(
+    orgId: string,
+    userId: string,
+    signal?: AbortSignal,
+  ): Promise<number>;
+
+  /** Deletes what the person still owns, in steps too, and then `forgetPerson`. The number of dashboards deleted or changed. */
   erasePerson(
     orgId: string,
     userId: string,
