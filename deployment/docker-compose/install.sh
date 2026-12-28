@@ -7447,7 +7447,7 @@ migrate_mongo_to_replset() {
   stop_mongo_probe
 
   info "Starting MongoDB as replica set rs0..."
-  if ! "${compose_cmd[@]}" up -d --wait mongodb; then
+  if ! with_store_watch "${compose_cmd[@]}" up -d --wait mongodb; then
     "${compose_cmd[@]}" logs --tail 40 mongodb 2>&1 || true
     die "MongoDB did not become a writable replica-set primary. The data volume is unchanged apart from the replica-set config; the backup (if taken) is ${backup}."
   fi
@@ -8155,7 +8155,7 @@ mark_started() {
 compose_up() {
   mkdir -p "${SCRIPT_DIR}/updates/inbox" "${SCRIPT_DIR}/updates/outbox"
   mark_started
-  docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
+  with_store_watch docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
 }
 _UP_ARGS=()
 # "IMAGE PLATFORM CONTEXT DOCKERFILE PULL_POLICY" for each service Compose would start, tab-separated (a checkout's path
@@ -8281,12 +8281,10 @@ compose_shown() { printf 'docker compose %s -p %s --env-file %q' "$COMPOSE_FILES
 say_database_wait() {
   info "A database with a lot to read back can take up to 10 minutes on a slow disk; Compose shows it as Waiting. To follow it: $(compose_shown) logs -f"
 }
-# After a failed start: which stores are why. One that is running and has not restarted may only need longer, and a
-# second run then succeeds; one that exited or restarts has failed, and waiting will not help it.
-report_unready_stores() {
+# "service state health restarts-this-run exit-code", one line for each store of this project that has a container.
+store_states() {
   local stores="arango etcd kafka-1 mongodb neo4j postgres qdrant redis zookeeper"
-  local svc cid state health restarts code started how compose
-  compose="$(compose_shown)"
+  local svc cid state health restarts code started
   for svc in $stores; do
     # A Docker that does not answer must not end the script here: the caller still has to say what to do.
     cid="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" ps -a -q "$svc" 2>/dev/null | sed -n 1p)" || cid=""
@@ -8294,6 +8292,16 @@ report_unready_stores() {
     state=""; health=""; restarts=""; code=""; started=""
     read -r state health restarts code started <<<"$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}} {{.State.ExitCode}} {{.State.StartedAt}}' "$cid" 2>/dev/null)" || true
     [[ -n "$state" ]] || continue
+    printf '%s %s %s %s %s\n' "$svc" "$state" "$health" "$(restarts_this_run "$cid" "$restarts" "$started")" "$code"
+  done
+}
+
+# After a failed start: which stores are why. One that is running and has not restarted may only need longer, and a
+# second run then succeeds; one that exited or restarts has failed, and waiting will not help it.
+report_unready_stores() {
+  local svc state health restarts code how compose
+  compose="$(compose_shown)"
+  while read -r svc state health restarts code; do
     # A paused container keeps the health it had, so it is asked about first.
     if [[ "$state" == paused ]]; then
       warn "${svc} is paused. Resume it, then run the same command again: ${compose} unpause ${svc}"
@@ -8301,7 +8309,6 @@ report_unready_stores() {
     fi
     [[ "$health" != healthy ]] || continue
     how=""
-    restarts="$(restarts_this_run "$cid" "$restarts" "$started")"
     if [[ "$state" == restarting ]] || (( restarts > 0 )); then
       how="restarted ${restarts} times"
       [[ "$state" == running ]] || how="${how}, last exit code ${code}"
@@ -8320,7 +8327,7 @@ report_unready_stores() {
       warn "When \`docker compose -p ${PROJECT_NAME} ps ${svc}\` shows healthy, run the same command again."
       warn "Its progress (look there for errors too): ${compose} logs -f ${svc}"
     fi
-  done
+  done < <(store_states)
   # The one thing a start here changes in a store's data, and only when asked to: said again, after everything else.
   if [[ -n "${_REDIS_AOF_CUT:-}" ]]; then
     warn "This run repaired Redis's append-only log: the last ${_REDIS_AOF_CUT} bytes of it were cut."
@@ -8328,6 +8335,61 @@ report_unready_stores() {
   elif [[ -n "${_REDIS_AOF_BACKUP:-}" ]]; then
     warn "This run tried to repair Redis's append-only log, and that failed. The log as it was is in ${_REDIS_AOF_BACKUP}"
   fi
+}
+# While a start waits: which stores are not healthy after this many seconds. Names and commands only; a log line can
+# hold a secret.
+report_waiting_stores() { # args: seconds
+  local svc state health restarts code compose
+  compose="$(compose_shown)"
+  while read -r svc state health restarts code; do
+    if [[ "$state" == paused ]]; then
+      warn "${svc} is paused, and the start waits for it. Resume it: ${compose} unpause ${svc}"
+      continue
+    fi
+    [[ "$health" != healthy ]] || continue
+    if [[ "$state" == restarting ]] || (( restarts > 0 )); then
+      warn "${svc} is restarting (restarted ${restarts} times). Its log: ${compose} logs ${svc}"
+    elif [[ "$state" == exited || "$state" == dead ]]; then
+      warn "${svc} has stopped (exit code ${code}). Its log: ${compose} logs ${svc}"
+    elif [[ "$state" == running && "$health" != none ]]; then
+      warn "${svc} is not healthy yet, $(( $1 / 60 )) min into this start. Its log: ${compose} logs ${svc}"
+    fi
+  done < <(store_states)
+}
+
+# Says, after 2 minutes and then every minute, what a start is still waiting for, until it is told to stop or the
+# script is gone: a background job ignores Ctrl-C, so it looks for the script itself.
+watch_stores() {
+  local after=120 every=60 began=$SECONDS nap="" next
+  trap 'kill "${nap:-}" 2>/dev/null; exit 0' TERM
+  trap - EXIT
+  set +e
+  next=$after
+  while kill -0 "$$" 2>/dev/null; do
+    sleep 1 &
+    nap=$!
+    wait "$nap"
+    (( SECONDS - began >= next )) || continue
+    next=$(( next + every ))
+    report_waiting_stores $(( SECONDS - began ))
+  done
+}
+
+# Runs a command that waits for the stores, with the watch beside it. The command's status and output are untouched;
+# the watch writes to stderr. Only with plain progress: on a terminal Compose redraws its own block, which would wipe
+# the lines or be torn by them, and already shows each container it is waiting for and for how long.
+with_store_watch() { # args: command...
+  local watch="" rc=0
+  if [[ "${_PROGRESS[*]-}" == *plain* ]]; then
+    watch_stores </dev/null >&2 &
+    watch=$!
+  fi
+  "$@" || rc=$?
+  if [[ -n "$watch" ]]; then
+    kill "$watch" 2>/dev/null || true
+    wait "$watch" 2>/dev/null || true
+  fi
+  return "$rc"
 }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 

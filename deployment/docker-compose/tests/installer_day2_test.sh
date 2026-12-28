@@ -64,6 +64,7 @@ case "$*" in
     under="${STORE_DIR:-/data/pipeshub}"; under="${under#/data/pipeshub}"
     [[ "$2" == *":/data${under}/stores.record" && -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
 esac
+[[ -z "${UP_SECS:-}" || " $* " != *" up "* ]] || sleep "$UP_SECS"
 [[ -z "${UP_ECHO:-}" || " $* " != *" up "* ]] || echo "UP-CALLED" >&2
 [[ -z "${FLAG_PROBE:-}" || " $* " != *" up "* ]] || echo "env FLAG_NO_PULL=${FLAG_NO_PULL-unset}" >>"${DOCKER_LOG:-/dev/null}"
 if [[ -n "${COPIES:-}" && " $* " == *" up "* ]]; then printf 'format=1\nkey-value=redis\n' >"$STORE_RECORD"; fi
@@ -451,10 +452,64 @@ PIPESHUB_AGENT_HARNESS=on UP_ECHO=1 UP_FAILS=1 run_in "$work" --upgrade --yes
 check "a start before the main one happens here" "$out" "Starting the sandbox broker"
 refute "and the wait is announced before anything starts" "${out%%up to 10 minutes*}" "UP-CALLED"
 
+echo "== While a start waits for a store =="
+# The installer speaks after 2 minutes and then every minute; a copy with 1 s for both is what the stand-in can wait for.
+soon() { sed 's/local after=120 every=60 /local after=1 every=1 /' "$1/install.sh" >"$1/i" && mv "$1/i" "$1/install.sh"; }
+waiting="neo4j=running starting 0 0 t1;redis=running healthy 0 0 t1;mongodb=restarting starting 2 1 t1;etcd=paused healthy 0 0 t1"
+work="$TMP_ROOT/waiting"; new_install "$work"; soon "$work"
+check_exact "the copy is the quick one" "$(grep -c 'local after=1 every=1 ' "$work/install.sh")" 1
+UP_SECS=4 UP_FAILS=1 STORE_STATES="$waiting" run_in "$work" --yes
+check_exact "the status of the start is unchanged" "$rc" 1
+check "a store that is not healthy is named, with how long" "$out" "neo4j is not healthy yet, "
+check "and the command for its log" "$out" "logs neo4j"
+check "a restarting one as such" "$out" "mongodb is restarting (restarted 2 times)"
+check "a paused one as such" "$out" "etcd is paused"
+refute "a healthy one is not named" "$out" "redis is not healthy"
+refute "no log line is printed" "$out" "log line for neo4j"
+UP_SECS=4 HEALTHY=1 STORE_STATES="neo4j=running starting 0 0 t1" run_in "$work" --yes
+check_exact "a start that succeeds still exits 0" "$rc" 0
+check "having said what it waited for" "$out" "neo4j is not healthy yet, "
+work="$TMP_ROOT/waiting-short"; new_install "$work"
+UP_SECS=3 UP_FAILS=1 STORE_STATES="$waiting" run_in "$work" --yes
+refute "a start under 2 minutes is quiet" "$out" "is not healthy yet, "
+refute "about every store" "$out" "is restarting"
+
+echo "== The watch on a start leaves nothing behind =="
+watch_script="$TMP_ROOT/watched.sh"
+{ printf 'set -euo pipefail\n'
+  for f in with_store_watch watch_stores; do awk -v start="$f() {" 'index($0, start) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$INSTALLER" | sed 's/local after=120 every=60 /local after=1 every=1 /'; done
+  printf '%s\n' 'report_waiting_stores() { echo "waiting ${1}s"; [[ -z "${PROBE_FAILS:-}" ]] || { false; exit 9; }; }' \
+    '_PROGRESS=(--progress "${MODE:-plain}")' 'rc=0; with_store_watch bash -c "$UP" || rc=$?' \
+    'echo "rc=$rc jobs=$(jobs -p)"'
+} >"$watch_script"
+left() { sleep 2; pgrep -f "$watch_script" | tr '\n' ' '; }
+got="$(UP='sleep 3; echo from-up; exit 7' bash "$watch_script" 2>"$TMP_ROOT/watch.err")"
+check_exact "status and output are the command's own" "$got" "$(printf 'from-up\nrc=7 jobs=')"
+check "what it says goes to stderr" "$(cat "$TMP_ROOT/watch.err")" "waiting "
+check_exact "and nothing is left" "$(left)" ""
+got="$(PROBE_FAILS=1 UP='sleep 3; echo ok' bash "$watch_script" 2>/dev/null)"
+check_exact "a probe that fails changes nothing" "$got" "$(printf 'ok\nrc=0 jobs=')"
+got="$(MODE=tty UP='sleep 3; echo ok' bash "$watch_script" 2>&1)"
+check_exact "nothing is printed into Compose's redrawn display" "$got" "$(printf 'ok\nrc=0 jobs=')"
+# Ctrl-C goes to the whole process group; the watch, a background job, ignores it and has to see the script gone.
+set -m
+UP='sleep 30' bash "$watch_script" >/dev/null 2>&1 &
+group=$!
+set +m
+sleep 2; kill -INT -- "-$group" 2>/dev/null; wait "$group" 2>/dev/null || true
+check_exact "after Ctrl-C nothing is left" "$(left)" ""
+set -m
+UP='sleep 30' bash "$watch_script" >/dev/null 2>&1 &
+group=$!
+set +m
+sleep 2; kill -KILL "$group" 2>/dev/null; wait "$group" 2>/dev/null || true
+check_exact "and after the script is killed the watch ends too" "$(left)" ""
+kill -KILL -- "-$group" 2>/dev/null || true   # the stand-in's own sleep, started here
+
 echo "== The report after a Redis log repair =="
 repaired_report() { # args: service cut backup -> what the report says, the store running and not ready
   (
-    eval "$(for f in compose_shown restarts_this_run report_unready_stores; do
+    eval "$(for f in compose_shown restarts_this_run store_states report_unready_stores; do
       awk -v start="$f() {" 'index($0, start) == 1 { on = 1 } on { print } on && /}$/ && (/^}/ || index($0, start) == 1) { exit }' "$INSTALLER"; done)"
     COMPOSE_FILES=(-f x.yml) COMPOSE_FILES_SHOWN="-f x.yml" PROJECT_NAME=p ENV_FILE=.env
     _RESTART_BASELINE="" _REDIS_AOF_CUT="$2" _REDIS_AOF_BACKUP="$3" only="$1"

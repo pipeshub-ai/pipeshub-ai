@@ -634,7 +634,7 @@ echo "== In-tree installer: a start from cached images builds nothing =="
 _pg_policy="$(awk '/^  [A-Za-z0-9_.-]+:/ { cur = $1; sub(":", "", cur) } cur == "postgres" && /^    pull_policy:/ { print FILENAME ": " $0 }' \
   "$COMPOSE_DIR"/docker-compose*.yml)"
 check_exact "the postgres image is built only when its revision's tag is missing (no pull_policy)" "$_pg_policy" ""
-for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up \
+for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host with_store_watch watch_stores compose_up \
   migrate_image_is_this_checkouts resolved_path; do
   eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"
 done
@@ -3847,7 +3847,7 @@ STUB
 echo "== A project without a mongodb service leaves an old MongoDB volume alone; a Compose error is named =="
 (
   for fn in _unquote env_assignments get_existing_val env_unquoted external_store_override project_has_mongodb mongo_auth_enforced mongo_root_user_state \
-            ensure_mongo_root_user migrate_mongo_to_replset; do
+            ensure_mongo_root_user with_store_watch migrate_mongo_to_replset; do
     extract_fn "$fn" "$INNER_INSTALLER"
   done >"$TMP_ROOT/mongo-less.sh"
   printf 'MONGO_PASSWORD=\n' >"$TMP_ROOT/mongo-less.env"
