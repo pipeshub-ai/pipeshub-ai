@@ -111,6 +111,8 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "backend/db/surface.snapshot.txt",
         # contract-vectors.test.ts reads a dashboard definition's vectors.
         "contracts/dashboards/**",
+        # Cases the Node and Python tests both run.
+        "contracts/custom-source/**",
         ".github/workflows/unit-test.yml",
     ),
     "python_unit": PYTHON_APP
@@ -151,6 +153,7 @@ CHECKS: dict[str, tuple[str, ...]] = {
         # test_pipe_readers_under_pipefail.py reads the root installer and every deployment shell script.
         "install.sh",
         "deployment/**/*.sh",
+        "contracts/custom-source/**",
         ".github/workflows/unit-test.yml",
     ),
     # main.yml

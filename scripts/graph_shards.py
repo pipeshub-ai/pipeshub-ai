@@ -32,8 +32,8 @@ SHARD_COUNT = 4
 # holds that every suite reading a graph endpoint is found by it, and tests/integration/store_lane.py runs the same set locally.
 GRAPH_NEEDS = r"NEO4J_IT_URI|ARANGO_IT_URL|NEO4J_TEST_URI|ARANGO_TEST_URL|tests\.integration\.real_graph"
 GRAPH_NOT = "ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET"
-# graph_to_pg: the copy into PostgreSQL needs both stores and switches ArangoDB to read-only mode; graph-migrate.yml runs it.
-# graph_permissions: its files need both stores of their own (KH_PERM_NEO4J_URI, KH_PERM_ARANGO_URL), which they wipe; permission-conformance.yml runs the folder.
+# graph_permissions reads KH_PERM_* stores and wipes them: permission-conformance.yml and graph-org-isolation.yml run it, and in a
+# graph job its cases could only skip. graph_to_pg: the copy into PostgreSQL needs both stores and switches ArangoDB to read-only mode; graph-migrate.yml runs it.
 GRAPH_EXCLUDED_DIRS = ("tests/integration/gitlab_simulated", "tests/integration/graph_db/postgres", "tests/integration/kh_browse_cost",
                        "tests/integration/graph_to_pg", "tests/integration/graph_permissions")
 

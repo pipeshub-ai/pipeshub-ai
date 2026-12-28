@@ -112,9 +112,16 @@ on:
       - 'backend/python/app/services/graph_db/graph_db_provider_factory.py'
       - 'backend/python/app/models/permission.py'
       - 'backend/python/tests/integration/graph_db/postgres/**'
+      - 'backend/python/tests/integration/graph_db/ingest_rows_contract.py'
+      - 'backend/python/app/connectors/sources/custom_source/**'
+      - 'backend/python/tests/integration/graph_db/test_custom_source_*.py'
+      - 'backend/python/tests/integration/graph_permissions/test_custom_source_isolation.py'
       # postgres/test_worldgen_pg.py builds a world with the generator and checks it against the oracle
       - 'backend/python/tests/worldgen/**'
       - 'backend/python/tests/permissions/oracle.py'
+      # Record rows on the PostgreSQL graph (graph_db/postgres/test_record_rows_pg.py).
+      - 'backend/python/app/modules/record_rows/**'
+      - 'backend/python/tests/support/record_rows_*.py'
       # postgres/test_jira_dc_restricted_comments_pg.py runs these worlds
       - 'backend/python/tests/integration/graph_db/test_jira_dc_restricted_comments_real_backends.py'
       # postgres/test_people_candidates.py runs the cases of graph_db/people_candidates_support.py on the oracle's world
@@ -199,6 +206,8 @@ on:
       # The deletion log, claim write, attrRev write cost and projection feed suites on PostgreSQL (shard 4), and the attribute code the claim writes go through.
       - 'backend/python/tests/integration/graph_db/test_deletion_log_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_claim_writes_real_backends.py'
+      - 'backend/python/tests/integration/graph_db/test_record_index_projector_real_backends.py'
+      - 'backend/python/tests/integration/graph_db/test_close_push_doors.py'
       - 'backend/python/tests/integration/graph_db/test_attr_rev_write_cost_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_projection_feed_real_backends.py'
       - 'backend/python/app/modules/attributes/**'
@@ -216,6 +225,13 @@ on:
       - 'backend/python/tests/integration/graph_db/waiting_copies_contract.py'
       # The GitLab deleted-item check's state document (postgres/test_gitlab_deletion_state.py) and the compare-and-set it goes through.
       - 'backend/python/tests/integration/graph_db/deletion_state_contract.py'
+      # A record whose content is replaced while a run is on it (graph_db/postgres/test_replaced_content_pg.py).
+      - 'backend/python/tests/integration/graph_db/replaced_content_contract.py'
+      - 'backend/python/tests/integration/graph_db/waiting_file_keeps_its_index_contract.py'
+      - 'backend/python/tests/integration/graph_db/waiting_file_after_an_empty_result_contract.py'
+      - 'backend/python/tests/integration/graph_db/waiting_file_after_failure_contract.py'
+      - 'backend/python/tests/integration/graph_db/waiting_file_beside_a_kept_copy_contract.py'
+      - 'backend/python/tests/integration/graph_db/finished_copy_of_other_content_contract.py'
       - 'backend/python/app/connectors/sources/gitlab/deletion_state.py'
       - 'backend/python/app/connectors/core/base/sync_point/**'
       - 'backend/python/app/connectors/core/base/data_store/**'
@@ -482,18 +498,33 @@ jobs:
           python -m pytest "${lic[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/licence-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/licence-junit.xml" --collected "$RUNNER_TEMP/licence.collected"
 
-      # The deletion log, claim write, attrRev write cost and projection feed suites run once on each graph store: backend-matrix.yml runs their Neo4j and ArangoDB cases,
-      # this their PostgreSQL ones. About two minutes, counted in SHARD_EXTRA_SECONDS (scripts/pg_runtime_shards.py).
-      - name: PostgreSQL deletion log, claim write, attrRev write cost and projection feed suites
+      # The deletion log, claim write, attrRev write cost, record index and projection feed suites run once on each graph store:
+      # backend-matrix.yml runs their Neo4j and ArangoDB cases, this their PostgreSQL ones. About three minutes, counted in
+      # SHARD_EXTRA_SECONDS (scripts/pg_runtime_shards.py).
+      - name: PostgreSQL deletion log, claim write, attrRev write cost, record index and projection feed suites
         if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 4 }}
         working-directory: backend/python
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_claims)"
-          sel=(tests/integration/graph_db/test_deletion_log_real_backends.py tests/integration/graph_db/test_claim_writes_real_backends.py tests/integration/graph_db/test_attr_rev_write_cost_real_backends.py tests/integration/graph_db/test_projection_feed_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          sel=(tests/integration/graph_db/test_deletion_log_real_backends.py tests/integration/graph_db/test_claim_writes_real_backends.py tests/integration/graph_db/test_attr_rev_write_cost_real_backends.py tests/integration/graph_db/test_record_index_projector_real_backends.py tests/integration/graph_db/test_close_push_doors.py tests/integration/graph_db/test_projection_feed_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/claims.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/claims-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/claims-junit.xml" --collected "$RUNNER_TEMP/claims.collected"
+
+      # The custom source suites' PostgreSQL cases; their Neo4j and ArangoDB cases run in backend-matrix's graph jobs.
+      - name: PostgreSQL custom source suites
+        if: ${{ matrix.shard == 4 }}
+        working-directory: backend/python
+        env:
+          PCC_GATE: '1'          # a missing database fails the case instead of skipping it
+        run: |
+          PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_custom_sources)"
+          sel=(tests/integration/graph_db/test_custom_source_*.py tests/integration/graph_permissions/test_custom_source_isolation.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/custom-sources.collected" "${sel[@]}"
+          python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/custom-sources-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/custom-sources-junit.xml" --collected "$RUNNER_TEMP/custom-sources.collected"
 
       # Per-test times of this shard: the input of the shard plan (scripts/pg_runtime_shards.py report).
       - name: Upload test timings

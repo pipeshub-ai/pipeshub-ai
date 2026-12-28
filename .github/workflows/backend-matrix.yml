@@ -89,6 +89,7 @@ on:
       # (tests/integration/graph_db/test_connector_off_twin_real_backends.py).
       - 'backend/python/app/connectors/core/base/token_service/**'
       - 'backend/python/app/connectors/api/router.py'
+      - 'backend/python/app/connectors/sources/custom_source/**'
       - 'backend/python/app/modules/transformers/**'
       # Every model call the indexing path makes resolves the AI mode first (test_multimodal_indexing.py runs it).
       - 'backend/python/app/ai_mode/**'
@@ -948,6 +949,8 @@ jobs:
         env:
           STORAGE_TYPE: ${{ matrix.storage_type }}
           PORT: ${{ env.STORAGE_PORT }}
+          # Upload links are built from the public address.
+          FRONTEND_PUBLIC_URL: http://127.0.0.1:${{ env.STORAGE_PORT }}
           MONGO_URL: mongodb://127.0.0.1:${{ env.MONGO_STORAGE_IT_PORT }}/storage_it
           TS_NODE_PROJECT: tsconfig.test.json
           # S3 sends *.amazonaws.com to MinIO; the other legs add nothing.
@@ -975,6 +978,18 @@ jobs:
           TESTS=$(cat "$RUNNER_TEMP/storage-discovered.txt")
           # shellcheck disable=SC2086
           pytest $TESTS -m integration -v -rs --timeout=300 --junitxml="$REPORT"
+
+      # The upload routes of a custom source against this leg's file store. PostgreSQL does not run in this job: there the same tests
+      # use a fake storage, in the graph job.
+      - name: Run custom source uploads on ${{ matrix.backend }}
+        if: always() && steps.discover.outputs.graph == 'true'
+        working-directory: backend/python
+        env:
+          CUSTOM_SOURCE_STORAGE_URL: http://127.0.0.1:${{ env.STORAGE_PORT }}
+          CUSTOM_SOURCE_STORAGE_SECRET: ${{ env.SCOPED_SECRET }}
+        run: |
+          pytest tests/integration/graph_db/test_custom_source_upload_routes.py -m integration -k 'not postgres' -v -rs --timeout=300 --junitxml="$RUNNER_TEMP/custom-source-uploads.xml"
+          python3 ../../scripts/assert_no_skips.py "$RUNNER_TEMP/custom-source-uploads.xml"
 
       # The storage fingerprint (writer windows, verified document read) against this leg's file store and MongoDB. The reference
       # model runs once per workflow run, on the local leg.

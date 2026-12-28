@@ -3355,7 +3355,6 @@
   "tests/integration/graph_db/postgres/test_person_nodes.py::test_an_id_of_another_org_or_of_no_node_names_no_one": 0.11,
   "tests/integration/graph_db/postgres/test_person_nodes.py::test_the_asked_nodes_and_their_email_mates_are_read_in_one_snapshot": 0.14,
   "tests/integration/graph_db/postgres/test_person_nodes.py::test_the_members_and_outsiders_of_one_email_are_one_person": 0.16,
-  "tests/integration/graph_db/postgres/test_person_nodes.py::test_the_record_query_refuses_on_postgresql": 0.06,
   "tests/integration/graph_db/postgres/test_personal_app_gate.py::test_a_teammate_connecting_later_opens_it_for_that_user_only": 0.69,
   "tests/integration/graph_db/postgres/test_personal_app_gate.py::test_a_user_of_another_org_reaches_nothing_even_with_the_same_ids": 0.78,
   "tests/integration/graph_db/postgres/test_personal_app_gate.py::test_only_the_connecting_user_reaches_a_personal_apps_records": 0.8,
