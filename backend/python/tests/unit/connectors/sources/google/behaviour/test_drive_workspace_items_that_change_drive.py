@@ -23,6 +23,9 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
     ws,
 )
 
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    ReindexSuperseded,
+)
 from app.ee.permission_sync import google_drive_workspace
 from app.models.entities import Record, User
 from app.models.permission import EntityType
@@ -1038,3 +1041,51 @@ async def test_the_people_of_a_run_are_synced_one_after_another(drives: Workspac
     monkeypatch.setattr(connector, "_run_sync_with_yield", counted)
     await ws.sync()
     assert len(most) == 3 and max(most) == 1
+
+
+@pytest.mark.parametrize("refused", [
+    "the list", "a person", "a person after a missing answer", "a group", "an inherited edge", "a group from above"])
+async def test_a_refused_write_of_a_reindex_ends_it_and_owes_no_check(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, refused: str,
+) -> None:
+    """The refusal says that a sync has run, whose stored sharing is newer than what the re-index asked Google."""
+    ws = drives  # noqa: F811
+    ws.world.add_group(TEAM, [CAROL])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[
+        reader(ALICE), reader(CAROL), {"type": "group", "role": "reader", "emailAddress": TEAM}])
+    await ws.sync()
+    connector, record = ws.connector, ws.records.records["f"]
+    refuse = AsyncMock(side_effect=ReindexSuperseded("a sync ran"))
+    name = {"the list": "replace_record_grants", "a group": "delete_group_permission_from_record",
+            "a group from above": "delete_group_permission_from_record",
+            "an inherited edge": "stop_inheriting_permissions"}.get(refused, "delete_permission_from_record")
+    monkeypatch.setattr(ws.records, name, refuse)
+    if refused == "the list":
+        _to(ws, "f", "sd-2", "sd-2")
+        with pytest.raises(ReindexSuperseded):
+            await connector.reindex_records([record])
+    elif refused in ("an inherited edge", "a group from above"):
+        monkeypatch.setattr(ws.records, "get_record_by_external_id", AsyncMock(side_effect=[record, RuntimeError("no answer")]))
+        monkeypatch.setattr(connector, "_load_audience_groups", AsyncMock())
+        connector._audience_groups = {"anyone"}
+        with pytest.raises(ReindexSuperseded):
+            await connector._stop_inheriting_of_unreadable_limited_item({"id": "f", "inheritedPermissionsDisabled": True})
+    else:
+        ws.world.files["f"].perms[:] = []
+        if refused == "a person after a missing answer":
+            ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == ALICE)
+        with pytest.raises(ReindexSuperseded):
+            await connector._drop_grants_of_people_who_cannot_open(record, connector._holder_sources)
+    assert refuse.await_count and not _owed(ws)
+
+
+async def test_a_limited_folder_a_reindex_could_not_list_is_left_to_the_sync(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = drives  # noqa: F811
+    ws.world.folder("dir", "Dir", parent="sd-1")
+    await ws.sync()
+    ws.world._mutate("dir", lambda: ws.world._bump("dir", inheritedPermissionsDisabled=True))
+    monkeypatch.setattr(ws.records, "inheritance_when_unreadable", AsyncMock(return_value=True))
+    monkeypatch.setattr(ws.connector, "_queue_limited_subtree", AsyncMock(side_effect=ReindexSuperseded("a sync ran")))
+    with pytest.raises(ReindexSuperseded):
+        await ws.connector.reindex_records([ws.records.records["dir"]])
+    assert "dir" not in ws.connector._limited_subtrees.get("sd-1", ())

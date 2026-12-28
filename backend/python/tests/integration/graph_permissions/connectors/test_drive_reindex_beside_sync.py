@@ -1,0 +1,151 @@
+"""A re-index of a Drive Workspace file whose sharing nobody can read, with a whole sync between its answers from Google
+and its writes: the real connector, processor, checkpoints and access check on a real graph, against a simulated Drive.
+What the sync stored is newer, so it stands, and no later run takes any of it away for what the re-index had read."""
+
+import asyncio
+import contextlib
+import contextvars
+import uuid
+from collections.abc import AsyncIterator, Callable
+
+import google_behaviour_fakes as fakes
+import pytest
+
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    ReindexSuperseded,
+    unless_synced_since,
+)
+from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
+from app.ee.permission_sync.google_drive_workspace import (
+    HOLDER_RECHECK_SYNC_POINT_KEY,
+)
+
+from .test_foreign_drive_simulated_sync import (
+    ALICE,
+    BOB,
+    CAROL,
+    OWN,
+    Sim,
+    _org,
+    graph,  # noqa: F401
+    store,  # noqa: F401
+)
+
+pytestmark = pytest.mark.integration
+
+GUEST = "guest@partner.example"  # signs in to PipesHub; Google cannot be asked as them
+
+
+def _reader(email: str) -> dict:
+    return {"type": "user", "role": "reader", "emailAddress": email}
+
+
+@pytest.fixture
+async def sim(graph: Callable[[str], object], monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Sim]:  # noqa: F811
+    """f was Bob's, shared with Alice and Carol, and is now in a shared drive where only Bob reads and nobody can list
+    who has access. No sync has met the move."""
+    org, http = uuid.uuid4().hex[:24], fakes.FakeGoogleHttp()
+    http.install(monkeypatch)
+    async with _org(Sim(graph(org), org, http, guests=(GUEST,))) as s:
+        s.world.add_drive(OWN, "Own", {BOB: "reader"})
+        s.world.add_item("f", "f.txt", parent=s.world.users[BOB].root_id, owner=BOB, perms=[_reader(ALICE), _reader(CAROL)])
+        await s.sync()
+        assert await _who(s) == {ALICE, BOB, CAROL}
+        s.world.files["f"].meta.pop("owners", None)
+        s.world.move_to("f", OWN)
+        yield s
+
+
+async def _who(sim: Sim) -> set[str]:
+    return {p for p in (*sim.people, *sim.guests) if await sim.opens(p, "f")}
+
+
+async def _owed(sim: Sim) -> list[str]:
+    return (await sim.connector.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY)).get("items") or []
+
+
+async def _sync_that_reads_the_list(sim: Sim, *shares: dict) -> None:
+    """A whole sync, marked on the app as the service marks one, while Bob manages the drive; he does not afterwards."""
+    async def mark(key: str, at: int) -> None:
+        assert await sim.provider.update_node(sim.connector_id, CollectionNames.APPS.value, {key: at})
+
+    for share in shares:
+        sim.world.share("f", share)
+    sim.world.drives[OWN]["members"][BOB] = "organizer"
+    await mark(ConnectorStateKeys.LAST_SYNC_STARTED_AT, 2_000)
+    await sim.sync()
+    await mark(ConnectorStateKeys.LAST_SYNC_FINISHED_AT, 3_000)
+    sim.world.drives[OWN]["members"][BOB] = "reader"
+    assert not sim.incomplete
+
+
+async def _reindex(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, *, no_answer_for: str | None = None, meanwhile: tuple[dict, ...] | None = None,
+) -> bool:
+    """Re-index f as the event service does. Once Google has said whether Alice and Carol open it, ``meanwhile`` a sync
+    runs that finds these shares; Google has no answer about ``no_answer_for``. Returns whether a write was refused."""
+    outside, answered, asked = contextvars.copy_context(), asyncio.Event(), set()
+    real = GoogleDriveTeamConnector._file_state_for
+
+    async def state(self: GoogleDriveTeamConnector, record: object, user: object, sources: dict) -> str:
+        found = None if user.email == no_answer_for else await real(self, record, user, sources)
+        asked.add(user.email)
+        if asked >= {ALICE, CAROL}:
+            if meanwhile is not None:
+                await asyncio.create_task(_sync_that_reads_the_list(sim, *meanwhile), context=outside)
+            answered.set()
+        await answered.wait()
+        if found is None:
+            raise ConnectionError("no answer")
+        return found
+
+    record = await sim.record("f")
+    with monkeypatch.context() as patched:
+        patched.setattr(GoogleDriveTeamConnector, "_file_state_for", state)
+        async with unless_synced_since(sim.provider, sim.connector_id) as stamp:
+            with contextlib.suppress(ReindexSuperseded):
+                await sim.connector.reindex_records([record])
+    assert asked == {ALICE, CAROL}
+    return stamp.tripped
+
+
+async def test_people_a_sync_granted_since_keep_the_file(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+    sim.world.files["f"].perms[:] = [_reader(ALICE)]
+    assert await _reindex(sim, monkeypatch, meanwhile=(_reader(GUEST),))
+    assert await _who(sim) == {ALICE, BOB, GUEST} and not await _owed(sim)
+    await sim.sync()
+    assert await _who(sim) == {ALICE, BOB, GUEST} and not await _owed(sim)
+
+
+async def test_someone_who_could_not_open_it_and_was_granted_it_since_keeps_it(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Google says Carol cannot open it and does not answer about Alice; then Carol and a guest are given it."""
+    sim.world.files["f"].perms[:] = [_reader(ALICE)]
+    assert await _reindex(sim, monkeypatch, no_answer_for=ALICE, meanwhile=(_reader(CAROL), _reader(GUEST)))
+    assert await _who(sim) == {ALICE, BOB, CAROL, GUEST} and not await _owed(sim)
+    await sim.sync()
+    assert await _who(sim) == {ALICE, BOB, CAROL, GUEST} and not await _owed(sim)
+
+
+async def test_no_check_is_owed_for_an_answer_missing_before_a_sync_read_the_list(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both could open it, one answer is missing: the only write left to the re-index is that the check is owed."""
+    assert await _reindex(sim, monkeypatch, no_answer_for=ALICE, meanwhile=(_reader(GUEST),))
+    assert await _who(sim) == {ALICE, BOB, CAROL, GUEST} and not await _owed(sim)
+    await sim.sync()
+    assert await _who(sim) == {ALICE, BOB, CAROL, GUEST} and not await _owed(sim)
+
+
+async def test_without_a_sync_only_whom_google_confirms_keeps_it(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+    sim.world.files["f"].perms[:] = [_reader(ALICE)]
+    assert not await _reindex(sim, monkeypatch)
+    assert await _who(sim) == {ALICE, BOB} and not await _owed(sim)
+
+
+async def test_without_a_sync_a_missing_answer_is_owed_and_asked_again(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+    sim.world.files["f"].perms[:] = []
+    assert not await _reindex(sim, monkeypatch, no_answer_for=ALICE)
+    assert await _who(sim) == {ALICE, BOB}, "Carol goes at once; Alice's answer is missing"
+    assert len(await _owed(sim)) == 1
+    await sim.sync()
+    assert await _who(sim) == {BOB} and not await _owed(sim)
