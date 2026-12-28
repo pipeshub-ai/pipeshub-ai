@@ -16,6 +16,7 @@ const authState = {
 
 const onMissedMock = vi.fn();
 const onStartMock = vi.fn();
+const onForceLogoutMock = vi.fn();
 
 vi.mock('@/config', async () => ({
   useAuthStore: (fn: (s: typeof authState) => unknown) => fn(authState),
@@ -25,6 +26,7 @@ vi.mock('@/config', async () => ({
       .defaultNotificationExtension,
     onMissedNotifications: (...args: unknown[]) => onMissedMock(...args),
     onUnreadAtStart: (...args: unknown[]) => onStartMock(...args),
+    onForceLogout: (...args: unknown[]) => onForceLogoutMock(...args),
   },
 }));
 
@@ -271,7 +273,7 @@ describe('useNotificationSocket', () => {
   });
 
   describe('the server ends the session', () => {
-    it('signs out and stops the socket on force_logout session_ended', () => {
+    it('hands on why, signs out and stops the socket on force_logout session_ended', () => {
       renderHook(() => {
         useNotificationSocket();
       });
@@ -279,9 +281,13 @@ describe('useNotificationSocket', () => {
       const onForceLogout = sock.on.mock.calls.find(([event]) => event === 'force_logout')?.[1] as (p: unknown) => void;
 
       disconnectMock.mockClear();
-      onForceLogout({ reason: 'session_ended' });
+      onForceLogout({ reason: 'session_ended', message: 'This account is disabled' });
 
       expect(logoutAndRedirect).toHaveBeenCalledTimes(1);
+      expect(onForceLogoutMock).toHaveBeenCalledWith('This account is disabled');
+      expect(onForceLogoutMock.mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(logoutAndRedirect).mock.invocationCallOrder[0]!,
+      );
       expect(disconnectMock).toHaveBeenCalled();
     });
   });

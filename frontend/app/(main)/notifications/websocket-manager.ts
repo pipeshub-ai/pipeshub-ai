@@ -97,8 +97,9 @@ export function useNotificationSocket(): void {
       }
     };
 
-    const onForceLogout = () => {
+    const onForceLogout = (payload?: { message?: string }) => {
       disconnectNotificationSocket();
+      notificationExtension.onForceLogout(payload?.message);
       logoutAndRedirect();
     };
 
