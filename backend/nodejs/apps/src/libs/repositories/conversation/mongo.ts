@@ -170,6 +170,7 @@ import {
 } from './types';
 import { orgOfCall } from './mongo-org';
 import { PART_AUTHOR_FIELD } from '../../../modules/agent-harness/domain/memory-parts';
+import { readsDeleted } from '../../../modules/agent-harness/domain/sources-given';
 
 const DUPLICATE_KEY = 11000;
 
@@ -184,6 +185,7 @@ export type RedactRow = RedactableFields & {
   inReplyTo?: unknown;
   citations?: Array<{ citationId?: unknown }>;
   sourcesRead?: { recordIds?: unknown } | null;
+  sourcesGiven?: unknown;
 };
 export const REDACT_ROW_FIELDS = {
   _id: 1,
@@ -198,6 +200,7 @@ export const REDACT_ROW_FIELDS = {
   referenceData: 1,
   citations: 1,
   sourcesRead: 1,
+  sourcesGiven: 1,
   sourceRemoved: 1,
   notFound: 1,
   limits: 1,
@@ -4252,9 +4255,7 @@ export class MongoConversationRepository implements ConversationRepository {
     );
     // The rules that found a row, judged again on the row as it is written: a regenerate may have replaced its answer.
     const names = (row: RedactRow): boolean => {
-      const read = row.sourcesRead?.recordIds;
-      if (Array.isArray(read) && read.some((r) => gone.has(String(r))))
-        return true;
+      if (readsDeleted(row, gone)) return true;
       if ((row.citations ?? []).some((c) => citing.has(String(c.citationId))))
         return true;
       const session = String(row.sessionId);
@@ -4271,7 +4272,7 @@ export class MongoConversationRepository implements ConversationRepository {
       const change = rowWithoutRecords(
         row,
         goneRecords,
-        readRecordIds([row.sourcesRead?.recordIds]).some((r) => gone.has(r)),
+        readsDeleted(row, gone),
       );
       approvals.push(...redactionExpiredApprovals(change?.parts ?? row.parts));
       return change;
@@ -4627,10 +4628,12 @@ export class MongoConversationRepository implements ConversationRepository {
       }
     }
     const sessions = new Set(citing);
+    const gone = new Set(recordIds);
     for (const r of await ChatSessionMessage.find(
       { orgId: org, 'sourcesRead.recordIds': { $in: [...recordIds] } },
-      { _id: 1, sessionId: 1 },
+      { _id: 1, sessionId: 1, sourcesRead: 1, sourcesGiven: 1 },
     ).lean()) {
+      if (!readsDeleted(r, gone)) continue;
       rows.add(String(r._id));
       sessions.add(String(r.sessionId));
     }
@@ -4668,8 +4671,8 @@ export class MongoConversationRepository implements ConversationRepository {
     const org = String(oid(orgId));
     const found = await RedactedRecord.find(
       {
+        // The id names the org. With `orgId` beside it, MongoDB may walk an index of the org's rows instead: all of them.
         _id: { $in: ids.map((id) => `${org}/${id}`) },
-        orgId: oid(orgId),
         ...(opts.finished === true && {
           version: { $gte: CURRENT_REDACTION_VERSION },
         }),
@@ -4726,8 +4729,8 @@ export class MongoConversationRepository implements ConversationRepository {
     const org = String(oid(orgId));
     await RedactedRecord.updateMany(
       {
+        // By id alone, as in `listRedactedRecordIds`.
         _id: { $in: ids.map((id) => `${org}/${id}`) },
-        orgId: oid(orgId),
         // A later request reached the record: it is that caller's to finish.
         ...(request !== undefined && { request }),
       },
@@ -4742,8 +4745,6 @@ export class MongoConversationRepository implements ConversationRepository {
     limit: number,
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
-    // shortcut: walks the org's requested records in record order, finished ones too; a partial index on unfinished
-    // rows when an org's requested records outgrow one sweep.
     const rows = await RedactedRecord.find(
       {
         orgId: oid(orgId),
@@ -4770,11 +4771,14 @@ export class MongoConversationRepository implements ConversationRepository {
     if (!validIds(orgId)) return false;
     const found = await RedactedRecord.exists({
       orgId: oid(orgId),
+      // Each branch is one short range of the index on (orgId, version, doneAt); `null` is an absent version too.
       $or: [
-        { version: { $exists: false } },
         { version: null },
         { version: { $lt: CURRENT_REDACTION_VERSION } },
-        { doneAt: { $gte: new Date(sinceMs) } },
+        {
+          version: { $gte: CURRENT_REDACTION_VERSION },
+          doneAt: { $gte: new Date(sinceMs) },
+        },
       ],
     });
     return found !== null;

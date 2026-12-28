@@ -561,6 +561,28 @@ class TestApplyCodeRenames:
         assert new_record.source_created_at is None
         assert new_record.source_updated_at is None
 
+    async def test_a_folder_that_could_not_be_saved_leaves_the_step_unfinished(self) -> None:
+        """Its files would be saved below a folder that is missing or in the trash, and the checkpoint move past it."""
+        c, repos = _make_incremental_connector()
+        repos = ReposSync(c)
+        c.runtime.paged_list = AsyncMock(
+            return_value=paged_res([tree_entry("src/b.py", name="b.py", sha="sha-new")])
+        )
+        repos._stored_by_external_ids = AsyncMock(return_value={})
+        real, folders_fail = repos._process_records, []
+
+        async def process(updates: list) -> bool:
+            if any("/-/tree/" in u.external_record_id for u in updates):
+                folders_fail.append(updates)
+                return False
+            return await real(updates)
+
+        repos._process_records = process
+
+        assert await repos._apply_code_renames(_PROJECT_ID, _PROJECT_PATH, [("a.py", "src/b.py")]) is False
+        assert await repos._upsert_code_files_by_paths(_PROJECT_ID, _PROJECT_PATH, ["src/b.py"]) is False
+        assert len(folders_fail) == 2
+
     async def test_cross_directory_move_sets_correct_parent_external_id(self) -> None:
         c, repos = _make_incremental_connector()
         repos = ReposSync(c)

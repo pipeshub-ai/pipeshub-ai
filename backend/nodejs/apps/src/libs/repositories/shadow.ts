@@ -257,6 +257,9 @@ export const COMPARE_VIEW: Record<string, (v: unknown) => unknown> = {
   memberIdsOfTypes: unordered,
   summariesForUsers: unordered,
   getWithFingerprintState: (v) => (v as { row?: unknown } | null)?.row ?? null,
+  // Each store walks a connector's rows in an order, and with a cursor, of its own.
+  'document.pageByConnector': () => null,
+  'document.pageConnectorDocuments': () => null,
   // Which org runs a grant: MongoDB needs none and always answers null, PostgreSQL names it, so the two answers are not comparable.
   'identity-lookup.resolveCodeOrg': () => null,
   'identity-lookup.resolveRefreshOrg': () => null,

@@ -472,6 +472,7 @@ export function ChatSectionElement({
     }
     isArchiving.current = false;
     const id = toast.success(t('chat.chatArchived'), {
+      topic: 'chat.chatArchived',
       description: t('chat.archivedDescription', { title: shownTitle }),
       action: {
         label: t('chat.undo'),

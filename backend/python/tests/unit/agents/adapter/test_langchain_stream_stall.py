@@ -47,7 +47,8 @@ async def test_st14_a_stalled_langchain_stream_is_cancelled_and_closed(before: i
     llm = _StallingModel(before)
     model = TransportModel(
         LangChainTransport(llm, model_name="fake"),  # type: ignore[arg-type]
-        timeouts=StreamTimeouts(first_event_s=0.2, idle_s=0.05, response_s=0.2),
+        # Where chunks are expected, a pause of a busy host must not count as the stall under test.
+        timeouts=StreamTimeouts(first_event_s=30.0 if before else 0.2, idle_s=1.0 if before else 0.05, response_s=0.2),
     )
     seen: list[Any] = []
     with pytest.raises(ModelStalled) as caught:

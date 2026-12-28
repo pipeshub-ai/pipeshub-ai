@@ -637,6 +637,20 @@ def _drop_all(engine: Engine, names: list[str] | frozenset[str], why: str, hint:
             log(f"WARNING index {q} was not dropped ({why}): {str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__}; {hint}")
 
 
+def _analyze(engine: Engine, modules: list) -> None:
+    """ANALYZE what the ``ANALYZE_AFTER`` of the revisions just applied names, after their commit: a revision that gives a table a trigger keeps its writers waiting
+    to the end of the upgrade's transaction, and so for as long as the samples of a large table are read in it. A failure is logged: autovacuum never analyzes a partitioned table itself."""
+    for what in (w for m in modules for w in getattr(m, "ANALYZE_AFTER", ())):
+        t0 = time.monotonic()
+        try:
+            with engine.connect() as c:
+                c.exec_driver_sql("SET lock_timeout = '60s'")      # a VACUUM by hand of one of its leaves can take hours
+                c.exec_driver_sql(f"ANALYZE {what}")
+            log(f"{what}: analyzed in {time.monotonic() - t0:.1f}s")
+        except Exception as exc:
+            log(f"WARNING {what} was not analyzed: {str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__}; run ANALYZE on it by hand: autovacuum does not analyze a partitioned table, and queries are planned on its old statistics until then")
+
+
 OUTCOME_WAIT_S = 60.0
 
 
@@ -757,6 +771,7 @@ def run(argv: list[str]) -> None:
                 return
             engine = _online(url, memory)
             blockers = cfg.attributes["blockers"] = _Blockers(cfg).start()      # one report for every lock wait of the run
+            pending: list = []                                                   # an empty database has nothing to analyze
             try:
                 if _path["existing_install"]:
                     retiring = _retiring(cfg, conn)
@@ -791,6 +806,7 @@ def run(argv: list[str]) -> None:
                     retiring = _retiring(cfg, conn)
                     _report(conn, retiring)
                 _drop_all(engine, retiring, "retired by a revision", "the next run drops it")
+                _analyze(engine, pending)
             finally:
                 blockers.stop()
                 engine.dispose()

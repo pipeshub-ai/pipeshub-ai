@@ -71,6 +71,21 @@ describe('ValidationMiddleware', () => {
   // Happy path
   // -----------------------------------------------------------------------
   describe('validate - happy path', () => {
+    it('makes the loose schema once, not with every request', async () => {
+      const schema = z.object({ body: z.object({ name: z.string() }) })
+      const loose = sinon.spy(schema, 'loose')
+      const middleware = ValidationMiddleware.validate(schema)
+      for (const name of ['Alice', 'Bob']) {
+        const req = createMockRequest({ body: { name }, query: { page: '1' } })
+        const next = createMockNext()
+        await middleware(req, createMockResponse(), next)
+        expect(next.firstCall.args).to.have.length(0)
+        expect(req.body).to.deep.equal({ name })
+        expect(req.query).to.deep.equal({ page: '1' })
+      }
+      expect(loose.callCount).to.equal(1)
+    })
+
     it('should call next() when body matches schema', async () => {
       const schema = z.object({
         body: z.object({

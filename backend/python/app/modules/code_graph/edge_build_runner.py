@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from app import platform_events
+from app.config.constants.arangodb import CollectionNames
 from app.modules.code_graph import deleted_files, edge_build_trigger
 from app.modules.code_graph.bounded_build import (
     ScratchDiskUnavailable,
@@ -18,6 +19,7 @@ from app.modules.code_graph.build_state import (
     needs_full_build,
     still_owed,
 )
+from app.services.graph_db.common.app_visibility import is_app_deleting
 from app.utils.env_config import env_int
 
 if TYPE_CHECKING:
@@ -131,6 +133,8 @@ class CodeEdgeBuildRunner:
         )
         try:
             async with _build_slot(org_id):
+                if not await self._connector_stays(connector_id, record_group_id):
+                    return False
                 for _ in range(1 + _MAX_FOLLOW_UP_BUILDS):
                     built, started_at_ms, started_request_id = await self._build(
                         org_id=org_id, connector_id=connector_id, record_group_id=record_group_id, lease=owned_lease)
@@ -176,6 +180,16 @@ class CodeEdgeBuildRunner:
                     org_id,
                     record_group_id,
                 )
+
+    async def _connector_stays(self, connector_id: str, record_group_id: str) -> bool:
+        """False when the repo's connector is gone, whose leftover state is then removed, or is being deleted: a build
+        would write a state the delete no longer takes. One that is put back is still owed its build."""
+        app = await self._graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        if app is None:
+            await self._state.forget(record_group_id)
+            self._log.info("Code edge build dropped: its connector is gone | connector=%s record_group=%s", connector_id, record_group_id)
+            return False
+        return not is_app_deleting(app)
 
     async def _build(self, *, org_id: str, connector_id: str, record_group_id: str,
                      lease: BuildLease) -> tuple[bool, int, str | None]:
