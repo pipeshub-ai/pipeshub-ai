@@ -4051,6 +4051,35 @@ async def test_a_second_relist_keeps_the_unseen_item_check_the_first_one_owes(ws
     assert (_drive_point(ws, ALICE, "sd-1") or {}).get(DRIVE_RELISTED), "the check is still owed"
 
 
+async def test_a_relist_that_stops_halfway_loses_no_removal(ws: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whichever of its writes the run stops after, the token or the check of what is missing is still there."""
+    from app.connectors.sources.google.drive.team.connector import (
+        DRIVE_RELISTED,
+        HELD_REMOVED_CHANGES,
+    )
+
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer"}, MEMBERS_ONLY)
+    ws.world.add_item("f1", "plan.txt", parent="sd-1")
+    await ws.sync()
+    points = ws.connector.drive_delta_sync_point
+    _drive_point(ws, ALICE, "sd-1")[HELD_REMOVED_CHANGES] = ["gone:4"]
+    for name in ("delete_sync_point", "update_sync_point"):
+        write = getattr(points, name)
+
+        async def stops(key: str, *args: object, _write: object = write) -> None:
+            await _write(key, *args)
+            if key.endswith(f"{ws.world.users[ALICE].user_id}_sd-1"):
+                raise RuntimeError("the process ends here")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(points, name, stops)
+            with contextlib.suppress(RuntimeError):
+                await ws.connector._read_drive_again("sd-1", reseed=False)
+        point = _drive_point(ws, ALICE, "sd-1") or {}
+        assert point.get("pageToken") or point.get(DRIVE_RELISTED), name
+    assert not point.get(HELD_REMOVED_CHANGES), "a listing from the start counts removals from the start"
+
+
 async def test_an_undecided_unseen_item_after_a_relist_is_kept_to_check_again(ws: Workspace) -> None:
     from app.connectors.sources.google.drive.team.connector import _Settled
 
@@ -4091,7 +4120,9 @@ async def test_an_unseen_item_whose_check_raises_undecided_after_a_relist_is_kep
     assert any(e.startswith("f1:") for part in parts for e in part), "parked with the undecided removals"
 
 
-async def test_a_dropped_checkpoint_keeps_the_unseen_item_check_a_relist_owes(ws: Workspace) -> None:
+async def test_a_dropped_checkpoint_keeps_the_unseen_item_check_a_relist_owes(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from app.connectors.sources.google.drive.team.connector import DRIVE_RELISTED
 
     ws.world.add_user(CAROL)
@@ -4099,18 +4130,47 @@ async def test_a_dropped_checkpoint_keeps_the_unseen_item_check_a_relist_owes(ws
     ws.world.add_item("f1", "plan.txt", parent="sd-1")
     await ws.sync()
     connector = ws.connector
-    real_keep = connector._keep_failed_items
-
-    async def too_many(key: str, failed: set[str]) -> bool:  # too many failed items to keep by id: dropped
-        await connector.drive_delta_sync_point.delete_sync_point(key)
-        return False
-
-    connector._keep_failed_items = too_many
-    del ws.world.drives["sd-1"]["members"][CAROL]  # a relist drops the token
-    await ws.sync()
-    connector._keep_failed_items = real_keep
+    with monkeypatch.context() as patch:
+        patch.setattr(connector, "_too_many_failed", lambda _failed: True)
+        del ws.world.drives["sd-1"]["members"][CAROL]  # a relist drops the token
+        await ws.sync()
 
     assert (_drive_point(ws, ALICE, "sd-1") or {}).get(DRIVE_RELISTED), "the check the relist owes is kept"
+
+
+@pytest.mark.parametrize("read", ["changes", "listing"])
+async def test_a_file_deleted_after_too_many_failed_goes_though_the_run_stopped_there(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """The drive is listed again from the start, and that names no file that is gone: the check of what is missing does,
+    whichever of its writes the run ends after."""
+    ws.world.add_drive("sd-1", "Board", {ALICE: "organizer"}, MEMBERS_ONLY)
+    for file_id in ("f1", "f2"):
+        ws.world.add_item(file_id, f"{file_id}.txt", parent="sd-1")
+    await ws.sync()
+    points = ws.connector.drive_delta_sync_point
+    if read == "listing":
+        await ws.connector._read_drive_again("sd-1", reseed=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(ws.connector, "_too_many_failed", lambda _failed: True)
+        for name in ("delete_sync_point", "update_sync_point"):
+            write = getattr(points, name)
+
+            async def ends(key: str, *args: object, _write: object = write) -> None:
+                if ws.world.files["f1"].deleted:
+                    raise RuntimeError("the process has ended")
+                await _write(key, *args)
+                if key.endswith(f"{ws.world.users[ALICE].user_id}_sd-1"):
+                    ws.world.delete("f1")
+
+            patch.setattr(points, name, ends)
+        with contextlib.suppress(Exception):
+            await ws.sync()
+    assert ws.world.files["f1"].deleted and "f1" in ws.records.records
+
+    await ws.sync()
+
+    assert "f1" not in ws.records.records and "f2" in ws.records.records
 
 
 async def relisted(ws: Workspace) -> bool:
