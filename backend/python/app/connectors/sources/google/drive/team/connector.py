@@ -633,8 +633,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._refreshed_folders: set[str] = set()
         # My Drive records whose holders were asked this run whether they can still open them, and the sources asked.
         self._holders_checked: set[str] = set()
-        # Files whose sharing list someone read this run: their stored grants are that list, not to be settled by asking.
+        # Files whose sharing list someone read this run, once it is stored: their grants are that list, not to be
+        # settled by asking. Until then it waits in the second, with the shared drive the file was in (None in a My Drive).
         self._sharing_read: set[str] = set()
+        self._sharing_not_stored: dict[str, str | None] = {}
         # Those, and the files whose holders were asked, with the shared drive they were in then (None in a My Drive).
         self._asked_in: dict[str, str | None] = {}
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
@@ -970,6 +972,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._refreshed_folders = set()
         self._holders_checked = set()
         self._sharing_read = set()
+        self._sharing_not_stored = {}
         self._asked_in = {}
         self._holder_sources = {}
         self._listed_to_end = set()
@@ -2678,7 +2681,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         w = _withdrawals.get()
         if w is None or not (w.deleted or w.lost or w.unsettled):
             if batch_records:
-                await self.data_entities_processor.on_new_records(batch_records)
+                await self._store_new_records(batch_records)
             return
         parents = {record.external_record_id: record.parent_external_record_id for record, _ in batch_records}
         stored: dict[str, Record | None] = {}
@@ -2711,7 +2714,18 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 continue
             kept.append((record, perms))
         if kept:
-            await self.data_entities_processor.on_new_records(kept)
+            await self._store_new_records(kept)
+
+    async def _store_new_records(self, records: list[tuple[FileRecord, list[Permission]]]) -> None:
+        await self.data_entities_processor.on_new_records(records)
+        for record, _ in records:
+            self._note_sharing_stored(record.external_record_id)
+
+    def _note_sharing_stored(self, file_id: str) -> None:
+        """The one place a sharing list read in this run starts to count: one never stored, for any reason, does not."""
+        if file_id in self._sharing_not_stored:
+            self._asked_in[file_id] = self._sharing_not_stored.pop(file_id)
+            self._sharing_read.add(file_id)
 
     async def _another_can_open_unstored(self, record: Record, perms: list, reporter: str) -> bool | None:
         """Whether someone other than the reporter can still open the file of a new record the sync's own removal
@@ -4875,6 +4889,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         record_update.record,
                         record_update.new_permissions
                     )
+                    self._note_sharing_stored(record_update.external_record_id)
 
                 if record_update.content_changed:
                     self.logger.debug(f"Content changed for record: {record_update.record.record_name}")
@@ -5085,7 +5100,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if backfills:
                 # Creates/updates the ancestors and, via _handle_parent_record, materializes
                 # the next level's parent stubs so we can pick them up below.
-                await self.data_entities_processor.on_new_records(backfills)
+                await self._store_new_records(backfills)
 
             next_frontier = await settle_ancestor_level(
                 self.data_entities_processor, self.connector_id, frontier,
@@ -7671,7 +7686,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                 # Update DB only for records that changed at source
                 if updated_records:
-                    await self.data_entities_processor.on_new_records(updated_records)
+                    await self._store_new_records(updated_records)
                     self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records

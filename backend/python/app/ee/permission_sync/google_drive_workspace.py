@@ -1391,17 +1391,20 @@ class GoogleDriveWorkspacePermissionsMixin:
         for entry in items:
             file_id, _, rest = entry.partition(":")
             reader_email, _, changed_drive = rest.partition(":")
+            # A list read in this run and not stored names people Drive cannot be asked about: they stay, and so does the entry.
+            not_stored = bool(changed_drive) and file_id in self._sharing_not_stored
             try:
                 record = await self.data_entities_processor.get_record_by_external_id(
                     connector_id=self.connector_id, external_record_id=file_id
                 )
-                if record is not None and not changed_drive:
+                if record is not None and (not changed_drive or not_stored):
                     await self._drop_grants_of_people_who_cannot_open(
-                        record, self._holder_sources, skip_email=reader_email or None
+                        record, self._holder_sources, skip_email=None if not_stored else reader_email or None
                     )
-                elif record is not None and file_id not in self._sharing_read:  # read since, its grants are that list
+                elif record is not None and file_id not in self._sharing_read:  # its grants are the list read
                     await self._settle_stored_grants(record)
-                answered.add(entry)
+                if not not_stored:
+                    answered.add(entry)
             except Exception as e:
                 self.logger.warning(f"Still not known who can open item {file_id}: {_failure_summary(e)}")
         if answered:
@@ -2150,8 +2153,10 @@ class GoogleDriveWorkspacePermissionsMixin:
                         stored_in_no_drive and self._asked_in.get(file_id, "") != item_drive_id
                         and (moved_between_drives or (item_drive_id and file_record.external_record_group_id == item_drive_id))
                     )
-                    if changes_drive or self._asked_in.get(file_id, item_drive_id) != item_drive_id:
+                    if self._asked_in.get(file_id, item_drive_id) != item_drive_id:
                         self._sharing_read.discard(file_id)  # a list read in this run was of the place it left
+                    if self._sharing_not_stored.get(file_id, item_drive_id) != item_drive_id:
+                        del self._sharing_not_stored[file_id]  # the same of one still to be stored
                     if changes_drive or (
                         not item_drive_id and not owner_emails & await self._synced_user_emails() and unasked
                     ):
@@ -2183,8 +2188,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     metadata_changed = True
             else:
                 permissions_changed = True
-                self._sharing_read.add(file_id)
-                self._asked_in[file_id] = item_drive_id
+                self._sharing_not_stored[file_id] = item_drive_id
                 file_record.inherit_permissions = item_inherits_parent(
                     saw_permission_details=bool(getattr(new_permissions, "saw_permission_details", False)),
                     inherited_permissions_disabled=limited_access,

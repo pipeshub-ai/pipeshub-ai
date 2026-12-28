@@ -2,7 +2,7 @@
 other: from a My Drive to a shared drive, the way back, and between shared drives."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from google_behaviour_fakes import ApiRequest
@@ -19,7 +19,7 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
 )
 
 from app.ee.permission_sync import google_drive_workspace
-from app.models.entities import User
+from app.models.entities import Record, User
 
 TEAM, DAVE, ZOE = "team@example.com", "dave@example.com", "zoe@example.com"
 
@@ -488,3 +488,107 @@ async def test_a_check_owed_while_the_others_are_asked_again_is_kept(drives: Wor
     await ws.connector._recheck_parked_holders()
     owed = ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["items"]
     assert owed == ["new::moved", "not-answered::moved"]
+
+
+async def _moved_with_a_check_owed(ws: Workspace, perms: list) -> None:  # noqa: F811
+    """f is in sd-2, where Alice can read its sharing from the next run on; Carol's check has no answer yet."""
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = perms  # before the move, so Carol's own feed says nothing of it
+    _to(ws, "f", "sd-2", "sd-2")
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == CAROL)
+    await ws.sync()
+    assert CAROL in _people(ws, "f") and _owed(ws)
+    ws.world.drives["sd-2"]["members"][ALICE] = "organizer"
+    ws.world.rename("f", "g.txt")
+
+
+def _owed(ws: Workspace) -> list[str]:  # noqa: F811
+    return ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["items"]
+
+
+@pytest.mark.parametrize("later", ["its sharing is read", "nobody can read its sharing"])
+@pytest.mark.parametrize("fails", ["the write", "the write of its people", "a step before it", "the write of another", "the sync is stopped"])
+async def test_a_check_owed_stands_when_the_list_that_was_read_is_not_stored(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, fails: str, later: str,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("other", "other.txt", parent="sd-2", drive_id="sd-2")
+    await _moved_with_a_check_owed(ws, [reader(PARTNER)])
+    ws.world.rename("other", "other 2.txt")
+    with monkeypatch.context() as failing:
+        if fails in ("the write", "the write of another"):
+            ws.records.fail_writes_for.add("f" if fails == "the write" else "other")
+        elif fails == "a step before it":
+            failing.setattr(google_drive_workspace, "item_inherits_parent", Mock(side_effect=RuntimeError("no answer")))
+        else:
+            error = asyncio.CancelledError if fails == "the sync is stopped" else RuntimeError
+            failing.setattr(ws.records, "on_updated_record_permissions", AsyncMock(side_effect=error))
+        try:
+            await ws.sync()
+        except asyncio.CancelledError:
+            assert fails == "the sync is stopped"
+    if fails == "the write of another":
+        assert CAROL not in _people(ws, "f") or _owed(ws)
+    else:
+        assert CAROL in _people(ws, "f") and _owed(ws)
+    ws.records.fail_writes_for.clear()
+    ws.http.clear_faults()
+    if later == "nobody can read its sharing":
+        ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
+    for _ in range(3):
+        await ws.sync()
+        assert CAROL not in _people(ws, "f") and not _owed(ws)
+        assert PARTNER in _people(ws, "f") or later == "nobody can read its sharing"
+
+
+async def test_who_cannot_open_it_goes_while_the_list_that_was_read_can_never_be_stored(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    await _moved_with_a_check_owed(ws, [reader(PARTNER)])
+    ws.http.clear_faults()
+    ws.records.fail_writes_for.add("f")
+    for _ in range(3):
+        await ws.sync()
+        assert ws.incomplete and CAROL not in _people(ws, "f") and _owed(ws)
+    ws.records.fail_writes_for.clear()
+    await ws.sync()
+    assert PARTNER in _people(ws, "f") and not _owed(ws)
+
+
+async def test_a_list_read_that_names_whom_the_item_already_has_settles_the_check(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    await _moved_with_a_check_owed(ws, [reader(CAROL)])
+    await ws.sync()
+    assert CAROL in _people(ws, "f") and not _owed(ws) and not ws.incomplete
+
+
+@pytest.mark.parametrize("moves", [False, True], ids=["it stays", "it moves again"])
+async def test_another_reader_meets_the_item_while_its_list_waits_to_be_stored(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, moves: bool,
+) -> None:
+    ws = drives  # noqa: F811
+    await _moved_with_a_check_owed(ws, [reader(PARTNER)])
+    store, met = ws.records.on_updated_record_permissions, []
+
+    async def met_first(record: Record, permissions: list) -> None:
+        if record.external_record_id == "f" and not met:
+            met.append(moves)
+            if moves:
+                _to(ws, "f", "sd-1", "sd-1")
+            source = ws.connector._holder_sources[BOB]
+            metadata = await source.files_get(
+                fileId="f", supportsAllDrives=True, fields=google_drive_workspace.DRIVE_WORKSPACE_FILE_GET_FIELDS)
+            drive_id = metadata["driveId"]
+            assert await ws.connector._process_drive_item(
+                metadata, "", BOB, drive_id, is_shared_drive=True, drive_data_source=source)
+        await store(record, permissions)
+
+    with monkeypatch.context() as meeting:
+        meeting.setattr(ws.records, "on_updated_record_permissions", met_first)
+        await ws.sync()
+    assert met and ("f" in ws.connector._sharing_read) != moves and CAROL not in _people(ws, "f")
+    ws.http.clear_faults()
+    for _ in range(3):
+        await ws.sync()
+        assert CAROL not in _people(ws, "f") and not _owed(ws)
+        assert PARTNER in _people(ws, "f") or moves
