@@ -137,6 +137,7 @@ import type {
   ErasureRequestDto,
   SessionDeletionDto,
   RecordRedactionDto,
+  RedactionRequestRef,
   UserSessionDto,
   MessageLabelRow,
   RunStepsRow,
@@ -4933,19 +4934,48 @@ export class PgConversationRepository
     });
   }
 
+  async reopenRedactions(
+    orgId: string,
+    recordIds: readonly string[],
+    request: string,
+  ): Promise<string[]> {
+    const ids = redactableRecordIds(recordIds);
+    if (!oidOf(orgId) || ids.length === 0) return [];
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      // An update alone: a request taken back before it is not there to update, and one it updated first no longer
+      // carries the request `withdrawRedactions` was given.
+      const { rows } = await k.query<{ record_id: string }>(
+        `/* pipeshub:conversation.reopen_redactions */ UPDATE conversation.redacted_records r
+          SET version = NULL, done_at = NULL, request = $3
+          WHERE r.org_id = $1 AND r.id = ANY($2::text[]) RETURNING r.record_id`,
+        [k.orgId, ids.map((id) => `${k.orgId}/${id}`), request],
+      );
+      const reopened = new Set(rows.map((r) => r.record_id));
+      return ids.filter((id) => reopened.has(id));
+    });
+  }
+
   async redactRecordText(
     orgId: string,
     recordIds: readonly string[],
-    opts: { beforeMarking?: () => Promise<void>; request?: string } = {},
+    opts: {
+      beforeMarking?: () => Promise<void>;
+      request?: string;
+      stillRequested?: boolean;
+    } = {},
   ): Promise<RecordRedactionDto> {
-    const ids = redactableRecordIds(recordIds);
+    const ids = opts.stillRequested
+      ? await this.listRedactedRecordIds(orgId, recordIds)
+      : redactableRecordIds(recordIds);
     if (!oidOf(orgId) || ids.length === 0) return { citations: 0, messages: 0 };
     // Committed before the rows are read: a sweep of an org whose graph is empty redacts again only these records, and a
     // copy committed after this (a fork or Compare branch) finds them requested (`redactMarkedCitationRows`).
     // A caller's own request was recorded before its other steps: a later request since then stays the one to finish.
-    await this.requestRedaction(orgId, ids, opts.request ?? randomUUID(), {
-      ifAbsent: opts.request !== undefined,
-    });
+    if (!opts.stillRequested)
+      await this.requestRedaction(orgId, ids, opts.request ?? randomUUID(), {
+        ifAbsent: opts.request !== undefined,
+      });
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const done: RecordRedactionDto = { citations: 0, messages: 0 };
@@ -5385,6 +5415,51 @@ export class PgConversationRepository
     });
   }
 
+  async listRedactionRequests(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<RedactionRequestRef[]> {
+    const ids = redactableRecordIds(recordIds);
+    if (!oidOf(orgId) || ids.length === 0) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{
+        record_id: string;
+        request: string | null;
+      }>(
+        `/* pipeshub:conversation.redaction_requests */ SELECT r.record_id, r.request FROM conversation.redacted_records r
+          WHERE r.org_id = $1 AND r.id = ANY($2::text[])`,
+        [k.orgId, ids.map((id) => `${k.orgId}/${id}`)],
+      );
+      const requests = new Map(rows.map((r) => [r.record_id, r.request]));
+      return ids.flatMap((recordId) => {
+        const request = requests.get(recordId);
+        return request === undefined ? [] : [{ recordId, request }];
+      });
+    });
+  }
+
+  async withdrawRedactions(
+    orgId: string,
+    requests: readonly RedactionRequestRef[],
+  ): Promise<number> {
+    if (!oidOf(orgId) || requests.length === 0) return 0;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        `/* pipeshub:conversation.withdraw_redactions */ DELETE FROM conversation.redacted_records r
+          USING unnest($2::text[], $3::text[]) AS w(id, request)
+          WHERE r.org_id = $1 AND r.id = w.id AND r.request IS NOT DISTINCT FROM w.request`,
+        [
+          k.orgId,
+          requests.map((w) => `${k.orgId}/${w.recordId}`),
+          requests.map((w) => w.request),
+        ],
+      );
+      return rowCount ?? 0;
+    });
+  }
+
   async finishRedaction(
     orgId: string,
     recordIds: readonly string[],
@@ -5413,6 +5488,7 @@ export class PgConversationRepository
     orgId: string,
     after: string | null,
     limit: number,
+    opts: { finished?: boolean } = {},
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!oidOf(orgId) || limit <= 0) return { recordIds: [], next: null };
     return inUnit(undefined, { write: false }, async (k) => {
@@ -5422,9 +5498,15 @@ export class PgConversationRepository
       const { rows } = await k.query<{ record_id: string }>(
         `/* pipeshub:conversation.unfinished_redactions */ SELECT r.record_id FROM conversation.redacted_records r
           WHERE r.org_id = $1 AND ($2::text IS NULL OR r.id > $1 || '/' || $2::text)
-            AND (r.version IS NULL OR r.version < $4)
+            AND (coalesce(r.version, 0) >= $4) = $5::boolean
           ORDER BY r.id LIMIT $3`,
-        [k.orgId, after, limit, CURRENT_REDACTION_VERSION],
+        [
+          k.orgId,
+          after,
+          limit,
+          CURRENT_REDACTION_VERSION,
+          opts.finished === true,
+        ],
       );
       const last = rows[rows.length - 1];
       return {
