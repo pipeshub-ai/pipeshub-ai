@@ -59,12 +59,14 @@ def _qdrant() -> tuple[Any, AsyncMock]:
 
 
 def answering_words(client: AsyncMock) -> AsyncMock:
-    """``client`` also analyses text (its lower-cased words) and answers the count of each query word: 1 of 10 points. ``client.search``
+    """``client`` also analyses text (its lower-cased words) and answers the count of each query word (1 of 10 points) and of the points searched that hold any. ``client.search``
     stays the mock a test reads or replaces, without the counts."""
     async def analyze(index: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"tokens": [{"token": word} for word in body["text"].lower().split()]}
 
     async def search(index: str, body: dict[str, Any]) -> Any:  # noqa: ANN401
+        if body["size"] == 0 and "aggs" not in body:
+            return {"_shards": {"failed": 0}, "hits": {"total": {"value": 1}}}
         if "aggs" not in body:
             return await answered.search(index=index, body=body)
         client.counted.append(body)

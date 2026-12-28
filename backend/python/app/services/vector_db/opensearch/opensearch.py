@@ -1308,24 +1308,25 @@ class OpenSearchService(IVectorDBService):
         return max(1, min(found, default=DEFAULT_MAX_TERMS_COUNT))
 
     async def _query_words(self, collection_name: str, text: str) -> dict[str, list[str]]:
-        """The words each lexical field's analyzer makes of ``text``, each once. An index without the stemmed sub-field has none for it."""
+        """The words each lexical field's analyzer makes of ``text``, each once. No stemmed sub-field in any index, no words for it."""
         mappings = await self.client.indices.get_mapping(index=collection_name)  # type: ignore
-        # An alias may name several indices, and ``_analyze`` takes one: they share the analyzers this provider creates them with.
-        index = collection_name if collection_name in mappings else next(iter(mappings), collection_name)
+        # An alias may name several indices, and ``_analyze`` takes one: they share the analyzers this provider creates them with, but one from
+        # before the stemmed sub-field may lack it, so an index that has it answers when there is one.
+        stemming = [name for name, held in mappings.items() if _has_stemmed_page_content(held.get("mappings") or {})]
+        index = next(iter(stemming or mappings), collection_name)
 
         async def analyzed(field: str) -> list[str]:
             reply = await self.client.indices.analyze(index=index, body={"field": field, "text": text})  # type: ignore
             return list(dict.fromkeys(token["token"] for token in reply.get("tokens") or ()))
 
-        stemmed = _has_stemmed_page_content((mappings.get(index) or {}).get("mappings") or {})
-        fields = [field for field in LEXICAL_QUERY_FIELDS if stemmed or field != STEMMED_PAGE_CONTENT_FIELD]
+        fields = [field for field in LEXICAL_QUERY_FIELDS if stemming or field != STEMMED_PAGE_CONTENT_FIELD]
         return dict(zip(fields, await asyncio.gather(*(analyzed(field) for field in fields)), strict=True))
 
     async def _readable_words_leg(
         self, collection_name: str, req: HybridSearchRequest, max_terms: int, partial: list[int],
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         """The lexical leg with each word's IDF counted over the points the search may read (:mod:`readable_idf`): the leg itself, or, when too
-        many points hold a word (``WORDS_SCORED_MAX``), the rescore of the leg the index scores."""
+        many of the points searched hold a word (``WORDS_SCORED_MAX``), the rescore of the leg the index scores."""
         clause_limit = await self._clause_limit() if req.scope_filter is not None else 1024
 
         def admitted(of: HybridSearchRequest) -> dict[str, Any]:
@@ -1335,16 +1336,21 @@ class OpenSearchService(IVectorDBService):
         words = await self._query_words(collection_name, req.text_query or "")
         if not any(words.values()):
             return {"match_none": {}}, None
-        reply = await self.client.search(  # type: ignore
-            index=collection_name, body=OpenSearchUtils.word_counts_body(words, admitted(established(req))))
+        # Two scopes: a word is weighed over the points known to be readable, the work is bounded over every point searched.
+        reply, matched = await asyncio.gather(
+            self.client.search(index=collection_name, body=OpenSearchUtils.word_counts_body(words, admitted(established(req)))),  # type: ignore
+            self.client.search(  # type: ignore
+                index=collection_name, body=OpenSearchUtils.words_matched_body(words, admitted(req), WORDS_SCORED_MAX + 1)))
         _refuse_terms_limit(reply)
+        _refuse_terms_limit(matched)
         if failed := _shards_failed(reply) or int(bool(reply.get("timed_out"))):
             partial.append(failed)
         points = reply["hits"]["total"]["value"]
         held = reply["aggregations"]["words"]["buckets"]
         weights = {field: [idf(points, held[f"{field} {i}"]["doc_count"]) for i in range(len(values))] for field, values in words.items()}
-        matches = max(sum(held[f"{field} {i}"]["doc_count"] for i in range(len(values))) for field, values in words.items())  # at most
-        if matches > WORDS_SCORED_MAX:
+        # A count that some shards did not answer bounds nothing.
+        uncounted = _shards_failed(matched) or matched.get("timed_out")
+        if uncounted or matched["hits"]["total"]["value"] > WORDS_SCORED_MAX:
             return None, OpenSearchUtils.readable_words_rescore(words, weights)
         return OpenSearchUtils.readable_words_leg(words, weights, admitted(req)), None
 

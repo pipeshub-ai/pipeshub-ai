@@ -285,11 +285,20 @@ class OpenSearchUtils:
     def readable_words_leg(words: dict[str, list[str]], weights: dict[str, list[float]], filter_query: dict[str, Any]) -> dict[str, Any]:
         """The lexical leg scored without a statistic of the index: BM25's term frequency at ``b = 0`` (its length norm needs the average
         length of every document) times the given weights, summed over the fields as ``most_fields`` does."""
-        held = [{"terms": {field: values}} for field, values in words.items() if values]
         return {"script_score": {
-            "query": {"bool": {"filter": [filter_query, {"bool": {"should": held, "minimum_should_match": 1}}]}},
+            "query": OpenSearchUtils._holding_any(words, filter_query),
             "script": OpenSearchUtils._words_script(words, weights),
         }}
+
+    @staticmethod
+    def _holding_any(words: dict[str, list[str]], filter_query: dict[str, Any]) -> dict[str, Any]:
+        held = [{"terms": {field: values}} for field, values in words.items() if values]
+        return {"bool": {"filter": [filter_query, {"bool": {"should": held, "minimum_should_match": 1}}]}}
+
+    @staticmethod
+    def words_matched_body(words: dict[str, list[str]], filter_query: dict[str, Any], up_to: int) -> dict[str, Any]:
+        """How many points ``readable_words_leg`` would score, counted no further than ``up_to``."""
+        return {"size": 0, "track_total_hits": up_to, "query": OpenSearchUtils._holding_any(words, filter_query)}
 
     @staticmethod
     def _words_script(words: dict[str, list[str]], weights: dict[str, list[float]]) -> dict[str, Any]:
