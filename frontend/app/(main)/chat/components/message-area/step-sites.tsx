@@ -56,6 +56,16 @@ export function stepSubject(part: MessagePart): string | null {
   return query ? `“${redactText(query).text}”` : null;
 }
 
+/** One line of what came of a step: its summary's first line. A step that reads documents also names them, from the
+ * moment it starts: its summaries list them under that line. */
+export function stepOutcome(part: MessagePart): string {
+  const reads = /fetch_(full_)?record$/.test(part.toolName ?? '');
+  const summary = part.status === 'completed' ? part.resultSummary : reads && part.status === 'running' ? part.argsSummary : undefined;
+  const [first = '', ...listed] = redactText(summary ?? '').text.trim().split('\n');
+  const names = reads ? listed.filter((line) => line.startsWith('- ')).map((line) => line.slice(2)) : [];
+  return names.length > 0 ? `${first}: ${names.join(', ')}` : first;
+}
+
 const SHOWN = 5;
 // The letter's tint, by site, so the same site looks the same in every step.
 const TINTS = ['blue', 'green', 'amber', 'plum', 'cyan', 'tomato'];

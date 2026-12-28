@@ -33,6 +33,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetCategory,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.context.named_sources import nameable_source_ids
 from app.modules.agents.privacy.ledger import note_named
 from app.modules.agents.qna.chat_state import (
@@ -841,6 +842,9 @@ class KnowledgeGraph:
         # Before it too: the fit measures the cursors as they are printed.
         if view.pagination is not None:
             view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
+            if get_chat_extension().hit_choice(state) is not None:
+                # Others read the answer, and may not be able to open all that the total counts.
+                view.pagination.total = 0
         if (cursor_after := view.cursor_after) is not None:
             view.cursor_after = lambda row_id: window_cursor(cursor_after(row_id), listing_window)
         if not _keep_rows_that_fit(state, view, shown_page):

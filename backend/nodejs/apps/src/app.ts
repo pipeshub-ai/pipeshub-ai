@@ -49,6 +49,10 @@ import {
   localServices,
   readinessHandler,
 } from './modules/tokens_manager/routes/health-ready.route';
+import {
+  isFirstApiProcess,
+  reloadInOtherProcesses,
+} from './libs/services/api-processes';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
@@ -89,6 +93,7 @@ import {
 } from './libs/context/envelope';
 import { PgInbox } from './libs/services/consumer-inbox';
 import { AuthTokenService } from './libs/services/authtoken.service';
+import { TokenScopes } from './libs/enums/token-scopes.enum';
 import { useRunTokenMinter } from './libs/services/token-class';
 import {
   OutboxDispatcher,
@@ -255,6 +260,7 @@ import {
   unreadableOutsideNamespaceWarning,
   EtcdLost,
   etcdSilentMessage,
+  withEtcdReason,
   KVStoreMigrationService,
   type CopiedOutside,
 } from './libs/keyValueStore/migration/kvStoreMigration.service';
@@ -307,9 +313,7 @@ import { createIngestDoor, pushCaller } from './modules/custom_source/routes';
 import { createCredentialRouter } from './modules/custom_source/credential.routes';
 import { createAdminRouter } from './modules/custom_source/admin.routes';
 import { getOAuthAppRepository } from './libs/repositories/oauth-app';
-import { getUserRepository } from './libs/repositories/user';
 import type { OAuthAppService } from './modules/oauth_provider/services/oauth.app.service';
-import { buildServiceAccountEmail } from './modules/user_management/constants/service-account.constants';
 import { isCustomSourcesEnabled } from './modules/custom_source/feature';
 import type { AuthMiddleware } from './libs/middlewares/auth.middleware';
 import { releaseOnClientClose } from './libs/utils/release-on-close';
@@ -516,6 +520,11 @@ export class Application {
     this.port = parseInt(process.env.PORT || '3000', 10);
     this.internalListener = internalListenerConfig();
     this.server = this.track(boundedServer(this.app, PUBLIC_READ_LIMITS));
+  }
+
+  /** Answers a request that did not come in on the API's own port (another API process's, index.ts). */
+  handle(req: http.IncomingMessage, res: http.ServerResponse): void {
+    this.app(req, res);
   }
 
   private keepAlive(server: http.Server): http.Server {
@@ -1068,7 +1077,6 @@ export class Application {
 
     // The same for the admin routes of a custom source: their bodies pass on unparsed.
     this.app.use(
-      '/api/v1/connectors',
       createAdminRouter({
         guards,
         enabled: isCustomSourcesEnabled,
@@ -1101,6 +1109,14 @@ export class Application {
 
     // Global rate limiter, plug-in middleware and the query-name guard - apply to all routes.
     this.app.use(...guards);
+    this.app.use(
+      reloadInOtherProcesses((token) =>
+        new AuthTokenService(
+          appConfig.jwtSecret,
+          appConfig.scopedJwtSecret,
+        ).verifyScopedToken(token, TokenScopes.FETCH_CONFIG),
+      ),
+    );
   }
 
   private createCustomSourceCredentials(): Router {
@@ -1127,8 +1143,7 @@ export class Application {
       removeAccount: (orgId, accountId) => accounts().remove(orgId, accountId),
       connectorUrl: () =>
         this.tokenManagerContainer.get<AppConfig>('AppConfig').connectorBackend,
-      accountEmail: buildServiceAccountEmail,
-      findAccount: (email) => getUserRepository().getByEmail(email),
+      findAccount: (orgId, slug) => accounts().findByName(orgId, slug),
       createAccount: async (orgId, input) =>
         (await accounts().create(orgId, input)).id,
       createClient: (params) => oauthApps().createIngestClient(params),
@@ -1686,7 +1701,7 @@ export class Application {
         }
       }
       const metricsPort = process.env.METRICS_PORT;
-      if (metricsPort) {
+      if (metricsPort && isFirstApiProcess()) {
         const metrics = this.keepAlive(createProcessMetricsServer());
         await new Promise<void>((resolve, reject) => {
           metrics.once('error', reject);
@@ -2078,30 +2093,49 @@ export class Application {
     const recorded = etcdCopy(process.env) === 'never';
     // Whichever way the step above ended, a part of a copy is not run on: etcd may have gone, or never been asked
     if (await migration.isCopyUnfinished())
-      throw new StoreRecordRefused(
-        unfinishedCopyMessage(
-          migration,
-          recorded,
-          migrationConfig.redis.db,
-          stillLost ? printedCode(process.env) : undefined,
-          etcdCopy(process.env) === 'required'
-            ? pendingMoveCode(process.env)
-            : undefined,
-        ),
+      throw this.unfinishedCopyRefusal(
+        migration,
+        migrationConfig,
+        stillLost,
+        notAsked,
       );
-    if (stillLost)
-      throw emptyInstallRefusal(process.env, {
+    if (stillLost) {
+      const refusal = emptyInstallRefusal(process.env, {
         recorded,
         ...((await migration.isMigrationCompleted()) && {
           doneFlag: migration.redisNames().key(MIGRATION_FLAG_KEY),
         }),
       });
+      throw new StoreRecordRefused(withEtcdReason(refusal.message, notAsked));
+    }
     // Last, since the refusals above name a better way on. Only the flag says that another start finished the copy: the
     // mark of an unfinished one may be gone, from a Redis that failed over, while a part of the settings is there.
     if (notAsked && !(await migration.isMigrationCompleted()))
       throw new StoreRecordRefused(
         etcdSilentMessage(notAsked, migration.etcdAddress()),
       );
+  }
+
+  /** For a start that finds a part of a copy in Redis. */
+  private unfinishedCopyRefusal(
+    migration: KVStoreMigrationService,
+    migrationConfig: MigrationConfig,
+    lost: boolean,
+    notAsked?: EtcdLost,
+  ): StoreRecordRefused {
+    const copy = etcdCopy(process.env);
+    return new StoreRecordRefused(
+      withEtcdReason(
+        unfinishedCopyMessage(
+          migration,
+          copy === 'never',
+          migrationConfig.redis.db,
+          lost ? printedCode(process.env) : undefined,
+          copy === 'required' ? pendingMoveCode(process.env) : undefined,
+        ),
+        notAsked,
+      ),
+    );
   }
 
   /** Returns why etcd could not be asked, where nothing else has settled whether Redis holds its settings. */
@@ -2234,14 +2268,35 @@ export class Application {
     if (copy === 'required') {
       // the only way the record moves off etcd by itself, whoever copied or set the flag
       const differences = await migration.differencesFromEtcd();
-      if (differences?.length !== 0 && etcdCopy(process.env) !== 'never') {
+      const compared = Array.isArray(differences);
+      if (
+        !(compared && differences.length === 0) &&
+        etcdCopy(process.env) !== 'never'
+      ) {
         // a flag an earlier start set says nothing about what etcd holds now
-        if (!(await migration.isMigrationCompleted()))
-          throw etcdNotCopied(process.env);
+        if (!(await migration.isMigrationCompleted())) {
+          // Refused here, not by the caller's next look: another start may have set the flag by then, which says that a
+          // copy ended and not that Redis holds what etcd holds, or the mark may be gone.
+          if (await migration.isCopyUnfinished())
+            throw this.unfinishedCopyRefusal(
+              migration,
+              migrationConfig,
+              await stillLost(),
+              notAsked,
+            );
+          throw new StoreRecordRefused(
+            withEtcdReason(etcdNotCopied(process.env).message, notAsked),
+          );
+        }
         const { prefix } = migration.redisNames();
-        throw differences === null
-          ? etcdNotCompared(process.env, prefix)
-          : etcdCopiedEarlier(process.env, prefix, differences);
+        throw compared
+          ? etcdCopiedEarlier(process.env, prefix, differences)
+          : new StoreRecordRefused(
+              withEtcdReason(
+                etcdNotCompared(process.env, prefix).message,
+                differences ?? undefined,
+              ),
+            );
       }
       // the record leaves etcd only once Redis has the entry: it can still be copied from there until then
       if (await stillLost()) return undefined;

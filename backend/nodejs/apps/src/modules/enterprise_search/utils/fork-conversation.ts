@@ -11,6 +11,7 @@ import { CONVERSATION_STATUS } from '../constants/constants';
 import {
   parseSourcesGiven,
   sourcesOfCopy,
+  recordsBehindText,
 } from '../../agent-harness/domain/sources-given';
 import { CopyUncheckedError } from '../../agent-harness/domain/errors';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
@@ -72,6 +73,7 @@ import type { SourcesForCopier } from '../../agent-harness/ports/session-forks';
 import { SESSION_FORK_MAX_MESSAGES } from '../../agent-harness/domain/session-forks';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
+import { cameWithThreadText } from '../../../libs/utils/thread-text';
 import {
   PART_AUTHOR_FIELD,
   PART_MESSAGE_TYPES,
@@ -243,7 +245,11 @@ export function stubCollaboratorTurn(
   if (sender === undefined || sender === null || idText(sender) === forkerId) {
     return message;
   }
-  return foreignStub(message.messageType) as unknown as IMessage;
+  return {
+    ...foreignStub(message.messageType),
+    // A later answer of the chat may repeat what the question came with.
+    ...(cameWithThreadText(message) && { carriedThread: true as const }),
+  } as unknown as IMessage;
 }
 
 /** What a copy keeps in place of another person's row its owner is not shown. */
@@ -607,7 +613,7 @@ interface ForkDeletedRecords {
   records: Set<string>;
   /** A row with no `sourcesRead` was copied with tool results before any deleted record was seen. */
   unknownCopied: boolean;
-  /** The records rows copied with their tool results on an earlier page read (`sourcesRead`). */
+  /** The records behind the text of rows copied with their tool results on an earlier page (`recordsBehindText`). */
   readCopied: Set<string>;
 }
 
@@ -661,24 +667,19 @@ async function withCopiedCitations(
   const cleared = messages.map((message) => {
     // A stored row may hold null where the type says absent.
     const unknownReads = (message.sourcesRead ?? null) === null;
-    const read = (message.sourcesRead as { recordIds?: unknown } | undefined)
-      ?.recordIds;
+    const read = recordsBehindText(message);
     const clear =
       (message.citations ?? []).some((link) => {
         const id = citationIdOf(link);
         return id !== null && marked.has(id);
       }) ||
-      (Array.isArray(read) &&
-        read.some((r) => deleted.records.has(r as string))) ||
+      read.some((r) => deleted.records.has(r)) ||
       (unknownReads && deleted.records.size > 0);
     const parts = partsWithoutToolResults(message.parts);
     if (parts === null) return message;
     if (clear) return { ...message, parts: parts as IMessage['parts'] };
     if (unknownReads) deleted.unknownCopied = true;
-    if (Array.isArray(read)) {
-      for (const r of read)
-        if (typeof r === 'string') deleted.readCopied.add(r);
-    }
+    for (const r of read) deleted.readCopied.add(r);
     return message;
   });
   if (stored.length === 0) return cleared;
@@ -882,7 +883,9 @@ export async function copySessionUpToMessage(
     readCopied: new Set<string>(),
   };
   const told = new Map<string, ToldAction | undefined>();
-  const append = async (rows: object[]): Promise<void> => {
+  const threads = new ThreadsLeftOut();
+  const append = async (kept: object[]): Promise<void> => {
+    const rows = threads.toldBy(kept);
     if (rows.length === 0) return;
     const copied = rows.map((row) =>
       pointMessageAtCopies(
@@ -944,6 +947,7 @@ export async function copySessionUpToMessage(
       if (page.length === 0) {
         break;
       }
+      threads.read(page.map(({ dto }) => dto));
       // Each copy keeps its answer's label; the append binds it to the copy's own version and text.
       const batch = await withMemoryWord(
         orgId,
@@ -1288,6 +1292,34 @@ class QuestionsWithAnswers {
   }
 }
 
+/**
+ * A row that came with what its thread says and is left out of a copy: the next row that is copied tells it in its
+ * place, since a later answer may repeat it.
+ */
+class ThreadsLeftOut {
+  private readonly seqOf = new Map<string, number>();
+  private open: number[] = [];
+
+  /** The source's rows, in order, before any of them is copied. */
+  read(rows: readonly MessageDto[]): void {
+    for (const row of rows) {
+      this.seqOf.set(row._id, row.seq);
+      if (cameWithThreadText(row)) this.open.push(row.seq);
+    }
+  }
+
+  /** The rows copied now, in order, each with what those left out before it leave it to tell. */
+  toldBy(rows: readonly object[]): object[] {
+    return rows.map((row) => {
+      const seq = this.seqOf.get(String((row as { _id?: unknown })._id));
+      if (seq === undefined) return row;
+      const reached = this.open.some((at) => at <= seq);
+      this.open = this.open.filter((at) => at > seq);
+      return reached ? { ...row, carriedThread: true as const } : row;
+    });
+  }
+}
+
 /** A question that opens a turn: not the app's answer to a card, which carries one on. */
 const opensTurn = (row: ReaderRow): boolean =>
   row.messageType === 'user_query' && !answersACard(row);
@@ -1470,6 +1502,7 @@ export async function compareRowsFor(
       requestedBy,
       senderId,
       ...foreignStub(messageType),
+      ...(cameWithThreadText(row.dto) && { carriedThread: true as const }),
     } as unknown as MessageDto);
   }
   return rows.map((row) => ({ ...row, dto: dtoOf.get(row) ?? row.dto }));

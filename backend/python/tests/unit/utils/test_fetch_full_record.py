@@ -606,7 +606,7 @@ class TestResolverPassesViewerToLiveTicketCheck:
         resolver._org_id = "org-9"
         resolver._user_id = "user-9"
         resolver._connection_sources = None
-        resolver._admit_ids = None
+        resolver._admit_ids = resolver._admit_links = None
         record = {"id": "r", "record_type": "FILE"}
         with patch("app.utils.fetch_full_record._apply_live_ticket_context_metadata", new=AsyncMock()) as apply:
             await resolver._enrich(record)
@@ -626,6 +626,7 @@ class TestResolverPassesViewerToLiveTicketCheck:
         resolver._user_id = "user-9"
         resolver._connection_sources = None
         resolver._admit_ids = admit
+        resolver._admit_links = links = AsyncMock(return_value=None)
         resolver._ensure_blob_store = MagicMock()
         record = {"id": "r", "record_type": "SQL_TABLE"}
         extension = MagicMock(enrich_sql_table=AsyncMock(return_value=record))
@@ -634,6 +635,7 @@ class TestResolverPassesViewerToLiveTicketCheck:
             await resolver._enrich(record)
 
         assert apply.await_args.kwargs["admit_ids"] is admit
+        assert apply.await_args.kwargs["admit_links"] is links
         assert extension.enrich_sql_table.await_args.kwargs["admit_ids"] is admit
 
 
@@ -651,6 +653,17 @@ class TestFetchMultipleRecordsImpl:
             new=AsyncMock(side_effect=lambda _gp, ids, _user, _org, **_: set(ids)),
         ):
             yield
+
+    @pytest.mark.asyncio
+    async def test_a_ticket_gets_what_may_be_named_beside_it_and_as_a_link(self) -> None:
+        from app.utils.fetch_full_record import _fetch_multiple_records_impl
+
+        beside, links = AsyncMock(return_value=None), AsyncMock(return_value=None)
+        with patch("app.utils.fetch_full_record._apply_live_ticket_context_metadata", new=AsyncMock()) as apply:
+            await _fetch_multiple_records_impl(
+                ["t"], {"v": {"id": "t", "record_name": "T"}}, gate=ALLOW, admit_ids=beside, admit_links=links,
+            )
+        assert [apply.await_args.kwargs[held] for held in ("admit_ids", "admit_links")] == [beside, links]
 
     @pytest.mark.asyncio
     async def test_found_records(self):
@@ -675,10 +688,17 @@ class TestFetchMultipleRecordsImpl:
             result = await _fetch_multiple_records_impl(
                 ["r1"], records_map, graph_provider=AsyncMock(), org_id="org-1", user_id="u1", admit_ids=admit, gate=ALLOW,
             )
+            assert result["ok"] is True
+            assert links.await_args.kwargs["admit_ids"] is admit
+            assert text.await_args.kwargs["admit_ids"] is admit
 
-        assert result["ok"] is True
-        assert links.await_args.kwargs["admit_ids"] is admit
-        assert text.await_args.kwargs["admit_ids"] is admit
+            # Records that only link to it can be held to more than what belongs to it.
+            await _fetch_multiple_records_impl(
+                ["r1"], records_map, graph_provider=AsyncMock(), org_id="org-1", user_id="u1", admit_ids=admit,
+                admit_links=(stricter := AsyncMock(return_value=set())), gate=ALLOW,
+            )
+            assert links.await_args.kwargs["admit_ids"] is stricter
+            assert text.await_args.kwargs["admit_ids"] is admit
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("admit", "named"), [
@@ -731,11 +751,15 @@ class TestFetchMultipleRecordsImpl:
         from app.utils.fetch_full_record import create_fetch_full_record_tool
 
         admit = AsyncMock(return_value=None)
-        tool = create_fetch_full_record_tool({}, org_id="org-1", graph_provider=AsyncMock(), user_id="u1", admit_ids=admit)
+        links = AsyncMock(return_value=None)
+        tool = create_fetch_full_record_tool(
+            {}, org_id="org-1", graph_provider=AsyncMock(), user_id="u1", admit_ids=admit, admit_links=links,
+        )
         with patch("app.utils.fetch_full_record._fetch_multiple_records_impl", new=AsyncMock(return_value={"ok": True})) as read:
             await tool.coroutine(record_ids=["r1"])
 
         assert read.await_args.kwargs["admit_ids"] is admit
+        assert read.await_args.kwargs["admit_links"] is links
 
     @pytest.mark.asyncio
     async def test_map_hit_ticket_upgrades_live_context_metadata(self):

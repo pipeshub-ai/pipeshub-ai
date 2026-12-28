@@ -803,6 +803,36 @@ describe('AmazonS3Adapter', () => {
   // deleteTree
   // -------------------------------------------------------------------------
   describe('deleteTree', () => {
+    it('deletes each page before it lists the next, so a large folder is never held in memory', async () => {
+      const adapter = createAdapter()
+      const s3 = (adapter as any).s3
+      const order: string[] = []
+      sinon.stub(s3, 'listObjectsV2').callsFake((params: any) => ({
+        promise: async () => {
+          const page = Number(params.ContinuationToken ?? 0)
+          order.push(`list ${page}`)
+          return {
+            Contents: [{ Key: `prefix/${page}` }],
+            IsTruncated: page < 2,
+            ...(page < 2 && { NextContinuationToken: String(page + 1) }),
+          }
+        },
+      }))
+      sinon.stub(s3, 'deleteObjects').callsFake((params: any) => ({
+        promise: async () => {
+          order.push(`delete ${params.Delete.Objects.map((o: any) => o.Key).join()}`)
+          return {}
+        },
+      }))
+      sinon.stub(s3, 'deleteObject').returns({ promise: () => Promise.resolve() })
+
+      await adapter.deleteTree('prefix')
+
+      expect(order).to.deep.equal([
+        'list 0', 'delete prefix/0', 'list 1', 'delete prefix/1', 'list 2', 'delete prefix/2',
+      ])
+    })
+
     it('should paginate listObjectsV2 when IsTruncated is true', async () => {
       const adapter = createAdapter()
       const s3 = (adapter as any).s3

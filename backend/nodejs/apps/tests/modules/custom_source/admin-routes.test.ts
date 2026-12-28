@@ -99,7 +99,6 @@ describe('custom source admin routes', function () {
     );
     const app = express();
     app.use(
-      '/api/v1/connectors',
       createAdminRouter({
         // As in the app: ahead of the body parsers.
         guards: [],

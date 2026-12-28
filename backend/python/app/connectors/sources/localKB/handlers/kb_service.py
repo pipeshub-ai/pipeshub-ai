@@ -42,7 +42,10 @@ from app.connectors.services.storage_release import (
     record_pending_storage_release,
     release_connector_storage,
 )
-from app.connectors.services.paid_results_cleanup import connector_record_ids
+from app.connectors.services.paid_results_cleanup import (
+    PURGE_SECONDS,
+    connector_record_ids,
+)
 from app.connectors.services.conversation_redaction_intents import (
     record_redaction_intent,
     settle_after_delete,
@@ -1558,7 +1561,9 @@ class KnowledgeBaseService:
                 await notify_principals_changed(org_id)
                 await notify_kb_records_changed(kb_id, org_id)
             # Whatever the outcome: only records the graph no longer holds are redacted and purged.
-            await settle_after_delete(self.config_service, self.graph_provider, self.logger, redaction_keys)
+            await settle_after_delete(
+                self.config_service, self.graph_provider, self.logger, redaction_keys, purge_seconds=PURGE_SECONDS,
+            )
 
             if result and result.get("success"):
                 # Vector cleanup for every record at once (one connector-scoped

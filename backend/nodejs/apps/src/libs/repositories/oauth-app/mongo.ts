@@ -199,7 +199,12 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
     try {
       await app.save();
     } catch (error) {
-      if (error instanceof mongoose.Error.DocumentNotFoundError) {
+      // A patch that sets a list makes Mongoose report the same missed match as a VersionError.
+      const missed =
+        error instanceof mongoose.Error.DocumentNotFoundError ||
+        (error instanceof mongoose.Error.VersionError &&
+          Object.keys(over).length > 0);
+      if (missed) {
         if (opts?.ignoreStale) return toPlain<OAuthAppDto>(app);
         throw new ConflictError(
           'This application changed while you were editing it. Reload it and save again.',
@@ -222,12 +227,15 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
     allowedScopes: string[];
     knowledgeLimit?: KnowledgeLimit;
     clientSecretEncrypted: string;
+    tokenIdentityUserId?: string;
   } | null> {
     const app = await OAuthApp.findOne({
       clientId: { $eq: clientId },
       isDeleted: false,
     })
-      .select('allowedScopes knowledgeLimit clientSecretEncrypted')
+      .select(
+        'allowedScopes knowledgeLimit clientSecretEncrypted tokenIdentityUserId',
+      )
       .lean()
       .exec();
     return app
@@ -236,6 +244,9 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
           clientSecretEncrypted: app.clientSecretEncrypted,
           ...(app.knowledgeLimit !== undefined && {
             knowledgeLimit: app.knowledgeLimit,
+          }),
+          ...(app.tokenIdentityUserId && {
+            tokenIdentityUserId: String(app.tokenIdentityUserId),
           }),
         }
       : null;

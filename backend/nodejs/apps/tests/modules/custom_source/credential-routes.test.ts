@@ -37,11 +37,13 @@ import {
 const SOURCE = '0b6f3c1e-9d2a-4b7e-8c51-2f4a6d9e1b30';
 const BASE = `/api/v1/connectors/${SOURCE}/ingest-admin/credentials`;
 const OLD = new Date('2026-01-01T00:00:00Z');
+const OTHER = { name: 'Push credential of another-source' };
 
 interface Client {
   clientId: string;
   orgId: string;
   tokenIdentityUserId: string;
+  name: string;
   createdAt: Date;
 }
 
@@ -50,7 +52,7 @@ class World {
   clients = new Map<string, Client>();
   accounts = new Map<
     string,
-    { _id: string; orgId: string; kind: string; isDeleted: boolean }
+    { _id: string; orgId: string; fullName: string; isDeleted: boolean }
   >();
   revoked: string[] = [];
   removedAccounts: string[] = [];
@@ -64,6 +66,7 @@ class World {
       clientId,
       orgId: 'org-1',
       tokenIdentityUserId: account,
+      name: `Push credential of ${SOURCE}`,
       createdAt: OLD,
       ...over,
     });
@@ -148,21 +151,25 @@ class World {
         }
       },
       connectorUrl,
-      findAccount: async (email) => this.accounts.get(email) ?? null,
-      createAccount: async (orgId, { slug }) => {
+      findAccount: async (orgId, slug) => {
+        const account = this.accounts.get(`${orgId}/${slug}`);
+        return account && !account.isDeleted
+          ? { id: account._id, fullName: account.fullName }
+          : null;
+      },
+      createAccount: async (orgId, { slug, fullName }) => {
         const account = {
           _id: `sa-${slug}`,
           orgId,
-          kind: 'service',
+          fullName,
           isDeleted: false,
         };
-        this.accounts.set(`svc-${slug}-${orgId}@service.internal`, account);
+        this.accounts.set(`${orgId}/${slug}`, account);
         return account._id;
       },
-      accountEmail: (slug, orgId) => `svc-${slug}-${orgId}@service.internal`,
-      createClient: async ({ serviceAccountId }) => {
+      createClient: async ({ serviceAccountId, name }) => {
         const clientId = `ingest-${String(++this.next)}`;
-        this.add(clientId, serviceAccountId, { createdAt: new Date() });
+        this.add(clientId, serviceAccountId, { name, createdAt: new Date() });
         return { clientId, clientSecret: `secret-${clientId}` };
       },
       revokeClient: async ({ orgId, clientId }) => {
@@ -295,7 +302,7 @@ describe('custom source push credentials', function () {
     const account = [...world.accounts.values()][0]!._id;
     world.add('ingest-orphan', account);
     world.add('ingest-being-made', account, { createdAt: new Date() });
-    world.add('ingest-of-another-source', 'sa-other');
+    world.add('ingest-of-another-source', 'sa-other', OTHER);
     world.revoked.length = 0;
 
     await send('POST');
@@ -362,20 +369,20 @@ describe('custom source push credentials', function () {
     expect(world.asked).to.deep.equal(['GET', 'GET']);
   });
 
-  it('refuses an account of that name that is not a service account of this org', async () => {
-    world.accounts.set(`svc-push-${SOURCE}-org-1@service.internal`, {
-      _id: 'person',
-      orgId: 'org-2',
-      kind: 'user',
+  it('refuses a service account of that name that was not made for the source, and leaves it', async () => {
+    world.accounts.set(`org-1/push-${SOURCE}`, {
+      _id: 'made-by-hand',
+      orgId: 'org-1',
+      fullName: 'Nightly sync',
       isDeleted: false,
     });
-    world.accounts.get(`svc-push-${SOURCE}-org-1@service.internal`)!.kind =
-      'user';
 
     const answer = await send('POST');
 
     expect(answer.status).to.equal(409);
     expect(world.clients.size).to.equal(0);
+    expect(await remove('org-1')).to.equal(204);
+    expect(world.removedAccounts).to.deep.equal([]);
   });
 
   it('unbinds and revokes a client, again with no error', async () => {
@@ -408,7 +415,7 @@ describe('custom source push credentials', function () {
 
   it('does not revoke the client of another source through this one', async () => {
     await send('POST');
-    world.add('ingest-of-another-source', 'sa-other');
+    world.add('ingest-of-another-source', 'sa-other', OTHER);
 
     expect((await send('DELETE', '/ingest-of-another-source')).status).to.equal(
       204,
@@ -463,7 +470,7 @@ describe('custom source push credentials', function () {
     const clientId = (await send('POST')).json.clientId;
     const account = [...world.accounts.values()][0]!;
     world.add('ingest-orphan', account._id);
-    world.add('ingest-of-another-source', 'sa-other');
+    world.add('ingest-of-another-source', 'sa-other', OTHER);
     enabled = false;
 
     for (let i = 0; i < 2; i += 1) expect(await remove('org-1')).to.equal(204);

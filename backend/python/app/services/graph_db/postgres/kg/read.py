@@ -515,6 +515,11 @@ async def connector_classes(tx: Tx, org: str, app_sk: int, bound: int, *, sorts_
             del _BUILDING[key]
 
 
+async def classes_at_hand(tx: Tx, org: str, app_sk: int) -> bool:
+    """Whether this process keeps the index of the connector's classes for the epoch this unit reads: :func:`connector_classes` then reads and builds nothing."""
+    return isinstance(CLASSES_KEPT.at((org, app_sk), await _epoch(tx, org)), ClassIndex)
+
+
 async def _build(tx: Tx, org: str, app_sk: int, bound: int, epoch: int, out: list[ClassIndex | None], *, sorts_off_held: bool, evict: bool) -> ClassIndex | None:
     """:func:`connector_classes` read and built in this unit, kept when every statement saw ``epoch``, and then also put in ``out`` for the units waiting for it."""
     platform_events.emit("knowledge_graph.class_cache.looked_up", result="miss")

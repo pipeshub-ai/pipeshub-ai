@@ -23,6 +23,7 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.services.connector_delete_request import request_connector_delete
 from tests.integration.real_graph import backend_unavailable, connect_arango
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -78,7 +79,9 @@ async def test_the_delete_waits_for_the_syncs_transaction(connector: tuple[Any, 
     await started.wait()
     asked = time.monotonic()
     try:
-        deleted = await request_connector_delete(graph, producer, app["orgId"], app["id"], app, actor="u1", logger=logger)
+        deleted = await request_connector_delete(
+            graph, producer, app["orgId"], app["id"], app, config_service=InMemoryConfigService(), actor="u1", logger=logger,
+        )
         waited = time.monotonic() - asked
     finally:
         sync.cancel()

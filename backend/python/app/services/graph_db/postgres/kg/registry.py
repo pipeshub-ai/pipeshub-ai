@@ -110,7 +110,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "delete_nodes_if": (PROJECTED, ""),
     "retag_push_record": (NO_PROJECTION, "the external revision tag of a pushed record: not an access field"),
     # delete.py, lookups.py
-    "delete_record": (PROJECTED, ""), "delete_edges_of_nodes": (PROJECTED, ""), "delete_dangling_edges": (PROJECTED, ""), "link_record_to_group": (PROJECTED, ""), "update_node_if_match": (PROJECTED, ""),
+    "delete_record": (PROJECTED, ""), "delete_edges_of_nodes": (PROJECTED, ""), "delete_dangling_edges": (PROJECTED, ""), "delete_access_edges_of_missing_records": (PROJECTED, ""), "link_record_to_group": (PROJECTED, ""), "update_node_if_match": (PROJECTED, ""),
     "remove_nodes_by_field": (PROJECTED, ""),
     # kb.py
     "update_kb_permission": (PROJECTED, ""), "set_project_files_team_level": (PROJECTED, ""), "remove_kb_permission": (PROJECTED, ""), "limit_project_files_access": (PROJECTED, ""),

@@ -164,6 +164,27 @@ async def test_a_record_that_moves_to_another_connector_re_derives_its_children_
     await agrees(pg_db, move("records", "x1", "app1"), move("records", "x1", "app2"))
 
 
+async def test_a_change_of_a_users_groups_re_derives_the_user_and_not_what_is_granted_to_them(pg_db) -> None:
+    """The change log marks a membership (``grant_only``): neither the user nor the team came or went. kg then holds what a projection of everything gives."""
+    p, org, fresh = prov(pg_db), new_org(), new_org()
+    for o in (org, fresh):
+        await load_world(p, o)
+    await run(p, org, await everything(p, org))
+    ends = await delete_edge(p, org, ("users", "u1"), ("teams", "team1"), "permission", type="USER")
+    st = await run(p, org, ends, grant_only=frozenset(ends))
+    assert ("users", "u1") in st.keys and ("records", "f1") not in st.keys and st.closure == 1
+    await delete_edge(p, fresh, ("users", "u1"), ("teams", "team1"), "permission", type="USER")
+    await run(p, fresh, await everything(p, fresh))
+    assert same(await held(p, org), org, await held(p, fresh), fresh)
+
+
+async def test_a_user_who_was_gone_while_a_record_granted_to_them_was_projected_has_the_grant_again(pg_db) -> None:
+    async def gone(p, o) -> set:
+        await drop_only("users", "u1")(p, o)
+        return {("records", "f1")}          # the record is projected before the user is
+    await agrees(pg_db, gone, lambda p, o: update_node(p, o, "users", "u1", orgId=o, email="u@example.com"))
+
+
 async def test_the_parents_a_parent_gains_or_drops_when_it_is_re_derived_are_re_derived_too(pg_db) -> None:
     """gp -> p -> c with a grant on gp: both edges go with nothing projecting p, then c is projected: gp has lost its child, and its grant's `leaf` flag says so, as in a fresh projection."""
     p, a, b = prov(pg_db), new_org(), new_org()

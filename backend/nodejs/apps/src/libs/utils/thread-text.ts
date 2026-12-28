@@ -70,3 +70,30 @@ export const asTyped = <T extends object>(row: T): T => {
     ? { ...row, content: typedQuestion(content as string) }
     : row;
 };
+
+/**
+ * Whether a stored row came with what a thread says: a question marked so (`carriedThread`) or still stored with the
+ * words, or an answer whose run took in a message with them.
+ */
+export const cameWithThreadText = (row: {
+  messageType?: unknown;
+  content?: unknown;
+  parts?: unknown;
+  carriedThread?: unknown;
+}): boolean =>
+  row.carriedThread === true ||
+  (row.messageType === 'user_query' &&
+    typeof row.content === 'string' &&
+    opensWithThreadText(row.content)) ||
+  (Array.isArray(row.parts) &&
+    (
+      row.parts as ReadonlyArray<{
+        type?: unknown;
+        content?: unknown;
+      } | null>
+    ).some(
+      (part) =>
+        part?.type === 'user_input' &&
+        typeof part.content === 'string' &&
+        opensWithThreadText(part.content),
+    ));

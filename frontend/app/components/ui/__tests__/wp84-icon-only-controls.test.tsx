@@ -67,10 +67,13 @@ function optionalWrapperNames(source: string): string[] {
   });
 }
 
+// This case reads the whole source tree, which is disk-bound when the file cache is cold, so it gets more than vitest's 5 s default.
+const SCAN_TIMEOUT_MS = 60_000;
+
 describe('icon-only controls', () => {
   it('WP84-ICON-5: every icon-only control names itself or is hidden as decoration', () => {
     expect(unnamedIconOnlyControls()).toEqual([]);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it('WP84-ICON-9: a wrapper that takes its icon and its name from its caller requires the name (WP84-FU-4)', () => {
     const found = sourceFiles(APP_DIR).flatMap((file) =>

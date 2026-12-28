@@ -12,6 +12,7 @@ from app.config.constants.arangodb import UNSEARCHABLE_STATUSES, CollectionNames
 from app.core.db.errors import DbTimeout, FailedTransaction, LockTimeout
 from app.core.db.uow import QUERY_LOG_SKIP
 from app.core.org_context import current_or_system, current_org_id, spawn_in_request
+from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
 from app.services.graph_db.common.grant_locks import lock_targets
@@ -94,6 +95,15 @@ def _target_columns(grants: Sequence[tuple[str, str, str, str]]) -> list[list[st
     arrays the lock binds: arrays the primary key takes as index conditions (a join to unnest() can be planned as a scan of the org's nodes)."""
     targets = lock_targets(grants)
     return [[c for c, _ in targets], [k for _, k in targets]]      # parallel: the statement takes the exact pairs
+
+
+async def _hold_taxonomy_nodes(tx: Tx, org: str, nodes: set[tuple[str, str]]) -> None:
+    """Lock the ``(collection, id)`` taxonomy nodes a transaction is about to link, until it ends, as a foreign key would: writers that link one node do not wait
+    for each other, and a delete of the node (which checks for links under its own lock) sees the link or has taken the node before it was written."""
+    held = await tx.fetch("""/* pipeshub:graph.hold_taxonomy_nodes */ SELECT coll, id FROM graph.nodes WHERE org_id = $1 AND coll = ANY($2::text[]) AND id = ANY($3::text[])
+        ORDER BY coll, id FOR KEY SHARE""", org, sorted({c for c, _ in nodes}), sorted({i for _, i in nodes}))
+    if gone := nodes - {(r["coll"], r["id"]) for r in held}:
+        raise TaxonomyNodeGoneError(f"{len(gone)} of the {len(nodes)} taxonomy nodes to link are gone")
 
 
 def _timeout_ms(timeout: float | None) -> int | None:
@@ -280,16 +290,19 @@ class PgBase:
 
     # ---- plumbing ----------------------------------------------------------------------------------------------
     async def _q(self, fn: Callable[[Tx], Awaitable[Any]], transaction: str | None, *, write: bool = False,
-                 isolation: str = "read_committed", timeout_ms: int | None = None, generic_plan: bool = False,
+                 isolation: str = "read_committed", timeout_ms: int | None = None, generic_plan: bool = False, custom_plan: bool = False,
                  settings: Mapping[str, str] | None = None) -> Any:  # noqa: ANN401
         """``fn`` in the caller's transaction, or in a unit of its own (``isolation`` applies to that unit only);
         ``timeout_ms`` lowers that unit's statement limit (an open transaction keeps its own); ``generic_plan``: the unit's statements keep one
-        plan per server connection (``KernelDB.run``), set with the unit's prologue; ``settings``: the planner settings of its first read (the same)."""
+        plan per server connection (``KernelDB.run``), set with the unit's prologue; ``custom_plan``: each is planned for its own values;
+        ``settings``: the planner settings of its first read (the same)."""
         if transaction:
             return await self._txn(transaction).run(fn)
         limit = {"timeout_ms": timeout_ms} if timeout_ms else {}
         if generic_plan:
             limit["generic_plan"] = True
+        if custom_plan:
+            limit["custom_plan"] = True
         if settings:
             limit["settings"] = settings
         # Fails closed: no ambient org raises MissingOrgContext. A system context (org enumeration at start-up) reads through the jobs role.

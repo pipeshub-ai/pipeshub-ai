@@ -31,6 +31,7 @@ from app.migrations.graph_to_pg.ports import Stream
 from app.migrations.graph_to_pg.readers.arango import ArangoReader
 from app.migrations.graph_to_pg.stage import Stores
 from app.models.entities import Org
+from app.services.graph_db.arango.connector_delete import DELETE_NOTES
 from app.services.graph_db.postgres.kg import bootstrap
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.integration.graph_db.code_path_scope_support import write_world
@@ -365,6 +366,14 @@ async def test_preflight_refuses_what_it_cannot_copy_exactly(rig: Rig, capsys, t
     code, report = await rig.run(capsys, "preflight", "--accept", accept)
     assert code == 3 and "install_org" in [p["code"] for p in report["problems"]]
     await rig.aql("REMOVE 'second-org' IN organizations")
+
+    # A connector delete's notes: their collection stays once a delete ran, and stops the copy only while it holds any.
+    assert await rig.arango.http_client.create_collection(DELETE_NOTES)
+    assert (await rig.run(capsys, "preflight", "--accept", accept))[0] == 0
+    await rig.aql("INSERT {_key: 'n1', orgId: @o, connectorId: 'c1', kind: 'started', ids: []} INTO @@c", {"o": rig.org, "@c": DELETE_NOTES})
+    code, report = await rig.run(capsys, "preflight", "--accept", accept)
+    assert code == 3 and [p["code"] for p in report["problems"] if not p["accepted"]] == ["connector_delete_running"]
+    await rig.aql("REMOVE 'n1' IN @@c", {"@c": DELETE_NOTES})
 
     code, report = await rig.run(capsys, "bulk", "--offline", "--accept", accept)      # the source still takes writes
     assert (code, report["error"]) == (3, "source_writable")

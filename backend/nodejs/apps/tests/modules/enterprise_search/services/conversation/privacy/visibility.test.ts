@@ -386,6 +386,74 @@ describe('the reader check: who may see an answer', () => {
       expect(bob.row.content).to.not.equal('From your tracker.')
     })
 
+    for (const threadText of ['own', 'after'] as const)
+      it(`an answer given from a thread stays with who asked, whichever way the page judges it (${threadText})`, async () => {
+        const rows = [
+          answer('From the thread.', { threadText }, {}),
+          answer('From the thread.', { threadText }, { complete: false, incomplete: ['harness_label_incomplete'] }),
+          answer('From the thread.', { threadText }, null),
+        ]
+        for (const row of rows)
+          for (const strict of [false, true]) {
+            const carol = await viewOf(CAROL, row, strict)
+            expect(carol.verdict).to.include({ verdict: 'hidden', reason: 'label_incomplete' })
+            expect(JSON.stringify(carol.row)).to.not.include('From the thread.')
+            const dana = await viewOf(DANA, row, strict)
+            expect(dana.row.content).to.equal('From the thread.')
+            // Nor is it given to another person's model.
+            const w = world([row])
+            w.deps.strictLabels = async () => strict
+            const given = await includableRows(reader(CAROL), session, [row], { deps: w.deps })
+            expect(JSON.stringify(given)).to.not.include('From the thread.')
+          }
+      })
+
+    it('a check of one version goes by what is stored of the answer, not by the row it is given', async () => {
+      const plain = answer('From the thread.', {}, {})
+      for (const threadText of ['own', 'after', undefined] as const) {
+        const w = world([{ ...plain, threadText }])
+        expect(await fullOK(reader(CAROL), plain, String(plain.labelVer), { deps: w.deps, session }), String(threadText)).to.equal(threadText === undefined)
+        expect(await fullOK(reader(DANA), plain, String(plain.labelVer), { deps: w.deps, session })).to.equal(true)
+      }
+    })
+
+    it('an answer given from a thread that who asked shared is shown to whom they shared it with', async () => {
+      const made = answer('From the thread.', { threadText: 'own' }, {})
+      const shared = { ...made, consent: { by: DANA, at: T1, ver: made.labelVer, scope: 'everyone' } }
+      configureVisibility({ sharedText: world([]).deps.sharedText })
+      for (const strict of [false, true]) {
+        const carol = await viewOf(CAROL, shared, strict)
+        expect(carol.verdict).to.include({ verdict: 'consented' })
+        expect(carol.row).to.include({ content: 'From the thread.', sharedWithYou: true })
+      }
+    })
+
+    it('while what a row came with cannot be read, only who asked is shown it', async () => {
+      const row = answer('R says revenue grew.', { cited: [R] }, {})
+      const w = world([row])
+      w.deps.strictLabels = async () => false
+      w.deps.labels = async () => {
+        throw new Error('no read')
+      }
+      const seen = async (who: string) =>
+        (await readerView(reader(who), session, [row], { deps: w.deps, member: true, perRecordView: byCited(who), perRecordFor: unlabelledAnswers }))
+      expect((await seen(CAROL)).verdicts.get(String(row._id))?.verdict).to.equal('unchecked')
+      expect(((await seen(DANA)).rows[0] as { content?: string }).content).to.equal('R says revenue grew.')
+    })
+
+    it('an answer the read of the labels leaves out is judged as one that cannot be read', async () => {
+      const [gone, there] = [answer('R says revenue grew.', { cited: [R] }, {}), answer('R says costs fell.', { cited: [R] }, {})]
+      const w = world([there])
+      w.deps.strictLabels = async () => false
+      const seen = async (who: string) =>
+        (await readerView(reader(who), session, [gone, there], { deps: w.deps, member: true, perRecordView: byCited(who), perRecordFor: unlabelledAnswers }))
+      const carol = await seen(CAROL)
+      expect(carol.verdicts.get(String(gone._id))?.verdict).to.equal('unchecked')
+      expect(JSON.stringify(carol.rows)).to.not.include('revenue grew')
+      expect((carol.rows[1] as { content?: string }).content).to.equal('R says costs fell.')
+      expect(((await seen(DANA)).rows[0] as { content?: string }).content).to.equal('R says revenue grew.')
+    })
+
     it('a stale label (text changed behind it) still hides it', async () => {
       const a = answer('Original.', { cited: [R] }, {})
       const carol = await viewOf(CAROL, { ...a, content: 'Changed by a write that bypassed the save.' }, false)

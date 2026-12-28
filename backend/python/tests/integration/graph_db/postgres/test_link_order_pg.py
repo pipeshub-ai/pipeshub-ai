@@ -103,6 +103,10 @@ async def test_a_trashed_target_hands_over_to_the_next_and_a_restore_takes_it_ba
     await cases.case_soft_delete_hands_over_and_restore_rejoins(await make_store())
 
 
+async def test_a_deleted_connectors_target_hands_over_to_the_next(make_store) -> None:
+    await cases.case_a_connector_delete_hands_over_to_the_next_target(await make_store())
+
+
 async def test_saves_whose_phase_two_never_ran_are_repaired_by_the_lanes(make_store) -> None:
     await cases.case_crash_is_repaired_by_the_lanes(await make_store())
 

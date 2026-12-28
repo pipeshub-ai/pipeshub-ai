@@ -66,7 +66,7 @@ import { waitingSinceTime } from '../../interaction-wording';
 import { ToolCallDetails, toolStatus, type ToolStatus } from './tool-result';
 import { i18n } from '@/lib/i18n';
 import { StepTarget } from './tool-step';
-import { StepSites, stepSites, stepSubject } from './step-sites';
+import { StepSites, stepOutcome, stepSites, stepSubject } from './step-sites';
 import { CodeTaskDiff } from './code-task-diff';
 import { handoffLabel } from '../../handoff';
 import { engineName } from '@/app/(main)/workspace/ai-accounts/access-copy';
@@ -1324,9 +1324,7 @@ export function ToolCallCard({
   const found = sites.length > 1 && !part.step ? toolResultView(part.resultView) : null;
   // One line of what came of it; a web step's sites say it, and so does a step with typed facts.
   const outcome =
-    status === 'completed' && !part.step && sites.length === 0 && !isSkillTool(part.toolName)
-      ? redactText(part.resultSummary ?? '').text.trim().split('\n', 1)[0]
-      : '';
+    !part.step && sites.length === 0 && !isSkillTool(part.toolName) ? stepOutcome({ ...part, status }) : '';
   const toolsetLabel = extractToolsetLabel(part.toolName, part.displayName);
   const sourceInfo = extractSourcesFromSummary(part.argsSummary);
   // An ask row reads as the question it asked (its answered row's words), never the call's raw arguments; with no
@@ -1884,12 +1882,18 @@ export function CollapsibleActivitySection({
   }
   // A card typed past ends the wait without this run ending: the open box folds when the reply's run ends, in that
   // run's end-of-run hold, so the reply's question does not move while its answer streams. Only that run: the reader's
-  // own toggle, or a later run, never folds it.
+  // own toggle, or a later run, never folds it. A reply that comes in with no run going (typed in another tab) folds it now.
   const [wasReplied, setWasReplied] = useState(replied);
   const [owesFold, setOwesFold] = useState(false);
   if (wasReplied !== replied) {
     setWasReplied(replied);
-    if (replied && !collapsed) setOwesFold(true);
+    if (replied && !collapsed) {
+      if (chatRunning) setOwesFold(true);
+      else {
+        setCollapsed(true);
+        setEndFolds((n) => n + 1);
+      }
+    }
   }
   const [wasChatRunning, setWasChatRunning] = useState(chatRunning);
   if (wasChatRunning !== chatRunning) {

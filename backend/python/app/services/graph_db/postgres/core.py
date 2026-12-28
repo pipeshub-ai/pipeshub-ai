@@ -31,6 +31,7 @@ from app.services.graph_db.postgres.base import (
     _ekey,
     _expected,
     _field,
+    _hold_taxonomy_nodes,
     _hot,
     _j,
     _node,
@@ -39,6 +40,7 @@ from app.services.graph_db.postgres.base import (
 )
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS
 from app.services.graph_db.postgres.trash import _sweep_edges
+from app.services.graph_db.taxonomy import TAXONOMY_EDGE_COLLECTIONS
 
 
 def _system_apps(collection: str) -> bool:
@@ -62,6 +64,10 @@ _HOT_SQL = {
     "mails_by_thread": "/* pipeshub:graph.mails_by_thread */ SELECT node_id, doc FROM graph.mails_by_thread($1, $2::text[], $3::jsonb[], $4, $5, $6)",
 }
 _HOT_PAGE = 1000
+# A connector's records in key order through its own index (the vetted read of graph_0006; row-level security hides that index from a plain statement, which passes every record of
+# the organisation to find them). A record that does not hold the filters comes without its document: the read goes on after it.
+_RECORDS_OF_CONNECTOR = """/* pipeshub:graph.records_of_connector */ SELECT p.node_id AS id, CASE WHEN NOT coalesce((SELECT bool_or(p.doc->f.k IS DISTINCT FROM f.v::jsonb)
+    FROM unnest($4::text[], $5::text[]) f(k, v)), false) THEN p.doc END AS doc FROM graph.records_page_by_connector($1, $2, $3) p"""
 
 # The conditions of a statement are rows c(f, op, v) (``_conds``), each read as ``conditions.holds`` reads it: an absent or null field passes
 # the operators that allow it; ``null_or_le`` and ``ge`` pass only a stored number, ``contains_text`` only a stored string. Every statement here spells the same CASE, literally (a
@@ -132,6 +138,9 @@ class CoreMixin(PgBase):
         hot = None if conditions else _hot(collection, filters)
         if key_sort and hot and 0 < skip + limit <= _HOT_PAGE and len(after_key or "") <= 200:      # served by the vetted read; the skipped rows are dropped here
             rows = (await self._q(lambda tx: _hot_rows(tx, hot, keys, vals, after_key or "", skip + limit, null_absent=False), transaction))[skip:]
+        elif key_sort and collection == "records" and not conditions and not skip and limit > 0 and isinstance(conn := (filters or {}).get("connectorId"), str) \
+                and 0 < len(conn) <= 200 and (found := await self._records_of_connector(conn, keys, vals, after_key or "", limit, transaction)) is not None:
+            rows = found
         elif key_sort:      # the primary-key order: the limit stops the scan
             # So the plan walks the primary key and stops, never sorting the org's documents (a sort spilled to disk under OFFSET paging): coll is
             # an InitPlan value, which proves no partial index (WHERE coll = '...', smaller and in no id order) usable; and the filters are a scalar
@@ -172,6 +181,19 @@ class CoreMixin(PgBase):
         docs = [_arango(_doc(r["doc"]), collection) for r in rows]
         return [{f: d.get(f) for f in return_fields} for d in docs] if return_fields else docs
 
+
+    async def _records_of_connector(self, connector_id: str, keys: list[str], vals: list[str], after: str, want: int, transaction: str | None) -> list[Any] | None:
+        """The first ``want`` records of the connector after ``after`` that hold the filters, a page of the vetted read at a time, each in a unit of its own: few matches in a large
+        connector take many pages. None when a page would start after an id the function refuses (over 200 characters): the caller then runs its plain statement."""
+        found: list[Any] = []
+        size = min(want, _HOT_PAGE)
+        while len(after) <= 200:
+            rows = await self._q(lambda tx, after=after, size=size: tx.fetch(_RECORDS_OF_CONNECTOR, connector_id, after, size, keys, vals), transaction)
+            found += [r for r in rows if r["doc"] is not None]
+            if len(found) >= want or len(rows) < size:
+                return found[:want]
+            after, size = rows[-1]["id"], _HOT_PAGE
+        return None
 
     async def _system_apps_page(self, skip: int, limit: int, filters: dict[str, Any] | None, after_key: str | None, return_fields: list[str] | None) -> list[dict]:
         """The connector instances across orgs (vetted ``graph.system_apps``): in (id, org) order, optionally only the active ones. Nothing else is filterable.
@@ -653,6 +675,8 @@ class CoreMixin(PgBase):
         targets = _target_columns(lock_grants)
 
         async def go(tx: Tx) -> None:
+            if collection in TAXONOMY_EDGE_COLLECTIONS.values():
+                await _hold_taxonomy_nodes(tx, org, {(r["tc"], r["ti"]) for r in rows.values()})
             if collection == "permission":   # one grant per pair, the last type wins (as a MERGE does); the types written together stay together
                 # Read the grants among the batch's holders and targets as one set, each column bound to its distinct values, then match them
                 # to the pairs in memory: whatever the plan, the read is bounded by the grants of the batch's targets. A per-pair probe joined

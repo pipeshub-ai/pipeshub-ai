@@ -27,3 +27,17 @@ def connector_init_lock(connector_id: str) -> asyncio.Lock:
     if lock is None:
         lock = _init_locks.setdefault(connector_id, asyncio.Lock())
     return lock
+
+
+_sign_in_changes: dict[str, int] = {}
+
+
+def note_sign_in_change(connector_id: str) -> None:
+    """Record that new sign-in details of ``connector_id`` were saved, before the connector is dropped from memory."""
+    _sign_in_changes[connector_id] = sign_in_changes(connector_id) + 1
+
+
+def sign_in_changes(connector_id: str) -> int:
+    """How often its sign-in details were replaced in this process. A build that sees it move may have read the old ones, and
+    dropping the connector found nothing to drop, so the build must not be kept."""
+    return _sign_in_changes.get(connector_id, 0)

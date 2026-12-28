@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from harness_core.models.transports import connections
 from harness_core.models.transports.openai import (  # pyright: ignore[reportPrivateUsage]
     OpenAITransport,
     RequestDefaults,
@@ -128,6 +129,7 @@ class AzureOpenAITransport(OpenAITransport):
         if http_client is not None:
             client_kwargs["http_client"] = http_client
         self._client = shared_client(_azure_client, **client_kwargs)
+        connections.install(getattr(self._client, "_client", None))
         self._init_prompt_cache(cache_plan, on_cache_rejected)
         self.total_input_tokens: int = 0
         self.total_output_tokens: int = 0
