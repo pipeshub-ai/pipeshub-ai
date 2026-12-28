@@ -1948,11 +1948,19 @@ pg_stores_blocked() {
   fi
 }
 # What Compose hands the app service for KEY (an environment name, or image) once every file is read: a later override
-# wins over an earlier one. Nothing when Compose cannot say. Before .env is written (a new install) the files are read alone.
+# wins over an earlier one. Nothing when Compose cannot say. Before .env is written (a new install) nothing has the passwords
+# the files require nor the profiles that start their services, so the files are read with a stand-in for each and every profile on.
 app_service_config() { # args: key
-  local -a env_file=()
-  [[ ! -f "$ENV_FILE" ]] || env_file=(--env-file "$ENV_FILE")
-  docker compose "${COMPOSE_FILES[@]}" -p "${PROJECT_NAME:-pipeshub-ai}" ${env_file[@]+"${env_file[@]}"} config 2>/dev/null | awk -v key="$1:" '
+  local -a options=() required=()
+  local name
+  if [[ -f "$ENV_FILE" ]]; then options=(--env-file "$ENV_FILE")
+  else
+    options=(--profile '*')
+    while IFS= read -r name; do required+=("${name}=unset"); done < <(
+      for name in "${COMPOSE_FILES[@]}"; do [[ "$name" == -f ]] || cat "$name" 2>/dev/null; done \
+        | grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*:?\?' | grep -oE '[A-Za-z_][A-Za-z0-9_]*' | sort -u)
+  fi
+  env ${required[@]+"${required[@]}"} docker compose "${COMPOSE_FILES[@]}" -p "${PROJECT_NAME:-pipeshub-ai}" "${options[@]}" config 2>/dev/null | awk -v key="$1:" '
     /^  [^ ]/ { app = ($1 == "pipeshub-ai:") }
     app && $1 == key && !found { found = 1; sub(/^[^:]*: */, ""); gsub(/"/, ""); print }' || true
 }
