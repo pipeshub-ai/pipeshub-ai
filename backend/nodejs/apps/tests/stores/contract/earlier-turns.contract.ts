@@ -750,7 +750,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     const PICKS = 'User selections:\n1. "Lead with 4.2M?" \u2192 Yes, 4.2M';
     const WITHHELD = visibility.CARD_PICKS_WITHHELD;
     /** Ann's chat, open to Bob: she answers a card, and the answer after it is labelled with the record its run read. */
-    const cardChat = async (org: string, ann: string, bob: string, reply = PICKS): Promise<ToldChat> => {
+    const cardChat = async (org: string, ann: string, bob: string, reply = PICKS, last: object = {}): Promise<ToldChat> => {
       const sharing = { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] };
       const chat = await repo.openSession(
         { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', ...sharing } as never,
@@ -770,7 +770,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       const rows = await repo.appendMessages(chat._id, org, [
         { messageType: 'bot_response', content: 'Before I go on:', ...read('run-1') },
         { ...question(reply), authorUserId: ann, senderId: ann, runId: 'run-2' },
-        { messageType: 'bot_response', content: 'plover answered', ...read('run-2') },
+        { messageType: 'bot_response', content: 'plover answered', ...read('run-2'), ...last },
       ] as never);
       return { chatId: chat._id, lastAnswer: rows.at(-1)!._id };
     };
@@ -839,6 +839,15 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       const chat = await inOrg(org, () => cardChat(org, ann, bob), ann);
       const { stored } = await continued(org, bob, chat, []);
       expect(stored.join()).to.not.match(/plover|4\.2M|budget/);
+    });
+
+    it('leaves the reply out when a record only the label of its answer names is not open', async () => {
+      const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+      const more = { label: { complete: true, sources: [READ, CITED].map((recordId) => ({ kind: 'indexed', recordId })) } };
+      const chat = await inOrg(org, () => cardChat(org, ann, bob, PICKS, more), ann);
+      const { stored } = await continued(org, bob, chat, [READ]);
+      expect(stored, 'the turn before it is in the copy').to.include('Before I go on:');
+      expect(stored.join()).to.not.match(/plover|4\.2M|User selections/);
     });
 
     describe('typed freely', () => {
