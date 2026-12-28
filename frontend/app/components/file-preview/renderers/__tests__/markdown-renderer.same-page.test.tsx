@@ -37,17 +37,23 @@ describe('a Markdown preview keeps its page', () => {
   });
 
   it('and its highlight, when the reader clicks a citation again', async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled; // jsdom has none
     const citations = cited('first file says');
+    // The panels pass a new handler on every render.
     const preview = (version: number) => (
-      <MarkdownRenderer fileUrl="blob:first" fileName="doc.md" citations={citations} citationClickVersion={version} />
+      <MarkdownRenderer fileUrl="blob:first" fileName="doc.md" citations={citations} activeCitationId="c1"
+        citationClickVersion={version} onHighlightClick={() => {}} />
     );
     const { container, rerender } = render(preview(0));
-    const mark = await waitFor(() => {
-      const found = container.querySelector('.highlight-c1');
-      expect(found?.textContent).toBe('first file says');
-      return found!;
-    });
+    // The scroll comes after the delayed part of a click, so waiting for it waits for that part.
+    await waitFor(() => expect(scrolled).toHaveBeenCalledTimes(1));
+    const mark = container.querySelector('.highlight-c1')!;
+    expect(mark.textContent).toBe('first file says');
     rerender(preview(1));
+    await waitFor(() => expect(scrolled).toHaveBeenCalledTimes(2));
+    await frame();
+    await frame();
     expect(mark.isConnected).toBe(true);
   });
 
@@ -59,5 +65,59 @@ describe('a Markdown preview keeps its page', () => {
     await waitFor(() => expect(container.querySelector('.highlight-c1')?.textContent).toBe('The second file says that.'));
     expect(container.textContent).not.toContain('first file');
     expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  it('and a file that opens before the last one is highlighted gets its own highlight', async () => {
+    // Frames run by hand, so the first file's highlighting is still waiting when the second file is shown.
+    const waiting = new Map<number, FrameRequestCallback>();
+    let last = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(FILES[url])));
+    vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => { waiting.set(++last, run); return last; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => waiting.delete(id));
+    const citations: PreviewCitation[] = [{ id: 'c1', content: 'file says' } as PreviewCitation];
+    const preview = (url: string) => <MarkdownRenderer fileUrl={url} fileName="doc.md" citations={citations} />;
+    const { container, rerender } = render(preview('blob:first'));
+    await waitFor(() => expect(waiting.size).toBe(1));
+    rerender(preview('blob:second'));
+    await screen.findByText('The second file says that.');
+    const due = [...waiting.values()];
+    waiting.clear();
+    due.forEach((run) => run(0));
+    expect(container.querySelector('.highlight-c1')?.textContent).toBe('file says');
+  });
+
+  it('and is neither highlighted nor scrolled for a file that is still downloading', async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    let arrive = () => {};
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === 'blob:second') await new Promise<void>((resolve) => { arrive = resolve; });
+      return new Response(FILES[url]);
+    }));
+    const { container, rerender } = render(<MarkdownRenderer fileUrl="blob:first" fileName="doc.md" />);
+    await screen.findByText('The first file says this.');
+    rerender(<MarkdownRenderer fileUrl="blob:second" fileName="doc.md" citations={cited('file says')} activeCitationId="c1" />);
+    await new Promise((resolve) => setTimeout(resolve, 250)); // past the click's delay of 150 ms
+    expect(container.querySelector('.highlight-c1')).toBeNull();
+    expect(scrolled).not.toHaveBeenCalled();
+    arrive();
+    await waitFor(() => expect(scrolled).toHaveBeenCalled());
+    expect(container.querySelector('.highlight-c1')?.parentElement?.textContent).toBe('The second file says that.');
+  });
+
+  it('and a slow download never replaces the file opened after it', async () => {
+    let arrive = () => {};
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === 'blob:first') await new Promise<void>((resolve) => { arrive = resolve; });
+      return new Response(FILES[url]);
+    }));
+    const { container, rerender } = render(<MarkdownRenderer fileUrl="blob:first" fileName="doc.md" />);
+    rerender(<MarkdownRenderer fileUrl="blob:second" fileName="doc.md" />);
+    await screen.findByText('The second file says that.');
+    arrive();
+    await frame();
+    await frame();
+    expect(container.textContent).toContain('second file');
+    expect(container.textContent).not.toContain('first file');
   });
 });

@@ -12,7 +12,7 @@ import { rehypeSafeInlineStyle } from '@/lib/markdown/untrusted-html';
 import { SafeMarkdownImage } from '@/app/components/ui/safe-markdown-image';
 import { ANSWER_HTML_SCHEMA, markdownUrlTransform } from '@/lib/utils/image-url-policy';
 import type { PreviewCitation } from '../types';
-import { useTextHighlighter } from '../use-text-highlighter';
+import { HL_BASE, useTextHighlighter } from '../use-text-highlighter';
 
 /**
  * A previewed file is untrusted content like an agent answer, so it starts from the same base: pipeline
@@ -121,6 +121,9 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
   const { appearance } = useThemeAppearance();
   const isDark = appearance === 'dark';
   const [content, setContent] = useState<string>('');
+  /** The file `content` came from: while another one downloads, the page still shows the one before. */
+  const [contentUrl, setContentUrl] = useState<string | null>(null);
+  const showsFile = contentUrl === fileUrl;
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   /** True once ReactMarkdown has painted real block content (refs do not retrigger effects). */
@@ -145,6 +148,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
       return;
     }
 
+    let replaced = false;
     const fetchContent = async () => {
       try {
         const response = await fetch(fileUrl);
@@ -152,18 +156,24 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
           throw new Error('Failed to fetch markdown content');
         }
         const text = await response.text();
+        if (replaced) return;
         setContent(text);
+        setContentUrl(fileUrl);
         setError(null);
       } catch (err) {
+        if (replaced) return;
         console.error('Error loading markdown file:', err);
         // eslint-disable-next-line api-errors/no-error-message-fallback -- native fetch of the file URL and local parsing; the caught value is an Error this code or the parser threw, not an API failure
         setError(err instanceof Error ? err.message : 'Failed to load file');
       } finally {
-        setIsLoading(false);
+        if (!replaced) setIsLoading(false);
       }
     };
 
     fetchContent();
+    return () => {
+      replaced = true;
+    };
   }, [fileUrl]);
 
   // MutationObserver: detect when ReactMarkdown has painted block content.
@@ -212,18 +222,18 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
   }, [content, isLoading, clearHighlights]);
 
   // Apply citation spans once the markdown DOM is ready (`useTextHighlighter` does real work in rAF), and again on the
-  // page of another file: `markdownDomReady` stays true from the one before.
+  // page of another file: `markdownDomReady` stays true from the one before, so `showsFile` says whose page it is.
   useEffect(() => {
-    if (!markdownDomReady || !containerRef.current || !citations?.length) return;
+    if (!showsFile || !markdownDomReady || !containerRef.current || !citations?.length) return;
     applyHighlights(containerRef.current);
     return () => {
       clearHighlights();
     };
-  }, [markdownDomReady, content, citations, applyHighlights, clearHighlights]);
+  }, [showsFile, markdownDomReady, content, citations, applyHighlights, clearHighlights]);
 
   // Scroll + active styling: defer like docx/pdf so highlights exist (applyHighlights is rAF-scheduled).
   useEffect(() => {
-    if (!activeCitationId || !markdownDomReady || !citations?.length) return;
+    if (!activeCitationId || !showsFile || !markdownDomReady || !citations?.length) return;
     if (!containerRef.current) return;
 
     const targetId = activeCitationId;
@@ -248,7 +258,8 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
       if (activeCitationIdRef.current !== targetId) return;
       const root = containerRef.current;
       if (!root) return;
-      applyHighlights(root);
+      // Only when there are none yet: making them again would drop the reader's text selection.
+      if (!root.querySelector(`.${HL_BASE}`)) applyHighlights(root);
 
       const attemptScroll = (attempts: number) => {
         if (cancelled) return;
@@ -271,7 +282,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
     }, 150);
 
     return clearAll;
-  }, [activeCitationId, citationClickVersion, markdownDomReady, content, scrollToHighlight, citations, applyHighlights]);
+  }, [activeCitationId, citationClickVersion, showsFile, markdownDomReady, content, scrollToHighlight, citations, applyHighlights]);
 
   if (isLoading) {
     return (
