@@ -581,6 +581,40 @@ async def test_an_erase_page_that_does_not_finish_takes_its_setting_with_it(
         await watcher.close()
 
 
+@pytest.mark.parametrize("before", ["on", "off"])
+async def test_each_children_lookup_has_sorting_off_and_the_transaction_gets_it_back(harness: PgHarness, before: str) -> None:
+    """A page of children, and ``count_below`` and ``depth_below`` with one lookup for each level, in the caller's transaction."""
+    h, store = harness, harness.store
+    source = await h.source()
+    box = key("container", "wide")
+    await put(h, source, box)
+    await _seed(h, h.org, source, [key("container", "sub")], container="wide")
+    await _seed(h, h.org, source, [key()], container="sub")
+    seen, real = [], uow.Tx._run
+
+    async def spy(tx: Any, op: str, sql: str, *args: Any, internal: bool = False) -> Any:  # noqa: ANN401
+        if "pipeshub:ingest.child_ids" in sql:
+            seen.append(await tx._con.fetchval(_SORTING))
+        return await real(tx, op, sql, *args, internal=internal)
+
+    with h.scope(h.org), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(uow.Tx, "_run", spy)
+        tx = await h.begin()
+        await h.provider._q(lambda t: t.execute(f"SET LOCAL enable_sort = {before}"), tx)
+
+        async def sorting() -> str:
+            return await h.provider._q(lambda t: t.fetchval(_SORTING), tx)
+
+        assert len((await store.children(tx, h.org, source, [box.id], None, 10)).rows) == 1
+        assert await sorting() == before
+        assert await store.count_below(tx, h.org, source, [box.id], 100) == 2
+        assert await sorting() == before
+        assert await store.depth_below(tx, h.org, source, [box.id], 100) == 2
+        assert await sorting() == before
+        assert len(seen) > 4 and set(seen) == {"off"}
+        await h.rollback(tx)
+
+
 # --- removing a source and erasing an org ------------------------------------------------------------------------------
 
 _KEYS = {"ingest_ledger": "id", "ingest_details": "id", "ingest_sessions": "session_id", "ingest_uploads": "upload_id",

@@ -540,7 +540,8 @@ class PostgresIngestRows:
 
     @staticmethod
     async def _child_ids(t: Tx, org: str, connector_id: str, ids: Sequence[str], after: str, limit: int | None) -> list[str]:
-        rows = await t.fetch(_CHILD_IDS, org, connector_id, list(ids), after, limit)
+        # each arm walks its index in id order; sorting instead means reading every child there is to answer a page
+        rows = await _unsorted(t, lambda: t.fetch(_CHILD_IDS, org, connector_id, list(ids), after, limit))
         return [r["id"] for r in rows]
 
     async def children(
