@@ -178,8 +178,8 @@ async def test_the_counters_of_one_organisation_are_never_read_or_folded_by_anot
 
 
 async def test_the_write_marks_move_the_epoch_with_every_write_keep_it_through_the_fold_and_change_no_count(pg_db) -> None:
-    """kg_0034: the rows under app_sk 0 and facet 0 are write marks, not counts. Every write to kg.records or kg.links moves the org's epoch (their sum), the fold keeps
-    it, and no count, seed or check of any connector reads them: each connector's counters are still its rows, by the listing's read and by the check."""
+    """kg_0034: the rows under app_sk 0 and facet 0 are write marks, not counts. Every write to kg.records or kg.links moves the org's epoch (their sum), a change that writes
+    neither (of a user's groups) leaves it, the fold keeps it, and no count, seed or check of any connector reads them: each connector's counters are still its rows, by the listing's read and by the check."""
     p, org = prov(pg_db), new_org()
     await world2(p, org)
     await run(p, org, await everything2(p, org))
@@ -197,17 +197,21 @@ async def test_the_write_marks_move_the_epoch_with_every_write_keep_it_through_t
     assert epoch > 0 and 0 not in apps and unseeded == []
     assert listed == recount and any(listed.values())
     rng = random.Random(3)
+    written = 0
     for _ in range(4):
-        await run(p, org, await rng.choice(OPS)(p, org))
+        st = await run(p, org, await rng.choice(OPS)(p, org))
+        writes = bool(st.records or st.records_deleted or st.links)
+        written += writes
         with ctx(org):
             moved, apps, listed, recount, unseeded = await p._q(look, None)
-        assert moved > epoch and listed == recount and unseeded == []
+        assert (moved > epoch if writes else moved == epoch) and listed == recount and unseeded == []
         await fold_all(pg_db, org)
         with ctx(org):
             folded, apps, listed, recount, unseeded = await p._q(look, None)
             marks = await p._q(lambda tx: tx.fetch("SELECT folded, n FROM kg.counts WHERE org_id = $1 AND app_sk = 0", org), None)
         assert folded == moved and listed == recount and [tuple(m) for m in marks] == [(True, moved)]
         epoch = moved
+    assert written
     for app in ("app1", "app2"):
         assert await counts.check(pg_db, org, app) == []
 

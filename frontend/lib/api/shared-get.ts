@@ -1,6 +1,9 @@
 import { apiClient } from './axios-instance';
+import { onSessionEnd } from './session-cache';
 
 const pending = new Map<string, Promise<unknown>>();
+// An answer that lands after its session ended never settles (`apiClient`): whoever is signed in next would wait on it.
+onSessionEnd(() => pending.clear());
 
 /**
  * A GET that several parts of the app make at the same moment (the org, read by the org profile and by the rail's
@@ -9,10 +12,12 @@ const pending = new Map<string, Promise<unknown>>();
 export function sharedGet<T>(url: string): Promise<T> {
   const inFlight = pending.get(url) as Promise<T> | undefined;
   if (inFlight) return inFlight;
-  const request = apiClient
+  const request: Promise<T> = apiClient
     .get<T>(url)
     .then(({ data }) => data)
-    .finally(() => pending.delete(url));
+    .finally(() => {
+      if (pending.get(url) === request) pending.delete(url);
+    });
   pending.set(url, request);
   return request;
 }
