@@ -356,6 +356,11 @@ class _Work:
         return WrittenOutcome(self.index, self.entity, self.external_id, error=Problem(code, retryable))
 
 
+def _may_relink(work: _Work, row: LedgerRow | None) -> bool:
+    """Whether the entry may follow its place again, which a push without ``access`` does as well."""
+    return work.change is not None and row is not None and row.access_state == "unresolved"
+
+
 class _Narrowed:
     narrowed = False
 
@@ -968,7 +973,7 @@ class Writer:
                     ctx, await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {})
                 )
                 state.holders = await people.recheck(tx, ctx.org_id, holders)
-                if any(w.may_add for w in group):
+                if any(w.may_add or _may_relink(w, rows.get(state.id(w.entity, w.external_id))) for w in group):
                     state.deletes = await self._open_deletes(state)
             if guard is not None:
                 try:

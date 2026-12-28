@@ -670,6 +670,29 @@ async def test_the_open_deletes_reach_everything_above_and_below_their_roots(
     }
 
 
+async def test_a_push_without_a_list_follows_no_parent_below_what_is_being_deleted(
+    s: Source, saved_rows: SavedRows,  # noqa: F811
+) -> None:
+    """``low`` lost its parent while that was in another folder. ``top``, above both, is on its way out."""
+    def over(version: int, container: str) -> Change:
+        return doc("over", "ann", version=version, container=container)
+
+    low = doc("low", version=1, container="sub", parent="over", inherit="parent")
+    await s.writer.apply(s.ctx, [box("top"), box("sub", parent="top"), box("aside"), over(1, "sub"), low])
+    assert await s.who("low") == {"ann"}
+    await s.writer.apply(s.ctx, [over(2, "aside")])
+    await s.writer.apply(s.ctx, [over(3, "sub")])
+    assert (await s.who("over"), await s.who("low")) == ({"ann"}, set())
+    row = await s.row("container", "top")
+    async with s.processor.write_transaction() as tx:
+        await tx.lock_ingest_rows(s.org, s.conn, [RowKey(row.id, "container", "top")])
+        with saved_rows.by_hand():
+            await tx.save_ingest_rows(s.org, [dataclasses.replace(row, state="deleting")])
+    outcomes = await s.writer.apply(s.ctx, [dataclasses.replace(low, access=UNSET)])
+    assert await s.who("low") == set()
+    assert [(o.error.code, o.error.retryable) for o in outcomes] == [("entity_deleting", True)]
+
+
 # -- crashes -----------------------------------------------------------------------------------------------------
 
 
