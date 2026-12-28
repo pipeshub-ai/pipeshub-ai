@@ -232,8 +232,10 @@ class Storage:
             # Its claim went while it copied: it removes what is at its copy's name.
             self.copies.pop(claim, None)
             return {"status": "not_found"}
-        if claim in self.making and self.making.pop(claim)[0] is not attempt:
-            raise StorageBusy(409)
+        if claim in self.making:
+            if self.making[claim][0] is not attempt:
+                raise StorageBusy(409)
+            del self.making[claim]
         await self._once("after_ready")
         self._after("finish")
         return {"status": "ready", "documentId": document}
