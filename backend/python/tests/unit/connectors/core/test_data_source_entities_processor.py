@@ -5862,6 +5862,27 @@ class TestOnRecordMetadataUpdateAndDelete:
         proc.messaging_producer.send_message.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_metadata_update_of_existing_records_only_keeps_the_stored_checksum(self):
+        """The caller's checksum is from before an indexing run stored a new one."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        existing = _make_record(external_revision_id="rev-1")
+        existing.md5_hash = "from-indexing"
+        existing.size_in_bytes = 200
+        existing.indexing_status = ProgressStatus.COMPLETED.value
+        tx_store.get_record_by_external_id.return_value = existing
+
+        record = _make_record(external_revision_id="rev-1")
+        record.md5_hash = "read-before-indexing"
+        record.size_in_bytes = 100
+
+        await proc.on_record_metadata_update(record, existing_only=True)
+
+        written = tx_store.batch_upsert_records.await_args.args[0][0]
+        assert (written.md5_hash, written.size_in_bytes) == ("from-indexing", 200)
+
+    @pytest.mark.asyncio
     async def test_metadata_update_keeps_caller_supplied_md5(self):
         """A connector that does report a checksum still wins over the stored one."""
         proc = _make_processor()

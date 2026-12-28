@@ -34,6 +34,7 @@ from app.connectors.sources.web.address_guard import create_guarded_session
 from app.connectors.sources.web.fetch_strategy import (
     FetchResponse,
     fetch_url_with_fallback,
+    is_unsafe_address_refusal,
     refusal_reason,
 )
 from app.config.constants.http_status_code import HttpStatusCode
@@ -98,6 +99,10 @@ MAX_FEED_PAGES = 10
 
 class FeedUnreadableError(Exception):
     """A configured feed could not be fetched or parsed; the message says why."""
+
+
+class AddressRefusedError(HTTPException):
+    """The article was not requested: its link, or a redirect from it, is not an allowed address."""
 
 
 class RSSApp(App):
@@ -849,6 +854,7 @@ class RSSConnector(BaseConnector):
         timestamp = get_epoch_timestamp_in_ms()
 
         content_text: str | None = None
+        link_refused = False
         try:
             # A synced article whose page does not load this time keeps its stored
             # text; only a new one falls back to the feed's summary.
@@ -856,6 +862,7 @@ class RSSConnector(BaseConnector):
                 entry, article_url, raise_on_error=stored is not None, problems=page_problems
             )
         except HTTPException as e:
+            link_refused = isinstance(e, AddressRefusedError)
             self.logger.warning(
                 f"⚠️ Keeping the stored copy of '{title}': its article {redact_url(article_url)} "
                 f"did not load ({e.status_code})"
@@ -877,6 +884,10 @@ class RSSConnector(BaseConnector):
             # Compared with None: 0 (1 January 1970) is a date.
             source_created_at = stored.source_created_at if published_at is None else published_at
             source_updated_at = stored.source_updated_at if updated_at is None else updated_at
+            # The record view opens this link in the reader's browser, so one the crawler
+            # may not request does not replace the stored one.
+            if link_refused:
+                article_url = stored.weburl
         else:
             content_bytes = content_text.encode("utf-8")
             revision_id = md5_hash = hashlib.md5(content_bytes, usedforsecurity=False).hexdigest()
@@ -1008,7 +1019,10 @@ class RSSConnector(BaseConnector):
                 self.logger.debug(f"⚠️ HTTP {status} for article: {redact_url(url)}")
                 note((refusal_reason(result) or f"HTTP {status}") if result else "no response")
                 if raise_on_error:
-                    raise self._source_fetch_error(result)
+                    error = self._source_fetch_error(result)
+                    if result and is_unsafe_address_refusal(result):
+                        raise AddressRefusedError(error.status_code, error.detail, error.headers)
+                    raise error
                 return ""
 
             # Header casing varies across fetch strategies (aiohttp preserves case,

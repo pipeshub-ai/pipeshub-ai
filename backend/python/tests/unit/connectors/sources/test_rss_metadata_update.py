@@ -12,6 +12,10 @@ import pytest
 from fastapi import HTTPException
 
 from app.connectors.sources.rss.connector import RSSConnector
+from app.connectors.sources.web.fetch_strategy import (
+    FetchResponse,
+    unsafe_address_response,
+)
 from app.models.entities import FileRecord, Record
 from app.models.permission import Permission
 
@@ -444,3 +448,39 @@ class TestArticleThatDoesNotLoad:
         after = store.by_external_id["urn:post-1"]
         assert (after.record_name, after.external_record_group_id) == ("Retitled", FEED)
         assert store.content_writes == []
+
+    @staticmethod
+    async def _sync_with_fetch_result(
+        conn: RSSConnector, entry: dict, result: FetchResponse
+    ) -> None:
+        with patch("app.connectors.sources.rss.connector.fetch_url_with_fallback",
+                   new_callable=AsyncMock, return_value=result):
+            await _sync(conn, entry)
+
+    @pytest.mark.asyncio
+    async def test_a_link_refused_by_the_address_policy_is_not_saved(self) -> None:
+        store = FakeRecordStore()
+        conn = await self._synced(store, _entry("Post"))
+        refused = "http://169.254.169.254/latest"
+
+        await self._sync_with_fetch_result(
+            conn, _entry("Retitled", link=refused), unsafe_address_response(refused))
+
+        after = store.by_external_id["urn:post-1"]
+        assert (after.record_name, after.weburl) == ("Retitled", "https://blog.example.com/post-1")
+        assert after.path == "/post-1"
+
+    @pytest.mark.asyncio
+    async def test_a_link_the_site_answers_with_an_error_is_saved(self) -> None:
+        store = FakeRecordStore()
+        conn = await self._synced(store, _entry("Post"))
+        moved = "https://blog.example.com/posts/post-1"
+        not_found = FetchResponse(
+            status_code=404, content_bytes=b"", headers={}, final_url=moved,
+            strategy="aiohttp", success=False,
+        )
+
+        await self._sync_with_fetch_result(conn, _entry("Post", link=moved), not_found)
+
+        assert store.by_external_id["urn:post-1"].weburl == moved
+
