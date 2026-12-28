@@ -4727,7 +4727,7 @@ keep_edited_files() {
 # Pulls what a new version runs before anything is changed. An image that is already here counts when the registry does
 # not answer; any that is neither stops the run, all named at once. args: tag compose-args...
 pull_before_change() {
-  local tag="$1" images built image absent="" sandbox profiles; shift
+  local tag="$1" images image absent="" sandbox profiles; shift
   sandbox="$(_unquote "$(_saved_env_val SANDBOX_DOCKER_IMAGE)")"
   [[ "$sandbox" != pipeshubai/pipeshub-sandbox:* ]] || sandbox="pipeshubai/pipeshub-sandbox:${tag}"
   profiles="${COMPOSE_PROFILES:-$(_unquote "$(_saved_env_val COMPOSE_PROFILES)")}"
@@ -4742,17 +4742,15 @@ pull_before_change() {
     || die "Docker Compose cannot read this configuration (its message is above). Nothing was changed."
   info "Pulling the images of ${tag} before anything is changed..."
   new_compose pull --ignore-pull-failures || true
-  images="$(new_compose config --images)" \
-    || die "Docker Compose cannot read the new version's configuration (output above). Nothing was changed."
-  # Services with pull_policy: build are made on this host, not pulled.
-  built="$(new_compose config 2>/dev/null | awk '
+  # A service made on this host (pull_policy: build) or scaled to 0 needs no image from a registry.
+  images="$(new_compose config | awk '
     /^[^ ]/ { in_services = ($0 == "services:") }
-    in_services && /^  [^ ]/ { if (build) print image; build = 0; image = "" }
+    in_services && /^  [^ ]/ { if (image != "" && !skip) print image; skip = 0; image = "" }
     in_services && /^    image: / { image = $2 }
-    in_services && /^    pull_policy: build$/ { build = 1 }
-    END { if (build) print image }')"
+    in_services && (/^    pull_policy: build$/ || /^      replicas: 0$/) { skip = 1 }
+    END { if (image != "" && !skip) print image }')" \
+    || die "Docker Compose cannot read the new version's configuration (output above). Nothing was changed."
   for image in $(printf '%s\n' $images | sort -u); do
-    if grep -qxF "$image" <<<"$built"; then continue; fi
     docker image inspect "$image" >/dev/null 2>&1 || absent="${absent} ${image}"
   done
   [[ -z "$absent" ]] \
