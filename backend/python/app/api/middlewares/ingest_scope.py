@@ -38,9 +38,9 @@ def carries_ingest_scope(claims: Mapping[str, object]) -> bool:
 async def weigh_push_switch(request: Request, org_id: str | None) -> None:
     """Whether the push routes are on for the caller's organization, told to the routes that match only while they are.
     Asked once the token is verified: before that nobody's settings can be read."""
-    if not _INGEST_PATH.match(request.scope.get("path", "")):
-        return
     try:
+        if not _INGEST_PATH.match(request.scope.get("path", "")):
+            return
         with for_org(org_id, job="push_switch"):
             on = await is_custom_sources_enabled(request.app.container.config_service()) is True
     except Exception as e:
