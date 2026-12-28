@@ -1532,6 +1532,31 @@ async def test_mariadb_executor_asks_for_the_bounds() -> None:
     assert read_only.await_args.kwargs == {"timeout_s": SQL_QUERY_TIMEOUT_S, "max_rows": SQL_MAX_ROWS + 1}
 
 
+async def _run_on_mariadb(sql: str) -> tuple[dict, AsyncMock]:
+    """The answer for ``sql`` on a MariaDB connector, and the client call that would run it."""
+    read_only = AsyncMock(return_value=(["a"], [(1,)], False))
+    with patch(
+        "app.sources.client.mariadb.mariadb.MariaDBClientBuilder.build_from_services",
+        new_callable=AsyncMock,
+        return_value=_patched_client(read_only),
+    ):
+        result = await eq._execute_query_impl(sql, "MariaDB", MagicMock(), "c", connector_type="MariaDB")
+    return result, read_only
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sql", [
+    "SELECT 1.0INTO OUTFILE '/tmp/x' FROM t LIMIT 1",
+    "SELECT 1e1INTO DUMPFILE '/tmp/x' FROM t LIMIT 1",
+    "SELECT a FROM t WHERE a = 1.0LOCK IN SHARE MODE",
+], ids=["outfile", "dumpfile", "locking-read"])
+async def test_mariadb_keyword_right_after_a_number_never_reaches_the_client(sql: str) -> None:
+    result, read_only = await _run_on_mariadb(sql)
+    assert result["ok"] is False
+    assert "Blocked" in result["error"]
+    read_only.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_snowflake_executor_asks_for_the_bounds() -> None:
     runner, _, patches = TestExecuteSnowflakeQuery._patches(TestExecuteSnowflakeQuery.CONFIG)
