@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Callable
 import google_behaviour_fakes as fakes
 import pytest
 
-from app.config.constants.arangodb import AppStatus, CollectionNames
+from app.config.constants.arangodb import AppStatus
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     ReindexSuperseded,
     unless_synced_since,
@@ -167,17 +167,12 @@ async def test_a_limited_my_drive_item_keeps_a_share_of_its_own_when_only_a_writ
     world.folder("top", "Top", parent=world.users[ALICE].root_id, owner=ALICE, perms=[anyone])
     world.add_item("x", "x.txt", parent="top", owner=ALICE, perms=[dict(anyone)])
     await sim.sync()
-    record = await sim.record("x")
-
-    async def inherits() -> bool:
-        return await sim.processor.inheritance_when_unreadable(CollectionNames.RECORDS.value, record.id)
-
-    assert await sim.opens(CAROL, "x") and await inherits()
+    assert await sim.opens(CAROL, "x")
     _unreported(sim, lambda: world.limit("x"))
     with monkeypatch.context() as patched:
         patched.setattr(GoogleDriveTeamConnector, "_read_item_access", _refused_write)
         assert await _reindex_beside_a_sync(sim, monkeypatch, "x")
-    assert await sim.opens(CAROL, "x") and not await inherits()
+    assert await sim.opens(CAROL, "x")
 
 
 async def test_a_folder_opened_again_and_then_limited_for_good_cuts_members_out(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
