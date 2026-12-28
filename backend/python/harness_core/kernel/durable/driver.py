@@ -2122,11 +2122,12 @@ class _ClaimedRun:
             return bands
         return replace(bands, result_footers={**bands.result_footers, **journaled})
 
-    async def _shaped_history(self) -> tuple[list[Message], int | None]:
-        """The transcript the shaper starts from; with a journaled compaction (``/compact``), the history it left."""
+    async def _shaped_history(self, *, resolve: bool = True) -> tuple[list[Message], int | None]:
+        """The transcript the shaper starts from; with a journaled compaction (``/compact``), the history it left.
+        ``resolve`` off: notes as their references, with no call to the resolver."""
         if not self.session.compactions:
-            return await self.renderer.render_for(self.session, self.claim.run_id)
-        items, compactions, _ = await journal_context(self.renderer, self.session, self.claim.run_id)
+            return await self.renderer.render_for(self.session, self.claim.run_id, resolve=resolve)
+        items, compactions, _ = await journal_context(self.renderer, self.session, self.claim.run_id, resolve=resolve)
         return compacted_history(items, compactions)
 
     async def _user_compact(self, ctx: ContextCompiler | None) -> None:
@@ -2415,9 +2416,10 @@ class _ClaimedRun:
     async def _run_pre_run(self, missing: list[PreRunStep]) -> None:
         slots: dict[str, JsonValue] = {}
         noted = [ref for entry in self.session.entries if entry.note is not None for ref in entry.note.refs]
+        held = await self._held_history() if any(isinstance(s, NoteAwarePreRunStep) for s in missing) else None
         for step in missing:
             slots[PRE_RUN_SLOT_PREFIX + step.key] = await (
-                step.run_after_notes(self.claim.input_text, noted)
+                step.run_after_notes(self.claim.input_text, noted, held)
                 if isinstance(step, NoteAwarePreRunStep)
                 else step.run(self.claim.input_text)
             )
@@ -2426,6 +2428,25 @@ class _ClaimedRun:
         _ = await self._commit("prerun", events)
         self.log.info("run.pre_run", steps=sorted(step.key for step in missing))
         await afailpoint("worker.prerun.after_commit")
+
+    async def _held_history(self) -> list[Message] | None:
+        """The history this run's first request starts from, for a note-aware step to leave out what it already holds;
+        None when it cannot be rendered (the step then leaves out nothing). Notes stay unresolved: their passages are
+        the steps' ``noted_refs``, and resolving them here would cost a call to the resolver before every run."""
+        # shortcut: rendered at pre-run, so a reduction journaled between pre-run and the first request can compact a
+        # turn the step treated as held; recall and the next run give it back. Render per request if that is seen.
+        # shortcut: in-request shaping after this can summarise or evict a turn counted as held; `recall_memories` gives
+        # it back; move the packet's filter to the first request if measurement shows it.
+        if self.claim.compact is not None and USER_COMPACT_SLOT not in self.run.slots:
+            # The person's /compact runs after pre-run and before the first request: what this history holds is not
+            # what that request will, so nothing is counted as held.
+            return None
+        try:
+            messages, _ = await self._shaped_history(resolve=False)
+        except Exception as exc:
+            self.log.warning("run.pre_run_history_unavailable", errorType=type(exc).__name__)
+            return None
+        return messages
 
     async def _sample(self, call: ModelCall) -> SampledTurn:
         if self._policy is not None:
