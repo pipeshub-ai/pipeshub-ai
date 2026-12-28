@@ -17,6 +17,7 @@ from app.harness.assembly.context import RunContext
 from app.harness.assembly.tool_environment import build_tool_environment
 from harness_core.testing import ModelScript, Reply, ScriptedModel, Turn
 from harness_core.testing.durable import ScriptedModelPort
+from tests.support.record_access import InMemoryRecordAccess
 from tests.unit.agents.adapter.conftest import FakeChatModel
 
 from . import world as w
@@ -41,10 +42,10 @@ def _deployment() -> Iterator[None]:
 
 
 def _services(agent: dict[str, Any] | None = None) -> w.Services:
+    """The world of a run whose person may open the attached file."""
     services = w.Services(agent=agent or {})
-    services.readable_vrids = {"vr-f": "rec-f"}
-    services.graph.get_records_by_virtual_record_id = AsyncMock(side_effect=lambda vrid, **_: [services.readable_vrids[vrid]])
-    services.graph.check_record_access_with_details = AsyncMock(return_value={"record": {"id": "rec-f"}})
+    InMemoryRecordAccess().readable(w.ACTOR, w.ORG, FILE["recordId"], virtualRecordId=FILE["virtualRecordId"]).serve(services.graph)
+    services.graph.get_records_by_virtual_record_id = AsyncMock(return_value=[FILE["recordId"]])
     return services
 
 
