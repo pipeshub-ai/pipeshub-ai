@@ -83982,7 +83982,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: A newer release of the server wrote this repository (`state_newer_release`); nothing was changed. Retry after `Retry-After`.
+          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`). Retry after `Retry-After`.
           headers:
             Retry-After:
               schema:
@@ -84048,14 +84048,14 @@ paths:
       tags:
         - Local Repositories
       summary: Delete a local repository
-      description: Deletes the repository's connector (records, symbols, edges, vectors) and the server's copy of the files.
+      description: Deletes the repository's connector (records, symbols, edges, vectors) and the server's copy of the files. The files are removed only once a registration (`PUT`) of yours that is under way has finished. A first registration that has not recorded its connector yet is left in place; a repository that already has its connector is deleted even while a `PUT` of it runs.
       operationId: deleteLocalRepo
       security:
         - bearerAuth: []
         - oauth2: [code:write]
       responses:
         '202':
-          description: Deletion started
+          description: Deletion started, or a repository registered under the key since the request arrived was left in place, or the deletion was already under way. In the last case this request removes nothing; if that deletion fails the connector and the files are kept, and the DELETE can be sent again.
         '401':
           description: Unauthorized
         '403':
@@ -84064,6 +84064,16 @@ paths:
           description: No such repository for this user, or one outside the token's connection limit
         '500':
           description: The repository was removed from the index but its files could not be removed from the server
+        '503':
+          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`); nothing was deleted. Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}/manifest:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'

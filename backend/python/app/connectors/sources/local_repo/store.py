@@ -9,13 +9,16 @@ only by an opaque key, so it cannot choose a path on the server.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import errno
 import fcntl
+import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -32,7 +35,7 @@ from pathlib import Path
 from time import monotonic as _monotonic
 from time import perf_counter as _perf
 from time import time_ns
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.config import file_types
 from app.connectors.sources.local_folder import scan
@@ -47,7 +50,7 @@ from app.connectors.sources.local_repo.manifest_db import (
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import AsyncIterator, Callable, Iterator
 
 if TYPE_CHECKING:
     from app.modules.parsers.code_parser.gitattributes import LinguistExclusions
@@ -453,6 +456,132 @@ def _user_flock(user_dir: Path) -> Iterator[None]:
         os.close(fd)
 
 
+def _wait_from_env(name: str, default: float) -> float:
+    """A lock wait in seconds; 0 tries once. A negative or non-finite value is ignored: ``nan`` and ``inf`` would wait for ever."""
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if math.isfinite(value) and value >= 0:
+        return value
+    logger.warning("local repo: %s is not a number of seconds of 0 or more; using %s", name, default)
+    return default
+
+
+# How long a request waits for a user's registration lock: well inside the gateway's timeout, with a repository lock's wait still to come.
+REGISTRATION_LOCK_WAIT_SECONDS = _wait_from_env("PIPESHUB_LOCAL_REPO_REGISTRATION_LOCK_WAIT_SECONDS", 10)
+# The deletion cleanup runs inside a message consumer's loop and is retried, so it gives up sooner.
+EVENT_LOCK_WAIT_SECONDS = 5.0
+
+_T = TypeVar("_T")
+
+
+@contextlib.asynccontextmanager
+async def registration_lock(user_dir: Path, wait: float, *, make_folder: bool = True) -> AsyncIterator[None]:
+    """One user's registrations and repository removals, one at a time across the processes on the volume (``StoreError('repository_busy')`` after
+    ``wait`` seconds).
+
+    A registration makes its folder before its marker and names its connector last, with awaits in between, so neither the repository's lock (its
+    file is inside the folder a removal deletes, and its thread lock cannot be held across an await) nor the marker protects it. Order: this
+    lock, then the repository's, then the store's; never taken while one of those is held, and not reentrant.
+
+    An ``flock`` on a file beside the user's folder, polled from the event loop: a waiter holds no executor thread, which the holder needs, and it
+    works from any event loop.
+
+    Only a registration makes the org folder. With ``make_folder`` False a missing one is ``_NoOrgFolder``: a removal that waited across an org
+    purge must not bring the folder back."""
+    path = user_dir.parent / f".{user_dir.name}.register.lock"
+    deadline = _monotonic() + wait
+    while (fd := _try_lock_file(path, make_folder=make_folder)) is None:
+        if _monotonic() >= deadline:
+            raise StoreError("repository_busy")
+        await asyncio.sleep(0.02)
+    try:
+        yield
+    finally:
+        _unlock_file(fd)
+
+
+class _NoOrgFolder(Exception):
+    """The folder of the lock file is gone, and everything under it."""
+
+
+def _try_lock_file(path: Path, *, make_folder: bool) -> int | None:
+    """A descriptor holding the lock of the file at ``path``, or None when it is held, or was removed while it was taken (an org being purged)."""
+    try:
+        if make_folder:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except FileNotFoundError:
+        if make_folder:
+            return None  # removed between the two: made again on the next poll
+        raise _NoOrgFolder from None
+    held = False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held = os.fstat(fd).st_ino == os.stat(path).st_ino
+    except (BlockingIOError, FileNotFoundError):
+        pass
+    finally:
+        if not held:
+            _unlock_file(fd)
+    return fd if held else None
+
+
+def _unlock_file(fd: int) -> None:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)  # not left to close(): a child forked meanwhile shares the open file, and would keep it locked
+    finally:
+        os.close(fd)
+
+
+async def finish_in_thread(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:  # noqa: ANN401
+    """``asyncio.to_thread`` that does not return, cancelled or not, before ``fn`` has: for a store call made under ``registration_lock``, which
+    must not be released while the call still changes the folder."""
+    call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+    running = asyncio.get_running_loop().run_in_executor(None, call)  # not a task: a loop shutting down does not cancel it
+    try:
+        return await asyncio.shield(running)
+    except asyncio.CancelledError:
+        while not running.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait([running])
+        if not running.cancelled():
+            running.exception()  # seen: the cancellation is what is raised
+        raise
+
+
+def _is_gone(path: Path) -> bool:
+    """Nothing is at ``path``. Not ``Path.exists()``: a folder that cannot be read is not a folder that is gone."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+async def remove_under_registration_lock(repo: Repo, fn: Callable[..., _T], *args: Any, wait: float | None = None) -> _T | bool:  # noqa: ANN401
+    """Run ``fn``, a removal of ``repo``'s folder, while no registration of its user is under way. Every removal a request or an event makes goes
+    through here.
+
+    With no folder there is nothing to remove: no lock is taken (no file is made for a key that was never there) and ``fn`` is not called, so a
+    registration that makes the folder just after is left alone."""
+    if not _is_gone(repo.dir):
+        seconds = REGISTRATION_LOCK_WAIT_SECONDS if wait is None else wait
+        try:
+            async with registration_lock(repo.dir.parent, seconds, make_folder=False):
+                return await finish_in_thread(fn, *args)
+        except _NoOrgFolder:
+            pass  # purged since the look, or while this waited
+    await finish_in_thread(repo.forget_removed)
+    return True
+
+
 def remove_user_dir(org_id: str, user_id: str, base: Path | None = None) -> bool:
     """Delete everything a user pushed in an org, once their connectors are deleted. True when something was there.
 
@@ -525,7 +654,7 @@ class Diff:
 
 
 _flock_state: dict[str, list[Any]] = {}  # per repository directory: [depth, fd]; changed only by the thread that holds the thread lock
-LOCK_WAIT_SECONDS = float(os.environ.get("PIPESHUB_LOCAL_REPO_LOCK_WAIT_SECONDS") or 60)
+LOCK_WAIT_SECONDS = _wait_from_env("PIPESHUB_LOCAL_REPO_LOCK_WAIT_SECONDS", 60)
 
 
 class _RepoLock:
@@ -2993,6 +3122,17 @@ class Repo:
                 _warn("local_repo.remove_failed", level=logging.ERROR, repo_key=self.key)
                 raise StoreError("remove_failed") from exc
             return True
+
+    def forget_removed(self) -> None:
+        """What ``destroy`` still does for a folder that is already gone. It is looked at again under the store lock, which every writer of the
+        summary holds: a repository registered since the first look is not forgotten."""
+        base = self.dir.parents[2]
+        with contextlib.suppress(OSError, StoreError, sqlite3.Error), _store_lock(base):
+            if not _is_gone(self.dir):
+                return
+            with _builds_guard:
+                _orphans.pop(str(self.dir), None)
+            budget.forget_repo(base, str(self.dir.relative_to(base)), _physical_of)
 
 
 JANITOR_CURSOR = ".janitor.json"
