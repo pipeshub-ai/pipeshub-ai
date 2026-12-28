@@ -165,7 +165,7 @@ class TestExpand:
         assert exc.value.status_code == 422
         detail = exc.value.detail
         assert (detail["code"], detail["names"]) == ("command_saved_by_agent", [])
-        assert '"Use the triage skill"' in detail["message"]
+        assert '"Use the skill", then its name' in detail["message"]
         assert ("on its own" in detail["message"]) is not on_its_own
         assert "rec-1" not in detail["message"] and "Look up" not in detail["message"]
 

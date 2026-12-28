@@ -1062,12 +1062,12 @@ async def expand_command(request: Request, name: str, payload: ExpandRequest) ->
         )
     if not is_source_free(content_label(m)):
         # A command's text becomes the question, which names no sources. Loaded by the agent, its answer names them.
-        ask = f'"Use the {name} skill", followed by your details.'
+        ask = '"Use the skill", then its name and your details.'
         raise HTTPException(
             status_code=422,
             detail={
                 "code": "command_saved_by_agent",
-                "message": f"/{name} holds text the agent saved or whose sources aren't known, so it can't be run as a command. " + (
+                "message": "This command holds text the agent saved or whose sources aren't known, so it can't be run as a command. " + (
                     f"Type this as a message instead: {ask}" if m.invocation_model else
                     'On the Skills page, turn on "The agent may also use it on its own" for this skill. '
                     f"Then type this as a message: {ask}"
