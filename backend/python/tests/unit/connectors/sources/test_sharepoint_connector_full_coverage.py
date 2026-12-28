@@ -20,7 +20,6 @@ from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     NOT_REINDEXED,
     SharePointConnector,
-    SharePointSubscriptionManager,
     SiteMetadata,
 )
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
@@ -176,6 +175,7 @@ class TestStreamRecord:
                 file_name=record.record_name,
                 connector=connector.display_name,
                 public_only=public_only_for_scope(connector.scope),
+                read_only=connector._read_only,
             )
 
     @pytest.mark.asyncio
@@ -1096,6 +1096,9 @@ class TestRunIncrementalSync:
         connector._get_all_sites = AsyncMock(return_value=[mock_site])
         connector._get_site_permissions = AsyncMock(return_value=[])
         connector.notify = AsyncMock()
+        # Never confirmed, so past the freshness bound: a site that failed is withdrawn.
+        connector.data_entities_processor.on_record_group_deleted = AsyncMock()
+        connector._forget_site = AsyncMock()
         connector.drive_delta_sync_point = MagicMock()
         connector.drive_delta_sync_point.read_sync_point = AsyncMock(return_value=None)
         connector.drive_delta_sync_point.update_sync_point = AsyncMock()
@@ -1932,156 +1935,6 @@ class TestCreateConnector:
 
 
 # ===========================================================================
-# SharePointSubscriptionManager
-# ===========================================================================
-
-
-class TestSharePointSubscriptionManager:
-
-    def _make_manager(self):
-        mock_client = MagicMock()
-        logger = logging.getLogger("test.subscriptions")
-        return SharePointSubscriptionManager(mock_client, logger)
-
-    @pytest.mark.asyncio
-    async def test_create_site_subscription_success(self):
-        manager = self._make_manager()
-        mock_result = MagicMock()
-        mock_result.id = "sub-1"
-        manager.client.subscriptions = MagicMock()
-        manager.client.subscriptions.post = AsyncMock(return_value=mock_result)
-
-        result = await manager.create_site_subscription("site-1", "https://webhook.url/notify")
-        assert result == "sub-1"
-        assert "sites/site-1" in manager.subscriptions
-
-    @pytest.mark.asyncio
-    async def test_create_site_subscription_no_result(self):
-        manager = self._make_manager()
-        manager.client.subscriptions = MagicMock()
-        manager.client.subscriptions.post = AsyncMock(return_value=None)
-
-        result = await manager.create_site_subscription("site-1", "https://webhook.url/notify")
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_create_site_subscription_error(self):
-        manager = self._make_manager()
-        manager.client.subscriptions = MagicMock()
-        manager.client.subscriptions.post = AsyncMock(side_effect=Exception("api error"))
-
-        result = await manager.create_site_subscription("site-1", "https://webhook.url/notify")
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_create_drive_subscription_success(self):
-        manager = self._make_manager()
-        mock_result = MagicMock()
-        mock_result.id = "sub-drive-1"
-        manager.client.subscriptions = MagicMock()
-        manager.client.subscriptions.post = AsyncMock(return_value=mock_result)
-
-        result = await manager.create_drive_subscription("site-1", "drive-1", "https://webhook.url")
-        assert result == "sub-drive-1"
-        assert "sites/site-1/drives/drive-1" in manager.subscriptions
-
-    @pytest.mark.asyncio
-    async def test_create_drive_subscription_no_result(self):
-        manager = self._make_manager()
-        manager.client.subscriptions = MagicMock()
-        manager.client.subscriptions.post = AsyncMock(return_value=None)
-
-        result = await manager.create_drive_subscription("site-1", "drive-1", "https://webhook.url")
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_create_drive_subscription_error(self):
-        manager = self._make_manager()
-        manager.client.subscriptions = MagicMock()
-        manager.client.subscriptions.post = AsyncMock(side_effect=Exception("fail"))
-
-        result = await manager.create_drive_subscription("site-1", "drive-1", "https://webhook.url")
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_renew_subscription_success(self):
-        manager = self._make_manager()
-        manager.client.subscriptions = MagicMock()
-        mock_builder = MagicMock()
-        mock_builder.patch = AsyncMock()
-        manager.client.subscriptions.by_subscription_id = MagicMock(return_value=mock_builder)
-
-        result = await manager.renew_subscription("sub-1")
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_renew_subscription_error(self):
-        manager = self._make_manager()
-        manager.client.subscriptions = MagicMock()
-        mock_builder = MagicMock()
-        mock_builder.patch = AsyncMock(side_effect=Exception("expired"))
-        manager.client.subscriptions.by_subscription_id = MagicMock(return_value=mock_builder)
-
-        result = await manager.renew_subscription("sub-1")
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_delete_subscription_success(self):
-        manager = self._make_manager()
-        manager.subscriptions = {"sites/site-1": "sub-1"}
-        manager.client.subscriptions = MagicMock()
-        mock_builder = MagicMock()
-        mock_builder.delete = AsyncMock()
-        manager.client.subscriptions.by_subscription_id = MagicMock(return_value=mock_builder)
-
-        result = await manager.delete_subscription("sub-1")
-        assert result is True
-        assert "sites/site-1" not in manager.subscriptions
-
-    @pytest.mark.asyncio
-    async def test_delete_subscription_not_tracked(self):
-        manager = self._make_manager()
-        manager.subscriptions = {}
-        manager.client.subscriptions = MagicMock()
-        mock_builder = MagicMock()
-        mock_builder.delete = AsyncMock()
-        manager.client.subscriptions.by_subscription_id = MagicMock(return_value=mock_builder)
-
-        result = await manager.delete_subscription("sub-unknown")
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_delete_subscription_error(self):
-        manager = self._make_manager()
-        manager.client.subscriptions = MagicMock()
-        mock_builder = MagicMock()
-        mock_builder.delete = AsyncMock(side_effect=Exception("not found"))
-        manager.client.subscriptions.by_subscription_id = MagicMock(return_value=mock_builder)
-
-        result = await manager.delete_subscription("sub-1")
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_cleanup_subscriptions(self):
-        manager = self._make_manager()
-        manager.subscriptions = {"res1": "sub-1", "res2": "sub-2"}
-        manager.delete_subscription = AsyncMock(return_value=True)
-
-        await manager.cleanup_subscriptions()
-
-        assert manager.delete_subscription.call_count == 2
-        assert len(manager.subscriptions) == 0
-
-    @pytest.mark.asyncio
-    async def test_cleanup_subscriptions_error(self):
-        manager = self._make_manager()
-        manager.subscriptions = {"res1": "sub-1"}
-        manager.delete_subscription = AsyncMock(side_effect=Exception("cleanup fail"))
-
-        await manager.cleanup_subscriptions()
-
-
-# ===========================================================================
 # handle_webhook_notification
 # ===========================================================================
 
@@ -2149,6 +2002,7 @@ class TestTestConnectionAndAccess:
             yield {"results": []}
 
         connector._sharepoint_rest_pages = rest_pages
+        connector.config_service.get_config = AsyncMock(return_value=None)  # no saved filters: the root is tested
         result = await connector.test_connection_and_access()
         assert result is True
         connector.client.sites.get.assert_awaited_once()
@@ -2157,6 +2011,7 @@ class TestTestConnectionAndAccess:
     @pytest.mark.asyncio
     async def test_sharepoint_rest_failure_returns_false(self):
         connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(return_value=None)  # no stored filters: the root site is tested
         connector.client = MagicMock()
         connector.client.sites.by_site_id.return_value.get = AsyncMock(
             return_value=MagicMock(web_url="https://contoso.sharepoint.com")

@@ -230,6 +230,14 @@ def _in_turn(users: list, cursor: str) -> list:
     return [u for u in users if u.source_user_id > cursor] + [u for u in users if u.source_user_id <= cursor]
 
 
+def _parses(raw: object) -> bool:
+    """Whether a stored id list reads as one (absent or empty counts as an empty list)."""
+    try:
+        return isinstance(json.loads(raw or "[]"), list)
+    except (TypeError, ValueError):
+        return False
+
+
 def _ids(raw: object) -> set[str]:
     try:
         ids = json.loads(raw or "[]")
@@ -273,13 +281,15 @@ class GroupMemberGrace:
         self.connector, self.sync_point = connector, sync_point
         self.streaks: dict[str, int] | None = None
         self.pending: set[str] = set()
+        self.not_found_before: set[str] = set()
+        self.not_found: set[str] = set()
         self.saved: dict[str, str] = {}
         self.closed: list[str] = []
         self.counted: set[str] = set()
         self.blocked = False
 
     async def load(self) -> None:
-        self.closed, self.counted, self.blocked = [], set(), False
+        self.closed, self.counted, self.blocked, self.not_found = [], set(), False, set()
         try:
             state = await self.sync_point.read_sync_point(GROUP_CHECK_KEY) or {}
         except Exception as e:
@@ -293,13 +303,38 @@ class GroupMemberGrace:
             saved = {}
         self.streaks = {k: v for k, v in saved.items() if isinstance(v, int)} if isinstance(saved, dict) else {}
         self.pending = _ids(state.get("pending_notice"))
+        if not _parses(state.get("pending_notice")):
+            # Which close notices went out is unknown, so none counts as delivered: every group past the grace is owed.
+            self.pending = {k for k, v in self.streaks.items() if v >= UNCONFIRMED_SYNCS_BEFORE_CLOSE}
+            self.connector.logger.warning(
+                f"The owed group notices could not be read; {len(self.pending)} closed group(s) are told again")
+        # A group whose own read answered 404 last sync: a second 404 in a row confirms it is gone.
+        self.not_found_before = _ids(state.get("not_found"))
         self.saved = self._state()
+        if self.not_found_before:
+            self.saved["not_found"] = json.dumps(sorted(self.not_found_before))  # so this sync's save clears it
 
     def read(self, group_id: str) -> None:
         if self.streaks is not None:
             self.streaks.pop(group_id, None)
             # Its members are written back, so an owed notice of its close would no longer be true.
             self.pending.discard(group_id)
+
+    def missing(self, group_id: str) -> bool:
+        """The group's own read answered 404. True when that confirms it is gone (it answered 404 the sync before
+        too): its count and any owed notice go. Once only, it may still be there (a replica behind, a brief outage),
+        so both stay and the next sync reads it again."""
+        if group_id in self.not_found_before:
+            if group_id in self.pending:
+                # Low and accepted: a group that still exists but answered 404 twice keeps no access, untold.
+                self.connector.logger.warning(
+                    f"Group {group_id} answered 404 on two syncs in a row and is taken as deleted; "
+                    "the owed notice of its close is not sent"
+                )
+            self.read(group_id)
+            return True
+        self.not_found.add(group_id)
+        return False
 
     def closed_ids(self) -> list[str]:
         """The groups already past the grace that this sync has not read yet."""
@@ -359,7 +394,13 @@ class GroupMemberGrace:
         await self._save()
 
     def _state(self) -> dict[str, str]:
-        return {"streaks": json.dumps(self.streaks or {}, sort_keys=True), "pending_notice": json.dumps(sorted(self.pending))}
+        # Every field every time, empty ones too: the store merges a write into the stored point, so a field left out
+        # keeps its old value, and a group once answered 404 for would stay one 404 short of deleted for good.
+        return {
+            "streaks": json.dumps(self.streaks or {}, sort_keys=True),
+            "pending_notice": json.dumps(sorted(self.pending)),
+            "not_found": json.dumps(sorted(self.not_found)),
+        }
 
     async def _save(self) -> bool:
         """Whether the sync point holds this state now."""

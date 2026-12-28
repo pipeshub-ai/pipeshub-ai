@@ -191,6 +191,17 @@ describe("environments", () => {
   });
 });
 
+describe("operator settings", () => {
+  test("READ_ONLY_SOURCES and SHAREPOINT_PERMISSION_RESCAN_HOURS reach every service when set, and nothing when unset", () => {
+    const set = { ...ctx(), host: { PATH: "/usr/bin", READ_ONLY_SOURCES: "true", SHAREPOINT_PERMISSION_RESCAN_HOURS: "6" } };
+    for (const env of Object.values(serviceEnvs(set))) {
+      assert.equal(env.READ_ONLY_SOURCES, "true");
+      assert.equal(env.SHAREPOINT_PERMISSION_RESCAN_HOURS, "6");
+    }
+    for (const env of Object.values(serviceEnvs(ctx()))) assert.ok(!("READ_ONLY_SOURCES" in env));
+  });
+});
+
 describe("postgres settings", () => {
   test("loopback TCP, the picked port, an owner-only socket in the data folder", () => {
     const conf = postgresConf(ctx(), {}, "linux");

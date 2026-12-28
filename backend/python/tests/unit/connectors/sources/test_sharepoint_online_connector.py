@@ -61,6 +61,7 @@ def _make_mock_deps():
     dep.org_id = "org-sp-cov"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
+    dep.get_all_user_groups = AsyncMock(return_value=[])
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
     dep.on_record_deleted = AsyncMock()
@@ -2071,6 +2072,7 @@ class TestSyncAzureAdGroups:
         c.user_group_sync_point.update_sync_point = AsyncMock()
         c._get_initial_delta_link = AsyncMock(return_value="https://graph.microsoft.com/delta?token=xxx")
         c._perform_initial_full_sync = AsyncMock()
+        c.msgraph_client = MagicMock()
 
         await c._sync_azure_ad_groups()
         c._perform_initial_full_sync.assert_called_once()
@@ -2742,6 +2744,9 @@ class TestRunSync:
         c._pass_site_ids_filters = MagicMock(return_value=True)
         c._get_site_permissions = AsyncMock(return_value=[])
         c._sync_site_content = AsyncMock(side_effect=Exception("site sync fail"))
+        # Never confirmed, so past the freshness bound: the site that failed is withdrawn.
+        c.data_entities_processor.on_record_group_deleted = AsyncMock()
+        c._forget_site = AsyncMock()
 
         site = _make_site()
         c._get_all_sites = AsyncMock(return_value=[site])

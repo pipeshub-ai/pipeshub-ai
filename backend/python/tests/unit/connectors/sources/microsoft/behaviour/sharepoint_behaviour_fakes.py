@@ -89,6 +89,11 @@ def route_sharepoint_http(monkeypatch: pytest.MonkeyPatch, stub: MicrosoftCloudS
         return real_async_client(*args, **kwargs)
 
     monkeypatch.setattr(f"{MODULE}.httpx", SimpleNamespace(**{**vars(httpx), "AsyncClient": _async_client}))
+    # The SharePoint REST clients are built by the read-only guard: its last hop is the stub, the guard stays in front.
+    monkeypatch.setattr(
+        "app.sources.client.http.read_only.httpx",
+        SimpleNamespace(**{**vars(httpx), "AsyncHTTPTransport": lambda *_a, **_k: httpx.MockTransport(stub)}),
+    )
     # The connector no longer imports aiohttp; kept for a module that still does.
     monkeypatch.setattr(
         f"{MODULE}.aiohttp", SimpleNamespace(**{**vars(aiohttp), "ClientSession": lambda *a, **k: _AiohttpSession(stub)}),
@@ -130,8 +135,8 @@ def delta_path(drive_id: str = DRIVE_ID, site_id: str = SITE_ID) -> str:
     return f"/v1.0/sites/{site_id}/drives/{drive_id}/root/delta"
 
 
-def delta_url(token: str, drive_id: str = DRIVE_ID) -> str:
-    return f"{GRAPH}/sites/{SITE_ID}/drives/{drive_id}/root/delta?token={token}"
+def delta_url(token: str, drive_id: str = DRIVE_ID, site_id: str = SITE_ID) -> str:
+    return f"{GRAPH}/sites/{site_id}/drives/{drive_id}/root/delta?token={token}"
 
 
 def drive_payload(drive_id: str = DRIVE_ID, name: str = "Documents") -> dict[str, Any]:
@@ -237,11 +242,11 @@ def unique_list_items(*items: tuple[int, str]) -> dict[str, Any]:
 
 def serve_library_permissions(
     stub: MicrosoftCloudStub, *, unique: bool = False, unique_items: tuple[tuple[int, str], ...] = (),
-    role_assignments: tuple[dict[str, Any], ...] = (), drive_id: str = DRIVE_ID,
+    role_assignments: tuple[dict[str, Any], ...] = (), drive_id: str = DRIVE_ID, name: str = "Documents",
 ) -> None:
-    """The drive's SharePoint ids on Graph, and its list on SharePoint REST."""
+    """The drive as Graph returns it, with its SharePoint ids, and its list on SharePoint REST."""
     stub.on("GET", f"/v1.0/drives/{drive_id}",
-            {"id": drive_id, "sharePointIds": {"listId": LIST_ID, "siteUrl": SITE_URL}})
+            {**drive_payload(drive_id, name), "sharePointIds": {"listId": LIST_ID, "siteUrl": SITE_URL}})
     stub.on("GET", LIBRARY_REST, rest_body({"Id": LIST_ID, "HasUniqueRoleAssignments": unique}))
     stub.on("GET", f"{LIBRARY_REST}/items", unique_list_items(*unique_items))
     stub.on("GET", f"{LIBRARY_REST}/roleassignments", rest_results(*role_assignments))

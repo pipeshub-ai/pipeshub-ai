@@ -99,7 +99,7 @@ class TestLiveShapes:
     @pytest.mark.parametrize("name", ["DELETE/file", "DELETE/folder", "DELETE/web_link"])
     def test_a_delete_is_applied_on_read(self, name) -> None:
         out = classify(live(name), live=True)
-        assert out.delete == live(name)["source"]["item_id"] and out.marks == []
+        assert out.deleted == live(name)["source"]["item_id"] and out.marks == []
 
     @pytest.mark.parametrize("name", sorted(n for n in LIVE if n.split("/")[0] in {
         "UPLOAD", "EDIT", "MOVE", "RENAME", "COPY", "UNDELETE", "SHARE", "UNSHARE", "ITEM_SHARED_UPDATE"}))
@@ -117,7 +117,7 @@ class TestLiveShapes:
             event = variant["example"]
             if event["event_type"] in BOX_EVENTS_ACTED_ON:
                 out = classify(event, live=True)
-                assert out.marks or out.delete, name
+                assert out.marks or out.deleted, name
 
 
 class TestOlderShapes:

@@ -225,7 +225,8 @@ export function outboundOutput(stdout: string): Record<string, string> {
 /** What every process may see besides its own credentials. */
 function common(c: Ctx): Record<string, string> {
   const h = c.host ?? process.env;
-  const pass = Object.fromEntries(["TMPDIR", "LOG_LEVEL", "TELEMETRY_COLLECTION_FLAG"].flatMap((k) => (h[k] ? [[k, h[k]!]] : [])));
+  const passed = ["TMPDIR", "LOG_LEVEL", "TELEMETRY_COLLECTION_FLAG", "READ_ONLY_SOURCES", "SHAREPOINT_PERMISSION_RESCAN_HOURS"];
+  const pass = Object.fromEntries(passed.flatMap((k) => (h[k] ? [[k, h[k]!]] : [])));
   return {
     PATH: h.PATH ?? "/usr/bin:/bin", HOME: c.layout.home, LANG: "C.UTF-8", ...pass,
     NODE_ENV: "production", PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1",
