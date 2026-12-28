@@ -142,6 +142,7 @@ from app.connectors.sources.atlassian.core.people import (
     product_access_needs_confirming,
     ticket_people,
 )
+from app.connectors.sources.atlassian.core.project_access import with_stored_groups
 from app.connectors.sources.atlassian.core.read_outcome import (
     JiraReadError,
     StoredAccessReadError,
@@ -225,7 +226,7 @@ from app.models.entities import (
     SourcePerson,
     TicketRecord,
 )
-from app.models.permission import EntityType, Permission, PermissionType
+from app.models.permission import EntityType, Permission
 from app.modules.attributes.values_pass import ChunkRead
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import (
@@ -1950,44 +1951,20 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         return kept
 
     async def _with_stored_groups(self, group: RecordGroup, permissions: list[Permission]) -> list[Permission]:
-        """What was read of a project's access, plus every group already stored on it.
-
-        An application role only ever grants groups, so after a refused role list any stored group may
-        come from it and is kept. People, project roles and everyone else were read, removals included.
-        """
-        external_id = str(group.external_group_id)
-        processor = self.data_entities_processor
-        collection = CollectionNames.RECORD_GROUPS.value
-        try:
-            stored = await processor.get_record_group_by_external_id(self.connector_id, external_id)
-            groups = await processor.get_groups_with_permission_to_node(stored.id, collection, raise_on_error=True)
-            users = await processor.get_users_with_permission_to_node(stored.id, collection, raise_on_error=True)
-        except Exception as e:
-            raise StoredAccessReadError(f"Could not read the stored access of project {external_id}: {e}") from e
-        # The connected account's fallback grant is for a project with nothing stored. Here it keeps the grant it had,
-        # also when Jira now hides its email: its stored link still holds the address.
-        fallback = self._refused_role_grants.get(group.short_name)
-        permissions = [p for p in permissions if p is not fallback]
+        """What was read of a project's access, plus every group already stored on it."""
+        # The account keeps its grant also when Jira now hides its email: its stored link still holds the address.
         own_id = self._authenticated_jira_account_id
         own_emails = {(u.email or "").lower() for u in self._stored_app_users if own_id and u.source_user_id == own_id}
-        own_emails = (own_emails | {(self._authenticated_jira_email or "").lower()}) - {""}
-        own_stored = next((u.email for u in users if (u.email or "").lower() in own_emails), None)
-        if own_stored and not any(
-            p.entity_type == EntityType.USER and (p.email or "").lower() in own_emails for p in permissions
-        ):
-            permissions.append(Permission(
-                entity_type=EntityType.USER, email=own_stored, external_id=own_id, type=PermissionType.READ,
-            ))
-        read = {p.external_id for p in permissions if p.entity_type == EntityType.GROUP}
-        unread = [g.source_user_group_id for g in groups if g.source_user_group_id not in read]
+        permissions, unread = await with_stored_groups(
+            self.data_entities_processor, self.connector_id, group, permissions,
+            fallback=self._refused_role_grants.get(group.short_name), own_id=own_id,
+            own_emails=(own_emails | {(self._authenticated_jira_email or "").lower()}) - {""},
+        )
         if unread:
             self.kept_unread_access = True
             self.logger.info("Keeping %d stored group(s) of project %s that this sync could not confirm",
-                             len(unread), group.short_name)
-        return permissions + [
-            Permission(entity_type=EntityType.GROUP, external_id=group_id, type=PermissionType.READ)
-            for group_id in unread
-        ]
+                             unread, group.short_name)
+        return permissions
 
     async def _update_issues_sync_checkpoint(self, stats: dict[str, int], project_count: int) -> None:
         """

@@ -18,6 +18,7 @@ from atlassian_behaviour_fakes import (
     FakeCheckpointStore,
     FakeConfigService,
     FakeRecordsDb,
+    StoredGrantLists,
     json_response,
     logged,
     record_logs,
@@ -28,6 +29,12 @@ from fastapi import HTTPException
 from app.config.constants.arangodb import AccessRule, CollectionNames
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.sync import sync_runner
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    reset_run_stats,
+    unread_parts,
+)
 from app.connectors.core.sync.sync_errors import classify_sync_error
 from app.ee.permission_sync.jira_issue_security import (
     IssueSecurityContext,
@@ -59,7 +66,7 @@ FAKE_PAT = "fake-jira-pat-for-tests"
 EPIC_FIELD = "customfield_10100"
 
 
-class JiraRecordsDb(FakeRecordsDb):
+class JiraRecordsDb(StoredGrantLists, FakeRecordsDb):
     """Adds the users/roles side of ``DataSourceEntitiesProcessor`` that Jira uses."""
 
     def __init__(self) -> None:
@@ -685,6 +692,88 @@ class TestAccessControlSafety:
         assert not any(p.external_id == "jira-software-users" for p in acl)
         assert not any(p.entity_type == EntityType.ORG for p in acl), "never widen to the whole org"
         assert any("admin permission" in t for t in notes.titles())
+
+    async def test_application_roles_forbidden_keep_the_stored_access_until_they_are_read_again(
+        self, jira, db, store, search, caplog
+    ) -> None:
+        stub_site(jira, search)
+        connector, notes = await make_connector(db, store)
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            before = acl_summary(db.record_group_permissions["10000"])
+            assert any(external_id == "jira-software-users" for _, _, external_id, _ in before)
+            assert unread_parts() == 0
+
+            jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+            caplog.clear()
+            await connector.run_sync()
+            assert unread_parts() == 1, "the run ends partial, not succeeded"
+        finally:
+            reset_run_stats(token)
+        assert acl_summary(db.record_group_permissions["10000"]) == before, "a 403 doesn't mean the role has no groups"
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING
+                    and ("application role" in r.getMessage() or "stored access" in r.getMessage())]
+        assert len(warnings) == 1, warnings
+        assert "keep their stored groups" in warnings[0]
+        [notice] = [n for n in notes.sent if "application roles" in n["title"]]
+        assert "finish only in part" in notice["message"]
+        assert "even a group since taken off the project" in notice["message"]
+
+        store.sync_points.clear()
+        await run_full_sync(connector, db)
+        assert acl_summary(db.record_group_permissions["10000"]) == before, "the role's group survives a full sync's unlink"
+
+        # Readable again, and meanwhile the project lost every other holder.
+        jira.on("GET", f"{API}/applicationrole", json_response([{"key": "jira-software", "groups": ["devs"]}]))
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole", "parameter": "jira-software"}}]})
+        await connector.run_sync()
+        assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == [
+            (EntityType.GROUP, "devs")], "the real access, removals included"
+
+    @pytest.mark.parametrize("holder", [
+        pytest.param({"type": "applicationRole", "parameter": "jira-software"}, id="named role"),
+        pytest.param({"type": "applicationRole"}, id="any logged-in user"),
+    ])
+    async def test_what_was_read_still_applies_while_application_roles_are_forbidden(
+        self, jira, db, store, search, holder
+    ) -> None:
+        """Bob is taken off the project, and an organisation grant is left from an earlier version: both go."""
+        stub_site(jira, search)
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        db.record_group_permissions["10000"].append(
+            Permission(entity_type=EntityType.ORG, external_id="all_licensed_users", type=PermissionType.READ))
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": holder}]})
+
+        await connector.run_sync()
+
+        assert {(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]} == {
+            (EntityType.GROUP, "devs"), (EntityType.GROUP, "jira-software-users")}
+
+    @pytest.mark.parametrize("unread", ["user list", "handover"])
+    async def test_forbidden_application_roles_with_something_else_unread_change_no_grant(
+        self, jira, db, store, search, monkeypatch, unread
+    ) -> None:
+        stub_site(jira, search)
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        before = acl_summary(db.record_group_permissions["10000"])
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole", "parameter": "jira-software"}},
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "user", "parameter": "zed-key"}}]})
+        if unread == "user list":
+            monkeypatch.setattr(connector, "_directory_read_complete", lambda: False)
+        else:
+            monkeypatch.setattr(connector, "_names_unproven_handover", lambda *keys: "zed-key" in keys)
+
+        await connector.run_sync()
+
+        assert acl_summary(db.record_group_permissions["10000"]) == before
 
     async def test_application_roles_forbidden_with_no_owner_email_keeps_the_project_acl(self, jira, db, store, search) -> None:
         stub_site(jira, search)

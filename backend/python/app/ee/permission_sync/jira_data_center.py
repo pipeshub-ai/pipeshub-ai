@@ -12,6 +12,7 @@ key a company-wide connector reads none of this (the processor's licence gate).
 """
 
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from itertools import groupby
 from typing import Any, NamedTuple, Optional
@@ -417,32 +418,30 @@ class JiraDataCenterPermissionsMixin:
                                         external_id=group_key_value,
                                         type=PermissionType.READ
                                     ))
-                    elif self._app_roles_forbidden and self.creator_email:
-                        # API returned 403 — can't resolve role to groups,
-                        # grant only the configuring user instead of over-granting to ORG
-                        user_key = f"user:{self.creator_email.lower()}"
-                        if user_key not in seen_holders:
-                            seen_holders.add(user_key)
-                            permissions.append(Permission(
-                                entity_type=EntityType.USER,
-                                email=self.creator_email,
-                                external_id=self._own_key,
-                                type=PermissionType.READ,
-                            ))
-                            self.logger.info(
-                                "applicationRole '%s' unresolvable (403) — granting the configuring user direct access on %s",
-                                role_key, project_key
-                            )
                     elif self._app_roles_unread or self._app_roles_forbidden:
-                        # Unread, or refused (403) with no configuring user email to grant instead.
-                        # The role's groups are unknown, not none: run_sync keeps this project's
-                        # stored access, or saves what was read when nothing is stored.
+                        # Unread or refused (403): the role's groups are unknown, not none. run_sync keeps this
+                        # project's stored access (after a refusal, its stored groups), or saves what was read when
+                        # nothing is stored.
                         self._projects_naming_unread_roles.add(project_key)
-                        self.logger.warning(
+                        self.logger.log(
+                            # A refused list has already been logged as this run's one warning.
+                            logging.INFO if self._app_roles_forbidden else logging.WARNING,
                             "Cannot resolve applicationRole '%s' for project %s: the application roles "
                             "could not be read",
                             role_key, project_key,
                         )
+                        user_key = f"user:{(self.creator_email or '').lower()}"
+                        if self._app_roles_forbidden and self.creator_email and user_key not in seen_holders:
+                            # For a project with nothing stored: only the configuring user, never ORG.
+                            seen_holders.add(user_key)
+                            fallback = Permission(
+                                entity_type=EntityType.USER,
+                                email=self.creator_email,
+                                external_id=self._own_key,
+                                type=PermissionType.READ,
+                            )
+                            self._refused_role_grants[project_key] = fallback
+                            permissions.append(fallback)
                     else:
                         self.logger.warning(
                             "Cannot resolve applicationRole '%s' for project %s — skipping",

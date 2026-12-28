@@ -10,7 +10,6 @@ import json
 import logging
 from collections.abc import Callable, Iterator
 from datetime import datetime
-from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
@@ -21,6 +20,7 @@ from atlassian_behaviour_fakes import (
     AtlassianApiStub,
     FakeCheckpointStore,
     FakeConfigService,
+    StoredGrantLists,
     json_response,
     run_full_sync,
 )
@@ -431,35 +431,17 @@ class TestRateLimits:
         assert saved_members(site_db, "grp-dev") == ["ana@acme.com"]
 
 
-class SiteDb(CloudRecordsDb):
+class SiteDb(StoredGrantLists, CloudRecordsDb):
     """Adds the role writes and the PipesHub user a full Jira Cloud sync needs."""
 
     def __init__(self) -> None:
         super().__init__()
         self.active_users = [type("U", (), {"email": "ana@acme.com"})()]
         self.app_roles: dict[str, list[Any]] = {}
-        self.fail_stored_grant_lists = False
 
     async def on_new_app_roles(self, roles: list[tuple[Any, list[Any]]]) -> None:
         for role, members in roles:
             self.app_roles[role.source_role_id] = list(members)
-
-    async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> SimpleNamespace:
-        return SimpleNamespace(id=external_id)
-
-    async def get_groups_with_permission_to_node(
-        self, node_id: str, collection: str, *, raise_on_error: bool = False
-    ) -> list[SimpleNamespace]:
-        if self.fail_stored_grant_lists:
-            raise RuntimeError("database unavailable")
-        return [SimpleNamespace(source_user_group_id=p.external_id) for p in self.record_group_permissions[node_id]
-                if p.entity_type == EntityType.GROUP]
-
-    async def get_users_with_permission_to_node(
-        self, node_id: str, collection: str, *, raise_on_error: bool = False
-    ) -> list[SimpleNamespace]:
-        return [SimpleNamespace(email=p.email) for p in self.record_group_permissions[node_id]
-                if p.entity_type == EntityType.USER]
 
     async def withdraw_team_app_edge(self, connector_id: str) -> None:
         self.team_gate_open = False
