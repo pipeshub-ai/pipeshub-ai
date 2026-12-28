@@ -612,6 +612,18 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
     });
   }
 
+  async detachIngestClients(orgId: string, userId: string): Promise<void> {
+    const id = oidOf(userId);
+    if (!id) return;
+    await inOrgUnit(orgId, undefined, true, async (k) => {
+      await k.query(
+        `/* pipeshub:oauth.app_detach_ingest */ UPDATE oauth.apps SET token_identity_user_id = NULL, version = version + 1, updated_at = $4
+            WHERE org_id = $1 AND token_identity_user_id = $2 AND is_deleted AND starts_with(client_id, $3)`,
+        [k.orgId, id, INGEST_APP_CLIENT_ID_PREFIX, new Date()],
+      );
+    });
+  }
+
   async listClientIdsActingAs(userId: string): Promise<string[]> {
     const id = oidOf(userId);
     if (!id) return [];
