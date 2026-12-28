@@ -213,6 +213,9 @@ class Driver:
             last = record.frames[-1] if record.frames else None
             if last is None or last.type in TERMINAL:
                 return
+            if stream.overdue:
+                record.notes.append(f"the turn did not end: {stream.error}")
+                return
             if record.run_id is None:
                 record.notes.append("the stream stopped before a terminal frame on a turn with no run to reattach to")
                 self._legacy_rest(record)

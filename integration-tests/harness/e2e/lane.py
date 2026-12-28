@@ -8,6 +8,7 @@ journal reader in the app container (``journal_read.js``) and Node's log. Standa
 from __future__ import annotations
 
 import json
+import math
 import os
 import shlex
 import subprocess
@@ -28,6 +29,9 @@ KIND_MATRIX = REPO / "deployment/helm/tests/kind_matrix.sh"
 HELM_STACKS = frozenset({"ST-2", "ST-6", "ST-7"})
 STATE_DIR = Path(os.environ.get("E2E_STATE_DIR", str(Path.home() / ".cache/pxh-e2e")))
 Json = dict[str, Any]
+# The longest one turn is read for. A run that waits keeps its stream open with comment lines, so a read never times
+# out: without an end of its own, one run that never finishes takes the lane's whole time and every later row with it.
+TURN_LIMIT_S = 600.0
 
 
 class StackError(RuntimeError):
@@ -112,17 +116,23 @@ class Stream:
     frames: list[Frame] = field(default_factory=list[Frame])
     dropped: bool = False
     error: str | None = None
+    overdue: bool = False
+    """The stream was still open when the turn's time was up."""
 
     @property
     def last_id(self) -> str | None:
         return next((f.id for f in reversed(self.frames) if f.id), None)
 
 
-def read_sse(response: Any, stop: Callable[[Frame], bool] | None = None) -> Iterator[Frame]:  # noqa: ANN401
+def read_sse(response: Any, stop: Callable[[Frame], bool] | None = None, *,  # noqa: ANN401
+             until: float = math.inf) -> Iterator[Frame]:
+    """The frames of the response, until ``stop`` says so; ``TimeoutError`` once ``time.monotonic()`` passes ``until``."""
     event: str | None = None
     frame_id: str | None = None
     data: list[str] = []
     for raw in response:
+        if time.monotonic() > until:
+            raise TimeoutError
         line = raw.decode().rstrip("\r\n")
         if line.startswith("id:"):
             frame_id = line[3:].strip()
@@ -190,8 +200,10 @@ class Api(Http):
         return answer
 
     def stream(self, method: str, path: str, body: object | None = None, *, headers: dict[str, str] | None = None,
-               stop: Callable[[Frame], bool] | None = None, timeout: float = 240) -> Stream:
-        """Reads an SSE response until it ends, ``stop`` says so (a dropped connection), or the read times out."""
+               stop: Callable[[Frame], bool] | None = None, timeout: float = 240,
+               limit: float = TURN_LIMIT_S) -> Stream:
+        """Reads an SSE response until it ends, ``stop`` says so (a dropped connection), a read times out, or it was
+        open for ``limit`` seconds (``overdue``)."""
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(f"{self.base}{path}", data=data, method=method)
         req.add_header("Content-Type", "application/json")
@@ -200,13 +212,14 @@ class Api(Http):
         for name, value in (headers or {}).items():
             req.add_header(name, value)
         out = Stream(status=0)
+        until = time.monotonic() + limit
         try:
             with urllib.request.urlopen(req, timeout=timeout) as response:
                 out.status = response.status
                 if "text/event-stream" not in response.headers.get("Content-Type", ""):
                     out.error = f"not a stream: {response.read()[:300]!r}"
                     return out
-                for frame in read_sse(response, stop):
+                for frame in read_sse(response, stop, until=until):
                     out.frames.append(frame)
                     if stop is not None and stop(frame):
                         out.dropped = True
@@ -215,6 +228,10 @@ class Api(Http):
             out.status, out.error = error.code, error.read().decode(errors="replace")[:500]
         except (TimeoutError, OSError) as error:
             out.error = f"{type(error).__name__}: {error}"
+            if time.monotonic() > until:
+                out.overdue = True
+                last = out.frames[-1] if out.frames else None
+                out.error = f"still open after {limit:.0f} s, last frame {(last.name or last.type) if last else None}"
         return out
 
 

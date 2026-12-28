@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import http.server
 import json
+import threading
+import time
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -731,3 +735,44 @@ def test_a_card_the_driver_leaves_is_never_answered() -> None:
     answered.run_id = "run-1"
     drv._decide(answered, card)
     assert [m for m, _ in posted] == ["POST"] and answered.decisions == ["denied"]
+
+
+def test_a_run_that_never_ends_fails_its_row_instead_of_the_whole_lane() -> None:
+    """Node keeps the stream of a waiting run open with comment lines, so no single read ever times out."""
+    import driver as e2e_driver
+    import lane
+
+    class Waiting(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b'id: j:2.1/0.0.0\ndata: {"type": "TEXT_MESSAGE_START"}\n\n')
+            with contextlib.suppress(OSError):      # the client has left
+                while True:
+                    self.wfile.write(b": keep-alive\n\n")
+                    time.sleep(0.01)
+
+        def log_message(self, *_args: object) -> None: ...
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Waiting)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        api = lane.Api(f"http://127.0.0.1:{server.server_port}", "a@example.com", "p")
+        api._token = "t"
+        stream = api.stream("GET", "/s", limit=0.2)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert stream.overdue and [f.type for f in stream.frames] == ["TEXT_MESSAGE_START"]
+
+    asked: list[str] = []
+    drv = object.__new__(e2e_driver.Driver)
+    drv.stack = SimpleNamespace(api=SimpleNamespace(stream=lambda *args, **_kw: asked.append(args[1]) or stream))
+    drv.paths = e2e_driver.Paths(None)
+    record = e2e_driver.TurnRecord("r1", None, session_id="s1")
+    record.run_id = "run-1"
+    drv._follow(record, stream)
+    assert asked == [] and record.notes == [f"the turn did not end: {stream.error}"]
+    assert "TEXT_MESSAGE_START" in str(stream.error)
