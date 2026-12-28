@@ -57,6 +57,8 @@ const STORE_CHECK_FOLDER = 'upload-store-check';
 /** How long a store that could not be tested is left before it is asked again. */
 const STORE_CHECK_RETRY_MS = 30 * 1000;
 const STORE_CHECK_TIMEOUT_MS = 10 * 1000;
+/** For the whole test: the SDK's calls have no deadline of their own. */
+const STORE_CHECK_DEADLINE_MS = 6 * STORE_CHECK_TIMEOUT_MS;
 const REFUSALS = new Set([400, 401, 403]);
 
 /** Per (endpoint, bucket): what the test said, shared by concurrent callers; an answer it could not give only until `until`. */
@@ -1339,7 +1341,11 @@ class AmazonS3Adapter implements StorageServiceInterface {
     let memo = SIGNED_HEADER_CHECKS.get(memoKey);
     if (memo === undefined || memo.until <= Date.now()) {
       const entry = {
-        answer: this.testSignedHeaders(),
+        answer: withDeadline(
+          this.testSignedHeaders(),
+          STORE_CHECK_DEADLINE_MS,
+          'The test of the store',
+        ).catch((error: unknown) => this.storeNotTested(error)),
         until: Number.POSITIVE_INFINITY,
       };
       SIGNED_HEADER_CHECKS.set(memoKey, entry);

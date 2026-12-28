@@ -8,7 +8,8 @@ import { preflight } from '../../../src/scripts/docstore-migrate/preflight';
 import { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
 import { conversationDocs } from './fixtures/conversation';
 import { contentDocs } from './fixtures/content';
-import { BACK_B, identityDocs } from './fixtures/identity';
+import { ADMIN_A, BACK_B, ORG_A, identityDocs } from './fixtures/identity';
+import { hashUsedAddress } from '../../../src/libs/repositories/used-address/types';
 import { haveMongod, startMongo } from './mongo-harness';
 import { World, startWorld } from './world';
 
@@ -66,6 +67,25 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       }
       await col('userActivities').updateMany({ orgId: org }, { $set: { holdsDone: true } });
       expect(reds(await run())).to.not.include('open_account_changes');
+    });
+
+    it('refuses while an address that an older release took from an account is not noted, and not for one its account has', async () => {
+      const row = { orgId: ORG_A, createdAt: new Date(), updatedAt: new Date() };
+      const counted = async (): Promise<string> => redMessage(await run(), 'open_account_changes');
+      await col('usedAddresses').insertOne({ ...row, addressHash: hashUsedAddress(String(ORG_A), 'Ada@acme.example'), accountId: ADMIN_A });
+      await col('users').updateOne({ _id: ADMIN_A as any }, { $set: { pushAddress: 'Ada@acme.example' } });
+      expect(await counted()).to.equal('');
+      await col('users').updateOne({ _id: ADMIN_A as any }, { $set: { email: 'ÀDA@acme.example', pushAddress: 'àda@acme.example' } });
+      await col('usedAddresses').updateOne({ accountId: ADMIN_A }, { $set: { addressHash: hashUsedAddress(String(ORG_A), 'àda@acme.example') } });
+      expect(await counted()).to.equal('');
+      const erased = await col('usedAddresses').insertOne({ ...row, addressHash: hashUsedAddress(String(ORG_A), 'erased@acme.example'), accountId: new ObjectId() });
+      expect(await counted()).to.match(/^1 account changes.*up to an hour, or restart the application/);
+      await col('usedAddresses').deleteOne({ _id: erased.insertedId });
+      // its row and the address its hold was decided for
+      await col('users').updateOne({ _id: ADMIN_A as any }, { $set: { email: 'ada.new@acme.example' } });
+      expect(await counted()).to.match(/^2 account changes/);
+      await col('org').updateOne({ _id: ORG_A as any }, { $set: { hadCustomSource: false } });
+      expect(await counted()).to.equal('');
     });
 
     it('is yellow, not red, when the import login is shut', async () => {

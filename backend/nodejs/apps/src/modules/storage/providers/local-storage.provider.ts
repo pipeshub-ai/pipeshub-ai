@@ -870,7 +870,12 @@ class LocalStorageAdapter implements StorageServiceInterface {
     if (target === null) return;
     await fs.rm(target, { force: true });
     const folder = path.dirname(target);
-    for (const name of await fs.readdir(folder)) {
+    const names = await fs.readdir(folder).catch((error: unknown) => {
+      // Another removal of the same upload has taken the folder already.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const name of names) {
       // Staged files a killed process left behind. A write still running then fails and is sent again.
       if (name.startsWith('.') && name.endsWith('.tmp')) {
         await fs.rm(path.join(folder, name), { force: true });

@@ -9,6 +9,10 @@
 import { createHmac } from 'crypto';
 import type { Tx } from '../uow';
 
+/** What `trim` takes off, for a query: an account's address is stored as it came, also with one of these around it. */
+export const BLANKS =
+  '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+
 /** The form addresses are compared in. */
 export const normalisedAddress = (address: string): string =>
   address.trim().toLowerCase();
@@ -40,7 +44,7 @@ export interface UsedAddressRepository {
     orgId: string,
     holders: ReadonlyMap<string, string>,
   ): Promise<void>;
-  /** The addresses of accounts that do not exist any more become used ones. */
+  /** The addresses of accounts that do not exist any more, or have another one now, become used ones. */
   noteErased(orgId: string): Promise<void>;
 }
 

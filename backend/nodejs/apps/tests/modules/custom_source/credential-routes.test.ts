@@ -23,6 +23,7 @@ import {
 import * as encryptorModule from '../../../src/libs/encryptor/encryptor';
 import { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service';
 import * as cmConfig from '../../../src/modules/configuration_manager/config/config';
+import { onGraphStore } from '../../helpers/graph-store';
 import { isCustomSourcesEnabled } from '../../../src/modules/custom_source/feature';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { deleteConnectorInstance } from '../../../src/modules/tokens_manager/controllers/connector.controllers';
@@ -84,7 +85,10 @@ class World {
       res.writeHead(status, body ? { 'content-type': 'application/json' } : {});
       res.end(body ? JSON.stringify(body) : undefined);
     };
-    if (refusal) {
+    if (refusal && refusal[1] === '') {
+      // An answer with no code, as a proxy in between gives one.
+      res.writeHead(refusal[0], { 'retry-after': '7' }).end('busy');
+    } else if (refusal) {
       answer(refusal[0], { detail: { reasonCode: refusal[1], message: 'no' } });
     } else if (req.method === 'GET') {
       answer(200, { clientIds: this.bound });
@@ -178,6 +182,7 @@ class World {
 
 describe('custom source push credentials', function () {
   this.timeout(30_000);
+  onGraphStore('neo4j');
 
   let world: World;
   let base: string;
@@ -336,6 +341,17 @@ describe('custom source push credentials', function () {
     expect((await send('DELETE', `/${first}`)).status).to.equal(503);
     expect([...world.clients.keys()]).to.deep.equal([first]);
   });
+
+  for (const status of [503, 504]) {
+    it(`keeps a ${status} without a code, and its Retry-After`, async () => {
+      world.refuse.GET = [status, ''];
+
+      const answer = await send('GET');
+
+      expect(answer.status).to.equal(status);
+      expect(answer.headers.get('retry-after')).to.equal('7');
+    });
+  }
 
   it('makes nothing when the connectors service says there is no such source', async () => {
     world.refuse.GET = [404, 'not_found'];
@@ -505,6 +521,27 @@ describe('custom source push credentials', function () {
     expect((await send('DELETE', `/${clientId}`)).status).to.equal(204);
     expect(world.revoked).to.include(clientId);
   });
+
+  for (const flag of [true, false]) {
+    it(`makes none on a graph store custom sources are not offered on, with the flag ${flag ? 'on' : 'off'}`, async () => {
+      const { clientId } = (await send('POST')).json;
+      enabled = flag;
+      process.env.DATA_STORE = 'arangodb';
+      world.asked = [];
+
+      const refused = await send('POST');
+      expect(refused.status).to.equal(409);
+      expect(refused.json.error.message).to.equal('Custom sources are not supported on ArangoDB yet.');
+      expect(refused.text).to.include('"reasonCode":"not_supported_yet"');
+      expect((await send('POST', '', null)).status).to.equal(401);
+      expect((await send('POST', '', 'token')).status).to.equal(403);
+      expect([world.asked, world.clients.size]).to.deep.equal([[], 1]);
+
+      expect((await send('GET')).status).to.equal(200);
+      expect((await send('DELETE', `/${clientId}`)).status).to.equal(204);
+      expect(world.revoked).to.deep.equal([clientId]);
+    });
+  }
 
   it('is switched by the stored flag, read by the real function', async () => {
     let stored = `encrypted:${JSON.stringify({ featureFlags: { ENABLE_CUSTOM_SOURCES: true } })}`;

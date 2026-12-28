@@ -1,5 +1,15 @@
 # Custom sources: watching, pausing, switching off and purging
 
+## Graph stores
+
+Custom sources need Neo4j or PostgreSQL as the graph store; ArangoDB is not supported yet. `DATA_STORE` must be set to `neo4j` or
+`postgres` for the API and the Python services alike: without it they count as running on ArangoDB, and every push, new source and
+new credential is answered `not_supported_yet`.
+
+An organisation that already has a custom source on ArangoDB must delete that source before a user can be removed for good. Until
+then an email change that joins two accounts counts for sign-in only, and the graph keeps the old address: once the source is
+deleted, open the link of the change again, or ask for the change again if the link has expired.
+
 ## What is measured
 
 With `PIPESHUB_METRICS_ENABLED=true`, port 9091 serves the series `pipeshub_custom_source_*`: requests and their time by route,
@@ -22,10 +32,17 @@ the lines given to it. To find who owns a source, look its id up in the connecto
 
 While the data explorer is switched on, an organization's admins see the attributes a custom source stored, with their names and values, and can filter on them there, as they can on every stored row; no other page, search or assistant of PipesHub shows them yet.
 
+## Accounts that are brought back
+
+An account brought back while its removal is still being cleaned up has no access in a source until the application sends its
+access lists again.
+
 ## Pausing one source
 
 Turn the source off in its connector settings. Pushes are answered `source_paused`; clients keep trying later. What is indexed
 stays readable to those who could read it. To shut out one client only, delete its credential on the source's page.
+If two administrators create a credential for one source at the same moment, the later one replaces the earlier without
+asking: check that the client ID on the page is the one your program uses.
 
 ## Alerts
 
@@ -45,8 +62,10 @@ health and the janitor task's state. Pausing the source does not help: the rows 
 ### Files stay on a storage that is no longer in use
 
 **Means:** the file storage of the installation was changed, and files of a source are on the old one. After five tries they
-stay there. **Find it:** the warning `custom_source.files_left`, with the source and the number of files. **Do:** delete them on
-the old storage, under `<organization id>/PipesHub/ingest/<source id>/`. **Over when:** the folder is gone.
+stay there, and the product keeps no list of them. **Find it:** the warning `custom_source.files_left`, with the source, the
+number of files and their upload ids. **Do:** keep those lines, and delete the files on the old storage, under
+`<organization id>/PipesHub/ingest/<source id>/`. For a source that was not removed, delete only the files of the upload ids
+named. **Over when:** they are gone.
 
 ### A source is closed without a reason
 
@@ -94,8 +113,10 @@ A restore brings back access that was taken away since the backup. Do these step
    Without an answer the account stays off. This holds for a backup from an earlier release too, whether its schema is upgraded before or
    after step 2. If the note cannot be read, the Node API does not start. A note left while it runs is found within the hour; restart
    it to be sure.
-5. Each client sends every entry again.
-6. Run `python -m app.connectors.sources.custom_source.restore open --org <organisation> --source <source>` for each source.
+5. A source holds no push credential after step 2, and the old one is refused. On the page of each source, an
+   administrator creates a new credential and sets each client up with it.
+6. Each client sends every entry again.
+7. Run `python -m app.connectors.sources.custom_source.restore open --org <organisation> --source <source>` for each source.
 
 ## Switching custom sources off
 
@@ -183,8 +204,9 @@ What this does not cover:
   A removed account is closed in the graph as soon as the connectors service of this release hears of the removal.
 - Turning the sample accounts of a demo workspace on or off stores no entry.
 
-A move to PostgreSQL is refused while an organisation that had a custom source, or may have had one, has such an entry open (`open_account_changes` in the preflight):
-keep this release running on MongoDB for a few minutes and try again.
+A move to PostgreSQL waits until such an organisation (one that had a custom source, or may have had one) has no such entry open and every
+address its accounts gave up is noted (`open_account_changes` in the preflight, and once more before the switch). Keep this release
+running on MongoDB for up to an hour, or restart the application, and try again.
 
 ## Purging a source
 

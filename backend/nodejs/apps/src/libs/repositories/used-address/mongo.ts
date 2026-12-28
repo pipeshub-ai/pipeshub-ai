@@ -1,10 +1,46 @@
 import { Users } from '../../../modules/user_management/schema/users.schema';
 import { UsedAddress } from '../../../modules/user_management/schema/usedAddress.schema';
-import { Types } from 'mongoose';
+import { Types, type mongo } from 'mongoose';
 import { sessionOf } from '../mongo';
 import type { Tx } from '../uow';
-import { byHash } from './types';
+import { byHash, hashUsedAddress } from './types';
 import type { UsedAddressRepository } from './types';
+
+/** The rows that name an account which is gone or has another address now, though nobody has noted the address as given up. */
+export async function rowsNotNoted(
+  rows: mongo.Collection,
+  usersCollection: string,
+  orgIds: Types.ObjectId[],
+): Promise<Types.ObjectId[]> {
+  const found: Types.ObjectId[] = [];
+  for await (const row of rows.aggregate<{
+    _id: Types.ObjectId;
+    orgId: Types.ObjectId;
+    addressHash: string;
+    account: { email?: string }[];
+  }>([
+    { $match: { orgId: { $in: orgIds }, accountId: { $type: 'objectId' } } },
+    {
+      $lookup: {
+        from: usersCollection,
+        localField: 'accountId',
+        foreignField: '_id',
+        let: { org: '$orgId' },
+        pipeline: [
+          { $match: { $expr: { $eq: ['$orgId', '$$org'] } } },
+          { $project: { email: 1 } },
+        ],
+        as: 'account',
+      },
+    },
+    { $project: { orgId: 1, addressHash: 1, account: 1 } },
+  ])) {
+    const email = row.account[0]?.email;
+    if (!email || hashUsedAddress(String(row.orgId), email) !== row.addressHash)
+      found.push(row._id);
+  }
+  return found;
+}
 
 export class MongoUsedAddressRepository implements UsedAddressRepository {
   async note(orgId: string, addresses: string[], tx?: Tx): Promise<void> {
@@ -89,24 +125,14 @@ export class MongoUsedAddressRepository implements UsedAddressRepository {
   }
 
   async noteErased(orgId: string): Promise<void> {
-    const org = new Types.ObjectId(orgId);
-    const erased = await UsedAddress.aggregate<{ _id: Types.ObjectId }>([
-      { $match: { orgId: org, accountId: { $type: 'objectId' } } },
-      {
-        $lookup: {
-          from: Users.collection.name,
-          localField: 'accountId',
-          foreignField: '_id',
-          pipeline: [{ $match: { orgId: org } }, { $project: { _id: 1 } }],
-          as: 'account',
-        },
-      },
-      { $match: { account: { $size: 0 } } },
-      { $project: { _id: 1 } },
-    ]);
-    if (erased.length === 0) return;
+    const left = await rowsNotNoted(
+      UsedAddress.collection,
+      Users.collection.name,
+      [new Types.ObjectId(orgId)],
+    );
+    if (left.length === 0) return;
     await UsedAddress.updateMany(
-      { orgId, _id: { $in: erased.map((r) => r._id) } },
+      { orgId, _id: { $in: left } },
       { $unset: { accountId: '' } },
     );
   }

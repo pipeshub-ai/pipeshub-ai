@@ -75,6 +75,16 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             users.create(org, { email: email(), fullName: 'Person', ...extra }),
           await world.adminOf(org),
         );
+      /** What a way back does before it switches a removed person on. */
+      const closeFor = async (org: string, id: string, admin: string) =>
+        expect(
+          await inOrg(
+            org,
+            async () =>
+              users.noteClosed(org, await users.prepareReturn(org, [id])),
+            admin,
+          ),
+        ).to.equal(true);
 
       before(async () => {
         stack = await startPgStack(bin, 'identity_checks');
@@ -504,6 +514,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           await del.parked;
           del.release();
           await park.reached;
+          await closeFor(org, u._id, a);
           expect(await inOrg(org, () => users.restoreByEmails(org, [u.email]), a)).to.have.length(1);
           park.release();
           expect((await del.done).status).to.equal('deleted');
@@ -527,7 +538,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           await inOrg(org, () => leaveGroups(removed, false), a);
           expect(await memberOf()).to.equal(0);
 
-          await inOrg(org, () => users.restoreByEmails(org, [u.email]), a);
+          await closeFor(org, u._id, a);
+          expect(await inOrg(org, () => users.restoreByEmails(org, [u.email]), a)).to.have.length(1);
           await join();
           const again = await inOrg(org, () => leaveGroups(removed, false), a).then(() => 'left', () => 'refused');
           expect([again, await memberOf()]).to.deep.equal(['refused', 1]);
@@ -558,7 +570,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           try {
             const slower = endAccess();
             await reached.opened;
-            await inOrg(org, () => users.restoreByEmails(org, [u.email]), a);
+            await closeFor(org, u._id, a);
+            expect(await inOrg(org, () => users.restoreByEmails(org, [u.email]), a)).to.have.length(1);
             await savePassword('hash-after');
             released.open();
             await slower;
@@ -584,7 +597,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           const park = parkAfter(users, 'getAny');
           const clearing = inOrg(org, () => clearEarlierPassword(removed), a);
           await park.reached;
-          await inOrg(org, () => users.restoreByEmails(org, [u.email]), a);
+          await closeFor(org, u._id, a);
+          expect(await inOrg(org, () => users.restoreByEmails(org, [u.email]), a)).to.have.length(1);
           await savePassword('hash-after');
           park.release();
           await clearing;

@@ -412,6 +412,33 @@ export function describePushHoldContract(fx: PushHoldFixture): void {
       expect(await users.givenUpAmong(org, [])).to.deep.equal([]);
     });
 
+    it('an address stored with a blank character after it is the same address: its next holder is on hold', async () => {
+      const org = await fx.newOrg();
+      for (const blank of ['\u00a0', '\u3000'])
+        for (const noted of [true, false]) {
+          const address = email();
+          const first = await person(org, address + blank);
+          expect((await fx.read(org, first._id)).hold).to.equal(null);
+          await users.markDeleted(org, first._id, noted ? undefined : { undoCreate: true }); // undoCreate: no note, as older releases
+          expect(await usedAddresses.usedAmong(org, [address])).to.have.length(noted ? 1 : 0);
+          expect(await users.givenUpAmong(org, [address])).to.deep.equal([address]);
+          expect(await users.givenUpAmong(await fx.newOrg(), [address])).to.deep.equal([]);
+          expect((await fx.read(org, (await person(org, address))._id)).hold).to.equal('full');
+        }
+    });
+
+    it('two accounts of one batch with the same address, one stored with a blank character, are both on hold at an address used before', async () => {
+      const org = await fx.newOrg();
+      for (const noted of [true, false]) {
+        const address = email();
+        const first = await person(org, `${address}\u3000`);
+        await users.markDeleted(org, first._id, noted ? undefined : { undoCreate: true }); // undoCreate: no note, as older releases
+        const made = await users.createMany(org, [{ email: address }, { email: `${address}\u00a0` }, { email: email() }]);
+        const holds = await Promise.all(made.map(async (m) => (await fx.read(org, m._id)).hold));
+        expect(holds).to.deep.equal(['full', 'full', null]);
+      }
+    });
+
     it('first_join_of_an_account_created_disabled_needs_no_confirmation', async () => {
       const org = await fx.newOrg();
       const u = await person(org, email(), { isDisabled: true });
