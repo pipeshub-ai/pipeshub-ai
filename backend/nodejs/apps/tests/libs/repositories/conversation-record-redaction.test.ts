@@ -956,19 +956,29 @@ describe('conversation record redaction', () => {
         res,
         nextStub(),
       );
-      expect(list.calledOnceWithExactly('o1', null, 1000)).to.equal(true);
+      expect(list.firstCall.args).to.deep.equal([
+        'o1',
+        null,
+        1000,
+        { finished: false },
+      ]);
       expect(res.json.calledWith({ recordIds: ['r1'], next: null })).to.equal(
         true,
       );
       await unfinishedRecordsInternal(
         {
           tokenPayload: { orgId: 'o1' },
-          body: { after: 'r1', limit: 5 },
+          body: { after: 'r1', limit: 5, finished: true },
         } as any,
         response(),
         nextStub(),
       );
-      expect(list.secondCall.args).to.deep.equal(['o1', 'r1', 5]);
+      expect(list.secondCall.args).to.deep.equal([
+        'o1',
+        'r1',
+        5,
+        { finished: true },
+      ]);
       const refused = sinon.stub();
       await unfinishedRecordsInternal(
         { tokenPayload: {}, body: {} } as any,

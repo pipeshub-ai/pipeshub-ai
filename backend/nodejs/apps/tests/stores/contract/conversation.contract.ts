@@ -5046,6 +5046,26 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await repo.listUnfinishedRedactions(fx.newId(), null, 100)).recordIds).to.deep.equal([]);
       });
 
+      it('lists the finished redactions apart from the unfinished ones, paged by record id', async () => {
+        const org = fx.newId();
+        const both = async () => [
+          (await repo.listUnfinishedRedactions(org, null, 100)).recordIds,
+          (await repo.listUnfinishedRedactions(org, null, 100, { finished: true })).recordIds,
+        ];
+        await repo.requestRedaction(org, ['a', 'b', 'c', 'd'], 'r1');
+        expect(await both()).to.deep.equal([['a', 'b', 'c', 'd'], []]);
+        await repo.finishRedaction(org, ['a', 'b', 'd'], 'r1');
+        expect(await both()).to.deep.equal([['c'], ['a', 'b', 'd']]);
+        expect(await repo.listUnfinishedRedactions(org, null, 2, { finished: true })).to.deep.equal({ recordIds: ['a', 'b'], next: 'b' });
+        expect(await repo.listUnfinishedRedactions(org, 'b', 2, { finished: true })).to.deep.equal({ recordIds: ['d'], next: null });
+        // Finished by an older release, before a later step existed: unfinished at this one.
+        await fx.storeRawRedactionVersion(org, 'a', CURRENT_REDACTION_VERSION - 1);
+        // Requested again: unfinished until that request is finished too.
+        await repo.requestRedaction(org, ['b'], 'r2');
+        expect(await both()).to.deep.equal([['a', 'b', 'c'], ['d']]);
+        expect((await repo.listUnfinishedRedactions(fx.newId(), null, 100, { finished: true })).recordIds).to.deep.equal([]);
+      });
+
       it('says which records a redaction of the org was asked for, cited or not', async () => {
         const w = await world();
         expect(await repo.listRedactedRecordIds(w.org, ['gone', 'kept', 'never'])).to.deep.equal([]);

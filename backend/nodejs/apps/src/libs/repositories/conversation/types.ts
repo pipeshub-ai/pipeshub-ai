@@ -2168,6 +2168,8 @@ export interface ConversationRepository {
     orgId: string,
     after: string | null,
     limit: number,
+    /** `finished`: the other requested records instead, those finished at the current version. */
+    opts?: { finished?: boolean },
   ): Promise<{ recordIds: string[]; next: string | null }>;
   /** Whether a redaction of the org is unfinished, or finished at or after `sinceMs`. */
   redactionsSince(orgId: string, sinceMs: number): Promise<boolean>;

@@ -7153,7 +7153,8 @@ export const finishRecordsInternal = async (
 
 /**
  * The deleted-record sweep: a page of the records whose redaction a request left unfinished, or an older release
- * finished, in the token's org; it runs them again (`redactRecordsEverywhere`).
+ * finished, in the token's org; it runs them again (`redactRecordsEverywhere`). With `finished`, the other requested
+ * records: it takes back those asked for something that still exists.
  */
 export const unfinishedRecordsInternal = async (
   req: AuthenticatedServiceRequest,
@@ -7163,9 +7164,10 @@ export const unfinishedRecordsInternal = async (
   try {
     const orgId = req.tokenPayload?.orgId as string | undefined;
     if (!orgId) throw new BadRequestError('Organization ID is required');
-    const { after, limit } = req.body as {
+    const { after, limit, finished } = req.body as {
       after?: string | null;
       limit?: number;
+      finished?: boolean;
     };
     res
       .status(HTTP_STATUS.OK)
@@ -7174,6 +7176,7 @@ export const unfinishedRecordsInternal = async (
           orgId,
           after ?? null,
           limit ?? UNFINISHED_RECORDS_MAX,
+          { finished: finished === true },
         ),
       );
   } catch (error) {

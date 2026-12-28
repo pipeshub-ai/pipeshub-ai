@@ -82,11 +82,12 @@ INTENTS_PER_BATCH = 20
 # results can hold a record it never cites. Then the agent journal's: its older streams indexed, then its record index.
 _PHASES = ("citations", "readers", "journalIndex", "journal")
 # The records whose redaction a request left unfinished, or an older release finished before a later step existed: a
-# walk of its own, first in every run, so a discovery page that keeps failing never holds them back.
-_UNFINISHED = ("unfinished",)
+# walk of its own, first in every run, so a discovery page that keeps failing never holds them back. Then the finished
+# ones, only to take back those of a container: no text need name it any more, and no other walk finds it then.
+_REQUESTED = ("unfinished", "finished")
 _PATHS = {
     "citations": CITED_PATH, "readers": READ_PATH, "journalIndex": CITED_PATH, "journal": CITED_PATH,
-    "unfinished": UNFINISHED_PATH,
+    "unfinished": UNFINISHED_PATH, "finished": UNFINISHED_PATH,
 }
 # The journal phases ask the cited route for another `source`.
 _SOURCES = {"journalIndex": "journalIndex", "journal": "journal"}
@@ -114,7 +115,8 @@ class ConversationRecordRedactionTask:
         # The operator command's: a person asked for the whole sweep, the cited records no delete asked for included.
         self._redact_unasked = redact_unasked
         self._pages = {
-            "citations": page, "readers": read_page, "journalIndex": page, "journal": page, "unfinished": UNFINISHED_PAGE,
+            "citations": page, "readers": read_page, "journalIndex": page, "journal": page,
+            "unfinished": UNFINISHED_PAGE, "finished": UNFINISHED_PAGE,
         }
         # The operator command's `--org`: this org's intents and records only, never another's by a cursor's fallback.
         self._only_org = only_org
@@ -156,7 +158,7 @@ class ConversationRecordRedactionTask:
             following = None
         elif unfinished is not True:
             walked = await self._sweep_page(
-                ctx, graph, unfinished if isinstance(unfinished, dict) else {}, result, _UNFINISHED,
+                ctx, graph, unfinished if isinstance(unfinished, dict) else {}, result, _REQUESTED,
             )
             following = {**cursor, "unfinished": walked if walked is not None else True}
         else:
@@ -189,7 +191,8 @@ class ConversationRecordRedactionTask:
                 answer: Any = await post_to_node(
                     ctx.raw_config_service, org, TokenScopes.CONVERSATION_PURGE, _PATHS[phase],
                     {"after": after, "limit": self._pages[phase],
-                     **({"source": _SOURCES[phase]} if phase in _SOURCES else {})},
+                     **({"source": _SOURCES[phase]} if phase in _SOURCES else {}),
+                     **({"finished": True} if phase == "finished" else {})},
                     self._transport,
                 )
             except Exception as exc:
@@ -203,11 +206,12 @@ class ConversationRecordRedactionTask:
             # A requested record was deleted (its delete asked for the redaction): it is finished whether or not the
             # graph holds it now, as the delete's own step would. A container's request was an earlier sweep's, never a
             # delete's. Any other: an outage is not a deletion, a failed graph read raises, and nothing is redacted.
-            missing = ids if phase == "unfinished" else await gone_record_ids(graph, ids)
+            missing = ids if phase in _REQUESTED else await gone_record_ids(graph, ids)
             containers = await container_ids(graph, missing)
             if containers and not ctx.dry_run:
                 await self._take_back(ctx, graph, org, sorted(containers))
-            gone = [r for r in missing if r not in containers]
+            # A finished redaction is not run again: its record may have come back since, with new answers on it.
+            gone = [r for r in missing if r not in containers] if phase != "finished" else []
             if gone and phase != "unfinished" and len(missing) == len(record_ids) and not await _holds_a_record(graph, org):
                 # An org whose graph holds no record: only the records a redaction was already requested for (its last
                 # records' delete) are redacted again, text journaled after it; any other may only be missing from a

@@ -5418,6 +5418,7 @@ export class PgConversationRepository
     orgId: string,
     after: string | null,
     limit: number,
+    opts: { finished?: boolean } = {},
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!oidOf(orgId) || limit <= 0) return { recordIds: [], next: null };
     return inUnit(undefined, { write: false }, async (k) => {
@@ -5427,9 +5428,15 @@ export class PgConversationRepository
       const { rows } = await k.query<{ record_id: string }>(
         `/* pipeshub:conversation.unfinished_redactions */ SELECT r.record_id FROM conversation.redacted_records r
           WHERE r.org_id = $1 AND ($2::text IS NULL OR r.id > $1 || '/' || $2::text)
-            AND (r.version IS NULL OR r.version < $4)
+            AND (coalesce(r.version, 0) >= $4) = $5::boolean
           ORDER BY r.id LIMIT $3`,
-        [k.orgId, after, limit, CURRENT_REDACTION_VERSION],
+        [
+          k.orgId,
+          after,
+          limit,
+          CURRENT_REDACTION_VERSION,
+          opts.finished === true,
+        ],
       );
       const last = rows[rows.length - 1];
       return {

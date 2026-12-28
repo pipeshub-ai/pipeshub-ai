@@ -4743,17 +4743,22 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     after: string | null,
     limit: number,
+    opts: { finished?: boolean } = {},
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
     const rows = await RedactedRecord.find(
       {
         orgId: oid(orgId),
         ...(after !== null ? { recordId: { $gt: after } } : {}),
-        $or: [
-          { version: { $exists: false } },
-          { version: null },
-          { version: { $lt: CURRENT_REDACTION_VERSION } },
-        ],
+        ...(opts.finished === true
+          ? { version: { $gte: CURRENT_REDACTION_VERSION } }
+          : {
+              $or: [
+                { version: { $exists: false } },
+                { version: null },
+                { version: { $lt: CURRENT_REDACTION_VERSION } },
+              ],
+            }),
       },
       { recordId: 1 },
     )

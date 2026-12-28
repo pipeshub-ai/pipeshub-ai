@@ -68842,7 +68842,9 @@ paths:
         requested for and has not finished at this release's version: a run that failed part way, or one an older
         release ran before a later step existed. At most `limit` records in id order after the record `after`; `next`
         is the record the following page starts after, null at the end. The connectors service's deleted-record sweep
-        runs them again. Not callable with a user's bearer token.
+        runs them again. With `finished: true` the page is of the other requested records, whose redaction is finished:
+        the sweep takes back those requested for a record group or an app that still exists. Not callable with a user's
+        bearer token.
       operationId: internalUnfinishedConversationRecords
       security:
         - scopedToken: []
@@ -68863,6 +68865,9 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 1000
+                finished:
+                  type: boolean
+                  description: List the requested records whose redaction is finished instead.
       responses:
         '200':
           description: A page of the records whose redaction is unfinished.

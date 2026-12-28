@@ -55,7 +55,7 @@ class NodeStub:
             return 200, {"withdrawn": len(json["requests"])}
         page = {
             tasks.READ_PATH: self.read,
-            tasks.UNFINISHED_PATH: self.unfinished,
+            tasks.UNFINISHED_PATH: [] if json.get("finished") else self.unfinished,
             tasks.CITED_PATH: self.read if json.get("source") == "journal" else [],
         }[path]
         return 200, {"recordIds": page, "next": None}

@@ -125,7 +125,11 @@ class Node:
             return 200, {"recordIds": list(self.read.get(org, [])), "next": None}
         if path == UNFINISHED_PATH:
             after, limit = json.get("after"), json["limit"]
-            rest = [r for r in self.unfinished.get(org, []) if after is None or r > after]
+            unfinished = self.unfinished.get(org, [])
+            others = {r for asked_by, ids in self.redacted if asked_by != org for r in ids}
+            finished = sorted(self.redacted_before - set(unfinished) - others)
+            asked = finished if json.get("finished") else unfinished
+            rest = [r for r in asked if after is None or r > after]
             page = rest[:limit]
             return 200, {"recordIds": page, "next": page[-1] if len(rest) > limit else None}
         assert path == REDACT_PATH
@@ -311,9 +315,10 @@ async def test_a_record_an_answer_read_without_citing_it_is_redacted_too() -> No
     await _drain(ConversationRecordRedactionTask(node), graph)
 
     assert node.redacted == [("org-a", ["read-gone", "live:drive:1"])] or node.redacted == [("org-a", ["read-gone"])]
-    # The unfinished redactions' own walk first, then discovery, which asks what it knows of a record before it redacts it.
+    # The requested redactions' own walk first, the unfinished ones and then the finished; then discovery, which asks
+    # what it knows of a record before it redacts it.
     assert [p for p, _o, _b in node.calls if p != REDACT_PATH] == [
-        UNFINISHED_PATH, CITED_PATH, READ_PATH, REDACTED_PATH, CITED_PATH, CITED_PATH,
+        UNFINISHED_PATH, UNFINISHED_PATH, CITED_PATH, READ_PATH, REDACTED_PATH, CITED_PATH, CITED_PATH,
     ]
 
 
@@ -349,10 +354,11 @@ async def test_resumes_from_its_cursor_page_by_page_phase_by_phase_and_org_by_or
     node = Node({"org-a": ["gone-1", "gone-2", "live-1"], "org-b": ["gone-b"]})
     task = ConversationRecordRedactionTask(node, page=2, redact_unasked=True)
 
-    # The unfinished redactions' walk first: one page per org, nothing unfinished here.
-    start = await _run(task, graph)
-    assert start.cursor == {"unfinished": {"org": "org-b", "phase": "unfinished", "after": None}}
-    walked = await _run(task, graph, start.cursor)
+    # The requested redactions' walk first: per org a page of the unfinished and one of the finished, none of either here.
+    walked = await _run(task, graph)
+    for org, phase in (("org-a", "finished"), ("org-b", "unfinished"), ("org-b", "finished")):
+        assert walked.cursor == {"unfinished": {"org": org, "phase": phase, "after": None}}
+        walked = await _run(task, graph, walked.cursor)
     assert walked.cursor == {"unfinished": True}
     first = await _run(task, graph, walked.cursor)
     done = {"unfinished": True}
@@ -428,8 +434,9 @@ async def test_the_operator_command_runs_every_batch_once_or_one_org() -> None:
 
     totals = await sweep(ConversationRecordRedactionTask(node, page=1, redact_unasked=True), graph, _config(), log)
     assert totals["finished"] and totals["redacted"] == 2
+    # The live record its citations name, and the three finished redactions, once each: nothing is redacted again.
     assert await sweep(ConversationRecordRedactionTask(node, redact_unasked=True), graph, _config(), log) == {
-        "processed": 1, "redacted": 0, "skipped": 0, "failed": 0, "finished": True,
+        "processed": 4, "redacted": 0, "skipped": 0, "failed": 0, "finished": True,
     }
 
     graph.fail_on.add("get_existing_keys")
@@ -842,6 +849,35 @@ async def test_a_redaction_asked_for_a_container_that_exists_is_taken_back(kind:
     assert node.redacted == [("org-a", ["gone-1"])]
 
 
+@pytest.mark.parametrize("kind", [GROUPS, APPS])
+async def test_a_finished_redaction_of_a_container_that_no_text_names_any_more_is_taken_back(kind: str) -> None:
+    """The redaction emptied every answer that named the container, so no walk over the texts finds its id again. Left
+    recorded, Node would empty each new answer that names it when its chat is used or copied."""
+    graph = _graph("live-1")
+    graph.put(kind, "container-1", orgId="org-a")
+    node = Node({"org-a": []}, redacted_before={"container-1", "gone-1", "live-1"})
+
+    await _drain(ConversationRecordRedactionTask(node), graph)
+
+    assert node.withdrawn == ["container-1"]
+    # A record's finished redaction stays as it is, and is not run again: neither the deleted one's nor the one of a
+    # record that came back since.
+    assert node.redacted == [] and node.redacted_before == {"gone-1", "live-1"}
+
+
+async def test_the_finished_redactions_are_walked_page_by_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.services.janitor.tasks.conversation_record_redaction.UNFINISHED_PAGE", 2)
+    graph = _graph("live-1")
+    graph.put(GROUPS, "e-group", orgId="org-a")
+    node = Node({"org-a": []}, redacted_before={"a", "b", "c", "d", "e-group"})
+
+    await _drain(ConversationRecordRedactionTask(node), graph)
+
+    finished = [body.get("after") for path, _org, body in node.calls if path == UNFINISHED_PATH and body.get("finished")]
+    assert finished == [None, "b", "d"]
+    assert node.withdrawn == ["e-group"]
+
+
 async def test_a_dry_run_takes_no_redaction_back() -> None:
     graph = _graph("live-1")
     graph.put(GROUPS, "group-1", orgId="org-a")
@@ -902,7 +938,8 @@ async def test_a_delete_s_own_records_never_wait_for_what_the_containers_say() -
     intent = {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["deleted-1"], "requestedAt": 1, "armed": True}
     node = Node({"org-a": []})
 
-    await _drain_with(ConversationRecordRedactionTask(node), graph, _config({key: intent}))
+    # The batch that settles the intent; the sweep's walk over the requested redactions starts after it.
+    await ConversationRecordRedactionTask(node).run_batch(make_ctx(graph, config=_config({key: intent})))
 
     assert node.redacted == [("org-a", ["deleted-1"])]
     assert set(asked) == {RECORDS}

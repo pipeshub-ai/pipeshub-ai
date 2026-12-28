@@ -2154,12 +2154,16 @@ export const citedRecordsSchema = z.object({
 /** Requested records read in one page of the deleted-record sweep's pass over the unfinished redactions. */
 export const UNFINISHED_RECORDS_MAX = 1000;
 
-/** `/internal/records/unfinished`: a page of the records whose redaction is unfinished, after `after` (a record id). */
+/**
+ * `/internal/records/unfinished`: a page of the records whose redaction is unfinished, after `after` (a record id);
+ * with `finished`, of those whose redaction is finished.
+ */
 export const unfinishedRecordsSchema = z.object({
   body: z
     .object({
       after: z.string().min(1).max(128).nullable().optional(),
       limit: z.number().int().min(1).max(UNFINISHED_RECORDS_MAX).optional(),
+      finished: z.boolean().optional(),
     })
     .strict(),
 });
