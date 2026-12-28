@@ -6,6 +6,7 @@
  */
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
+import { inEveryProcess } from '../../../libs/services/api-processes';
 import {
   getActivityRepository,
   type AccountChange,
@@ -27,8 +28,16 @@ export const startFirstPass = (): void => {
   firstPass = { looked: new Set(), asked: new Set() };
 };
 
-export const endFirstPass = (): void => {
+/**
+ * Only the first API process of a container runs the pass, so it tells the others. It says so again after each later look, which is
+ * what a process that started again hears.
+ */
+const tellPassEnded = inEveryProcess<null>('first-pass-of-older-changes', () => {
   firstPass = null;
+});
+
+export const endFirstPass = (): void => {
+  tellPassEnded(null);
 };
 
 /** Also when it failed: what it could not settle stays on hold, account by account. */

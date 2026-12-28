@@ -3,6 +3,10 @@
  * publishes them in `x-ingest-limits` and `x-ingest-codes`. The Python service
  * holds the same in `connectors/sources/custom_source/contract.py`; a test in
  * each language compares its copy with the spec.
+ *
+ * The Node API counts the requests in flight and the reading places in each of
+ * its own processes: with `NODEJS_WORKERS=n`, or n replicas, up to n times each
+ * of those numbers run at once across the install.
  */
 export const INGEST_LIMITS = {
   requestBytes: 8 * 1024 * 1024,
