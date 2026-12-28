@@ -278,7 +278,7 @@ const orgHeads = {
         return { id: String(_id), oid: false, doc };
       },
     );
-    await mongo.replace(HEADS, docs);
+    await mongo.replace(HEADS, docs, docs);
     const keep = new Set(docs.map((d) => d.id));
     const gone: Array<{ id: string; oid: boolean }> = [];
     for await (const d of mongo.scan(HEADS, { pick: [] }))
