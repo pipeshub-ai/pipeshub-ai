@@ -141,6 +141,7 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     in_connector_trash,
 )
+from app.services.graph_db.errors import is_write_conflict
 from app.services.notification.types import (
     NotificationOutcome,
     NotificationSeverity,
@@ -1366,7 +1367,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     raise DrivePageIncompleteError("new items could not be saved: the store does not answer") from e
                 failed.append((record, e))
         # One file that always times out must not hold its drive for good; the store is at fault when none gets through.
-        if len(failed) == len(records) > 1 and all(self._may_pass(e) for _, e in failed):
+        # A write that lost to another writer is about its rows, not the store, however many files it happens to.
+        if len(failed) == len(records) > 1 and all(self._may_pass(e) and not is_write_conflict(e) for _, e in failed):
             raise DrivePageIncompleteError("new items could not be saved: the store times out") from failed[0][1]
         for record, e in failed:
             log_skipped_part(self.logger, e, f"❌ Item {record.external_record_id} could not be saved; the sync goes on without it")

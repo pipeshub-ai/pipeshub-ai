@@ -891,6 +891,40 @@ class TestDriveDeltaSync:
         await connector.run_sync()
         assert sorted(db.records) == ["f1", "f2", "f3"]
 
+    @pytest.mark.parametrize(("backend", "code", "held"), [
+        ("neo4j", "Neo.TransientError.Transaction.DeadlockDetected", False),
+        ("arango", "[1200] write-write conflict", False),
+        ("postgres", "SerializationConflict", False),
+        ("neo4j", "Neo.ClientError.Transaction.TransactionTimedOut", True),
+        ("neo4j", "Neo.TransientError.General.DatabaseUnavailable", True),
+    ])
+    async def test_two_files_that_lose_to_another_writer_every_time_do_not_hold_the_page_for_good(
+        self, cloud, tenant, db, checkpoints, monkeypatch, backend, code, held
+    ) -> None:
+        """A store at fault holds it; a conflict is about the rows, so after the usual attempts the files are left out."""
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f2", "two.pdf"), drive_item("f3", "three.pdf")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+
+        with monkeypatch.context() as busy:
+            error = self._store_error(busy, connector, backend, code)
+            if backend == "postgres":
+                error.__cause__ = lost = Exception("could not serialize access")
+                lost.sqlstate = "40001"      # as the driver's own error carries it
+            busy.setattr(connector.data_entities_processor, "on_new_records", AsyncMock(side_effect=error))
+            for _ in range(MAX_PAGE_ATTEMPTS - 1):
+                await connector.run_sync()
+                assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+            bind_run_stats(SyncRunStats())
+            await connector.run_sync()
+
+        assert sorted(db.records) == ["f1"]
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1" if held else "D2")
+        if not held:
+            assert unread_parts() == 2
+
     async def test_a_store_that_times_out_its_own_way_on_every_file_holds_the_page(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
         """Only the store knows its driver's timeout, as ``_may_pass`` asks it; the general classes call it a bug."""
         connector = await ready_connector(db, checkpoints)
