@@ -352,6 +352,53 @@ class TestCitationResolutionDuringStreaming:
         assert sink.events[0]["data"]["accumulated"] == "resolved [1](url)"
         assert sink.events[0]["data"]["citations"] == [fake_citation]
 
+    async def test_agui_sends_the_cited_passages_again_only_when_they_changed(self) -> None:
+        """The client keeps them; repeating the whole list with each refresh was most of an answer's stream."""
+        def cited(*ids: int) -> list[dict]:
+            return [{"content": f"passage {i}", "chunkIndex": i} for i in ids]
+
+        streamer, sink = _make_streamer(make_context(protocol="agui"))
+        text, turn = EventType.TEXT_MESSAGE_CONTENT, EventType.TEXT_MESSAGE_START
+        steps = [
+            (_event(turn), None),
+            (_event(text, {"delta": "a"}), cited()), (_event(text, {"delta": "b"}), cited()),
+            (_event(text, {"delta": "c"}), cited(1)), (_event(text, {"delta": "d"}), cited(1)),
+            (_event(text, {"delta": "e"}), cited(1, 2)),
+            # Taken back: the client drops every refresh before this one, so it must be whole.
+            (_event(EventType.TEXT_MESSAGE_END, {"discarded": True}), cited()),
+            (_event(turn), None),
+            (_event(text, {"delta": "f"}), cited()), (_event(text, {"delta": "g"}), cited()),
+        ]
+        sent = []
+        for event, citations in steps:
+            with patch("app.agents.agent_loop.answer_streamer.normalize_citations_and_chunks", side_effect=lambda t, *a, c=citations, **k: (t, c)):
+                await streamer.on_event(event)
+            if citations is not None:
+                ops = {op["path"]: op["value"] for op in sink.events[-1]["data"]["delta"]}
+                sent.append((ops["/normalizedAnswer"], ops.get("/citations", "same")))
+
+        assert sent == [
+            ("a", []), ("ab", "same"), ("abc", cited(1)), ("abcd", "same"), ("abcde", cited(1, 2)),
+            ("", []), ("f", []), ("fg", "same"),
+        ]
+
+    async def test_agui_sends_the_cited_passages_after_a_preamble_was_cleared(self) -> None:
+        streamer, sink = _make_streamer(make_context(protocol="agui"))
+        citation = {"content": "passage", "chunkIndex": 1}
+
+        with patch(
+            "app.agents.agent_loop.answer_streamer.normalize_citations_and_chunks", side_effect=lambda t, *a, **k: (t, [citation]),
+        ):
+            await streamer.on_event(_event(EventType.TEXT_MESSAGE_START))
+            await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "Let me look [1]"}))
+            await streamer.on_event(_event(EventType.TOOL_CALL_START, {"tool_name": "search"}))
+            cleared = {op["path"]: op["value"] for op in sink.events[-1]["data"]["delta"]}
+            await streamer.on_event(_event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "Found [1]"}))
+            after = {op["path"]: op["value"] for op in sink.events[-1]["data"]["delta"]}
+
+        assert cleared["/citations"] == []
+        assert after["/citations"] == [citation]
+
 
 class TestConfidenceTrailerHiddenWhileStreaming:
     """The prompt asks the model to end its final answer with

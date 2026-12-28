@@ -493,17 +493,17 @@ class ConfigurationService:
                     )
                     if key in self.cache and fresh:
                         cached = self.cache[key]
-                        if cached is not None:
+                        if cached is not None and cached != {}:
                             # Not the key: cached entries hold credentials, and nothing derived
                             # from them belongs in a log line.
                             self.logger.debug("Config cache hit")
                             return cached
-                        # A remembered absence. A cache that never expires (Redis, etcd) trusts it only so long, in
-                        # case the change notification for a write was lost.
+                        # A remembered absence, or an empty entry still to be filled. A cache that never expires (Redis,
+                        # etcd) trusts either only so long, in case the change notification for a write was lost.
                         if isinstance(self.cache, TTLCache) or (
                             time.monotonic() - self._cached_at.get(key, float("-inf")) <= _ABSENT_MAX_AGE_SECONDS
                         ):
-                            return default
+                            return default if cached is None else cached
 
             # Only passed when set, so the default call is unchanged for every
             # store and test double; the encrypted stores swallow a failed read

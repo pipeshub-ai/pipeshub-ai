@@ -255,7 +255,6 @@ jobs:
     env:
       DOCKERHUB_PULL_LOGIN: ${{ secrets.DOCKERHUB_PULL_TOKEN != '' }}
       MESSAGE_BROKER: ${{ needs.setup.outputs.message_broker }}
-      SECRET_KEY: ${{ secrets.SECRET_KEY }}
       # One value for both sides: compose seeds the stack with it and the
       # storage suite mints its service tokens with it. Test-only; a
       # TEST_SCOPED_JWT_SECRET secret replaces it, except on a pull request,
@@ -420,8 +419,9 @@ jobs:
       # The local_fs_sim suite runs the desktop app's real Local FS code headless, on shard 1 next to local_fs:
       # connectors-simulator's desktop_agent.ts loads this checkout's frontend/electron/local-sync under Node,
       # so it needs no image or dataset, only this checkout's Node dependencies. CONNSIM_LOCALFS_REF is
-      # connectors-simulator's main with the Local FS harness (#9).
-      CONNSIM_LOCALFS_REF: c36cf2a33d1f0db73211ab529781ad03a42bbfa6
+      # connectors-simulator's main with the agent that approves its folder, as the desktop app asks since #9050
+      # (pipeshub-ai/connectors-simulator#154). An older one starts no folder: "this.approveRoot is not a function".
+      CONNSIM_LOCALFS_REF: fed6b387a43cbb76f79be54efd78666ec433c7a2
       NEEDS_LOCAL_FS_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'local_fs_sim')) && 'true' || 'false' }}
       # The bookstack_sim suite runs against the BookStack simulator on shard 1, beside the live bookstack suite
       # (the connector reaches it by service name; nothing else changes). CONNSIM_BOOKSTACK_REF is a
@@ -711,6 +711,14 @@ jobs:
         with:
           ref: ${{ github.event.inputs.commit_hash }}
           persist-credentials: false
+
+      # The stack is a throwaway one on this runner, so its key is made fresh for the run: the services refuse a
+      # published key at a first start, and a stored secret that holds one stops every run.
+      - name: Make the stack's key
+        run: |
+          key=$(openssl rand -base64 32)
+          echo "::add-mask::$key"
+          echo "SECRET_KEY=$key" >> "$GITHUB_ENV"
 
       # commit_hash can name a commit from before the integration stacks moved into
       # deployment/docker-compose/integration/, and this workflow comes from the default branch:
@@ -1241,6 +1249,9 @@ jobs:
       - name: 'Neo4j: Start services'
         if: matrix.graph_db == 'neo4j' || matrix.graph_db == 'both'
         working-directory: deployment/docker-compose
+        # browser-security-headers.spec.ts checks the UI under the hardened header set, as a fresh install runs it.
+        env:
+          STRICT_MODE: ${{ env.RUN_PLAYWRIGHT }}
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.neo4j.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE up -d
 
       - name: 'Neo4j: Wait for core services'
@@ -1446,6 +1457,8 @@ jobs:
         id: arango-start
         if: ${{ !cancelled() && steps.ai-provider.outcome == 'success' && (matrix.graph_db == 'arango' || matrix.graph_db == 'both') }}
         working-directory: deployment/docker-compose
+        env:
+          STRICT_MODE: ${{ env.RUN_PLAYWRIGHT }}
         run: docker compose -f "$IT_COMPOSE"/docker-compose.integration.arango.yml $SHAREPOINT_SIM_COMPOSE $BOOKSTACK_SIM_COMPOSE $SALESFORCE_SIM_COMPOSE $SERVICENOW_SIM_COMPOSE $ZAMMAD_SIM_COMPOSE $GITHUB_SIM_COMPOSE $GITLAB_SIM_COMPOSE $LINEAR_SIM_COMPOSE $DRUPAL_WIKI_SIM_COMPOSE $ZOOM_SIM_COMPOSE $ZENDESK_SIM_COMPOSE $BOX_SIM_COMPOSE $GOOGLE_SIM_COMPOSE $SLACK_SIM_COMPOSE $FAKE_AI_COMPOSE $PARSING_COMPOSE up -d
 
       - name: 'ArangoDB: Wait for core services'

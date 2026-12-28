@@ -1,12 +1,13 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 
 const api = vi.hoisted(() => ({ getConfig: vi.fn() }));
 vi.mock('@/app/(main)/workspace/web-search/api', () => ({ WebSearchApi: api }));
 
 import { useWebSearchConfigured, useWebSearchSwitchedOff } from '../use-web-search-configured';
+import { pageOpens } from '@/lib/utils/page-opening';
 
 const wrapper = ({ children }: { children: React.ReactNode }) => (
   <SWRConfig value={{ provider: () => new Map() }}>{children}</SWRConfig>
@@ -28,6 +29,16 @@ describe('useWebSearchConfigured', () => {
     api.getConfig.mockResolvedValue({ providers: [], configured });
     const { result } = renderHook(() => useWebSearchConfigured(), { wrapper });
     await waitFor(() => expect(result.current).toBe(configured));
+  });
+
+  it('waits while the page opens, and is read when the person turns to it: only a menu shows it', async () => {
+    pageOpens();
+    api.getConfig.mockResolvedValue({ providers: [], configured: false });
+    const { result } = renderHook(() => useWebSearchConfigured(), { wrapper });
+    await Promise.resolve();
+    expect(api.getConfig).not.toHaveBeenCalled();
+    act(() => void document.dispatchEvent(new Event('pointerdown')));
+    await waitFor(() => expect(result.current).toBe(false));
   });
 
   it('reads quietly: a failed background read shows no error toast', async () => {

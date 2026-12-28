@@ -176,6 +176,9 @@ describe('copySessionUpToMessage', () => {
     store.addMessage(source, { messageType: 'bot_response', content: 'cites', citations: [{ citationId: marked._id }], parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'read it', parts, sourcesRead: { recordIds: ['gone-1'] } })
     store.addMessage(source, { messageType: 'bot_response', content: 'other', parts, sourcesRead: { recordIds: ['kept'] } })
+    const counted = { recordIds: ['gone-1'], complete: true, counted: ['gone-1'] }
+    store.addMessage(source, { messageType: 'bot_response', content: 'counted it', parts, sourcesRead: counted, sourcesGiven: { recordIds: [], complete: true } } as never)
+    store.addMessage(source, { messageType: 'bot_response', content: 'counted it, given it', parts, sourcesRead: counted, sourcesGiven: { recordIds: ['gone-1'], complete: true } } as never)
     store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
     const last = store.addMessage(source, { messageType: 'bot_response', content: 'remembered', parts, sourcesRead: withMemories({ recordIds: ['kept'], complete: true }) })
 
@@ -185,7 +188,7 @@ describe('copySessionUpToMessage', () => {
     const kept = copies
       .filter((m) => JSON.stringify(m.parts ?? []).includes(preview))
       .map((m) => m.content)
-    expect(kept).to.deep.equal(['other', 'remembered'])
+    expect(kept).to.deep.equal(['other', 'counted it', 'remembered'])
     // That a memory reached it goes with the copy.
     expect(copies.find((m) => m.content === 'remembered')?.sourcesRead).to.include({ memories: true })
   })
@@ -1681,7 +1684,7 @@ describe('replaceTurnWithBranch', () => {
 })
 
 describe('redactMarkedCitationRows: a copy committed after a redaction read the thread', () => {
-  const repoOf = (requested: string[], redact: sinon.SinonStub) => ({
+  const repoOf = (requested: string[], redact: sinon.SinonStub, withdrawn: string[] = []) => ({
     listMessages: async () => [
       { dto: { citations: [{ citationId: 'c1' }], sourcesRead: { recordIds: ['live'] } } },
       { dto: { citations: [{ citationId: 'c2' }], sourcesRead: { recordIds: ['read-only'] } } },
@@ -1693,8 +1696,21 @@ describe('redactMarkedCitationRows: a copy committed after a redaction read the 
       { _id: 'c2', metadata: { recordId: 'kept' } },
     ],
     listRedactedRecordIds: async (_org: string, ids: string[]) => ids.filter((id) => requested.includes(id)),
+    // The store's own rule: only those still requested when it looks.
+    reopenRedactions: async (_org: string, ids: string[]) => ids.filter((id) => !withdrawn.includes(id)),
     redactRecordText: redact,
   }) as never
+
+  it('leaves alone a record whose request was taken back after it was listed', async () => {
+    const redact = sinon.stub().resolves({ citations: 0, messages: 1 })
+    await redactMarkedCitationRows('s1', 'o1', repoOf(['gone', 'read-only'], redact, ['read-only']))
+    expect(redact.calledOnce).to.equal(true)
+    expect(redact.firstCall.args[1]).to.deep.equal(['gone'])
+    // It records no request of its own either.
+    expect(redact.firstCall.args[2]).to.include({ stillRequested: true })
+    await redactMarkedCitationRows('s1', 'o1', repoOf(['read-only'], redact, ['read-only']))
+    expect(redact.calledOnce).to.equal(true)
+  })
 
   it('redacts again every record its rows name that a redaction was requested for, by a linked citation (marked or not) or a read', async () => {
     const redact = sinon.stub().resolves({ citations: 0, messages: 2 })

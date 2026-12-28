@@ -203,7 +203,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import RecordVisibility, in_connector_trash
 from app.sources.client.google.google import GoogleClient
 from app.sources.client.utils.utils import merge_scopes
 from app.sources.external.google.admin.admin import GoogleAdminDataSource
@@ -597,6 +597,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # Content manager or Contributor group could not be listed, so who can read sharing is unknown.
         self._drive_acls: dict[str, list[Permission]] = {}
         self._drive_sharers_unread: set[str] = set()
+        # Shared drives whose record group could not be written this run, so it holds the members of an earlier one.
+        self._stale_drives: set[str] = set()
         # Per shared drive, this run: its restrictions, and the people and groups that are members.
         self._drive_restrictions: dict[str, dict[str, bool]] = {}
         self._assumed_restrictions: set[str] = set()
@@ -2387,12 +2389,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self.logger.info(f"Processing {len(all_drives)} shared drives after DRIVE_IDS filter")
 
             # Process each shared drive
+            self._stale_drives = set()
             for drive in all_drives:
                 try:
                     await self._reconcile_drive_restrictions(drive)
                     await self._create_and_sync_shared_drive_record_group(drive)
                 except Exception as e:
                     self._sync_ledger.note_incomplete()
+                    self._stale_drives.add(str(drive.get("id")))
                     log_skipped_part(
                         self.logger, e, f"Failed to sync shared drive '{drive.get('name', 'unknown')}': {e}"
                     )
@@ -2445,6 +2449,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         for drive_id in sorted(known - self._listed_shared_drive_ids):
             if not await self._shared_drive_is_gone(drive_id):
                 not_removed.append(drive_id)
+                self._stale_drives.add(drive_id)      # left out of the listing, so its members were not read
                 continue
             self.logger.debug(f"Shared drive {drive_id} is no longer in Workspace; removing its records")
             if not await delete_shared_drive_records(
@@ -2463,7 +2468,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             SYNCED_SHARED_DRIVES_SYNC_POINT_KEY,
             # Known drives still listed stay remembered even when the drive filter now
             # excludes them, so their record group is still removed if they are deleted later.
-            {"driveIds": sorted(set(synced_drive_ids) | set(not_removed) | (known & self._listed_shared_drive_ids))},
+            # A full sync remembers them too, or a drive its listing leaves out would look like one never synced.
+            {
+                "keepOnFullSync": True,
+                "driveIds": sorted(set(synced_drive_ids) | set(not_removed) | (known & self._listed_shared_drive_ids)),
+            },
         )
 
     async def _note_kept_shared_drive(self, drive_id: str) -> None:
@@ -3917,7 +3926,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         )
         # Everyone who may open it, listed or not: a cut user listing leaves some of them out of the people asked. The
         # members of another organization's drive too: the holders are read through eight folders at most.
-        may_open = {(u.email or "").lower() for u in holders} | await self._foreign_drive_members(record.external_record_group_id)
+        named = {(u.email or "").lower() for u in holders}
+        may_open = named | await self._foreign_drive_members(record.external_record_group_id)
         holder_emails = may_open & await self._synced_user_emails()
         audiences: list[str] = []
         for group in groups:
@@ -3934,6 +3944,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 )
                 return True
             holder_emails |= members
+            named |= members
             may_open |= self._group_people.get(group.source_user_group_id) or set()
 
         by_email = {u.email.lower(): u for u in self.synced_users if u.email}
@@ -3943,16 +3954,20 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 return True
         # Everyone in an audience has the same access, so a few of them answer for all: "not found" for one of them
         # says its share is gone. Picked at random, so no fixed few decide every time; never kept only because the
-        # audience is large, which would keep its grant for good.
+        # audience is large, which would keep its grant for good. A drive's stored member no grant names is asked again
+        # when nobody else is left to ask: refused by their own settings, they say nothing about the audience.
         synced = await self._synced_user_emails()
         unanswered: list[str] = []
         for group_id in dict.fromkeys(audiences):
             # The people it always holds first; then those it holds by Google's answer (another domain a share
             # with this one reaches), when they run out.
             asked: list[AppUser] = []
-            for people in self._audience_people(group_id):
-                pool = [others[e] for e in people if e in synced and e in others and e not in holder_emails]
-                asked += secrets.SystemRandom().sample(pool, min(AUDIENCE_PROBES - len(asked), len(pool)))
+            for already in (holder_emails, named):
+                if asked:
+                    break
+                for people in self._audience_people(group_id):
+                    pool = [others[e] for e in people if e in synced and e in others and e not in already]
+                    asked += secrets.SystemRandom().sample(pool, min(AUDIENCE_PROBES - len(asked), len(pool)))
             refused = False
             for other in asked:
                 answer = await self._audience_member_can_open(record, other, owner_sources)
@@ -4509,18 +4524,22 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 external_record_id=file_id
             )
 
+            if in_connector_trash(existing_record) and metadata.get("driveId") in self._stale_drives:
+                # It inherits the drive, whose stored members may be out by now. Failed, it is read again by id.
+                raise _ItemReadFailed(f"it waits in the trash until the members of shared drive {metadata['driveId']} can be read")
+
             if parents := await self._parents_as_drive_manager(metadata):
                 metadata = {**metadata, "parents": parents}
 
             # Detect changes
-            is_new = existing_record is None
+            is_new = existing_record is None or in_connector_trash(existing_record)
             is_updated = False
             metadata_changed = False
             content_changed = False
             permissions_changed = False
             parent_changed = False
 
-            if existing_record:
+            if not is_new:
 
                 if existing_record.record_name != metadata.get("name", "Untitled"):
                     metadata_changed = True
@@ -4610,7 +4629,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 is_updated = True
                 metadata_changed = True
 
-            if existing_record and not content_changed:
+            if not is_new and not content_changed:
                 self.logger.debug(f"No content change for file {file_record.record_name} setting indexing status as prev value")
                 file_record.parsing_status = existing_record.parsing_status
                 file_record.indexing_status = existing_record.indexing_status
@@ -4708,6 +4727,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         shared_with_me_record_group_ids.append(group_id)
 
             file_record.shared_with_me_record_group_ids = shared_with_me_record_group_ids
+
+            if is_new:
+                # A file back from Drive's trash too, whatever changed: only the write of a new record takes it out of
+                # ours, and it stores the grants given here alone, even when this user could not read the whole list.
+                is_updated = False
 
             return RecordUpdate(
                 record=file_record,
@@ -6273,6 +6297,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     dropped.add(drive_id)
                 elif seen_by_admin is None:
                     unknown.add(drive_id)
+                    self._stale_drives.add(drive_id)
             for drive_id, name in reached.items():
                 if drive_id not in drives:
                     drives[drive_id] = await self._foreign_drive_in_graph(drive_id, name)
@@ -6340,10 +6365,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     # Not written now, whatever an earlier write this run did: no leaver's grants go, and the next
                     # reconcile writes it again.
                     self._foreign_drives_written.discard(drive_id)
+                    self._stale_drives.add(drive_id)
                     self._sync_ledger.note_incomplete()
                     self.logger.error(f"Foreign shared drive {drive_id} not updated: {e}", exc_info=True)
                     continue
                 self._foreign_drives_written.add(drive_id)
+                self._stale_drives.discard(drive_id)
             # A leaver's own grants on the drive's files go once the revocation is written (this run), and are
             # retried each run until they are; a drive whose standing is unknown this run is left as stored.
             changed = False
@@ -7300,7 +7327,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         impersonation fallback loop) can tell a real impersonation apart from a
         failed one and correctly try the next candidate.
         """
-        self.logger.debug(f"Using user impersonation for user: {user_email}")
+        self.logger.debug("Using user impersonation")
         user_drive_client = await GoogleClient.build_from_services(
             service_name="drive",
             logger=self.logger,
@@ -7310,7 +7337,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             user_email=user_email,  # Impersonate this user
             connector_instance_id=self.connector_id
         )
-        self.logger.debug(f"User-specific client created for {user_email}")
+        self.logger.debug("User-specific client created")
         return user_drive_client.get_client()
 
     async def _get_drive_service_for_user(self, user_email: Optional[str] = None) -> object:
@@ -7395,7 +7422,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if not is_delegation_error(e):
                     raise
                 self.logger.warning(
-                    f"Domain-wide delegation not authorized for {email}; trying next impersonation candidate"
+                    "Domain-wide delegation not authorized for this user; trying next impersonation candidate",
+                    extra={"target_user_id": user.user_id},
                 )
                 continue
 
@@ -7467,7 +7495,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 lambda service: self._get_file_metadata_from_drive(file_id, service),
             )
             if resolved_email:
-                self.logger.debug(f"Streaming Drive file {file_id} as {resolved_email}")
+                self.logger.debug(f"Streaming Drive file {file_id} as an impersonated user")
             if (
                 self.drive_data_source
                 and drive_service is self.drive_data_source.client

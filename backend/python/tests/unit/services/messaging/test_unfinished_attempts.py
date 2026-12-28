@@ -12,6 +12,7 @@ import contextlib
 import json
 import logging
 import threading
+from concurrent.futures import Future
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
@@ -37,6 +38,7 @@ from app.services.messaging.redis_streams.indexing_consumer import (
 )
 from app.services.messaging.retry_manager import RetryManager
 from app.services.messaging.worker_loop import WorkerLoop
+from tests.support.log_capture import assert_event_absent, logged_line
 from tests.support.settle import SETTLE_S
 
 pytest.importorskip("fakeredis.aioredis")
@@ -653,6 +655,13 @@ def _unfinished(server: FakeServer) -> Awaitable[int]:
     return RetryManager(LOGGER, redis_client=FakeRedis(server=server)).unfinished_attempts("r1")
 
 
+def _assert_timed_out_logged_only_at(caplog: pytest.LogCaptureFixture, level: int) -> None:
+    event = "Task timed out during shutdown"
+    line = logged_line(caplog.records, level, event)
+    assert line.getMessage() == event
+    assert_event_absent([r for r in caplog.records if r is not line], event)
+
+
 class TestPlannedStop:
     """A planned stop (SIGTERM, ``docker compose stop``) releases the records it cuts short: they are redelivered,
     and their attempts are finished, so two restarts do not give a healthy record up as a crash."""
@@ -694,6 +703,33 @@ class TestPlannedStop:
         settle.assert_not_awaited()
         process.consumer._requeue_message.assert_not_awaited()
         assert process.sink.abandoned == []
+
+    @pytest.mark.parametrize(("build", "deliver"), BROKERS)
+    async def test_a_record_the_stop_releases_is_logged_at_info(self, build, deliver, caplog) -> None:
+        with caplog.at_level(logging.INFO, LOGGER.name):
+            await _planned_stop_mid_record(FakeServer(), build, deliver, 1)
+
+        _assert_timed_out_logged_only_at(caplog, logging.INFO)
+
+    @pytest.mark.parametrize(("build", "deliver"), BROKERS)
+    async def test_a_record_the_stop_cannot_release_is_logged_at_warning(self, build, deliver, tracker, caplog) -> None:
+        """With no running worker loop nothing cancels the record, and no other line says so."""
+        consumer = build(tracker, Sink(), Indexer(tracker))
+        stopped_loop = MagicMock()
+        stopped_loop.is_running.return_value = False
+
+        for loop in (None, stopped_loop):
+            caplog.clear()
+            consumer.worker_loop = loop
+            consumer._active_futures.add(Future())
+            with (
+                patch.object(type(messaging_env), "shutdown_task_timeout", new_callable=PropertyMock, return_value=0.0),
+                caplog.at_level(logging.INFO, LOGGER.name),
+            ):
+                consumer._wait_for_active_futures()
+            consumer._active_futures.clear()
+
+            _assert_timed_out_logged_only_at(caplog, logging.WARNING)
 
     @pytest.mark.parametrize(("build", "deliver"), BROKERS)
     async def test_a_record_whose_way_out_hangs_does_not_hold_the_stop(self, build, deliver, caplog) -> None:

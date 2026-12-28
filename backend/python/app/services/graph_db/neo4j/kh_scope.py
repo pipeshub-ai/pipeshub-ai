@@ -268,7 +268,7 @@ async def sync_ended(client: Neo4jClient, connector_id: str, generation: int | N
 
 async def forget(client: Neo4jClient, connector_id: str) -> None:
     """The connector is gone: its meta and scope tree with it."""
-    await _q(client, "CALL () { MATCH (k:KhScope {connectorId: $c}) DETACH DELETE k } IN TRANSACTIONS OF 5000 ROWS",
+    await _q(client, "MATCH (k:KhScope {connectorId: $c}) CALL (k) { DETACH DELETE k } IN TRANSACTIONS OF 5000 ROWS",
              {"c": connector_id})
     await _q(client, "MATCH (m:KhScopeMeta {connectorId: $c}) DETACH DELETE m", {"c": connector_id})
 
@@ -521,7 +521,7 @@ async def _stamp(client: Neo4jClient, connector_id: str, logger: logging.Logger)
             return {**aborted, "written": written}
     if not await _still_current(client, connector_id, generation):
         return {**aborted, "written": written}
-    await _q(client, "CALL () { MATCH (k:KhScope {connectorId: $c}) DETACH DELETE k } IN TRANSACTIONS OF 5000 ROWS",
+    await _q(client, "MATCH (k:KhScope {connectorId: $c}) CALL (k) { DETACH DELETE k } IN TRANSACTIONS OF 5000 ROWS",
              {"c": connector_id})
     scope_rows = [{"gate": sid, "parent": parent, "nRecord": counts[sid][0], "nFolder": counts[sid][1],
                    "nGroup": counts[sid][2]} for sid, parent in scope_parent.items()]

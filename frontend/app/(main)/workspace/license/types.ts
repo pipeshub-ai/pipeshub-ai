@@ -28,8 +28,10 @@ export interface LicenseStatusView {
   hadPurchasedKey: boolean;
   /** Null until the first check; `endsAt` null for an install that needs no grace. */
   upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
-  /** People holding a seat of the key in force; null when nothing caps seats. */
-  seatLimit: { used: number } | null;
+  /** People holding a seat of the key in force, and whether being over them turned the paid features off; null when nothing caps seats. */
+  seatLimit: { used: number; refusing: boolean } | null;
+  /** People who need a seat here, invited and deactivated ones included; null when they could not be counted. */
+  people: number | null;
   /** What support needs to move a subscription here; null until this install first talked to the billing service. */
   installId: string | null;
 }
@@ -51,6 +53,11 @@ export type CheckoutPoll =
   | { checkout: 'open' | 'processing' | 'expired' | 'failed' | 'refunded'; emailedTo: string | null }
   | ({ checkout: 'paid'; emailedTo: string | null } & InstallResult);
 
+export interface UnpaidSeats {
+  seats: number;
+  paymentUrl: string;
+}
+
 /** The purchased subscription as the billing service has it (backend `SubscriptionView`). */
 export interface SubscriptionView {
   /** Stripe's status: `active`, `past_due`, `canceled`, ... */
@@ -61,8 +68,13 @@ export interface SubscriptionView {
   cancelAtPeriodEnd: boolean;
   /** The lower seat count that starts at `currentPeriodEnd`; null while no decrease is waiting. */
   renewalSeats: number | null;
+  /** More seats whose charge is not paid, with Stripe's page for it; null when none waits, absent when the billing service does not say. */
+  unpaidSeats?: UnpaidSeats | null;
   licenseExpiresAt: string;
 }
+
+/** What a seat change answers: done, or Stripe's page where its charge still has to be confirmed or paid. */
+export type SeatChange = (InstallResult & { subscription: SubscriptionView }) | { paymentUrl: string };
 
 /** What GET /api/v1/license/subscription answers. */
 export interface SubscriptionAnswer {

@@ -18,7 +18,7 @@ import { applyStoreUmbrella } from './storeUmbrella';
 export const RECORD_FILE = 'stores.record';
 export const RECORD_FORMAT = 1;
 /** Counts the recorded moves, so that the code of one move does not work again. */
-const CHANGES = 'changes';
+export const CHANGES = 'changes';
 /** Set to the code the refusal prints to accept that one move. */
 export const CHANGE_ENV = 'PIPESHUB_STORES_CHANGE';
 export const DEFAULT_DATA_DIR = '/data/pipeshub';
@@ -129,7 +129,7 @@ export function readRecord(file: string): StoreRecord {
 }
 
 /** So that a rename in it survives a crash. Not every file system allows it, and the rename has happened either way. */
-function syncDirectory(dir: string): void {
+export function syncDirectory(dir: string): void {
   try {
     const fd = fs.openSync(dir, 'r');
     try {
@@ -269,13 +269,19 @@ export function declinesEtcd(env: NodeJS.ProcessEnv): boolean {
 
 export class StoreRecordRefused extends Error {}
 
+/** The code that accepts, on this start, the move the record does not show yet. */
+export function pendingMoveCode(env: NodeJS.ProcessEnv): string {
+  const record = readRecord(recordPath(env));
+  return record.state === 'ok'
+    ? moveCode(record.fields, configuredStores(env))
+    : '';
+}
+
 function etcdRefused(
   env: NodeJS.ProcessEnv,
   why: readonly string[],
 ): StoreRecordRefused {
-  const record = readRecord(recordPath(env));
-  const code =
-    record.state === 'ok' ? moveCode(record.fields, configuredStores(env)) : '';
+  const code = pendingMoveCode(env);
   return new StoreRecordRefused(
     [
       ...why,
@@ -288,7 +294,8 @@ function etcdRefused(
 export const etcdNotCopied = (env: NodeJS.ProcessEnv): StoreRecordRefused =>
   etcdRefused(env, [
     'This install keeps its configuration in etcd, and it was not copied to Redis: etcd could not be reached, or held nothing.',
-    'Nothing was recorded and Redis was not used. To copy it, start etcd (or check ETCD_URL) and start again.',
+    'Nothing was recorded. To copy it, start etcd (or check ETCD_URL) and start again.',
+    'Redis may hold a part of it, from a copy that was cut off: the code below then gives up the rest.',
   ]);
 
 export const etcdCopiedEarlier = (

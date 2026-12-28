@@ -69,7 +69,10 @@ import {
   outcomeForStatus,
   TurnOutcome,
 } from '../services/conversation/turn/turn-lifecycle';
-import { TurnRun } from '../services/conversation/turn/turn-run';
+import {
+  TurnRun,
+  unnamedWordsGiven,
+} from '../services/conversation/turn/turn-run';
 import { RUN_ID_HEADER } from '../utils/turn-stream';
 import { readSessionOf } from '../services/conversation/http/conversation-context';
 import { givesEarlierResults } from '../utils/earlier-turns';
@@ -273,6 +276,7 @@ const nonStreamingTurn =
             ...(mode !== 'create' && run.sourcesGiven !== undefined
               ? { sourcesGiven: run.sourcesGiven }
               : {}),
+            ...(mode === 'create' && unnamedWordsGiven(run)),
             isNewConversation: mode === 'create',
             extraPayload: {
               ...turns.aiPayloadFields(conversation),

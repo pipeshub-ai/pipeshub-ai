@@ -43,12 +43,13 @@ from app.exceptions.indexing_exceptions import (
     ProcessingError,
     RecordDeletedError,
 )
+from app.models.blocks import DataFormat
 from app.models.entities import Record
 from app.modules.code_graph.connectors import (
     is_catalog_or_metrics,
     is_repo_file_without_points,
 )
-from app.modules.indexing import keep_old_copy, replay_set
+from app.modules.indexing import keep_old_copy, replay_set, run_copy
 from app.modules.indexing.connector_off_events import (
     SAME_BYTES_SKIP_RETRY_DELAY_S,
     SameBytesSkipPending,
@@ -129,6 +130,7 @@ from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untruste
 from app.modules.parsers.plain_table_layout import is_row_cap_note, row_cap_note
 from app.modules.parsers.push_origin import record_is_push_origin
 from app.modules.parsers.signed_envelope import signed_content
+from app.modules.parsers.text.plain_text_parser import holds_plain_lines
 from app.modules.parsers.text.source_text import (
     is_document_name,
     is_repository_connector,
@@ -856,7 +858,9 @@ class EventProcessor:
                     twin, await self._files_document(_record_key(twin)), service=self._use_service_pipeline(),
                 )
                 return not parser_identity.is_source_text_key(twin_key)
-            return parser_identity.twin_may_share(parser_identity.source_text_key(doc.get("recordName")), twin, None)
+            return parser_identity.twin_may_share(
+                parser_identity.source_text_key(doc.get("recordName")), twin, None,
+            ) or await self._finished_twin_holds_its_lines(doc, twin)
         if parser_identity.run_path_decided():
             # This record's own file path decides its parser and the graph holds no path: the graph keys cannot say whether
             # the copy is the same parser's, whatever they are.
@@ -877,6 +881,27 @@ class EventProcessor:
                 "Duplicate %s is read by another parser than %s; indexing it itself", _record_key(twin), _record_key(doc),
             )
         return shares
+
+    async def _finished_twin_holds_its_lines(self, doc: Mapping[str, Any], twin: Mapping[str, Any]) -> bool:
+        """Whether an unlabelled, finished twin of a file that gets no points holds the file's own lines, by its stored blocks.
+
+        Not by its lack of points: re-embedding an older copy, a Markdown rendering, takes its points away and leaves its
+        blocks as they were. A copy that cannot be read is not shared.
+        """
+        if not (
+            twin.get("indexingStatus") == ProgressStatus.COMPLETED.value
+            and parser_identity.known_identity(twin) is None
+            and _has_no_points_at_all(doc) and _has_no_points_at_all(twin)
+            and parser_identity.source_text_key(doc.get("recordName")) == parser_identity.source_text_key(twin.get("recordName"))
+        ):
+            return False
+        try:
+            stored = await self.processor.load_stored_blocks(str(twin.get("virtualRecordId") or ""), current_org_id())
+        except Exception as exc:
+            self.logger.warning("Stored copy of %s could not be read (%s); not sharing it", _record_key(twin), type(exc).__name__)
+            return False
+        return stored is not None and holds_plain_lines(
+            stored, DataFormat.CODE if packs_source_lines(doc.get("recordName")) else DataFormat.TXT)
 
     async def _skip_same_bytes(self, record: Mapping[str, Any], record_id: str, *, record_events: bool = False) -> bool:
         """Settle a same-bytes update without parsing or embedding; False when it must run in full.
@@ -1792,6 +1817,7 @@ class EventProcessor:
         # (see ``write_with_revision_rule``). A store-only run drops the status fields, so its attempt start is a plain write that carries the
         # revision too.
         sets_revision = "contentRev" in fields and not (attempt_start and "indexingStatus" in fields)
+        run = run_copy.held(record_id)
         left_vrid = doc.get("virtualRecordId") if "virtualRecordId" in fields else None
         leaving = bool(left_vrid) and left_vrid != fields["virtualRecordId"] and scope_fields_enabled()
         doc.update(fields)
@@ -1803,9 +1829,24 @@ class EventProcessor:
             async with leaving_vrid(self.graph_provider, record_id, left_vrid, self.logger) if leaving else contextlib.nullcontext():
                 with stage("graph.attempt_start" if attempt_start else "graph.record_write"):
                     if attempt_start and "indexingStatus" in fields:
-                        success = await self.graph_provider.write_attempt_start(record_id, fields)
+                        if run is None:
+                            success = await self.graph_provider.write_attempt_start(record_id, fields)
+                        else:
+                            success = await self.graph_provider.write_attempt_start(
+                                record_id, fields, expected=run.expected(),
+                            ) or await run_copy.raise_if_left(self.graph_provider, run, run.vrid)
                     elif sets_revision:
-                        success = await write_with_revision_rule(self.graph_provider, record_id, CollectionNames.RECORDS.value, fields)
+                        success = await write_with_revision_rule(
+                            self.graph_provider, record_id, CollectionNames.RECORDS.value, fields, run.expected() if run else None,
+                        )
+                        if run is not None:
+                            wrote = fields["virtualRecordId"] if "virtualRecordId" in fields else run.vrid
+                            success = success or await run_copy.raise_if_left(
+                                self.graph_provider, run, wrote, fields.get("indexingStatus"))
+                            if success:
+                                run_copy.moved(record_id, wrote)
+                    elif run is not None:
+                        success = await run_copy.write_while_held(self.graph_provider, record_id, fields)
                     else:
                         success = await self.graph_provider.update_node(
                             record_id,
@@ -1817,6 +1858,8 @@ class EventProcessor:
                 raise
             # The write landed, so a retry sees the new id and cannot redo this; the failed connector stays not current, and the caller still owes the old id's clean-up.
             self.logger.error("Could not register the records still sharing VRID %s after updating %s: %s", left_vrid, record_id, error_text(e))
+        if success and "indexingStatus" in fields:
+            run_copy.status_stored(record_id)
         if not success:
             self.logger.warning(
                 f"Failed to update record {record_id} fields {tuple(fields)}"
@@ -1860,6 +1903,12 @@ class EventProcessor:
         one does for every record.
         """
         return None
+
+    def reextract_scope(self, org_id: str | None, record_id: str) -> contextlib.AbstractAsyncContextManager[object]:
+        """The scope a background re-extraction of a record's named entities runs in (``named_entity_completion``),
+        around its model calls. Nothing is bound here; an override can bind whom those calls are attributed to,
+        as indexing the record does."""
+        return contextlib.nullcontext()
 
     async def mark_record_status(
         self,
@@ -3003,9 +3052,7 @@ class EventProcessor:
             leaving = bool(left_vrid) and "virtualRecordId" in prior_identity and left_vrid != prior_identity["virtualRecordId"] and scope_fields_enabled()
             # The record leaves the virtual record it attached to: fenced like any other move off a shared one (see leaving_vrid)
             async with leaving_vrid(self.graph_provider, record_key, left_vrid, self.logger) if leaving else contextlib.nullcontext():
-                restored = await self.graph_provider.update_node(
-                    record_key, CollectionNames.RECORDS.value, prior_identity
-                )
+                restored = await run_copy.write_while_held(self.graph_provider, record_key, prior_identity)
             if not restored:
                 raise IndexingError("record no longer exists")
         except Exception as e:
@@ -3173,6 +3220,7 @@ class EventProcessor:
             # A retry repeats the original message, which still holds the id from
             # before its first attempt; the record holds the one that attempt saved.
             virtual_record_id = record.get("virtualRecordId") or virtual_record_id
+            run_copy.enter(record_id, record)  # the content was read before this read of the record
 
             doc: dict[str, Any] = dict(record)
             # Read here, from the node as it was before this event wrote anything: `doc` is rewritten
@@ -3906,7 +3954,12 @@ class EventProcessor:
                         repository_file=record_type == RecordTypes.CODE_FILE.value,
                         repository_connector=is_repository_connector(connector or doc.get("connectorName")),
                     )
-                    if plan.route is CodeFileRoute.SKIP:
+                    if plan.route is CodeFileRoute.SKIP or (
+                        plan.route is CodeFileRoute.TEXT and not is_document_name(record_name)
+                    ):
+                        # The service would read source with no grammar as Markdown, and download pictures its text mentions.
+                        if is_clearable_parse_note(doc.get(INDEXING_NOTE_FIELD)):
+                            self.stale_fallback_notes[record_id] = doc  # an in-process run, as below
                         async for event in self.processor.process_code_document(
                             recordName=record_name,
                             recordId=record_id,

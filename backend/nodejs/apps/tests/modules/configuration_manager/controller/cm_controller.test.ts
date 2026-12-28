@@ -1804,6 +1804,16 @@ describe('ConfigurationManager Controller', () => {
       expect(scopeFlag.hidden).to.not.equal(true)
     })
 
+    it('should include ENABLE_KH_EXACT_TOTALS in Labs, defaulting to disabled', async () => {
+      const res = createMockResponse()
+
+      await getAvailablePlatformFeatureFlags()(createMockRequest(), res, createMockNext())
+
+      const flag = res.json.firstCall.args[0].flags.find((f: any) => f.key === 'ENABLE_KH_EXACT_TOTALS')
+      expect(flag?.defaultEnabled).to.equal(false)
+      expect(flag.hidden).to.not.equal(true)
+    })
+
     it('should include ENABLE_KNOWLEDGE_GRAPH_VIEW in Labs, defaulting to disabled', async () => {
       const handler = getAvailablePlatformFeatureFlags()
       const req = createMockRequest()

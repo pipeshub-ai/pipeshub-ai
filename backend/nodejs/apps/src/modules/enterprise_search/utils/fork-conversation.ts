@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import {
   ConflictError,
   ForbiddenError,
@@ -9,8 +10,10 @@ import { Logger } from '../../../libs/services/logger.service';
 import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import {
+  givenUnnamedWords,
   parseSourcesGiven,
   sourcesOfCopy,
+  recordsBehindText,
 } from '../../agent-harness/domain/sources-given';
 import { CopyUncheckedError } from '../../agent-harness/domain/errors';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
@@ -26,6 +29,11 @@ import type {
 import type { ConversationRepository } from '../../../libs/repositories/conversation';
 import { partsWithoutToolResults } from '../../../libs/repositories/conversation/record-redaction';
 import { sessionOf } from '../../../libs/repositories/mongo';
+import {
+  FORK_TITLE_PREFIX,
+  UNTITLED_CHAT,
+  shownTitle,
+} from '../../../libs/utils/quoted-selection';
 import type { Tx } from '../../../libs/repositories/uow';
 import {
   IMessage,
@@ -68,6 +76,10 @@ import { SESSION_FORK_MAX_MESSAGES } from '../../agent-harness/domain/session-fo
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import {
+  cameWithThreadText,
+  holdsThreadText,
+} from '../../../libs/utils/thread-text';
+import {
   PART_AUTHOR_FIELD,
   PART_MESSAGE_TYPES,
   saysNobody,
@@ -97,7 +109,7 @@ import {
 const logger = Logger.getInstance({ service: 'ForkConversation' });
 
 export const FORK_TITLE_MAX_LENGTH = 200;
-export const FORK_TITLE_PREFIX = 'Fork of ';
+export { FORK_TITLE_PREFIX };
 export const FORK_COPY_BATCH_SIZE = 200;
 
 const MESSAGE_COPY_OMIT = new Set([
@@ -121,7 +133,7 @@ export function buildForkTitle(
   originalTitle?: string | null,
   ordinal = 1,
 ): string {
-  const base = (originalTitle ?? '').trim() || 'Untitled';
+  const base = (shownTitle(originalTitle) ?? '').trim() || UNTITLED_CHAT;
   const suffix = ordinal > 1 ? ` (${ordinal})` : '';
   return (
     `${FORK_TITLE_PREFIX}${base}`.slice(
@@ -238,7 +250,11 @@ export function stubCollaboratorTurn(
   if (sender === undefined || sender === null || idText(sender) === forkerId) {
     return message;
   }
-  return foreignStub(message.messageType) as unknown as IMessage;
+  return {
+    ...foreignStub(message.messageType),
+    // A later answer of the chat may repeat what the question came with.
+    ...(cameWithThreadText(message) && { carriedThread: true as const }),
+  } as unknown as IMessage;
 }
 
 /** What a copy keeps in place of another person's row its owner is not shown. */
@@ -602,7 +618,7 @@ interface ForkDeletedRecords {
   records: Set<string>;
   /** A row with no `sourcesRead` was copied with tool results before any deleted record was seen. */
   unknownCopied: boolean;
-  /** The records rows copied with their tool results on an earlier page read (`sourcesRead`). */
+  /** The records behind the text of rows copied with their tool results on an earlier page (`recordsBehindText`). */
   readCopied: Set<string>;
 }
 
@@ -656,24 +672,19 @@ async function withCopiedCitations(
   const cleared = messages.map((message) => {
     // A stored row may hold null where the type says absent.
     const unknownReads = (message.sourcesRead ?? null) === null;
-    const read = (message.sourcesRead as { recordIds?: unknown } | undefined)
-      ?.recordIds;
+    const read = recordsBehindText(message);
     const clear =
       (message.citations ?? []).some((link) => {
         const id = citationIdOf(link);
         return id !== null && marked.has(id);
       }) ||
-      (Array.isArray(read) &&
-        read.some((r) => deleted.records.has(r as string))) ||
+      read.some((r) => deleted.records.has(r)) ||
       (unknownReads && deleted.records.size > 0);
     const parts = partsWithoutToolResults(message.parts);
     if (parts === null) return message;
     if (clear) return { ...message, parts: parts as IMessage['parts'] };
     if (unknownReads) deleted.unknownCopied = true;
-    if (Array.isArray(read)) {
-      for (const r of read)
-        if (typeof r === 'string') deleted.readCopied.add(r);
-    }
+    for (const r of read) deleted.readCopied.add(r);
     return message;
   });
   if (stored.length === 0) return cleared;
@@ -877,7 +888,9 @@ export async function copySessionUpToMessage(
     readCopied: new Set<string>(),
   };
   const told = new Map<string, ToldAction | undefined>();
-  const append = async (rows: object[]): Promise<void> => {
+  const threads = new ThreadsLeftOut();
+  const append = async (kept: object[]): Promise<void> => {
+    const rows = threads.toldBy(kept);
     if (rows.length === 0) return;
     const copied = rows.map((row) =>
       pointMessageAtCopies(
@@ -939,6 +952,7 @@ export async function copySessionUpToMessage(
       if (page.length === 0) {
         break;
       }
+      threads.read(page.map(({ dto }) => dto));
       // Each copy keeps its answer's label; the append binds it to the copy's own version and text.
       const batch = await withMemoryWord(
         orgId,
@@ -1038,7 +1052,10 @@ export async function resolveForkOrigin(
     return {
       conversationId,
       messageId,
-      title: original && !original.isArchived ? (original.title ?? '') : null,
+      title:
+        original && !original.isArchived
+          ? (shownTitle(original.title) ?? '')
+          : null,
       ...(atRow && { atMessageId: atRow.dto._id }),
     };
   } catch (error) {
@@ -1078,7 +1095,13 @@ export async function resolveForks(
     return forks.flatMap((fork) => {
       const fromMessageId = metaOf(fork).forkedFromMessageId;
       return typeof fromMessageId === 'string'
-        ? [{ conversationId: fork._id, title: fork.title ?? '', fromMessageId }]
+        ? [
+            {
+              conversationId: fork._id,
+              title: shownTitle(fork.title) ?? '',
+              fromMessageId,
+            },
+          ]
         : [];
     });
   } catch (error) {
@@ -1274,6 +1297,49 @@ class QuestionsWithAnswers {
   }
 }
 
+/**
+ * A row that came with what its thread says and is left out of a copy: the next row that is copied tells it in its
+ * place, since a later answer may repeat it. Where the copy loses the words themselves, every answer copied after them
+ * says that not all it was given is known.
+ */
+class ThreadsLeftOut {
+  private readonly seqOf = new Map<string, number>();
+  private open: number[] = [];
+  /** The rows that hold the words, as stored, until one is copied with them. */
+  private readonly words = new Set<number>();
+
+  /** The source's rows, in order, before any of them is copied. */
+  read(rows: readonly MessageDto[]): void {
+    for (const row of rows) {
+      this.seqOf.set(row._id, row.seq);
+      if (cameWithThreadText(row)) this.open.push(row.seq);
+      if (holdsThreadText(row)) this.words.add(row.seq);
+    }
+  }
+
+  /** The rows copied now, in order, each with what those left out before it leave it to tell. */
+  toldBy(
+    rows: readonly object[],
+    /** The row one was copied from. */
+    from: (row: object, i: number) => unknown = (row) =>
+      (row as { _id?: unknown })._id,
+  ): object[] {
+    return rows.map((row, i) => {
+      const seq = this.seqOf.get(String(from(row, i)));
+      if (seq === undefined) return row;
+      const reached = this.open.some((at) => at <= seq);
+      this.open = this.open.filter((at) => at > seq);
+      if (holdsThreadText(row)) this.words.delete(seq);
+      const told = reached ? { ...row, carriedThread: true as const } : row;
+      const { messageType } = row as { messageType?: unknown };
+      return (messageType === 'bot_response' || messageType === 'error') &&
+        [...this.words].some((at) => at <= seq)
+        ? givenUnnamedWords(told)
+        : told;
+    });
+  }
+}
+
 /** A question that opens a turn: not the app's answer to a card, which carries one on. */
 const opensTurn = (row: ReaderRow): boolean =>
   row.messageType === 'user_query' && !answersACard(row);
@@ -1456,6 +1522,7 @@ export async function compareRowsFor(
       requestedBy,
       senderId,
       ...foreignStub(messageType),
+      ...(cameWithThreadText(row.dto) && { carriedThread: true as const }),
     } as unknown as MessageDto);
   }
   return rows.map((row) => ({ ...row, dto: dtoOf.get(row) ?? row.dto }));
@@ -1533,12 +1600,18 @@ export async function createCompareBranch(
       { userId, orgId },
       identity,
     );
-    const copied = await copiesFor(
+    const rows = await copiesFor(
       source,
       shown.map((row, i) => withoutShortLabel(row, thread[i]?.dto)),
       compareCopyOf(ownerId, userId),
       thread,
     );
+    const threads = new ThreadsLeftOut();
+    threads.read(thread.map(({ dto }) => dto));
+    const copied = threads.toldBy(
+      rows,
+      (_row, i) => thread[i]?.dto._id,
+    ) as NewMessage[];
     for (let at = 0; at < copied.length; at += FORK_COPY_BATCH_SIZE) {
       const batch = copied.slice(at, at + FORK_COPY_BATCH_SIZE);
       await repo.appendMessages(conversation._id, orgId, batch, unit);
@@ -1560,15 +1633,20 @@ export async function createCompareBranch(
  * record of a citation they link, or in `sourcesRead`) that a redaction was already requested for is redacted again,
  * which clears the copies. A redaction records its request before it reads any row, so a copy committed before that
  * request is found by its row passes, and one committed after it is found here: whichever commits last, no copy keeps
- * the text. A failed read or redaction throws.
+ * the text. A request the deleted-record sweep takes back meanwhile (it was for something that still exists) is not
+ * made again, and its record is left alone. A failed read or redaction throws.
  */
 export async function redactMarkedCitationRows(
   sessionId: string,
   orgId: string,
   repo: ConversationRepository = getConversationRepository(),
   // Every step of a record delete for a caller that has them (an admitted run's history check); else the rows'.
-  redact: (orgId: string, recordIds: string[]) => Promise<unknown> = (o, ids) =>
-    repo.redactRecordText(o, ids),
+  redact: (
+    orgId: string,
+    recordIds: string[],
+    request: string,
+  ) => Promise<unknown> = (o, ids, request) =>
+    repo.redactRecordText(o, ids, { request, stillRequested: true }),
 ): Promise<void> {
   const named = new Set<string>();
   for (let skip = 0; ; skip += FORK_COPY_BATCH_SIZE) {
@@ -1605,7 +1683,10 @@ export async function redactMarkedCitationRows(
   }
   if (named.size === 0) return;
   const requested = await repo.listRedactedRecordIds(orgId, [...named]);
-  if (requested.length > 0) await redact(orgId, requested);
+  if (requested.length === 0) return;
+  const request = randomUUID();
+  const reopened = await repo.reopenRedactions(orgId, requested, request);
+  if (reopened.length > 0) await redact(orgId, reopened, request);
 }
 
 /**

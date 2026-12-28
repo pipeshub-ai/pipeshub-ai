@@ -12,6 +12,7 @@ import json
 import logging
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -200,6 +201,7 @@ class FakeEtcdClient:
     """The slice of etcd3.client the store uses, backed by a dict."""
 
     timeout = call_credentials = metadata = None
+    endpoint_in_use = SimpleNamespace(is_failed=lambda: False)
 
     def __init__(self) -> None:
         from tests.unit.config.test_key_value_store_contract import _FakeKvStub

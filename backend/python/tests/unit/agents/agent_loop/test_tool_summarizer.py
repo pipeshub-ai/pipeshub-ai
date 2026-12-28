@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from app.agent_loop_lib.core.messages import ImagePart, ImageSource, TextPart
 from app.agent_loop_lib.core.types import Source, ToolResult
 from app.agent_loop_lib.tools.summarizer import ToolCallSummary
 from app.agents.actions.util.tool_summaries import inline_args
@@ -342,6 +343,14 @@ class TestFetchRecord:
         r = _result(content=text)
         summary = self.summarizer.summarize_result("knowledgegraph__fetch_record", {}, r)
         assert "1 document" in summary.result_summary
+
+    def test_result_with_images_names_the_records_too(self) -> None:
+        """A record with images comes back as parts, not text."""
+        text = "<record>\nName: Report.pdf\n</record><record>\nName: Plan\n</record>"
+        image = ImagePart(source=ImageSource(type="base64", media_type="image/png", data="aGk="))
+        r = _result(content=[TextPart(text=text), image])
+        summary = self.summarizer.summarize_result("knowledgegraph__fetch_record", {"record_ids": ["R1", "R2"]}, r)
+        assert summary.result_summary == "Retrieved 2 documents\n- Report.pdf\n- Plan"
 
     def test_result_error(self):
         r = _result(content="Record not found", is_error=True)

@@ -146,7 +146,7 @@ services:
       interval: 15s
       timeout: 10s
       retries: 5
-      start_period: 60s
+      start_period: 240s
     logging: *logging
 
   pipeshub-redis:
@@ -168,6 +168,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 240s
     logging: *logging
 
   pipeshub-qdrant:
@@ -369,7 +370,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-      start_period: 30s
+      start_period: 240s
     logging: *logging
 
   pipeshub-neo4j:
@@ -402,7 +403,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 60s
+      start_period: 240s
     logging: *logging
 
 volumes:

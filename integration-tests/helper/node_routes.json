@@ -1011,6 +1011,7 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
+    "requireAppSession",
     "requireScopes",
     "requireUnlimitedKnowledge",
     "requireIdentifiedCaller",
@@ -1036,6 +1037,7 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
+    "requireAppSession",
     "requireScopes",
     "requireUnlimitedKnowledge",
     "requireIdentifiedCaller",
@@ -1291,6 +1293,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "threadTurn",
     "<anonymous>",
     "<anonymous>",
     "authorize",
@@ -1324,6 +1327,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "threadTurn",
     "caller",
     "<anonymous>",
     "<anonymous>"
@@ -3953,6 +3957,7 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
+    "requireAppSession",
     "requireScopes",
     "requireUnlimitedKnowledge",
     "requireIdentifiedCaller",
@@ -3978,6 +3983,7 @@
     "<anonymous>",
     "<anonymous>",
     "handler",
+    "requireAppSession",
     "requireScopes",
     "requireUnlimitedKnowledge",
     "requireIdentifiedCaller",
@@ -4245,6 +4251,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "threadTurn",
     "authorize",
     "runLease"
    ]
@@ -4257,6 +4264,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "threadTurn",
     "<anonymous>",
     "<anonymous>",
     "authorize",
@@ -4290,6 +4298,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "threadTurn",
     "caller"
    ]
   },
@@ -4359,6 +4368,14 @@
   },
   {
    "method": "POST",
+   "path": "/api/v1/conversations/internal/records/withdraw",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
    "path": "/api/v1/conversations/internal/stream",
    "middleware": [
     "handler",
@@ -4366,6 +4383,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "threadTurn",
     "caller",
     "<anonymous>",
     "<anonymous>"
@@ -6916,6 +6934,7 @@
     "<anonymous>",
     "requireSamlAvailable",
     "initialize",
+    "<anonymous>",
     "<anonymous>"
    ]
   },
@@ -6978,6 +6997,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "refuseServiceTokens",
     "validateRequest"
    ]
   },
@@ -6996,6 +7016,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "refuseServiceTokens",
     "validateRequest"
    ]
   },

@@ -497,6 +497,7 @@ check "compose passes the OAuth issuer override to the app" "$compose" 'OAUTH_IS
 
 echo "== In-tree installer: crash-loop detection (real function) =="
 eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
+eval "$(extract_fn restarts_this_run "$INNER_INSTALLER")"
 (
   CRASH_LOOP_THRESHOLD=4
   PROJECT_NAME="pipeshub-ai"
@@ -578,7 +579,7 @@ redis_aof_case() { # args: logs flag_yes reply -> prints "rc=N" then the docker 
     rc=0
     if [[ "$3" == "<closed>" ]]; then repair_redis_aof </dev/null >/dev/null || rc=$?
     else repair_redis_aof <<<"$3" >/dev/null || rc=$?; fi
-    echo "rc=$rc"; cat "$CALLS"
+    echo "rc=$rc"; echo "cut=${_REDIS_AOF_CUT:-} backup=${_REDIS_AOF_BACKUP:-}"; cat "$CALLS"
   )
 }
 damaged="Bad file format reading the append only file appendonly.aof.100.incr.aof: make a backup of your AOF file"
@@ -609,7 +610,10 @@ check "the copy's container keeps no log of the stream" "$(grep 'entrypoint tar'
 check "--fix is answered yes" "$out" "fix-stdin=y"
 backups=("$TMP_ROOT"/redis-backups/redis-aof-pipeshub-ai-*.tar)
 check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/null)" "backup-bytes"
+check "a repair records what it cut and where the copy is" "$(redis_aof_case "$damaged" false "")" "cut=1528 backup=$TMP_ROOT/redis-backups/redis-aof-pipeshub-ai-"
+check "a declined one records nothing" "$(redis_aof_case "$damaged" false "n")" "cut= backup="
 
+eval "$(extract_fn stop_if_interrupted "$INNER_INSTALLER")"
 eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
 (
   # MongoDB's tunable is applied and the stack still fails: Redis's repair is offered before giving up.
@@ -631,10 +635,11 @@ echo "== In-tree installer: a start from cached images builds nothing =="
 _pg_policy="$(awk '/^  [A-Za-z0-9_.-]+:/ { cur = $1; sub(":", "", cur) } cur == "postgres" && /^    pull_policy:/ { print FILENAME ": " $0 }' \
   "$COMPOSE_DIR"/docker-compose*.yml)"
 check_exact "the postgres image is built only when its revision's tag is missing (no pull_policy)" "$_pg_policy" ""
-for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up \
+for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up _compose_start stop_if_interrupted \
   migrate_image_is_this_checkouts resolved_path; do
   eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"
 done
+with_store_watch() { "$@"; }   # the watch beside a start has its own tests (installer_day2_test.sh)
 # The migration image's source digest: one script, run on the image's /app at build time and by the installer on the
 # same files exported from the build context.
 _digest_sh="$REPO_ROOT/backend/db/source-digest.sh"
@@ -1682,6 +1687,35 @@ STUB
   check_exact "and the key the first got from an export line" "$(grep -E '^(export )?EXPORTED_KEY=' "$work/.env")" "EXPORTED_KEY=fromextra"
 )
 
+# The largest repository an agent may clone: the option or the variable, saved once, kept, and refused when unusable.
+(
+  work="$TMP_ROOT/repo-max"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"; cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
+  run() { (cd "$work" && bash ./install.sh "$@" --yes --print-env-only 2>&1); }
+  saved() { grep '^HARNESS_REPO_MAX_MB=' "$work/.env" | tr '\n' ' '; }
+  run >/dev/null; check_exact "no repository limit is written unasked" "$(saved)" ""
+  run --repo-max-mb 2048 >/dev/null; check_exact "--repo-max-mb is saved" "$(saved)" "HARNESS_REPO_MAX_MB=2048 "
+  run --reconfigure >/dev/null; check_exact "--reconfigure keeps it" "$(saved)" "HARNESS_REPO_MAX_MB=2048 "
+  HARNESS_REPO_MAX_MB=3000 run >/dev/null; check_exact "an exported value replaces the saved one" "$(saved)" "HARNESS_REPO_MAX_MB=3000 "
+  for bad in 0 5000 2G 1.5 -1; do
+    status=0; out="$(run --repo-max-mb "$bad")" || status=$?
+    check_exact "--repo-max-mb ${bad} is refused" "$((status != 0))" "1"
+    check "and says what is accepted (${bad})" "$out" "from 1 to 4096"
+  done
+  status=0; out="$(cd "$work" && bash ./install.sh --repo-max-mb 100 --enable-engines --yes 2>&1)" || status=$?
+  check_exact "it is refused beside an engine-only run, which would not apply it" "$((status != 0))" "1"
+  for flag in --enable-engines --disable-engines; do
+    status=0; out="$(cd "$work" && HARNESS_REPO_MAX_MB=100 bash ./install.sh "$flag" --yes 2>&1)" || status=$?
+    check_exact "an exported value is refused there too (${flag})" "$((status != 0))" "1"
+    check "and says which runs take it (${flag})" "$out" "exported HARNESS_REPO_MAX_MB"
+  done
+  out="$(cd "$work" && HARNESS_REPO_MAX_MB=100 bash ./install.sh --status 2>&1)" || true
+  [[ "$out" != *"goes with a run that starts the stack"* ]] && pass "an exported value does not stop --status" || fail "an exported value does not stop --status"
+  check_exact "a refused value changes nothing" "$(saved)" "HARNESS_REPO_MAX_MB=3000 "
+  check "the sudo re-exec keeps HARNESS_REPO_MAX_MB" "$(awk '/for _v in PIPESHUB_DEPLOY_TYPE/{g=1} g{print} g&&/; do$/{exit}' "$INNER_INSTALLER")" "HARNESS_REPO_MAX_MB"
+)
+
 # A PostgreSQL install gets the metrics exporters with no setting; off is refused unless on/off, saved, and survives --reconfigure.
 (
   work="$TMP_ROOT/pg-metrics-default"; mkdir -p "$work/postgres"
@@ -2724,7 +2758,20 @@ check "CA compose file is included while it exists" "$inner" 'COMPOSE_FILES+=(-f
 forced="$(grep -c -- 'up -d --force-recreate --no-deps pipeshub-ai; then' <<<"$inner")"
 [[ "$forced" == 1 && "$inner" != *_CA_CHANGED* ]] && pass "only rotated signing secrets force a recreate" \
   || fail "only rotated signing secrets force a recreate (${forced})"
-check "bundle is built after the signature check, before the prebuilt start" "$inner" $'require true >/dev/null || exit 1\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "$_APP_IMAGE"\n  # After the images are verified'
+check "bundle is built after the signature check, before the prebuilt start" "$inner" $'require true >/dev/null || exit 1\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"\n  # After the images are verified'
+(
+  # The installer's own call, run with and without a pin.
+  call="$TMP_ROOT/ca-bundle-call.sh"
+  sed -n '/^  # After the signature check, so the bundle is never cut/{n;p;}' "$INNER_INSTALLER" >"$call"
+  ensure_ca_bundle() { printf '%s' "$1"; }
+  # shellcheck disable=SC2034  # read by the call
+  _APP_IMAGE=registry.example/app:slim
+  # shellcheck disable=SC1090
+  check_exact "the bundle is cut from the digest the installer pinned" \
+    "$(PIPESHUB_APP_PINNED=registry.example/app:slim@sha256:0a0a; . "$call")" "registry.example/app:slim@sha256:0a0a"
+  # shellcheck disable=SC1090
+  check_exact "and from the tag when the image has no digest" "$(PIPESHUB_APP_PINNED=""; . "$call")" "registry.example/app:slim"
+)
 check "a local build builds the image and the bundle before anything starts" "$inner" $'if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then\n    docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \\\n      || die "Fix the build error above and re-run install.sh."\n    ensure_ca_bundle "$_APP_IMAGE"\n  fi'
 check "--remove-ca-certs drops only the override before the restart" "$inner" $'elif $FLAG_REMOVE_CA_CERTS; then\n  # The running app still has the certificates mounted; they are deleted once\n  # it has been recreated without the override (remove_ca_files).\n  rm -f "$CA_COMPOSE_FILE"\n  success'
 check "the mounted certificates go once the app is back without them" "$inner" $'fi\nif $FLAG_REMOVE_CA_CERTS; then\n  remove_ca_files\nfi\nrecord_qdrant_storage_version\n\n# ==============================================================================\n# 16. HEALTH WAIT'
@@ -3139,13 +3186,30 @@ echo "== In-tree installer: --print-env-only bundle command keeps the existing b
   step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
   check "--print-env-only prints the bundle build command" "$step" "docker run --rm -i --network none"
   cp "$work/certs/ca-bundle.pem" "$work/ca-bundle.before"
-  (cd "$work" && PATH="$work/bin:$PATH" bash -c "$step") || true
+  if (cd "$work" && PATH="$work/bin:$PATH" bash -c "$step"); then
+    fail "a failed printed bundle command exits with a failure"
+  else
+    pass "a failed printed bundle command exits with a failure"
+  fi
   if cmp -s "$work/ca-bundle.before" "$work/certs/ca-bundle.pem"; then
     pass "a failed printed bundle command keeps the existing bundle byte for byte"
   else
     fail "a failed printed bundle command keeps the existing bundle byte for byte"
   fi
   [[ -e "$work/certs/ca-bundle.pem.tmp" ]] && fail "a failed printed bundle command leaves no temp file" || pass "a failed printed bundle command leaves no temp file"
+  cp "$work/.env" "$work/.env.unpinned"
+  for pin in 'registry.example/app:0.6.0-slim@sha256:0a0a' '${PIN_REF}'; do
+    cp "$work/.env.unpinned" "$work/.env"
+    printf 'PIN_REF=registry.example/app:0.6.0-slim@sha256:0a0a\nPIPESHUB_APP_PINNED=%s\n' "$pin" >>"$work/.env"
+    out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --upgrade --print-env-only 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')" || true
+    step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
+    check "the printed bundle command runs the digest .env pins ($pin)" "$step" "--entrypoint python3 registry.example/app:0.6.0-slim@sha256:0a0a -c"
+  done
+  cp "$work/.env.unpinned" "$work/.env"
+  printf "PIPESHUB_APP_PINNED='registry.example/app;x'\n" >>"$work/.env"
+  out="$(cd "$work" && PATH="$work/bin:$PATH" bash ./install.sh --upgrade --print-env-only 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')" || true
+  step="$(printf '%s\n' "$out" | sed -n 's/^ *\(docker run .*\)/\1/p' | sed -n 1p)"
+  check "the image of the printed bundle command stays one argument" "$step" '--entrypoint python3 registry.example/app\;x -c'
 )
 
 echo "== SEC-D-08: the app port's bind address (real functions) =="
@@ -3870,6 +3934,7 @@ echo "== A project without a mongodb service leaves an old MongoDB volume alone;
     check_exact "$fn: with one, the volume is opened" "$(SERVICES="mongodb pipeshub-ai" run "$fn")" "probe mongo:test"
     check_exact "$fn: a Compose error is not silent" "$(BROKEN=1 run "$fn")" "x Could not resolve the MongoDB image from c.yml."
   done
+  with_store_watch() { "$@"; }   # the watch beside a start has its own tests (installer_day2_test.sh)
   check_exact "the hardened check of a reused .env passes too" "$(SERVICES="postgres pipeshub-ai" run mongo_root_user_state)" "$(printf 'none\nreturned')"
 )
 

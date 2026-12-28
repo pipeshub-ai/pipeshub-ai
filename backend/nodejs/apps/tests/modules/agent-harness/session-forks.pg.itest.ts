@@ -240,6 +240,7 @@ for (const bin of pgBins()) {
             return rows.map(({ dto }): StoredMessage => ({
               ...(dto.createdAt !== undefined ? { saidAt: new Date(dto.createdAt).getTime() } : {}),
               ...partAuthorOf(dto.metadata),
+              sourcesGiven: dto.sourcesGiven,
               ranAction: (dto.metadata as Record<string, unknown> | undefined)?.['ranAction'],
               messageType: dto.messageType,
               content: dto.content,

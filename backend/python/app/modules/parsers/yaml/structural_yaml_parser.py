@@ -53,6 +53,10 @@ __all__ = ["StructuralParse", "StructuralYAMLParser"]
 MAX_BLOCK_LINES = 60
 TARGET_BLOCK_LINES = 40
 MAX_NESTING = 8
+# Scope context is repeated on lines and in block headers, so its size is bounded:
+# only the outermost scopes are named, each with a label of at most this length.
+MAX_NAMED_SCOPES = 32
+MAX_SCOPE_LABEL_CHARS = 200
 
 _BLOCK_SCALAR = re.compile(r"^[|>][-+0-9]*(\s+#.*)?$")
 _MASK_CHAR = ""
@@ -67,7 +71,7 @@ class _Line:
     control: ControlTag | None = None
     path: str = ""       # dotted YAML path the line belongs to / defines
     value: str = ""      # scalar after ``key:``, verbatim
-    scopes: tuple[tuple[str, int], ...] = ()  # (label, opener index) open before this line
+    scopes: tuple[tuple[str, int], ...] = ()  # (label, opener index) open before this line, outermost first
     match: int | None = None  # for scope openers: index of the matching closer
 
 
@@ -103,6 +107,12 @@ class StructuralParse:
 def _content_hash(text: str) -> str:
     data = text.encode("utf-8")
     return f"{hashlib.sha256(data).hexdigest()}:{hashlib.md5(data, usedforsecurity=False).hexdigest()}"
+
+
+def _scope_label(label: str) -> str:
+    if len(label) <= MAX_SCOPE_LABEL_CHARS:
+        return label
+    return label[: MAX_SCOPE_LABEL_CHARS - 3] + "..."
 
 
 def _indent_of(text: str) -> int:
@@ -190,23 +200,28 @@ class StructuralYAMLParser:
 
     @staticmethod
     def _split_units(text: str, spec: DialectSpec | None) -> list[tuple[int, str]]:
-        """Physical lines, with a tag that spans lines joined into one unit."""
+        """Physical lines, with a tag that spans lines joined into one unit.
+
+        Each line is counted once, so an opener that is never closed stays linear. No delimiter contains a line
+        break, so the counts of the lines add up to the count of the joined text.
+        """
+        delimiters = spec.delimiters if spec is not None else ()
         units: list[tuple[int, str]] = []
-        buffer: str | None = None
+        pending: list[str] = []
+        unclosed = [0] * len(delimiters)  # openers minus closers in ``pending``, per delimiter pair
         first = 0
         for number, raw in enumerate(text.split("\n"), 1):
-            if buffer is None:
-                buffer, first = raw, number
-            else:
-                buffer += "\n" + raw
-            balanced = spec is None or all(
-                buffer.count(open_) <= buffer.count(close) for open_, close in spec.delimiters
-            )
-            if balanced:
-                units.append((first, buffer))
-                buffer = None
-        if buffer is not None:
-            units.append((first, buffer))
+            if not pending:
+                first = number
+                unclosed = [0] * len(delimiters)
+            pending.append(raw)
+            for i, (open_, close) in enumerate(delimiters):
+                unclosed[i] += raw.count(open_) - raw.count(close)
+            if all(n <= 0 for n in unclosed):
+                units.append((first, "\n".join(pending)))
+                pending = []
+        if pending:
+            units.append((first, "\n".join(pending)))
         return units
 
     @staticmethod
@@ -257,21 +272,31 @@ class StructuralYAMLParser:
 
     @staticmethod
     def _assign_scopes(lines: list[_Line]) -> None:
-        # (opener label, current branch label, opener index)
-        stack: list[tuple[str, str, int]] = []
+        # (opener label, opener index) of every open scope, so closers pair up at any depth.
+        stack: list[tuple[str, int]] = []
+        # What lines record: the outermost scopes with their current branch. Lines share the
+        # tuple until a tag changes it, and its length is bounded: a file may open a scope on
+        # every line and close none.
+        named: tuple[tuple[str, int], ...] = ()
         for idx, line in enumerate(lines):
-            line.scopes = tuple((current, opener) for _, current, opener in stack)
+            line.scopes = named
             control = line.control
             if control is None:
                 continue
             if control.role == "open":
-                stack.append((control.label, control.label, idx))
+                label = _scope_label(control.label)
+                stack.append((label, idx))
+                if len(stack) <= MAX_NAMED_SCOPES:
+                    named = (*named, (label, idx))
             elif control.role == "middle" and stack:
-                opener_label, _, opener = stack[-1]
-                stack[-1] = (opener_label, f"{control.label} (after: {opener_label})", opener)
+                if len(stack) <= MAX_NAMED_SCOPES:
+                    opener_label, opener = stack[-1]
+                    branch = _scope_label(f"{_scope_label(control.label)} (after: {opener_label})")
+                    named = (*named[:-1], (branch, opener))
             elif control.role == "close" and stack:
-                _, _, opener = stack.pop()
+                _, opener = stack.pop()
                 lines[opener].match = idx
+                named = named[:len(stack)]
 
     @staticmethod
     def _documents(lines: list[_Line]) -> list[tuple[int, int]]:

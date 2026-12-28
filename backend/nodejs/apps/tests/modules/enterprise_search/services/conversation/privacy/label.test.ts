@@ -16,6 +16,7 @@ import {
   LEGACY_LABEL_VER,
   type AnswerProvenance,
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label.types'
+import { PART_AUTHOR } from '../../../../../../src/modules/agent-harness/domain/memory-parts'
 import type { IMessage } from '../../../../../../src/modules/enterprise_search/types/conversation.interfaces'
 
 /** What the AI backend sends for Dana's answer that read record R and nothing personal. */
@@ -316,8 +317,14 @@ describe('answer label: what a reader may rely on', () => {
 
 describe('answer label: never in a response', () => {
   it('drops every label field and keeps the rest of the row', () => {
-    const row = { _id: 'm1', content: 'x', labelVer: 'v1', provenance: { v: 5 }, labelHistory: [{ ver: 'v0' }], consentTo: [], shareRequests: [], audience: {} }
+    const row = { _id: 'm1', content: 'x', labelVer: 'v1', provenance: { v: 5 }, labelHistory: [{ ver: 'v0' }], consentTo: [], shareRequests: [], audience: {}, carriedThread: true }
     expect(withoutLabelFields(row)).to.deep.equal({ _id: 'm1', content: 'x', labelVer: 'v1' })
+  })
+
+  it('keeps a field under a symbol, and leaves the row it was given as it was', () => {
+    const row = { _id: 'm1', provenance: { v: 1 }, [PART_AUTHOR]: 'person-1' }
+    expect(withoutLabelFields(row)).to.deep.equal({ _id: 'm1', [PART_AUTHOR]: 'person-1' })
+    expect(row).to.have.property('provenance')
   })
 
   it('names the stored label fields', () => {

@@ -399,6 +399,26 @@ class RecordType(str, Enum):
 FIELDS_ONLY_RECORD_TYPES: frozenset[str] = frozenset({RecordType.RELEASE.value, RecordType.ITERATION.value})
 
 
+# The record types that carry files: a file synced under one of them is its attachment (``ATTACHMENT``), a file under
+# any other record (a folder) its child. The processor writes by this list and the record query reads by it, so a
+# condition on attachments covers what the sync wrote.
+ATTACHMENT_CARRIER_TYPES: tuple[RecordType, ...] = (
+    RecordType.MAIL,
+    RecordType.GROUP_MAIL,
+    RecordType.WEBPAGE,
+    RecordType.CONFLUENCE_PAGE,
+    RecordType.CONFLUENCE_BLOGPOST,
+    RecordType.SHAREPOINT_PAGE,
+    RecordType.PROJECT,
+    RecordType.LINK,
+    RecordType.TICKET,
+    RecordType.DEAL,
+    RecordType.CASE,
+    RecordType.TASK,
+    RecordType.MESSAGE,
+)
+
+
 class LinkPublicStatus(str, Enum):
     """Status of link accessibility"""
     TRUE = "true"
@@ -551,7 +571,9 @@ SOURCE_ATTRIBUTES_WRITE = False
 #: The connectors whose values reach ``sourceAttributes`` through the claim writer once ``attr_rev.ATTR_REV_WRITE`` is on: their
 #: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
 #: keeps writing the map itself, so turning the switch on loses none of its values.
-CLAIM_WRITING_CONNECTORS = frozenset({Connectors.JIRA, Connectors.LINEAR})
+CLAIM_WRITING_CONNECTORS = frozenset({
+    Connectors.JIRA, Connectors.LINEAR, Connectors.NOTION, Connectors.ZENDESK, Connectors.GITHUB,
+})
 
 
 def writes_claims(connector: object) -> bool:
@@ -628,7 +650,8 @@ class Record(StampedOnce):
     # Write-time only. When set, this save replaces the record's permission edges.
     rewrite_permissions: bool = Field(default=False)
     # Write-time only. When set, this save's permissions are some of the record's (one user's view of it):
-    # they are added, and never replace the stored ones, not even on a full sync's first write.
+    # they are added, and never replace the stored ones, not even on a full sync's first write. A save that
+    # brings the record back from the trash still replaces them: nothing followed its sharing there.
     adds_permissions: bool = Field(default=False)
     # Read by the permission traversal on every visited node, so unlike
     # inherit_permissions — which is expressed as an edge — this is stored.
@@ -2038,12 +2061,12 @@ class TicketRecord(Record):
         self,
         frontend_url: str | None = None,
         config_service: Any = None,
-        readable_issue_ids: Callable[[str, set[str]], Awaitable[set[str]]] | None = None,
+        readable_issue_ids: Callable[[str, set[str], set[str]], Awaitable[set[str]]] | None = None,
         public_only_for: Callable[[str], Awaitable[bool]] | None = None,
     ) -> str:
         """Return ticket LLM context with live Jira fields when connector is Jira Cloud/DC.
 
-        ``readable_issue_ids(connector_id, issue_ids)`` gives the issues the viewer may read.
+        ``readable_issue_ids(connector_id, issue_ids, only_linked)`` gives the issues the viewer may read.
         """
         base = self.to_llm_context(frontend_url=frontend_url)
         if not config_service:
