@@ -4053,7 +4053,10 @@ async def test_a_second_relist_keeps_the_unseen_item_check_the_first_one_owes(ws
 
 async def test_a_relist_that_stops_halfway_loses_no_removal(ws: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
     """Whichever of its writes the run stops after, the token or the check of what is missing is still there."""
-    from app.connectors.sources.google.drive.team.connector import DRIVE_RELISTED, HELD_REMOVED_CHANGES
+    from app.connectors.sources.google.drive.team.connector import (
+        DRIVE_RELISTED,
+        HELD_REMOVED_CHANGES,
+    )
 
     ws.world.add_drive("sd-1", "Board", {ALICE: "organizer"}, MEMBERS_ONLY)
     ws.world.add_item("f1", "plan.txt", parent="sd-1")
