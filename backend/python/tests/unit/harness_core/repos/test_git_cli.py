@@ -77,6 +77,12 @@ def test_ls_tree_is_parsed_from_chunks_cut_anywhere_and_keeps_raw_names() -> Non
     assert list(iter_ls_tree([])) == []
 
 
+def test_ls_tree_reads_the_sizes_a_long_listing_adds() -> None:
+    data = b"040000 tree aa       -\td\x00100644 blob bb       1\td/a b\x00100644 blob cc 1234567\tc\x00100644 blob dd       0\te\x00"
+    assert [(e.path, e.size) for e in iter_ls_tree([data])] == [(b"d", 0), (b"d/a b", 1), (b"c", 1234567), (b"e", 0)]
+    assert fetch.tree_bytes(data) == 4096 + 302 * 4096
+
+
 def test_the_harness_listing_keeps_lossy_decoding() -> None:
     tree = fetch.parse_tree_listing(b"040000 tree aa\td\x00100644 blob bb\td/f\xff\x00")
     assert tree.folders == frozenset({"d"}) and tree.files == frozenset({"d/f�"})

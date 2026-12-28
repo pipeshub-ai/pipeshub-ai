@@ -290,6 +290,21 @@ describe('useNotificationSocket', () => {
       );
       expect(disconnectMock).toHaveBeenCalled();
     });
+
+    it('signs out also when handing on the reason fails', () => {
+      renderHook(() => {
+        useNotificationSocket();
+      });
+      const sock = connectMock.mock.results[0].value as { on: ReturnType<typeof vi.fn> };
+      const onForceLogout = sock.on.mock.calls.find(([event]) => event === 'force_logout')?.[1] as (p: unknown) => void;
+      onForceLogoutMock.mockImplementationOnce(() => {
+        throw new Error('storage is blocked');
+      });
+
+      expect(() => onForceLogout({ reason: 'session_ended' })).toThrow('storage is blocked');
+
+      expect(logoutAndRedirect).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('listeners', () => {

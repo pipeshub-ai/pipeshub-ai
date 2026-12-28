@@ -1230,7 +1230,7 @@
         "agent": "此回答已隐藏，因为它使用了您无法使用的智能体。",
         "deleted": "此回答已隐藏，因为它使用的某个来源已被删除。",
         "stopped": "提问者停止了此回答。",
-        "sourcesNotKnown": "只有提问者能看到此回答，因为它的来源未知。"
+        "sourcesNotKnown": "此对话中并非所有人都能看到此回答，因为它的来源未知。"
       },
       "unconfirmed": "我们无法检查您对此回答所用来源的访问权限，因此暂时隐藏。请稍后重试。",
       "askAgain": "重新提问"
@@ -1936,9 +1936,10 @@
       "copiedHeading": "复制到你的私人对话中",
       "copiesYourTurns": "你自己的消息及其回答",
       "copiesSources": "这些回答中你能打开的来源和文件",
+      "copiesOthersTurns": "其他人的消息和回答（前提是你能打开回答所用的全部来源）",
       "copiesWorkspace": "此对话工作区中的文件",
       "notCopiedHeading": "不会复制",
-      "othersBecomePlaceholders": "其他人的消息：每条都会变成占位符",
+      "othersBecomePlaceholders": "其他人的消息中，若有来源无法核实，或你在此对话之外无法打开：每条都会变成占位符",
       "noToolResults": "工具结果、推理过程和附件",
       "confirm": "私下继续",
       "forkTitle": "分叉此聊天",
@@ -2768,6 +2769,15 @@
           "noManualWork": "不再需要手动邀请和移除用户"
         }
       },
+      "webhooks": {
+        "heading": "Webhook 功能仅在企业版中提供",
+        "message": "在工作区事件发生时，将其实时发送到您自己的系统。",
+        "benefits": {
+          "endpoints": "将事件发送到任意 HTTPS 端点",
+          "events": "为每个 Webhook 选择要接收的事件",
+          "delivery": "负载带签名，支持重试和投递日志"
+        }
+      },
       "auditLogs": {
         "heading": "审计日志功能仅在企业版中提供",
         "message": "查看工作区中谁在何时做了什么。",
@@ -2921,6 +2931,10 @@
           "scim": {
             "name": "SCIM 配置",
             "description": "通过 Okta 或 Microsoft Entra ID 自动预配和取消预配用户。"
+          },
+          "webhooks": {
+            "name": "Webhook",
+            "description": "在工作区事件发生时，将其实时发送到您自己的系统。"
           },
           "collaborativeChat": {
             "name": "协作聊天",
@@ -3090,6 +3104,7 @@
         "saveDisabledInvalid": "请先修正验证错误再保存。",
         "tabAdvanced": "高级",
         "creatorOnlyNotice": "只有创建此应用的人可以更改它。您仍可以在“高级”中暂停或删除它。",
+        "creatorOnlyNoticeAccount": "只有创建此应用的人可以编辑它。您仍可以为它选择服务账户，并在“高级”中暂停或删除它。",
         "aboutHeading": "关于",
         "aboutHelper": "在您的 OAuth 流程中使用此客户端 ID。",
         "copyClientIdAria": "复制客户端 ID",
@@ -3161,6 +3176,7 @@
         "identityAdminOnly": "只有管理员才能为此应用程序指定服务账户。请联系管理员处理。",
         "identityBindAction": "使用此账户",
         "identityBindRevokes": "此操作会吊销该应用程序已签发的令牌。使用它们的一切都需要重新获取。",
+        "identityBindHolder": "此后，任何持有该应用客户端密钥的人都将以您选择的账户身份执行操作。",
         "identityBound": "该应用程序现在以此服务账户的身份行事。",
         "identityBindFailed": "无法更改服务账户。请稍后重试。"
       },
@@ -3841,6 +3857,7 @@
         "users": "用户",
         "groups": "群组",
         "scim": "SCIM",
+        "webhooks": "Webhook",
         "auditLogs": "审计日志",
         "usage": "用量和账单",
         "teams": "团队",
@@ -4141,6 +4158,7 @@
         "description": "报告问题时请将这些信息提供给支持团队。",
         "product": {
           "community": "PipesHub Community Edition",
+          "business": "PipesHub Business",
           "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "版本",
@@ -7261,7 +7279,7 @@
       "subtitle": "为此安装安装 Business 许可证密钥，并查看其涵盖的内容。",
       "loadFailed": "无法加载许可证状态。",
       "upgradeGrace": "此安装实例会从数据源复制访问权限，这需要许可证密钥。权限同步将保持开启至 {{date}}。请安装包含权限同步、且在该日期仍然有效的密钥以保持开启。",
-      "permissionSyncOff": "权限同步已关闭。从数据源复制访问权限的全公司连接器现在仅限其创建者使用，且创建者只能打开原本就能打开的内容。如果此类连接器是在没有密钥时添加的，则任何人都无法打开其内容。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
+      "permissionSyncOff": "权限同步已关闭。从数据源复制访问权限的全公司连接器现在仅限其创建者使用，且创建者只能打开原本就能打开的内容。如果此类连接器是在没有密钥时添加的，且从未在有密钥时同步过，则任何人都无法打开其内容。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
       "statusTitle": "状态",
       "status": {
         "active": "有效",
@@ -7285,7 +7303,7 @@
         "installId": "安装 ID",
         "licensee": "授权给",
         "seats": "用户数",
-        "endDate": "结束日期",
+        "endDate": "密钥有效期至",
         "graceEndsAt": "宽限期结束",
         "upcoming": "下一个密钥生效",
         "permissionSync": "权限同步"
@@ -7313,7 +7331,7 @@
         "fileRead": "无法读取该文件。请重试，或直接粘贴密钥。"
       },
       "startsOn": "此密钥将于 {{date}} 生效。",
-      "keyLacksPermissionSync": "此密钥不包含权限同步。从数据源复制访问权限的全公司连接器仅限其创建者使用，且创建者只能打开原本就能打开的内容。如果此类连接器是在没有密钥时添加的，则任何人都无法打开其内容。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
+      "keyLacksPermissionSync": "此密钥不包含权限同步。从数据源复制访问权限的全公司连接器仅限其创建者使用，且创建者只能打开原本就能打开的内容。如果此类连接器是在没有密钥时添加的，且从未在有密钥时同步过，则任何人都无法打开其内容。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
       "needMoreTime": "需要更多时间？请发送邮件至 <mail>{{email}}</mail>。",
       "procurement": {
         "trialTitle": "14 天免费试用 Business",
@@ -7327,7 +7345,7 @@
         "cancel": "取消",
         "trialInstalled": "试用密钥已安装",
         "buyTitle": "购买 Business",
-        "buyDescription": "Business 会开启权限同步和 SAML 登录。通过 Stripe 用银行卡按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
+        "buyDescription": "Business 会开启权限同步和 SAML 登录。通过 Stripe 按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
         "buy": "购买",
         "seatsLabel": "用户数",
         "totalYearly": "每位用户每年 {{price}} × {{users}} = 每年 {{total}}",
@@ -7357,7 +7375,7 @@
         "subscriptionSeats": "{{seats}} 位用户，{{plan}}计费",
         "renewsOn": "将于 {{date}} 续订",
         "cancelledEndsOn": "已取消，将于 {{date}} 结束",
-        "pastDue": "上次付款失败。请在“管理订阅”中更新银行卡以保留许可证。",
+        "pastDue": "上次付款未完成：银行卡被拒绝，或者您的银行要求您确认付款。请打开“管理订阅”，用这张或另一张银行卡支付未结账单。之后许可证密钥会自动续期。",
         "subscriptionEnded": "此订阅已结束，因此您的许可证不会续期。这里的密钥在 {{date}} 之前可用，之后在其宽限期内仍可使用，届时您可以在此页面重新购买。",
         "subscriptionEndedBuy": "此订阅已结束，因此您的许可证不会续期。如需继续使用付费功能，请在下方重新购买 Business。",
         "revoked": "此订阅已被撤销。这里的密钥在到期前仍可使用，之后在其宽限期内仍可使用。",
@@ -7374,8 +7392,9 @@
         "seatsHintCancelled": "此订阅将于 {{date}} 结束，因此没有可让较少用户数生效的续订。增加用户：立即收取剩余周期的差额。",
         "seatsRenewalShort": "目前有 {{used}} 人占用席位，但自 {{date}} 起仅涵盖 {{seats}} 人。请在此之前移除用户或选择更大的数量。否则将无法添加新用户，付费功能也会在 14 天后停止。",
         "seatsTooMany": "如需超过 {{max}} 名用户，请发送邮件至 {{email}}。",
+        "seatsAtLeast": "至少 {{people}} 名用户：这里已有这么多人占用席位，包括已邀请和已停用的用户。",
         "manageSubscription": "管理订阅",
-        "subscriptionNotBilled": "此许可证不是通过银行卡付费的，因此这里没有可管理的订阅。如需增加用户或续期，请发送邮件至 {{email}}。",
+        "subscriptionNotBilled": "此许可证不是通过 Stripe 付费的，因此这里没有可管理的订阅。如需增加用户或续期，请发送邮件至 {{email}}。",
         "subscriptionLoadFailed": "无法读取订阅。这里的密钥仍可使用；请稍后重试。",
         "errors": {
           "domain_used": "贵公司已经试用过。请购买 Business，如需更多时间请联系 PipesHub。",
@@ -7384,7 +7403,7 @@
           "install_licensed": "此安装已有许可证密钥，因此无法开始试用。",
           "wrong_code": "验证码不正确。请检查邮件后重试。",
           "too_many_tries": "错误次数过多。请重新发送验证码。",
-          "unreachable": "无法从此服务器连接 PipesHub 计费服务。请改为从 PipesHub 获取密钥并粘贴到下方。",
+          "unreachable": "无法连接 PipesHub 计费服务。请过几分钟再试。如果此服务器无法访问互联网，请从 PipesHub 获取密钥并粘贴到下方。",
           "no_address": "购买前，请将 FRONTEND_PUBLIC_URL 设置为用户访问的网址，然后重启。",
           "no_checkout": "此安装未发起任何购买。如已付款，密钥会通过电子邮件发送；请将其粘贴到下方。",
           "disposable_email": "不会向临时邮箱发送密钥。请使用工作邮箱。",
@@ -11993,7 +12012,7 @@
     "developmentKey": "此安装实例使用开发许可证密钥运行，不可用于生产环境。",
     "grace_other": "从数据源复制访问权限的全公司连接器需要许可证密钥。如果没有密钥，它们将在 {{count}} 天后（{{date}}）仅限其创建者使用。不会删除任何内容。",
     "installKey": "安装许可证密钥",
-    "limited_other": "由于没有许可证密钥允许权限同步，{{count}} 个全公司连接器受到限制。其创建者只能打开原本就能打开的内容。如果此类连接器是在没有密钥时添加的，则任何人都无法打开其内容。没有删除任何内容。",
+    "limited_other": "由于没有许可证密钥允许权限同步，{{count}} 个全公司连接器受到限制。其创建者只能打开原本就能打开的内容。如果此类连接器是在没有密钥时添加的，且从未在有密钥时同步过，则任何人都无法打开其内容。没有删除任何内容。",
     "restoring": {
       "admin_other": "正在恢复访问权限：{{count}} 个连接器正在运行恢复其访问权限的完整同步。",
       "member": "正在恢复部分公司数据源的访问权限。完成之前，您的结果可能不完整。",
@@ -12009,7 +12028,7 @@
       "affectedTooltipKeyLater": "您的许可证密钥将于 {{start}} 生效，晚于升级宽限期结束的 {{date}}。在这两个日期之间，只有此连接器的创建者能查看其内容。不会删除任何内容。创建者只保留其原本就能打开的内容。",
       "affectedTooltipKeyWithoutSync": "您的许可证密钥将于 {{start}} 生效，但不包含从数据源复制访问权限。从升级宽限期结束的 {{date}} 起，只有此连接器的创建者能查看其内容。不会删除任何内容。创建者只保留其原本就能打开的内容。",
       "limited": "受限",
-      "limitedTooltip": "没有许可证密钥允许权限同步，因此此连接器的访问受到限制。其创建者只能打开原本就能打开的内容。如果它是在没有密钥时添加的，则任何人都无法打开其内容。没有删除任何内容。请安装包含权限同步的密钥。",
+      "limitedTooltip": "没有许可证密钥允许权限同步，因此此连接器的访问受到限制。其创建者只能打开原本就能打开的内容。如果它是在没有密钥时添加的，且从未在有密钥时同步过，则任何人都无法打开其内容。没有删除任何内容。请安装包含权限同步的密钥。",
       "restoring": "正在恢复访问权限",
       "restoringTooltip": "已安装许可证密钥。此连接器的完整同步完成后，访问权限就会恢复。"
     },

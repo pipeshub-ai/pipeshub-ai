@@ -48,6 +48,10 @@ spec:
             - etcd-node
             - --data-dir
             - /etcd-data
+            # etcd keeps every old version of a key until it is compacted, deleted sign-in secrets too, and the volume
+            # fills up with them. Only the last hour's versions are kept.
+            - --auto-compaction-retention
+            - 1h
             # TLS only, and only for a client with a certificate the chart issued (SEC-D-06). The one member has no
             # peer, so the peer port listens on loopback.
             - --listen-client-urls

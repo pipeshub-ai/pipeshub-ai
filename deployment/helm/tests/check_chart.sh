@@ -115,11 +115,8 @@ VARIANTS=(
   "old-image-hardened-dind|--set hardened=true --set image.capabilities=none --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
 )
 
-KUBECONFORM=(
-  kubeconform -strict -summary
-  -schema-location default
-  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
-)
+# shellcheck source=validate_schemas.sh
+. ../tests/validate_schemas.sh
 
 failed=0
 python3 ../tests/run_tests.py || failed=1
@@ -138,7 +135,7 @@ for entry in "${VARIANTS[@]}"; do
     cat "$OUT/$name.err"; failed=1; continue
   fi
   for v in "${K8S_VERSIONS[@]}"; do
-    "${KUBECONFORM[@]}" -kubernetes-version "$v" "$OUT/$name.yaml" || failed=1
+    validate_schemas "$OUT/schemas" "$v" "$OUT/$name.yaml" || failed=1
   done
 done
 

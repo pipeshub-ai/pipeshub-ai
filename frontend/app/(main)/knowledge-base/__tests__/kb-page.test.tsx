@@ -2686,6 +2686,29 @@ describe('Knowledge base page — All Records', () => {
     );
   });
 
+  it('says "at least" for a long list, then the exact total once it is counted, also on the next page', async () => {
+    withCollections();
+    let count: () => void = () => {};
+    const page = { limit: 50, totalItems: 10_000, totalCapped: true, exactTotalAvailable: true, hasNext: true };
+    api.hub.getAllRootItems.mockImplementation(async (params?: { cursor?: string; include?: string }) => {
+      if (params?.include === 'exactTotal') {
+        await new Promise<void>((resolve) => (count = resolve));
+        return hubResponse([CONNECTOR_FILE], { pagination: { ...page, totalItems: 4_355_491, totalCapped: false, exactTotalAvailable: false, hasPrev: false } });
+      }
+      return hubResponse([CONNECTOR_FILE], { pagination: params?.cursor
+        ? { ...page, startIndex: 51, endIndex: 100, hasPrev: true, nextCursor: 'p3', prevCursor: 'p1' }
+        : { ...page, startIndex: 1, endIndex: 50, hasPrev: false, nextCursor: 'p2', prevCursor: null } });
+    });
+    openAt('/knowledge-base?view=all-records');
+    expect(await screen.findByText('Showing 1-50 of at least 10,000')).toBeTruthy();
+
+    await act(async () => count());
+    expect(await screen.findByText('Showing 1-50 of 4,355,491')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+    expect(await screen.findByText('Showing 51-100 of 4,355,491')).toBeTruthy();
+    expect(api.hub.getAllRootItems.mock.calls.filter(([params]) => params?.include === 'exactTotal')).toHaveLength(1);
+  });
+
   it.each([
     ['a filter', () => useKnowledgeBaseStore.getState().setAllRecordsFilter({ authorIds: ['u-priya'] })],
     ['a search', () => useKnowledgeBaseStore.getState().setAllRecordsSearchQuery('budget')],

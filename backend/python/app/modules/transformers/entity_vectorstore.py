@@ -2573,10 +2573,13 @@ class EntityVectorStore:
             return []
         await self._ensure_initialized()
         query_vec, _ = await self._query_vectors(query)
-        query_norm = math.sqrt(sum(x * x for x in query_vec)) or 1.0
+        query_norm = math.sqrt(math.sumprod(query_vec, query_vec)) or 1.0
+        # The bundled server has it (asked by name: the model may be wrapped). ``_embed`` would queue behind every indexing batch
+        # there, and its thread waits on after the caller gave up: a few searches would hold every worker thread of the process.
+        embed_now = getattr(self._dense_embeddings, "aembed_documents_now", None) or self._embed
         return [
-            sum(x * y for x, y in zip(query_vec, vec)) / (query_norm * (math.sqrt(sum(y * y for y in vec)) or 1.0))
-            for vec in await self._embed(texts)
+            math.sumprod(query_vec, vec) / (query_norm * (math.sqrt(math.sumprod(vec, vec)) or 1.0))
+            for vec in await embed_now(texts)
         ]
 
     async def _search_failed(self, collection: str) -> None:

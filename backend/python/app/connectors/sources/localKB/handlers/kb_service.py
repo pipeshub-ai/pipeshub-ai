@@ -41,7 +41,10 @@ from app.connectors.services.storage_release import (
     record_pending_storage_release,
     release_connector_storage,
 )
-from app.connectors.services.paid_results_cleanup import connector_record_ids
+from app.connectors.services.paid_results_cleanup import (
+    PURGE_SECONDS,
+    connector_record_ids,
+)
 from app.connectors.services.conversation_redaction_intents import (
     record_redaction_intent,
     settle_after_delete,
@@ -68,6 +71,7 @@ from app.models.source_dates import (
     parse_origin,
     upload_origin,
 )
+from app.modules.indexing.conversation_redaction import connector_container_ids
 from app.services.cache.invalidation_hooks import notify_kb_records_changed, notify_principals_changed
 from app.services.graph_db.common.cascade_retry import CASCADE_ATTEMPTS
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
@@ -1538,6 +1542,7 @@ class KnowledgeBaseService:
                 # Before the graph rows go: nothing can list the records after.
                 redaction_keys = await record_redaction_intent(
                     self.config_service, org_id=org_id, connector_id=kb_id, record_ids=paid_result_record_ids,
+                    container_ids=await connector_container_ids(self.graph_provider, kb_id),
                 )
             except Exception:
                 if restore_status is not _KEEP_STATUS:
@@ -1555,7 +1560,9 @@ class KnowledgeBaseService:
                 await notify_principals_changed(org_id)
                 await notify_kb_records_changed(kb_id, org_id)
             # Whatever the outcome: only records the graph no longer holds are redacted and purged.
-            await settle_after_delete(self.config_service, self.graph_provider, self.logger, redaction_keys)
+            await settle_after_delete(
+                self.config_service, self.graph_provider, self.logger, redaction_keys, purge_seconds=PURGE_SECONDS,
+            )
 
             if result and result.get("success"):
                 # Vector cleanup for every record at once (one connector-scoped

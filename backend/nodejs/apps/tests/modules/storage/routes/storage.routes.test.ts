@@ -977,10 +977,16 @@ describe('Storage Routes', () => {
       await serve(async (port) => {
         const url = `http://127.0.0.1:${port}/api/v1/document/internal/connector/conn-a/virtual-records`
         const headers = { authorization: 'Bearer service-token' }
-        expect((await fetch(`${url}?limit=10&after=65f000000000000000000001`, { headers })).status).to.equal(200)
+        // The cursor is the document store's: a document id on PostgreSQL, a longer text on MongoDB.
+        const cursors = ['65f000000000000000000001', Buffer.from('["f",0,"65f0","a/Räume/ü"]').toString('base64url')]
+        for (const after of cursors) {
+          expect((await fetch(`${url}?limit=10&after=${after}`, { headers })).status, after).to.equal(200)
+        }
         expect((await fetch(`${url}?limit=5000`, { headers })).status).to.equal(400)
-        expect((await fetch(`${url}?after=nope`, { headers })).status).to.equal(400)
-        expect(mockStorageController.listConnectorVirtualRecords.calledOnce).to.be.true
+        for (const after of ['', 'not%20one', '..%2Fx', 'a'.repeat(8193)]) {
+          expect((await fetch(`${url}?after=${after}`, { headers })).status, after.slice(0, 20)).to.equal(400)
+        }
+        expect(mockStorageController.listConnectorVirtualRecords.callCount).to.equal(cursors.length)
         expect(mockStorageController.getDocumentById.called).to.be.false
       })
     })
@@ -991,7 +997,7 @@ describe('Storage Routes', () => {
         const headers = { authorization: 'Bearer service-token' }
         const ok = `${url}?limit=200&after=65f000000000000000000001&path=PipesHub/KnowledgeBase/push/kb-1`
         expect((await fetch(ok, { headers })).status).to.equal(200)
-        for (const bad of ['?limit=0', '?limit=1001', '?after=nope', '?path=/abs', '?path=a/../b']) {
+        for (const bad of ['?limit=0', '?limit=1001', '?after=not%20one', '?path=/abs', '?path=a/../b']) {
           expect((await fetch(`${url}${bad}`, { headers })).status, bad).to.equal(400)
         }
         expect(mockStorageController.listConnectorDocuments.calledOnce).to.be.true

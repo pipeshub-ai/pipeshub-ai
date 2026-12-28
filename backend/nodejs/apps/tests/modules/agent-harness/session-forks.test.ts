@@ -1,3 +1,4 @@
+import { THREAD_LINES_OPEN } from '../../../src/libs/utils/thread-text';
 import { asOfItsOwner } from '../../../src/libs/repositories/conversation/chat-files';
 import { expect } from 'chai';
 import { PART_AUTHOR_FIELD, registrationOf } from '../../../src/modules/agent-harness/domain/memory-parts';
@@ -75,6 +76,29 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     ]);
     expect(projected[3]!.fields).to.deep.equal({ confidence: 'High', metadata: { [PART_AUTHOR_FIELD]: BOB } });
     expect(projected[0]!.fields).to.deep.equal({});
+  });
+
+  it('what stands in for a turn says when a question or an added message of it came with what a thread says', () => {
+    const marked = (m: ForkSourceMessage): ForkSourceMessage => ({ ...m, fields: { ...m.fields, carriedThread: true } });
+    const projected = forkTranscript(
+      [
+        marked(message('user_query', BOB, 'bob q1')),
+        message('bot_response', BOB, 'bob a1'),
+        message('user_query', 'carol', 'carol q2'),
+        marked(message('bot_response', 'carol', 'carol a2')),
+        message('user_query', BOB, 'bob q3'),
+        message('bot_response', BOB, 'bob a3'),
+        message('user_query', 'carol', 'carol q4'),
+        message('bot_response', 'carol', 'carol a4'),
+      ],
+      BOB,
+      OWNER,
+    );
+    expect(projected.map((m) => m.fields.carriedThread ?? null)).to.deep.equal([true, null, true, null, null, null, null, null]);
+    const added = { type: 'user_input', content: `${THREAD_LINES_OPEN}\nBot: 25 days.` };
+    expect(sourceMessage({ messageType: 'bot_response', content: 'a', parts: [added] }, []).fields.carriedThread).to.equal(true);
+    expect(sourceMessage({ messageType: 'user_query', content: 'q', carriedThread: true }, []).fields.carriedThread).to.equal(true);
+    expect(sourceMessage({ messageType: 'bot_response', content: 'a' }, []).fields).to.not.have.property('carriedThread');
   });
 
   it('a stub pair stands at the times of the turns it hides, so a transcript read in time order keeps its order', () => {
@@ -259,6 +283,10 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
       forkTranscript([message], who, OWNER, new Set(passing))[0]!.fields.sourcesRead;
     expect(listOf(BOB, '0', 'earlier:0')).to.deep.equal({ ...sourcesRead, recordIds: ['rec-A', 'rec-F'] });
     expect(listOf(BOB, '0'), 'the last reply alone').to.deep.equal(sourcesRead);
+    // A record its run only counted stays so, but not one of the files.
+    message.fields = { sourcesRead: { ...sourcesRead, recordIds: ['rec-A', 'rec-C', 'rec-F'], counted: ['rec-C', 'rec-F'] } };
+    expect(listOf(BOB, '0', 'earlier:0')).to.deep.equal({ ...sourcesRead, recordIds: ['rec-A', 'rec-C', 'rec-F'], counted: ['rec-C'] });
+    message.fields = { sourcesRead };
     expect(listOf(OWNER), 'her own').to.deep.equal(sourcesRead);
   });
 
@@ -389,6 +417,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
             senderId: m.senderId,
             foreignTurn: m.foreignTurn === true,
             ranAction: m.fields.metadata?.['ranAction'],
+            sourcesGiven: m.fields.sourcesGiven,
             copied: m.copied === true,
             ...(m.fields.appliedFilters ? { appliedFilters: m.fields.appliedFilters } : {}),
             citations: m.citations.map((c) => ({ citationId: c.citationId, data: store.citations.get(c.citationId) ?? null })),

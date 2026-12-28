@@ -43,7 +43,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityHit,
     EntitySearchTimedOut,
     probe_permitted_entities,
-    readable_spellings,
+    spellings_on,
 )
 
 if TYPE_CHECKING:
@@ -362,9 +362,9 @@ async def alias_family(
 ) -> list[dict[str, Any]]:
     """The readable nodes a learned alias ties to ``entity_id``: its own aliases stored
     as nodes ("Pinecrest" for "Pinecrest Hospitality") and the node carrying its key as
-    an alias, each only while no other readable node carries that alias. ``{id, kind, name}``,
+    an alias, each only while no other readable node carries that alias. ``{id, kind, name, recordIds}``,
     named as the readable records found for it spell it (a stored name may come from a
-    record the user cannot read); a node none of them spells is left out."""
+    record the user cannot read), which ``recordIds`` lists; a node none of them spells is left out."""
     org_id = context.org_id
     nodes = await graph.get_named_entities_by_ids(org_id, [entity_id])
     node = nodes[0] if nodes else None
@@ -411,8 +411,17 @@ async def alias_family(
     if not readable:
         return []
     record_ids = sorted({str(r["_key"]) for n in readable for r in permitted[n["id"]].records if r.get("_key")})
-    spelled = await readable_spellings(graph, org_id, [n["id"] for n in readable], record_ids)
-    return [{"id": n["id"], "kind": n.get("kind"), "name": spelled[n["id"]]} for n in readable if n["id"] in spelled]
+    if not record_ids:
+        return []
+    rows = await graph.get_named_entity_mentions_in_records(org_id, [n["id"] for n in readable], record_ids)
+    spelled = spellings_on(rows)
+    return [
+        {
+            "id": n["id"], "kind": n.get("kind"), "name": spelled[n["id"]],
+            "recordIds": sorted({str(r["recordId"]) for r in rows if str(r.get("entityId")) == n["id"] and r.get("extractedNames")}),
+        }
+        for n in readable if n["id"] in spelled
+    ]
 
 
 async def _no_rows() -> list[dict[str, Any]]:

@@ -1194,7 +1194,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
           },
         })
         sinon.stub(service as any, 'redisSettings').resolves(['/a', '/b'])
-        expect(await service.differencesFromEtcd()).to.equal(null)
+        expect(await service.differencesFromEtcd()).to.be.instanceOf(EtcdLost).with.property('message').that.contains('etcd went away')
       })
 
       it(`does not take Redis to be in use when etcd stops answering at ${when}: the copy would be skipped`, async () => {

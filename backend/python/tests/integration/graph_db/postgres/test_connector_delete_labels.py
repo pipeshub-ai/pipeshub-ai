@@ -1,0 +1,226 @@
+"""The labels (categories, topics, languages) that only a deleted connector's records linked, on PostgreSQL against a real database. They go in short transactions of their own
+before the connector does. Whoever links a label holds it until the commit, so a label that is being linked meanwhile stays; whoever comes too late is told that it is gone.
+
+Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+import app.services.graph_db.postgres.delete as delete_module
+from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
+from app.models.blocks import SemanticMetadata
+from app.modules.entity_resolution.models import (
+    TOPIC,
+    EntityResolution,
+    ResolutionMode,
+    ResolvedEntity,
+)
+from app.modules.transformers.graphdb import GraphDBTransformer
+from tests.support.eventually import until
+from tests.support.log_capture import failure_line
+
+from .test_access import w as w
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from app.core.db import Tx
+
+    from .test_access import World
+
+pytestmark = pytest.mark.integration
+RECORDS = 6      # of the connector that is deleted
+STORE_TEXT = "canceling statement due to lock timeout, topic 0"
+
+
+async def two_connectors(w: World, topics: int = 1) -> None:
+    """``c1``, whose records alone link the topics ``t0``, ``t1``, ..., and ``c2`` with the record ``new``, which links the topic ``mine``."""
+    await w.nodes("apps", {"_key": "c1", "type": "DRIVE"}, {"_key": "c2", "type": "DRIVE"})
+    await w.nodes("records", *({"_key": f"old{r}", "connectorId": "c1", "virtualRecordId": f"v{r}"} for r in range(RECORDS)), {"_key": "new", "connectorId": "c2", "virtualRecordId": "vn"})
+    await w.nodes("topics", {"_key": "mine", "name": "mine"}, *({"_key": f"t{i}", "name": f"topic {i}", "normalizedName": f"topic {i}"} for i in range(topics)))
+    await w.edge("belongsToTopic", ("records", "new"), ("topics", "mine"))
+    for i in range(topics):
+        for r in range(RECORDS):
+            await w.edge("belongsToTopic", ("records", f"old{r}"), ("topics", f"t{i}"))
+
+
+async def linked(w: World, record: str) -> dict[str, bool]:
+    """The topics the record links, and whether each is there."""
+    rows = await w.p._q(lambda tx: tx.fetch("""SELECT e.to_id AS id, n.id IS NOT NULL AS there FROM graph.edges e
+        LEFT JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id WHERE e.org_id = $1 AND e.coll = 'belongsToTopic' AND e.from_id = $2""", w.org, record), None)
+    return {r["id"]: r["there"] for r in rows}
+
+
+async def topics_left(w: World) -> set[str]:
+    rows = await w.p._q(lambda tx: tx.fetch("SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'topics'", w.org), None)
+    return {r["id"] for r in rows}
+
+
+async def _links(w: World, transaction: str) -> None:
+    await w.p.batch_create_edges([{"from_collection": "records", "from_id": "new", "to_collection": "topics", "to_id": "t0"}], "belongsToTopic", transaction=transaction)
+
+
+async def _copies(w: World, transaction: str) -> None:
+    assert await w.p.copy_document_relationships("old0", "new", transaction)
+
+
+async def _moves(w: World, transaction: str) -> None:
+    assert await w.p.move_taxonomy_edges("topics", "mine", "t0", w.org, set_merged_from="mine", transaction=transaction) == 1
+
+
+@pytest.mark.parametrize("write", [_links, _copies, _moves])
+async def test_a_label_that_a_record_is_being_linked_to_stays(w: World, write: Callable[[World, str], Awaitable[None]]) -> None:
+    await two_connectors(w)
+    writer = await w.p.begin_transaction([], [])
+    await write(w, writer)
+    got = await w.p.delete_connector_instance("c1", w.org)      # it cannot see the link yet
+    await w.p.commit_transaction(writer)
+    assert got["success"] is True and got["deleted_orphan_taxonomy_count"] == 0
+    assert (await linked(w, "new"))["t0"] is True
+
+
+async def test_a_link_to_a_label_that_is_being_removed_waits_and_then_is_refused(w: World) -> None:
+    await two_connectors(w)
+    await w.p._q(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1 AND from_id LIKE 'old%'", w.org), None, write=True)
+    delete = await w.p.begin_transaction([], [])
+    assert await w.p._q(lambda tx: delete_module._remove_unlinked_labels(tx, w.org, "topics", ["t0"]), delete) == 1
+    pid = await w.p._q(lambda tx: tx.fetchval("SELECT pg_backend_pid()"), delete)
+    link = asyncio.create_task(w.p.batch_create_edges([{"from_collection": "records", "from_id": "new", "to_collection": "topics", "to_id": t} for t in ("t0", "mine")], "belongsToTopic"))
+    waits = await until(lambda: w.p._q(lambda tx: tx.fetchval("SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE NOT l.granted AND $1 = ANY(pg_blocking_pids(l.pid)))", pid), None), timeout=4)
+    await w.p.commit_transaction(delete)
+    with pytest.raises(TaxonomyNodeGoneError):
+        await link
+    assert waits and await linked(w, "new") == {"mine": True}
+
+
+async def test_a_record_that_is_indexed_while_its_label_goes_gets_the_label_again(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The indexing step has resolved the record's topic to a node that is there; the connector that alone used it is deleted before the record is linked."""
+    await two_connectors(w)
+    step = GraphDBTransformer(w.p, logging.getLogger("label-test"))
+    real = step.graph_data_store.execute_idempotent_in_transaction
+    deletes: list[dict] = []
+
+    async def deleted_first(*args: Any, **kwargs: Any) -> Any:      # noqa: ANN401
+        if not deletes:
+            deletes.append(await w.p.delete_connector_instance("c1", w.org))
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(step.graph_data_store, "execute_idempotent_in_transaction", deleted_first)
+    resolution = EntityResolution(org_id=w.org, mode=ResolutionMode.APPLY)
+    topic = ResolvedEntity(kind=TOPIC, key="t0", name="topic 0", normalized="topic 0", is_new=False, decision="matched", extracted_names=["topic 0"])
+    resolution.add(topic)
+    resolution.by_extracted[(TOPIC.collection, "topic 0")] = topic
+    await step.save_metadata_to_db("new", SemanticMetadata(topics=["topic 0"], categories=[], languages=[], departments=[]), "vn", resolution=resolution)
+    assert deletes[0]["deleted_orphan_taxonomy_count"] == 1
+    assert await linked(w, "new") == {"t0": True}
+
+
+async def test_the_labels_go_a_few_at_a_time_each_once_in_transactions_of_their_own(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    await two_connectors(w, topics=5)
+    monkeypatch.setattr(delete_module, "_CHUNK", 5)      # two batches of records, each linking every label
+    monkeypatch.setattr(delete_module, "_LABELS", 2, raising=False)
+    real_labels, real_finish = delete_module._remove_unlinked_labels, delete_module._finish_connector
+    steps: list[tuple[str, list[str]]] = []
+
+    async def xid(tx: Tx) -> str:
+        return await tx.fetchval("SELECT pg_current_xact_id()::text")
+
+    async def labels(tx: Tx, org: str, coll: str, keys: list[str]) -> int:
+        steps.append((await xid(tx), sorted(keys)))
+        return await real_labels(tx, org, coll, keys)
+
+    async def finish(tx: Tx, *args: Any) -> Any:      # noqa: ANN401
+        steps.append((await xid(tx), []))
+        return await real_finish(tx, *args)
+    monkeypatch.setattr(delete_module, "_remove_unlinked_labels", labels)
+    monkeypatch.setattr(delete_module, "_finish_connector", finish)
+    got = await w.p.delete_connector_instance("c1", w.org)
+    assert got["success"] is True and got["deleted_orphan_taxonomy_count"] == 5 and await topics_left(w) == {"mine"}
+    assert [keys for _, keys in steps] == [["t0", "t1"], ["t2", "t3"], ["t4"], []]
+    assert len({x for x, _ in steps}) == 4
+
+
+async def test_a_step_that_fails_once_leaves_no_label_behind(w: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    await two_connectors(w, topics=5)
+    monkeypatch.setattr(delete_module, "_LABELS", 2, raising=False)
+    real = delete_module._remove_unlinked_labels
+    tries: list[list[str]] = []
+
+    async def fails_once(tx: Tx, org: str, coll: str, keys: list[str]) -> int:
+        tries.append(sorted(keys))
+        if len(tries) == 1:
+            raise RuntimeError(STORE_TEXT)
+        return await real(tx, org, coll, keys)
+    monkeypatch.setattr(delete_module, "_remove_unlinked_labels", fails_once)
+    got = await w.p.delete_connector_instance("c1", w.org)
+    assert got["success"] is True and got["deleted_orphan_taxonomy_count"] == 5 and await topics_left(w) == {"mine"}
+    assert tries == [["t0", "t1"], ["t2", "t3"], ["t4"], ["t0", "t1"]]
+    assert not [r for r in caplog.records if r.getMessage() == "graph.provider.step_failed"]
+
+
+async def test_labels_that_cannot_be_removed_stay_and_the_connector_goes(w: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    await two_connectors(w, topics=5)
+    monkeypatch.setattr(delete_module, "_LABELS", 1, raising=False)
+    tries: list[list[str]] = []
+
+    async def fails(tx: Tx, org: str, coll: str, keys: list[str]) -> int:
+        tries.append(keys)
+        raise RuntimeError(STORE_TEXT)
+    monkeypatch.setattr(delete_module, "_remove_unlinked_labels", fails)
+    with caplog.at_level(logging.INFO):
+        got = await w.p.delete_connector_instance("c1", w.org)
+    assert got["success"] is True and got["deleted_records_count"] == RECORDS and got["deleted_orphan_taxonomy_count"] == 0
+    assert len(tries) == delete_module._LABEL_FAILURES and await topics_left(w) == {"mine", *(f"t{i}" for i in range(5))}
+    assert (await w.p.delete_connector_instance("c1", w.org))["error"] == "Connector instance c1 not found"
+    line = failure_line(caplog.records, "graph.provider.step_failed", "internal", logging.ERROR, STORE_TEXT)
+    assert line["step"] == "unlinked_labels" and line["connector_id"] == "c1"
+
+
+@pytest.mark.parametrize("first_one", ["commits", "stops"])
+async def test_a_delete_does_not_finish_past_a_label_that_another_run_of_it_is_removing(w: World, monkeypatch: pytest.MonkeyPatch, first_one: str) -> None:
+    """The first run has removed the label and not committed when the second one gets there. Whichever of them answers counts the label, and it is gone, also when the first
+    run stops there: its transaction is rolled back, and nothing else would remove the label once the connector and its stash are gone."""
+    await two_connectors(w)
+    real = delete_module._remove_unlinked_labels
+    held, go_on, pids = asyncio.Event(), asyncio.Event(), []
+
+    async def holds(tx: Tx, org: str, coll: str, keys: list[str]) -> int:
+        removed = await real(tx, org, coll, keys)
+        if not pids:
+            pids.append(await tx.fetchval("SELECT pg_backend_pid()"))
+            held.set()
+            await go_on.wait()
+        return removed
+    monkeypatch.setattr(delete_module, "_remove_unlinked_labels", holds)
+    first = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
+    await held.wait()
+    second = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
+
+    async def there() -> bool:
+        return second.done() or await w.p._q(lambda tx: tx.fetchval("SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE NOT l.granted AND $1 = ANY(pg_blocking_pids(l.pid)))", pids[0]), None)
+    reached = await until(there, timeout=4)
+    if first_one == "stops":
+        first.cancel()
+    else:
+        go_on.set()
+    got = await asyncio.gather(first, second, return_exceptions=True)
+    assert reached and isinstance(got[0], asyncio.CancelledError) is (first_one == "stops"), got
+    won = [g for g in got if isinstance(g, dict) and g["success"]]
+    assert len(won) == 1 and (won[0]["deleted_orphan_taxonomy_count"], await topics_left(w)) == (1, {"mine"}), got
+
+
+async def test_nodes_a_build_adds_that_describe_only_the_connectors_records_go_with_it(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``extra_record_describing_nodes``: the links run from such a node to the records it describes. Teams stand in for one here."""
+    await two_connectors(w)
+    monkeypatch.setattr(delete_module, "extra_record_describing_nodes", lambda: {"teams": (("permission",), "deleted_teams_count")}, raising=False)
+    await w.nodes("teams", {"_key": "of-c1"}, {"_key": "of-both"})
+    for team, record in (("of-c1", "old0"), ("of-c1", "old1"), ("of-both", "old0"), ("of-both", "new")):
+        await w.edge("permission", ("teams", team), ("records", record), type="TEAM", role="READER")
+    got = await w.p.delete_connector_instance("c1", w.org)
+    left = await w.p._q(lambda tx: tx.fetch("SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'teams'", w.org), None)
+    assert got["success"] is True and [r["id"] for r in left] == ["of-both"]
+    assert got["deleted_teams_count"] == 1 and got["deleted_orphan_taxonomy_count"] == 1

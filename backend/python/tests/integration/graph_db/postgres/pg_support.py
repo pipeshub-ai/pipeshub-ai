@@ -1,6 +1,7 @@
 """Helpers for the graph tests: a provider bound to one org."""
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import secrets
@@ -15,8 +16,9 @@ import asyncpg
 
 import app.core.db.uow as uow
 from app.core.org_context import OrgContext, bind
-from app.services.graph_db.postgres import kh_listing
+from app.services.graph_db.postgres import kh_listing, record_status
 from app.services.graph_db.postgres.kg import backfill as bf
+from app.services.graph_db.postgres.kg import listing as kgl
 from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.kg.drainer import drain_org
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
@@ -93,19 +95,46 @@ def window_classes(monkeypatch: pytest.MonkeyPatch) -> Counter:
     return seen
 
 
+def slow_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every statement of a count of every row takes a minute: only the time it is given ends it (``kh_listing.ends_in``; a second when the exact total is asked for)."""
+    real = kh_listing.KhListingMixin._kh_counted
+
+    async def slow(self: Any, _sql: str, _p: kgl.Params, transaction: str | None, **kw: Any) -> list:  # noqa: ANN401
+        return await real(self, "/* pipeshub:test.slow_count */ SELECT 1 FROM pg_sleep(60)", kgl.Params([]), transaction, **kw)
+    monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_counted", slow)
+    monkeypatch.setattr(kh_listing, "EXACT_S", 1)
+
+
+def slow_but(monkeypatch: pytest.MonkeyPatch, spared: Counter) -> Counter:
+    """From here on every read of a kg or graph table takes a minute, but for as many of each tag as ``spared`` has (:func:`statements`). The slow ones, by tag."""
+    real, left, slow = uow.Tx._run, Counter(spared), Counter()
+
+    async def run(self: Any, op: str, sql: str, *args: Any, internal: bool = False) -> Any:  # noqa: ANN401
+        m = _TAG.search(sql or "")
+        tag = m.group(1) if m else "?"
+        left[tag] -= 1
+        if left[tag] < 0 and not internal and re.search(r"\b(?:FROM|JOIN) (?:kg|graph)\.", sql):
+            slow[tag] += 1
+            sql, args = "/* pipeshub:test.slow_read */ SELECT 1 FROM pg_sleep(60)", ()
+        return await real(self, op, sql, *args, internal=internal)
+    monkeypatch.setattr(uow.Tx, "_run", run)
+    return slow
+
+
 def new_org() -> str:
     return secrets.token_hex(12)
 
 
 class OrgBound:
-    """Every async call of the provider runs in the ambient org, as a request would (a fixture's context does not reach the test)."""
+    """Every async call of the provider runs in the ambient org, as a request would (a fixture's context does not reach the test). A plain method answers plainly: a caller
+    does not await it, and would read a coroutine as yes, or, of ``opens_explicit_transaction``, as no real transaction."""
 
     def __init__(self, provider: Any, org: str, user: str | None = None) -> None:  # noqa: ANN401
         self._p, self.org, self._user = provider, org, user
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401
         attr = getattr(self._p, name)
-        if not callable(attr):
+        if not inspect.iscoroutinefunction(attr):
             return attr
 
         async def call(*a: Any, **k: Any) -> Any:  # noqa: ANN401
@@ -116,6 +145,13 @@ class OrgBound:
 
 class StandInProvider(PostgresGraphProvider):
     pass
+
+
+def exact_totals(monkeypatch, *, on: bool = True) -> None:
+    """The Labs flag ENABLE_KH_EXACT_TOTALS as every listing page reads it. Off, as it ships, unless a test calls this."""
+    async def flag(_config: object) -> bool:
+        return on
+    monkeypatch.setattr(kh_listing, "is_kh_exact_totals_enabled", flag)
 
 
 KG_TABLES = ("kg.records", "kg.links", "kg.node_keys")
@@ -130,6 +166,12 @@ def run_kg_analyze() -> None:
     ran = subprocess.run([os.environ.get("PG_TEST_MAINTAIN_PYTHON") or sys.executable, "-m", "db.maintain", "analyze"], cwd=Path(__file__).parents[5],
                          env=env, capture_output=True, text=True, timeout=300, check=False)
     assert ran.returncode == 0, ran.stdout + ran.stderr
+
+
+async def read_statuses(db: Any, org: str) -> None:  # noqa: ANN401
+    """The indexing statuses of the records of ``org`` are all in graph.record_status, as once the worker has read those of before the table: until then the listing asks the documents."""
+    while await record_status.run(db, org):
+        pass
 
 
 async def copy_kg_of_org(db: Any, org: str) -> None:  # noqa: ANN401
