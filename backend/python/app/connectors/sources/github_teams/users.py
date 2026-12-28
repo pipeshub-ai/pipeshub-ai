@@ -441,7 +441,7 @@ class UsersSync:
         c = self.c
         res = await c.runtime.ds_call(c.data_source.list_user_orgs)
         if not res.success:
-            self.logger.warning("Failed to list GitHub orgs visible to this token: %s", res.error)
+            self.logger.warning("Failed to list GitHub orgs visible to the connector account: %s", res.error)
             if raise_failed:
                 raise failed_call(res)
             return [], False

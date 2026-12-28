@@ -3192,6 +3192,9 @@ th code {
 .conversation-fade-in {
   opacity: 0;
   animation: conversationIn var(--motion-page) var(--motion-ease) forwards;
+  /* The rise leaves a transform behind, and a browser that holds the reader's place by such a block lets it slip
+     when older rows go in above. */
+  overflow-anchor: none;
 }
 .conversation-fade-in.no-rise {
   animation-name: conversationFadeOnly;
