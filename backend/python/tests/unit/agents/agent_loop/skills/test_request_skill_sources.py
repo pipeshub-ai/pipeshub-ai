@@ -761,3 +761,62 @@ async def test_a_list_that_cannot_be_read_again_is_not_known() -> None:
 ])
 def test_an_earlier_turn_that_listed_the_skills_is_seen(turns: list[dict[str, Any]] | None, listed: bool) -> None:
     assert _listed_in(turns) is listed
+
+
+class _SlowRecords(_Records):
+    """Answers once ``open`` is set; the look-ups numbered in ``failing`` get no answer."""
+
+    def __init__(self, held: dict[str, str], failing: tuple[int, ...] = ()) -> None:
+        super().__init__(held)
+        self.open, self._failing, self._asked = asyncio.Event(), failing, 0
+
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
+        self._asked += 1
+        fails = self._asked in self._failing
+        await self.open.wait()
+        await asyncio.sleep(0)
+        if fails:
+            raise RuntimeError("no answer")
+        return await super().get_existing_keys(collection, keys)
+
+
+async def _use(manager: RequestSkillManager, read: str) -> object:
+    if read == "the skill":
+        return await manager.activate_skill(NAME)
+    return await (manager.load_resource(NAME, "a.md") if read == "one" else manager.get_resources(NAME))
+
+
+@pytest.mark.parametrize("read", ["one", "all", "the skill"])
+@pytest.mark.parametrize("failing", [(), (1,), (2,), (3,)])
+async def test_loads_at_the_same_time_name_every_source(failing: tuple[int, ...], read: str) -> None:
+    state, graph = _state(), FakeGraphProvider()
+    await _run_store(graph, _state("rec-1", "rec-2")).create_skill(NAME, BY_A_RUN, resources={"a.md": "text"})
+    records = _SlowRecords({"rec-1": "records"}, failing)
+    manager = RequestSkillManager(_Files(GraphSkillStore(graph, ORG, "u1")), state, records)
+    records.open.set()
+    _ = await asyncio.gather(*(_use(manager, read) for _ in range(6)))
+    answer = answer_sources_read(state)
+    assert answer["complete"] is False
+    # rec-2 is gone from the graph; a load whose look-up fails can't tell, and names both.
+    assert set(answer["recordIds"]) == ({"rec-1", "rec-2"} if failing else {"rec-1"})
+    label = (await RequestSkillProvenance(state)()).label
+    assert label is not None and label["complete"] is False
+    assert {s["recordId"] for s in label["sources"]} == set(answer["recordIds"])
+
+
+@pytest.mark.parametrize("read", ["one", "all", "the skill"])
+async def test_a_load_gives_nothing_before_its_sources_are_named_and_a_cancelled_one_takes_none_away(read: str) -> None:
+    state, graph = _state(), FakeGraphProvider()
+    await _run_store(graph, _state("rec-1")).create_skill(NAME, BY_A_RUN, resources={"a.md": "text"})
+    records = _SlowRecords({"rec-1": "records"})
+    manager = RequestSkillManager(_Files(GraphSkillStore(graph, ORG, "u1")), state, records)
+    cancelled, kept = (asyncio.create_task(_use(manager, read)) for _ in range(2))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert records._asked > 0 and not cancelled.done() and not kept.done()
+    cancelled.cancel()
+    records.open.set()
+    assert await kept is not None
+    with pytest.raises(asyncio.CancelledError):
+        _ = await cancelled
+    assert (answer_sources_read(state)["recordIds"], answer_sources_read(state)["complete"]) == (["rec-1"], True)
