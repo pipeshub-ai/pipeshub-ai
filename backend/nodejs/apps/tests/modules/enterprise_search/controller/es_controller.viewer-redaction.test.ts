@@ -622,7 +622,7 @@ describe('shared chats: per-viewer citations', () => {
       const r = res()
       const next = sinon.stub()
       try {
-        await runWithRequestContext({ userId: VIEWER, ...limit }, () =>
+        await runWithRequestContext({ userId: VIEWER, ...limit } as never, () =>
           shareSearch(appConfig)(req(VIEWER, { user: token, params: { searchId: SESSION }, body: { userIds: [OWNER], accessLevel: 'read' } }), r, next),
         )
       } finally {

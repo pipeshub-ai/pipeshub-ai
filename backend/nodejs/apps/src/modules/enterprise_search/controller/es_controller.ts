@@ -5966,7 +5966,7 @@ export const shareSearch =
 
       // Whoever it is shared with reads the whole of it, the text included: a limited token gives no more than it reads.
       const viewer = viewerOf(userId, orgId, connectionLimitOf(req.user));
-      if (!(await readsWholeSearch(appConfig, viewer, search as never))) {
+      if (!(await readsWholeSearch(appConfig, viewer, search))) {
         throw new ForbiddenError(
           'This token is limited to some knowledge and cannot read all of this search, so it cannot share it',
         );
