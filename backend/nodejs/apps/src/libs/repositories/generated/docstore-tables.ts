@@ -319,7 +319,7 @@ export interface IdentityOrgs {
   updated_at: Date;
   deleted_at: Date | null;
   erase: unknown;
-  had_custom_source: boolean | null;
+  had_custom_source: Generated<boolean | null>;
 }
 
 export interface IdentitySessionFamilies {
@@ -444,7 +444,7 @@ export interface IdentityUsers {
   updated_at: Date;
   deleted_at: Date | null;
   purge: unknown;
-  push_hold: string | null;
+  push_hold: Generated<string | null>;
   push_life: string | null;
   push_closed_life: string | null;
 }

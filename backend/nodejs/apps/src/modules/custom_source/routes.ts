@@ -27,7 +27,11 @@ import { CONNECTOR_INGEST_SCOPE } from '../../libs/utils/ingest-scope';
 import { abortOnClientClose } from '../../libs/utils/release-on-close';
 import { INGEST_APP_CLIENT_ID_PREFIX } from '../oauth_provider/constants/constants';
 import { enterBody } from './body';
-import { isCustomSourcesEnabled } from './feature';
+import {
+  isCustomSourcesEnabled,
+  passes,
+  refuseWhereNotOffered,
+} from './feature';
 import { INGEST_LIMITS } from './limits';
 import {
   PLACE_WAIT_MS,
@@ -113,10 +117,12 @@ const requirePushCredential: RequestHandler = (
 export const pushCaller = (
   authMiddleware: () => AuthMiddleware,
 ): RequestHandler[] => [
-  // Without the mark a token with the push scope is refused by `authenticate`.
-  acceptsIngestToken(() => isCustomSourcesEnabled()),
+  // Without the mark a token with the push scope is refused by `authenticate`. Where custom sources are not offered it
+  // passes, to be told so.
+  acceptsIngestToken(() => passes(isCustomSourcesEnabled)),
   (req, res, next) => authMiddleware().authenticate(req, res, next),
   requirePushCredential,
+  refuseWhereNotOffered,
 ];
 
 export interface IngestTimings {

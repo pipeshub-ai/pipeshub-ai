@@ -381,6 +381,14 @@ def _held(facts: Facts) -> Problem:
     return _refuse("access_applying", retryable=True, removalsLeft=facts.removals_left)
 
 
+def _under_a_delete(facts: Facts, inherit: InheritFrom, combine: Combine, *, added: object, wider: bool) -> Problem | None:
+    """Something above is being deleted, and its readers would get in here through it. Readers named here alone may
+    be added; under "all" a name counts only together with who reads above."""
+    if facts.deleting_above and inherit != "none" and (wider or (added and combine == "all")):
+        return _refuse("entity_deleting", retryable=True)
+    return None
+
+
 def additions_must_wait(
     entity: Entity, combine: Combine, added: Iterable[Grant], facts: Facts,
     *, wider: bool = False,
@@ -499,6 +507,8 @@ def _decide_create(row: LedgerRow, change: Change, facts: Facts, now_ms: int) ->
     linked, reason, _ = _link_now(
         row, facts, access.inherit_from, container, parent, moved=False, by_job=False
     )
+    if problem := _under_a_delete(facts, linked, access.combine, added=own, wider=True):
+        return _refused(row, change, facts, now_ms, problem)
     if dropped:
         reason = "org_grant_not_allowed"
     by_job = access.list_ref is not None
@@ -831,7 +841,8 @@ def _decide_update(row: LedgerRow, change: Change, facts: Facts, now_ms: int) ->
         if not only_takes:
             return _refused(row, change, facts, now_ms, problem)
 
-    if facts.removing_lists or facts.deleting_below:
+    if facts.removing_lists or facts.deleting_below or facts.deleting_above:
+        added, wider = frozenset(), False
         gives = bool(facts.removing_lists) and writes_content and entity != "group"
         if write and not on_job:
             added = _grants(write.grants or ()) - _grants(facts.stored_grants)
@@ -848,6 +859,8 @@ def _decide_update(row: LedgerRow, change: Change, facts: Facts, now_ms: int) ->
             gives = gives or additions_must_wait(entity, write.combine, added, facts, wider=wider)
         if gives:
             return _refused(row, change, facts, now_ms, _held(facts))
+        if write and (problem := _under_a_delete(facts, write.inherit_from, write.combine, added=added, wider=wider)):
+            return _refused(row, change, facts, now_ms, problem)
 
     if dropped and error is None:
         error = _refuse("org_grant_not_allowed", field=_org_field(access))
@@ -1012,6 +1025,8 @@ def decide_access_change(
         return refuse(_refuse("too_many_grants", field="add"))
     if additions_must_wait(change.entity, row.combine, add - stored, facts):
         return refuse(_held(facts))
+    if problem := _under_a_delete(facts, facts.stored_inherit_from, row.combine, added=add - stored, wider=False):
+        return refuse(problem)
     after = replace(
         row,
         access_version=change.version,

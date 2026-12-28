@@ -2076,13 +2076,14 @@ class Processor:
                         details={"error": str(e)},
                     ) from e
 
+            # Before the block below, which reads the page as text when the parser refuses it: a failed graph read is no refusal.
+            may_fetch, pushed = await self._fetch_rules(recordId)
             note_parse("html")
             try:
                 # Use the unified HTML parser interface
                 self.logger.debug("Processing HTML content")
                 html_content = await asyncio.to_thread(fit_inline_images, html_content)
                 html_parser = self.parsers[ExtensionTypes.HTML.value]
-                may_fetch, pushed = await self._fetch_rules(recordId)
                 allow_remote_fetch = allow_remote_fetch and may_fetch
                 if pushed:
                     _, html_parser = self._group_parsers(allow_remote_fetch=False)

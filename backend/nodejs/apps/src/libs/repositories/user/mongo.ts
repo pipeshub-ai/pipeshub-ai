@@ -24,7 +24,7 @@ import { Logger } from '../../services/logger.service';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
 import { MongoUsedAddressRepository } from '../used-address/mongo';
-import { normalisedAddress } from '../used-address/types';
+import { BLANKS, normalisedAddress } from '../used-address/types';
 import {
   HOLD_FULL,
   HOLD_UNCHECKED,
@@ -69,6 +69,8 @@ const dto = (row: unknown): UserDto => {
 };
 
 const usedAddresses = new MongoUsedAddressRepository();
+// a string: the source of a RegExp writes some of these as escapes the server does not read
+const BLANK_AROUND = { $regex: `^[${BLANKS}]|[${BLANKS}]$` };
 
 /** The stored values a change of the hold is decided on, and a filter that matches only while they are still stored. */
 interface HoldRow {
@@ -80,18 +82,21 @@ interface HoldRow {
   pushHold?: string;
   /** The address the hold was decided for; see `holdOf`. */
   pushAddress?: string;
+  /** Moves with every change of the address: one that went away and came back is not the address that was looked up. */
+  updatedAt?: Date;
 }
+// `$literal`: an address may start with `$`, which would name a field here
+const storedAs = (field: string, value: unknown): Record<string, unknown> => ({
+  $eq: [{ $ifNull: [`$${field}`, null] }, { $literal: value ?? null }],
+});
 const unchangedSince = (row: HoldRow): Record<string, unknown> => ({
   // compared as stored: a filter on `email` would be put in lower case first
   $expr: {
     $and: [
-      { $eq: [{ $ifNull: ['$email', null] }, row.email ?? null] },
-      {
-        $eq: [{ $ifNull: ['$pushHold', null] }, row.pushHold ?? null],
-      },
-      {
-        $eq: [{ $ifNull: ['$pushAddress', null] }, row.pushAddress ?? null],
-      },
+      storedAs('email', row.email),
+      storedAs('pushHold', row.pushHold),
+      storedAs('pushAddress', row.pushAddress),
+      storedAs('updatedAt', row.updatedAt),
     ],
   },
 });
@@ -149,7 +154,7 @@ const isPerson = (row: { kind?: string }): boolean => row.kind !== 'service';
  */
 const NOT_A_SERVICE_ACCOUNT = { kind: { $ne: 'service' } } as const;
 
-const HOLD_FIELDS = 'orgId email kind +pushHold +pushAddress';
+const HOLD_FIELDS = 'orgId email kind updatedAt +pushHold +pushAddress';
 
 const SWITCHED_OFF = { $or: [{ isDeleted: true }, { isDisabled: true }] };
 const SWITCHED_ON = { isDeleted: { $ne: true }, isDisabled: { $ne: true } };
@@ -1117,23 +1122,32 @@ export class MongoUserRepository implements UserRepository {
   ): Promise<string[]> {
     if (addresses.length === 0) return [];
     const asked = [...new Set(addresses.map(normalisedAddress))];
-    const rows = await Users.find(
+    const rows: LivedRow[] = [];
+    // One query each: in one `$or` the server reads the addresses of every organisation for the second.
+    for (const where of [
       {
-        orgId,
         $or: [
           { email: { $in: asked }, isDeleted: true },
           { pushAddress: { $in: asked } },
         ],
-        ...NOT_A_SERVICE_ACCOUNT,
       },
-      'email isDeleted +pushAddress',
-      { session: sessionOf(tx) },
-    ).lean();
+      { email: BLANK_AROUND, isDeleted: true },
+      { pushAddress: BLANK_AROUND },
+    ])
+      rows.push(
+        ...(await Users.find(
+          { orgId, ...where, ...NOT_A_SERVICE_ACCOUNT },
+          'email isDeleted +pushAddress',
+          { session: sessionOf(tx) },
+        ).lean<LivedRow[]>()),
+      );
     return asked.filter((address) =>
       rows.some(
         (row) =>
-          (row.isDeleted === true && sameAddress(row.email, address)) ||
-          (row.pushAddress === address && !sameAddress(row.email, address)),
+          (row.isDeleted === true &&
+            normalisedAddress(row.email ?? '') === address) ||
+          (normalisedAddress(row.pushAddress ?? '') === address &&
+            !sameAddress(row.email, row.pushAddress)),
       ),
     );
   }
@@ -1496,6 +1510,7 @@ export class MongoUserRepository implements UserRepository {
       kind: user.kind,
       pushHold: user.pushHold,
       pushAddress: user.pushAddress,
+      updatedAt: user.get('updatedAt') as Date | undefined,
     };
     Object.assign(user, fields);
     const leaves = isPerson(before) && user.isDeleted === true;

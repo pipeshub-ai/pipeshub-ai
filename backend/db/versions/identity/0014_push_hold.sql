@@ -28,7 +28,7 @@ BEGIN
     i := set_byte(i, n, get_byte(k, n) # 54);
     o := set_byte(o, n, get_byte(k, n) # 92);
   END LOOP;
-  RETURN encode(sha256(o || sha256(i || convert_to(lower(btrim(address, E' \t\n\r\f\x0b\u00a0\ufeff')), 'UTF8'))), 'hex');
+  RETURN encode(sha256(o || sha256(i || convert_to(lower(btrim(address, E' \t\n\r\f\x0b\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')), 'UTF8'))), 'hex');
 END $fn$;
 REVOKE ALL ON FUNCTION identity.used_address_hash(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION identity.used_address_hash(text, text) TO pipeshub_node;

@@ -95,6 +95,8 @@ router = APIRouter(prefix="/api/v1/connectors/{connector_id}/ingest-admin", tags
 async def _source(request: Request, connector_id: str, *, changes: bool = False) -> tuple[str, dict]:
     """The bound organization and its source, once the caller has passed. Everything but a token answers as a source that is not there."""
     # With the feature off, what exists can still be read and revoked, but not changed.
+    if changes:
+        entrance.refuse_where_not_offered()
     if changes and not await is_custom_sources_enabled(request.app.container.config_service()):
         raise HTTPException(status_code=404, detail="Not Found")
     if not _CONNECTOR_ID.match(connector_id):

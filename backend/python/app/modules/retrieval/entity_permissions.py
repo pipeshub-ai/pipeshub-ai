@@ -1161,7 +1161,9 @@ async def search_entities_for_user(
             kept_probes = [
                 p for p in kept_probes if p.entity_type in plain or (p.entity_type, p.entity_id) in found_kinds
             ]
-        kept_probes = await _without_addresses_as_names(graph_provider, context.org_id, kept_probes)
+        kept_probes = await _without_addresses_as_names(
+            graph_provider, context.org_id, kept_probes, max(deadline, time.monotonic() + NAME_LOOKUP_MIN_SECONDS),
+        )
         shown_names, naming_timed_out = await _names_from_permitted_records(
             graph_provider, context, kept_probes, deadline,
         )
@@ -1346,15 +1348,19 @@ def _stored_name(probe: _Probe) -> str:
 
 
 async def _without_addresses_as_names(
-    graph_provider: "IGraphDBProvider", org_id: str, probes: list[_Probe],
+    graph_provider: "IGraphDBProvider", org_id: str, probes: list[_Probe], deadline: float,
 ) -> list[_Probe]:
     """``probes`` without the non-members whose point is named by an e-mail address: such a person is not listed. A
-    point may have been stored that way before this rule."""
+    point may have been stored that way before this rule. All of them count as non-members when the deadline passes first."""
     named_so = [p.entity_id for p in probes
                 if p.entity_type == PERSON_ENTITY_TYPE and is_address(_stored_name(p))]
     if not named_so:
         return probes
-    hidden = await non_members(graph_provider, org_id, named_so)
+    try:
+        hidden = await _within(deadline, non_members(graph_provider, org_id, named_so))
+    except TimeoutError:
+        logger.warning("entity search org=%s: membership of %d people not read in time", org_id, len(named_so))
+        hidden = set(named_so)
     return [p for p in probes
             if not (p.entity_type == PERSON_ENTITY_TYPE and p.entity_id in hidden and is_address(_stored_name(p)))]
 

@@ -31,7 +31,8 @@ export function usePaged<T>(kind: string, sourceId: string, read: (cursor: strin
     busy: isValidating,
     hasMore: data?.hasMore ?? false,
     more: () => {
-      pages.current += 1;
+      // After a failed read this asks for the same pages again.
+      if (!error) pages.current += 1;
       void mutate();
     },
     reload: () => void mutate(),

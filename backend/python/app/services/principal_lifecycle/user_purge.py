@@ -329,7 +329,8 @@ async def _purge(
     step[0] = "graph"
     store = GraphDataStore(deps.logger, graph)
     if await has_source(store, org_id):
-        await doors_for(store, deps.config_service).give_back(org_id, user_key)
-    await graph.delete_nodes_and_edges([user_key], CollectionNames.USERS.value)
+        await doors_for(store, deps.config_service).remove(org_id, user_key)
+    else:
+        await graph.delete_nodes_and_edges([user_key], CollectionNames.USERS.value)
     counts["graphUser"] = 1
     return _answer("done", counts)

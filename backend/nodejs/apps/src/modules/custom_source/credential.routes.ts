@@ -13,11 +13,11 @@ import {
 } from 'express';
 import { z } from 'zod';
 import { currentOrgContext } from '../../libs/context/orgContext';
+import { handleBackendError } from '../../libs/errors/backend-error';
 import {
   BadRequestError,
   ConflictError,
   ForbiddenError,
-  InternalServerError,
   NotFoundError,
   ServiceUnavailableError,
 } from '../../libs/errors/http.errors';
@@ -28,6 +28,8 @@ import {
 import { ValidationMiddleware } from '../../libs/middlewares/validation.middleware';
 import { HttpMethod } from '../../libs/enums/http-methods.enum';
 import { executeConnectorCommand } from '../tokens_manager/utils/connector.utils';
+import { passes, refuseWhereNotOffered } from './feature';
+import { ConnectorServiceResponse } from '../../libs/commands/connector_service/connector.service.command';
 
 export const CREDENTIALS_PATH = '/:connectorId/ingest-admin/credentials';
 
@@ -96,27 +98,20 @@ interface Refusal {
   detail?: { reasonCode?: string; message?: string } | string;
 }
 
-const refusalOf = (status: number, data: unknown): Error => {
-  const detail = (data as Refusal | undefined)?.detail;
-  const message =
-    (typeof detail === 'string' ? detail : detail?.message) ??
-    'The request could not be completed.';
-  const metadata =
-    typeof detail === 'object' && detail.reasonCode !== undefined
-      ? { reasonCode: detail.reasonCode }
-      : undefined;
-  if (status === 400) return new BadRequestError(message, metadata);
-  if (status === 403) return new ForbiddenError(message, metadata);
-  if (status === 404) return new NotFoundError(message, metadata);
-  if (status === 409) return new ConflictError(message, metadata);
-  // Only a refusal with a code: its text is written for the person who asked.
-  if (status === 503 && metadata) {
-    return new ServiceUnavailableError(message, {
-      ...metadata,
-      retryAfter: RETRY_AFTER_SECONDS,
-    });
+const refusalOf = (response: ConnectorServiceResponse<unknown>): Error => {
+  const detail = (response.data as Refusal | undefined)?.detail;
+  // A 503 with a code: its text is written for the person who asked.
+  if (
+    response.statusCode === 503 &&
+    typeof detail === 'object' &&
+    detail.reasonCode !== undefined
+  ) {
+    return new ServiceUnavailableError(
+      detail.message ?? 'The request could not be completed.',
+      { reasonCode: detail.reasonCode, retryAfter: RETRY_AFTER_SECONDS },
+    );
   }
-  return new InternalServerError('The request could not be completed.');
+  return handleBackendError(response, 'manage the credential of this source');
 };
 
 export function createCredentialRouter(deps: CredentialDeps): Router {
@@ -135,7 +130,7 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
       { authorization: String(req.headers.authorization) },
     );
     if (response.statusCode >= 300) {
-      throw refusalOf(response.statusCode, response.data);
+      throw refusalOf(response);
     }
     return response.data as T;
   };
@@ -244,7 +239,7 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
   ): RequestHandler[] => [
     (req: Request, res: Response, next: NextFunction): void => {
       res.setHeader('Cache-Control', 'no-store');
-      void (makes ? deps.enabled() : Promise.resolve(true)).then((on) => {
+      void (makes ? passes(deps.enabled) : Promise.resolve(true)).then((on) => {
         if (on && CONNECTOR_ID.test(req.params.connectorId ?? '')) {
           next();
           return;
@@ -254,6 +249,7 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
     },
     (req, res, next) => deps.authenticate(req, res, next),
     signedIn,
+    ...(makes ? [refuseWhereNotOffered] : []),
     // Takes no body; a `connectorId` of another shape never gets here.
     ValidationMiddleware.validate(sourceParams),
     (req: AuthenticatedUserRequest, res, next) => {

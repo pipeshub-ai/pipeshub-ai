@@ -13,9 +13,10 @@ const quoted = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 export function sampleRequests(sourceId: string, clientId: string): string {
   const { token, push } = pushAddresses(sourceId);
   return [
-    `curl -X POST ${quoted(token)} \\`,
+    `TOKEN=$(curl -sS -X POST ${quoted(token)} \\`,
     `  -d grant_type=client_credentials -d scope=connector:ingest \\`,
-    `  -d client_id=${quoted(clientId)} -d client_secret="$CLIENT_SECRET"`,
+    `  -d client_id=${quoted(clientId)} -d client_secret="$CLIENT_SECRET" |`,
+    `  sed -n 's/.*"access_token":"\\([^"]*\\)".*/\\1/p')`,
     '',
     `curl -X POST ${quoted(`${push}/items`)} \\`,
     `  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \\`,

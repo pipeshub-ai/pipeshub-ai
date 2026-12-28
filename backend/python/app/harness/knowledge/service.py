@@ -296,21 +296,26 @@ class KnowledgePublications:
         return dict(list(found.items())[:cap])
 
     async def _current(self, container: Container, records: dict[str, str]) -> dict[str, str]:
-        """``records`` without the items of a custom source whose stored text is of an earlier push. Decided at every
-        read, because an audience also grows without a write here: by a new account or a new member of a team."""
+        """``records`` without the items of a custom source whose stored text is of an earlier push, each under the copy it
+        names now. Decided at every read, because an audience also grows without a write here: by a new account or a new
+        member of a team."""
         if not records:
             return records
         app = doc(await self._graph.get_document(container.connector_id, CollectionNames.APPS.value, raise_on_error=True))
         if not is_custom_source((app or {}).get("type")):
             return records
         rids = list(records.values())
-        earlier: set[str | None] = set()
+        current: dict[str, str] = {}
         for start in range(0, len(rids), _PAGE):
-            earlier |= {text(r, "id", "_key") for r in docs(await self._graph.get_nodes_by_field_in(
+            for record in docs(await self._graph.get_nodes_by_field_in(
                 CollectionNames.RECORDS.value, "id", rids[start:start + _PAGE],
-                return_fields=["id", "connectorName", "externalRevisionId", INDEXED_REVISION], raise_on_error=True,
-            )) if holds_replaced_text(r)}
-        return {vid: rid for vid, rid in records.items() if rid not in earlier}
+                return_fields=["id", "connectorName", "externalRevisionId", INDEXED_REVISION, "virtualRecordId"],
+                raise_on_error=True,
+            )):
+                vid, rid = text(record, "virtualRecordId"), text(record, "id", "_key")
+                if vid is not None and rid is not None and not holds_replaced_text(record):
+                    current[vid] = rid
+        return current
 
     async def published_records(
         self, org_id: str, publication: Publication, container: Container, cap: int

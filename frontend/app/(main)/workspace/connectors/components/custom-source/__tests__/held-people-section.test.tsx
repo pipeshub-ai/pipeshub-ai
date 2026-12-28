@@ -63,6 +63,30 @@ describe('HeldPeopleSection', () => {
     );
   });
 
+  it('asks for no further page when Show more repeats a failed read', async () => {
+    const page = (email: string, nextCursor: string | null) => ({
+      data: { heldEmails: [{ email, released: false, seen: 'a' }], nextCursor, hasMore: nextCursor !== null },
+    });
+    let failing = false;
+    http.get.mockImplementation(async (url: string, options?: { params?: { cursor?: string } }) => {
+      const cursor = options?.params?.cursor ?? new URL(url, 'http://x').searchParams.get('cursor');
+      if (cursor && failing) throw refused(503, 'server_busy');
+      return cursor === 'c2' ? page('c@example.com', 'c3') : cursor ? page('b@example.com', 'c2') : page('a@example.com', 'c1');
+    });
+    renderWithCache(<HeldPeopleSection sourceId="src-1" />);
+    const more = async () => fireEvent.click(await screen.findByRole('button', { name: 'Show more' }));
+    await screen.findByText('a@example.com');
+
+    failing = true;
+    await more();
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    failing = false;
+    await more();
+
+    await screen.findByText('b@example.com');
+    expect(screen.queryByText('c@example.com')).toBeNull();
+  });
+
   it('says when nobody waits', async () => {
     http.get.mockResolvedValue({ data: { heldEmails: [], nextCursor: null, hasMore: false } });
     renderWithCache(<HeldPeopleSection sourceId="src-1" />);

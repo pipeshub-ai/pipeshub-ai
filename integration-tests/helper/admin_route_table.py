@@ -721,3 +721,20 @@ def served(calls: tuple[tuple[Any, ...], ...]) -> tuple[tuple[Any, ...], ...]:
     return tuple(call for call in calls if (call[0], call[1]) not in unserved)
 PYTHON_BEHIND_NODE_ADMIN = frozenset(suite_extensions.add_rows(
     PYTHON_BEHIND_NODE_ADMIN, "PYTHON_BEHIND_NODE_ADMIN", _extensions, key=lambda handler: handler))
+
+
+# Custom sources are not supported on ArangoDB yet: their Labs flag cannot be turned on there, and every signed-in
+# caller of a route that would change one is told so, whether the source exists or not.
+_CUSTOM_SOURCE = "/api/v1/connectors/:connectorId/ingest-admin"
+CUSTOM_SOURCE_CHANGES = frozenset({
+    ("PUT", f"{_CUSTOM_SOURCE}/settings"),
+    ("POST", f"{_CUSTOM_SOURCE}/reopen"),
+    ("POST", f"{_CUSTOM_SOURCE}/held-emails/confirm"),
+})
+
+
+def member_refusal(route: AdminRoute, graph_db: str) -> tuple[int, str]:
+    """The status and the words a member is refused with on this graph store (``neo4j`` or ``arango``)."""
+    if graph_db == "arango" and route.key in CUSTOM_SOURCE_CHANGES:
+        return 409, "not supported on ArangoDB yet"
+    return route.refusal_status, route.refusal_words

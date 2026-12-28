@@ -19,6 +19,7 @@ import { ConfigService } from '../../../src/modules/tokens_manager/services/cm.s
 import { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service';
 import { EncryptionService } from '../../../src/libs/encryptor/encryptor';
 import * as cmConfig from '../../../src/modules/configuration_manager/config/config';
+import { onGraphStore } from '../../helpers/graph-store';
 import * as feature from '../../../src/modules/custom_source/feature';
 import { isIngestMarker } from '../../../src/libs/middlewares/ingest-token';
 import { INGEST_ROUTES } from '../../../src/modules/custom_source/routes';
@@ -111,7 +112,11 @@ const anything: unknown = new Proxy(function stub() {}, {
         ? (hint: string) => (hint === 'string' ? '' : 1_000_000)
         : anything,
   apply: (_target, _self, args: unknown[]) => {
-    if (isHandlerCall(args)) {
+    // A controller handed only the response answers too, so that no route is left waiting.
+    if (args.length === 1 && args[0] instanceof http.ServerResponse) {
+      args[0].statusCode = 299;
+      args[0].end();
+    } else if (isHandlerCall(args)) {
       if (typeof args[2] === 'function') (args[2] as () => void)();
       else (args[1] as express.Response).status(299).end();
     }
@@ -322,6 +327,7 @@ describe('a push token on every Node route', function () {
   this.timeout(180_000);
 
   const sandbox = sinon.createSandbox();
+  onGraphStore('neo4j');
   let server: http.Server;
   let base: string;
   let routes: Route[];
@@ -417,6 +423,26 @@ describe('a push token on every Node route', function () {
     }
   });
 
+  it('a push is told so on a graph store custom sources are not offered on; no other token and no other route learns it', async () => {
+    process.env.DATA_STORE = 'arangodb';
+    for (const on of [true, false]) {
+      customSources.resolves(on);
+      const answers: Record<string, unknown> = {};
+      for (const id of PUSH_ROUTES) {
+        const route = routes.find((r) => r.id === id)!;
+        answers[id] = [
+          await probe(route, pushToken([], `ingest-store-${on}-${id}`), {}, '127.0.0.8'),
+          await probe(route, null, {}, '127.0.0.9'),
+        ];
+      }
+      expect(answers).to.deep.equal(Object.fromEntries(PUSH_ROUTES.map((id) => [id, [409, 401]])));
+    }
+    // The real flag is off there, so the role of a push client is not told either.
+    customSources.resolves(false);
+    const role = routes.find((r) => r.id === 'GET /api/v1/users/me/role')!;
+    expect(await probe(role, pushToken(), { 'x-service-authorization': serviceCredential() })).to.equal(401);
+  });
+
   it('only the reviewed routes are marked', () => {
     expect(routes.filter(marked).map((r) => r.id)).to.have.members(MARKED);
     expect(patterns.filter((p) => !PATTERNS.includes(p))).to.deep.equal([]);
@@ -486,7 +512,10 @@ describe('a push token on every Node route', function () {
     for (const route of routes.filter((r) => PUBLIC.includes(r.id))) {
       const without = await probe(route, null);
       const with_ = await probe(route, pushToken(EVERY_OTHER_SCOPE));
-      if (with_ !== without) different.push(`${route.id}: ${without} / ${with_}`);
+      // Two requests that were never answered are not the same answer.
+      if (with_ !== without || typeof without !== 'number') {
+        different.push(`${route.id}: ${without} / ${with_}`);
+      }
     }
     expect(different).to.deep.equal([]);
   });

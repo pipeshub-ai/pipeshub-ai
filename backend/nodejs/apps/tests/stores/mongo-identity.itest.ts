@@ -218,6 +218,18 @@ describe('Identity repositories against a real MongoDB', function () {
       expect(await used.usedAmong(o, [u.email])).to.deep.equal([u.email]);
     });
 
+    it('an address it takes from an account counts as given up, also one stored with a blank character after it', async () => {
+      const o = org();
+      const address = mail('blank');
+      const u = await users.create(o, { email: `${address}\u00a0` });
+      expect(await users.givenUpAmong(o, [address])).to.deep.equal([]);
+      await older.move(u._id, mail('second'));
+      const next = await older.create(o, address);
+      expect(await users.givenUpAmong(o, [address])).to.deep.equal([address]);
+      await users.settleHolds(o, [next]);
+      expect(await holdSeen(o, address)).to.equal('full');
+    });
+
     it('a confirmation after it changed the address still remembers the one before', async () => {
       const o = org();
       const u = await users.create(o, { email: mail('first') });
@@ -602,6 +614,17 @@ describe('Identity repositories against a real MongoDB', function () {
           expect((await stored(next)).pushHold).to.equal('full');
         });
 
+    it('a source that names an address gets the account stored with exactly it, never one stored with a blank character around it', async () => {
+      const w = await new World().start();
+      for (const blank of ['\u00a0', '\u3000', '\ufeff']) {
+        const email = mail('exact');
+        await users.create(w.o, { email: email + blank });
+        expect((await answerAddresses(w.o, [email]))[0]).to.include({ accountId: null });
+        const exact = await users.create(w.o, { email });
+        for (const asked of [email, email + blank]) expect((await answerAddresses(w.o, [asked]))[0]).to.include({ accountId: exact._id });
+      }
+    });
+
     it('two questions about a new address at once remember one account, of the asking organisation only', async () => {
       const [w, other] = [await new World().start(), org()];
       await Promise.all([answerAddresses(w.o, [w.address]), answerAddresses(w.o, [w.address.toUpperCase()])]);
@@ -659,7 +682,7 @@ describe('Identity repositories against a real MongoDB', function () {
     });
 
     // Runs `change` after the pass has read the accounts and before it writes them.
-    const between = async (o: string, change: () => Promise<unknown>): Promise<void> => {
+    const between = async (o: string, change: () => Promise<unknown>, pass: () => Promise<unknown> = () => users.settleOlderWrites(o)): Promise<void> => {
       const write = Users.bulkWrite.bind(Users) as (...args: unknown[]) => Promise<unknown>;
       let changed = 0;
       const stub = sinon.stub(Users, 'bulkWrite').callsFake((async (...args: unknown[]) => {
@@ -667,12 +690,52 @@ describe('Identity repositories against a real MongoDB', function () {
         return write(...args);
       }) as never);
       try {
-        await users.settleOlderWrites(o);
+        await pass();
       } finally {
         stub.restore();
       }
       expect(changed, 'the pass wrote').to.be.greaterThan(0);
     };
+
+    it('an address that goes away and comes back between read and write is looked up again', async () => {
+      const o = org();
+      const u = await users.create(o, { email: mail('round') });
+      await Users.collection.updateOne({ _id: new mongoose.Types.ObjectId(u._id) }, { $set: { pushHold: 'unchecked' } });
+      await between(o, async () => {
+        const lookup = sinon.stub(MongoUsedAddressRepository.prototype, 'usedAmong').rejects(new Error('no answer'));
+        try {
+          await users.changeEmail(u._id, mail('away'));
+          await users.changeEmail(u._id, u.email);
+        } finally {
+          lookup.restore();
+        }
+      }, () => users.settleHolds(o, [u._id]));
+      expect(await stored(u._id)).to.include({ email: u.email, pushAddress: u.email, pushHold: 'unchecked' });
+      await users.settleHolds(o, [u._id]);
+      expect((await stored(u._id)).pushHold).to.equal('full');
+    });
+
+    it('an address that starts with a dollar sign is looked up and changed like any other', async () => {
+      const o = org();
+      const u = await users.create(o, { email: `$${mail('email')}` });
+      expect((await stored(u._id)).pushHold).to.equal(undefined);
+      const next = `$${mail('next')}`;
+      expect((await users.changeEmail(u._id, next))?.email).to.equal(next);
+      expect(await stored(u._id)).to.include({ email: next, pushAddress: next }).and.not.have.property('pushHold');
+      expect(await used.usedAmong(o, [u.email, next])).to.deep.equal([u.email]);
+    });
+
+    it('an address that is noted for an account with another one now is a used one after the pass, and one it still has is not', async () => {
+      const [o, other] = [org(), org()];
+      const [gave, keeps] = [mail('gave'), mail('keeps')];
+      const [a, b] = [await older.create(o, gave), await older.create(o, keeps)];
+      await used.noteHolders(o, new Map([[gave, a], [keeps, b]]));
+      await older.move(a, mail('taken'));
+      await used.noteErased(other);
+      expect(await UsedAddress.collection.countDocuments({ orgId: new mongoose.Types.ObjectId(o), accountId: { $exists: true } })).to.equal(2);
+      await used.noteErased(o);
+      expect(await used.usedAmong(o, [gave, keeps], undefined, new Map([[gave, a], [keeps, b]]))).to.deep.equal([gave]);
+    });
 
     it('an account switched on between read and write is not switched to a removed one, and is held at the next pass', async () => {
       const o = org();

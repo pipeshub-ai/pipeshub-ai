@@ -60,6 +60,7 @@ from app.config.constants.arangodb import (
 from app.config.constants.neo4j import EDGE_COLLECTION_TO_RELATIONSHIP
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import aql_not_a_service_account
+from app.config.custom_source_stores import CustomSourcesNotSupported, offered_on
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.db import writes_refused
 from app.core.org_context import (
@@ -647,6 +648,8 @@ def _team_grant_role(target_var: str) -> str:
 
 
 _WRITE_CONFLICT_ATTEMPTS = 6
+#: The organization's custom source, if it has one; needs ``@org_id``.
+_PUSH_SOURCE = f'(FOR app IN {CollectionNames.APPS.value} FILTER app.orgId == @org_id AND app.ingestMode == "push" LIMIT 1 RETURN 1)'
 # The lock document of each node a grant is written into: an app's is itself; a node of a connector's, its app; any other (a team, an agent,
 # a node without a connector), or a node whose connector has no app document, its org's; a node with no document (grants can outlive it),
 # the bound org's; so is one that names no org (agents created before they kept theirs), unless its creator or an ORG grant into it names
@@ -2183,6 +2186,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 return False
             return await guard.is_wide()
         return await client.update_collection_schema(name, schema)
+
+    def takes_custom_sources(self) -> bool:
+        return offered_on("arangodb")
 
     async def can_open_push_doors(self) -> bool:
         guard = self.http_client.user_guard if self.http_client else None
@@ -11498,18 +11504,27 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     async def close_push_doors(self, org_id: str, user_ids: list[str]) -> int:
         if org_id != current_org_id():
             raise ValueError("the doors of another organisation cannot be closed")
+        # The source is looked for by the statement that writes, so nothing is written in an organization that has one.
         rows = await self.http_client.execute_aql(
             f"""
-            FOR user IN {CollectionNames.USERS.value}
-                FILTER {aql_user_in_org("user", "@org_id")}
-                FILTER user.userId IN @ids OR user.pushOpenFor IN @ids OR FIRST(SPLIT(user.pushCheck, ":")) IN @ids
-                UPDATE user WITH {{pushOpenFor: null, pushCheck: null, pushOwnerAccount: null, pushOwnerLife: null, pushAddresses: null}} IN {CollectionNames.USERS.value} OPTIONS {{keepNull: false}}
-                COLLECT WITH COUNT INTO closed
-                RETURN closed
+            LET refused = !@offered AND LENGTH({_PUSH_SOURCE}) > 0
+            LET closed = LENGTH(
+                FOR user IN {CollectionNames.USERS.value}
+                    FILTER !refused
+                    FILTER {aql_user_in_org("user", "@org_id")}
+                    FILTER user.userId IN @ids OR user.pushOpenFor IN @ids OR FIRST(SPLIT(user.pushCheck, ":")) IN @ids
+                    UPDATE user WITH {{pushOpenFor: null, pushCheck: null, pushOwnerAccount: null, pushOwnerLife: null, pushAddresses: null}} IN {CollectionNames.USERS.value} OPTIONS {{keepNull: false}}
+                    RETURN 1
+            )
+            RETURN {{refused, closed}}
             """,
-            bind_vars={"org_id": org_id, "ids": user_ids},
+            bind_vars={"org_id": org_id, "ids": user_ids, "offered": self.takes_custom_sources()},
         )
-        return rows[0] if rows else 0
+        if not rows:
+            raise RuntimeError("closing accounts in custom sources gave no answer")
+        if rows[0]["refused"]:
+            raise CustomSourcesNotSupported
+        return rows[0]["closed"]
 
     @reads_changed_peers_again
     async def apply_verified_user_email(
@@ -11540,6 +11555,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 )
             stub_peers.append(peer)
         stub_keys, released = await split_stub_peers(self, org_id, stub_peers)
+        if stub_keys and not self.takes_custom_sources() and await self.http_client.execute_aql(
+            f"RETURN LENGTH({_PUSH_SOURCE}) > 0", bind_vars={"org_id": org_id},
+        ) != [False]:
+            raise CustomSourcesNotSupported
 
         connector_ids = await connector_ids_of_users(self, stub_keys)
         txn = await self.begin_transaction(

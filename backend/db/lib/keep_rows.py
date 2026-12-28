@@ -38,13 +38,15 @@ def refuse_while_rows(revision: str, table: str, lost: str, *, where: str = "tru
     orgs = (_fill("(SELECT ' (organisations: ' || string_agg(org_id, ', ' ORDER BY org_id) || ')' "
                   "FROM (SELECT DISTINCT org_id FROM <<table>> WHERE <<where>> ORDER BY 1 LIMIT 20) o)", **parts)
             if name_orgs else "''")
-    op.execute(_fill("ALTER TABLE <<table>> NO FORCE ROW LEVEL SECURITY", **parts))
-    op.execute(_fill("""DO $$ BEGIN
+    # Every argument is checked before the first statement is sent.
+    look = _fill("""DO $$ BEGIN
   IF row_security_active('<<table>>') THEN
     RAISE EXCEPTION '<<revision>> downgrade: row security hides the rows of <<table>>';
   END IF;
   IF EXISTS (SELECT 1 FROM <<table>> WHERE <<where>>) THEN
     RAISE EXCEPTION USING MESSAGE = '<<revision>> downgrade refused, it would lose <<lost>>' || <<orgs>> || '. <<advice>>';
   END IF;
-END $$""", **parts, revision=_matched(_REVISION, revision), lost=_quoted(lost), orgs=orgs, advice=_quoted(advice)))
+END $$""", **parts, revision=_matched(_REVISION, revision), lost=_quoted(lost), orgs=orgs, advice=_quoted(advice))
+    op.execute(_fill("ALTER TABLE <<table>> NO FORCE ROW LEVEL SECURITY", **parts))
+    op.execute(look)
     op.execute(_fill("ALTER TABLE <<table>> FORCE ROW LEVEL SECURITY", **parts))

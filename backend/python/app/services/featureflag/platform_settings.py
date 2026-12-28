@@ -14,6 +14,7 @@ from functools import cache, partial
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional
 
 from app import edition
+from app.config import custom_source_stores
 from app.config.secret_key_registry_data import REGISTRY
 from app.services.featureflag.config.config import CONFIG
 from app.utils import error_class
@@ -521,8 +522,9 @@ async def is_kb_push_enabled(config_service: ConfigurationService | None = None)
 
 
 async def is_custom_sources_enabled(config_service: ConfigurationService | None = None) -> bool:
-    """Whether custom sources accept pushed content. Defaults to DISABLED."""
-    if config_service is None:
+    """Whether custom sources accept pushed content. Defaults to DISABLED, and stays so on a graph store they are not
+    offered on, whatever is stored."""
+    if config_service is None or not custom_source_stores.offered_here():
         return False
     return await read_platform_feature_flag(
         CONFIG.ENABLE_CUSTOM_SOURCES, config_service, use_cache=True,

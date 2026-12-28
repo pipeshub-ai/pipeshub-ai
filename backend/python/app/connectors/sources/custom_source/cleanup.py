@@ -140,6 +140,7 @@ class CustomSourceCleanupTask:
         due = await rows.page_unfinished_uploads(org, ctx.now_ms - _DAY_MS, _UPLOADS_PAGE)
         counts = {"processed": len(due), "deleted": 0, "failed": 0, "skipped": 0}
         left: Counter[str] = Counter()
+        given_up: dict[str, list[str]] = {}
         if due:
             ctx.logger.info(
                 "%s: %d upload(s) due, the oldest for %d s", self.name, len(due),
@@ -163,6 +164,7 @@ class CustomSourceCleanupTask:
                     ctx.attempts.fail(item)
                 if full or ctx.attempts.blocked(item):
                     left[row.connector_id] += await self._forget(content, rows, store, row)
+                    given_up.setdefault(row.connector_id, []).append(row.upload_id)
                     ctx.attempts.ok(item)
                 else:
                     counts["failed"] += 1
@@ -174,14 +176,14 @@ class CustomSourceCleanupTask:
                 await self._put_off(content, rows, store, row, ctx.now_ms - _DAY_MS + RETRY_MS)
         for connector_id, files in left.items():
             counts["skipped"] += files
-            watch.log_files_left(connector_id, files)
+            watch.log_files_left(connector_id, files, given_up[connector_id])
         # What was taken is deleted, given up or put off, so a full page means there is more behind it.
         return counts, "more" if len(due) == _UPLOADS_PAGE else None
 
     async def _upload(
         self, ctx: JanitorContext, content: Content, rows: IngestRows, store: Any, row: UploadRow,  # noqa: ANN401
     ) -> int:
-        async with store.transaction() as tx:
+        async with store.transaction(explicit=True) as tx:
             held = await content.hold(tx, row)
             # Given another day since it was listed (a client has a new link for it), or a later life of the id.
             if held is None or (held.updated_at, held.created_at) != (row.updated_at, row.created_at):
@@ -200,7 +202,7 @@ class CustomSourceCleanupTask:
     @staticmethod
     async def _forget(content: Content, rows: IngestRows, store: Any, row: UploadRow) -> int:  # noqa: ANN401
         """Drop the row of a file that is dealt with; how many were dropped."""
-        async with store.transaction() as tx:
+        async with store.transaction(explicit=True) as tx:
             last = await content.hold(tx, replace(row, state="removing"))
             # Another run may have finished this one, and the id been taken again since.
             if last is None or last.created_at != row.created_at:
@@ -211,7 +213,7 @@ class CustomSourceCleanupTask:
     async def _put_off(content: Content, rows: IngestRows, store: Any, row: UploadRow, until: int) -> None:  # noqa: ANN401
         """To ``removing``, so it does not hold up the next page. Only as it was listed: a client may have renewed it
         since, which can be why clean-up's own transaction failed."""
-        async with store.transaction() as tx:
+        async with store.transaction(explicit=True) as tx:
             found = await rows.read_uploads(tx.txn, row.org_id, row.connector_id, [row.upload_id])
             current = found.get(row.upload_id)
             held = None if current is None else await content.hold(tx, current)
@@ -280,7 +282,7 @@ class CustomSourceCleanupTask:
         found: list[LedgerRow],
     ) -> int:
         """One source's expired rows, checked again under their locks."""
-        async with store.transaction() as tx:
+        async with store.transaction(explicit=True) as tx:
             keys = [RowKey(r.id, r.entity, r.external_id) for r in found]
             held = await rows.lock_rows(tx.txn, org, connector, keys)
             gone: list[str] = []

@@ -33,6 +33,7 @@ import {
 } from '../../../src/modules/custom_source/routes';
 import { Places } from '../../../src/modules/custom_source/places';
 import { ADMIN_ROUTES } from '../../../src/modules/custom_source/admin.routes';
+import { onGraphStore } from '../../helpers/graph-store';
 import * as feature from '../../../src/modules/custom_source/feature';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 import { captureLogRecords, LogRecord } from '../../helpers/log-capture';
@@ -237,6 +238,7 @@ interface Door {
 
 describe('custom source push door', function () {
   this.timeout(60_000);
+  onGraphStore('neo4j');
 
   const standIn = new StandIn();
   let connectors: string;

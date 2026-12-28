@@ -9,7 +9,7 @@ import AmazonS3Adapter, {
 import { Logger } from '../../../../src/libs/services/logger.service'
 
 /** How the stand-in store treats a copy header the signature does not cover. */
-type Behaviour = 'copies' | 'answers-copy' | 'refuses' | 'ignores' | 'down' | 'throttles'
+type Behaviour = 'copies' | 'answers-copy' | 'refuses' | 'ignores' | 'down' | 'throttles' | 'never-deletes'
 
 describe('Signed uploads: a store is tested before it is given upload links', () => {
   const saved = { ...process.env }
@@ -47,6 +47,7 @@ describe('Signed uploads: a store is tested before it is given upload links', ()
           return answer(200)
         }
         if (req.method === 'DELETE') {
+          if (behaviour === 'never-deletes') return undefined
           objects.delete(key)
           return answer(204)
         }
@@ -136,6 +137,20 @@ describe('Signed uploads: a store is tested before it is given upload links', ()
 
     expect(await sign()).to.equal('signed')
     expect(objects.size).to.equal(0)
+  })
+
+  it('gives up on a store whose call never answers, and signs nothing', async function () {
+    this.timeout(10_000)
+    behaviour = 'never-deletes'
+    // The minute a whole check may take passes in two seconds; every other timer is left alone.
+    const real = global.setTimeout
+    sinon.stub(global, 'setTimeout').callsFake(((run: () => void, ms?: number, ...rest: []) =>
+      real(run, ms === 60_000 ? 2_000 : ms, ...rest)) as typeof setTimeout)
+
+    expect(await sign()).to.equal('StorageConfigurationError')
+
+    expect(requests.some((r) => r.startsWith('DELETE'))).to.equal(true)
+    server.closeAllConnections()
   })
 
   it('does not take a throttled answer for a check', async () => {

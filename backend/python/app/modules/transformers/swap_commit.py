@@ -213,12 +213,14 @@ class SwapCommitter:
 
     async def _refused(self, swap: keep_old_copy.SwapRun, also: Sequence[Cond] = ()) -> bool:
         """The commit matched nothing. False: the record is gone (deleted). True: a redelivery of this very commit landed first, so the
-        copy is the record's. Otherwise the run was superseded and its own copy is released."""
+        copy is the record's, and ``also`` still holds. Otherwise the run was superseded and its own copy is released."""
         doc = await self.o.graph_provider.get_document(swap.record_id, _RECORDS, raise_on_error=True)
         if doc is None or not is_live_record(doc):
             await self._drop_own_copy(swap, swap.new_vrid)
             return False
         if doc.get("virtualRecordId") == swap.new_vrid and keep_old_copy.pending_of(doc) is None:
+            if not all(holds(cond, doc) for cond in also):
+                raise self._moved_on(doc, swap, also)
             run_copy.moved(swap.record_id, swap.new_vrid)
             return True
         await self._drop_own_copy(swap, swap.new_vrid, only_if_pending=True)

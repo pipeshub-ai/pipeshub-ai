@@ -289,6 +289,9 @@ class Facts:
     # containers, pending places too); for a group, any cascade delete is open.
     # True when that cannot be told.
     deleting_below: bool
+    # The place this entry will have lies, at any depth, under an entry that is being deleted. True when that
+    # cannot be told.
+    deleting_above: bool
     container_state: State | None = None
     parent_state: State | None = None
     parent_container: str | None = None

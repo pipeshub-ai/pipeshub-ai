@@ -1402,6 +1402,11 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    def takes_custom_sources(self) -> bool:
+        """Whether custom sources are offered on this store. Where not, what an organization that has one needs raises
+        ``CustomSourcesNotSupported`` and writes nothing."""
+        return True
+
     async def can_open_push_doors(self) -> bool:
         """Whether the store takes a person node with its door fields now, so that one opened can also be closed. Ask
         before opening a door, and open none when False."""

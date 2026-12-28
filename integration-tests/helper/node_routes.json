@@ -2972,6 +2972,7 @@
     "<anonymous>",
     "<anonymous>",
     "signedIn",
+    "refuseWhereNotOffered",
     "validateRequest"
    ]
   },

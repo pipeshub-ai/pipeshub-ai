@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.config import custom_source_stores
 from app.modules.retrieval import people_lookup
 
 from ._backends import ArangoEnv, Neo4jEnv, arango_env, neo4j_env
@@ -53,6 +54,17 @@ def _people_lookup_deadline_for_real_stores(monkeypatch: pytest.MonkeyPatch) -> 
     store can pass the lookup's 3 s deadline, which answers 503 (PeopleLookupUndecided) and fails a test about
     something else. The deadline itself is checked in tests/unit/api/routes/test_search_people.py and test_search_people_recent.py."""
     monkeypatch.setattr(people_lookup, "DEADLINE_SECONDS", 30.0)
+
+
+#: The graph stores custom sources are offered on, as released.
+RELEASED_STORES = custom_source_stores.STORES
+
+
+@pytest.fixture(autouse=True)
+def _custom_sources_on_every_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests of custom sources run on ArangoDB too, where a release refuses them. No installation can do this: see
+    tests/unit/connectors/sources/custom_source/test_not_offered.py; the refusal is in test_custom_source_not_offered.py."""
+    monkeypatch.setattr(custom_source_stores, "STORES", RELEASED_STORES | {"arangodb"})
 
 
 @pytest.fixture(scope="session", name="neo4j_env")

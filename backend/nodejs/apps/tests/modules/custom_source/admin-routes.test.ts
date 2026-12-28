@@ -16,6 +16,7 @@ import {
   makeOrgContext,
   runWithOrgContext,
 } from '../../../src/libs/context/orgContext';
+import { onGraphStore } from '../../helpers/graph-store';
 import { createAdminRouter } from '../../../src/modules/custom_source/admin.routes';
 import {
   explainRateLimiter,
@@ -50,6 +51,7 @@ const ROUTES: Array<[string, string, string?]> = [
 
 describe('custom source admin routes', function () {
   this.timeout(30_000);
+  onGraphStore('neo4j');
 
   let base: string;
   let seen: Seen[];
@@ -193,6 +195,20 @@ describe('custom source admin routes', function () {
       'POST /reopen',
       'POST /held-emails/confirm',
     ].includes(`${method} ${sub}`);
+    it(`${changes ? 'refuses' : 'still passes on'} ${method} ${sub} on a graph store custom sources are not offered on`, async () => {
+      process.env.DATA_STORE = 'arangodb';
+      for (enabled of [true, false]) {
+        const got = await send(method, BASE + sub, body, { 'if-match': '"3"' });
+        expect(got.status).to.equal(changes ? 409 : 200);
+        if (changes) {
+          expect(got.body.error.message).to.equal('Custom sources are not supported on ArangoDB yet.');
+          expect(JSON.stringify(got.body)).to.include('"reasonCode":"not_supported_yet"');
+        }
+      }
+      expect(seen).to.have.length(changes ? 0 : 2);
+      expect((await send(method, BASE + sub, body, { authorization: '' })).status).to.equal(401);
+    });
+
     it(`${changes ? 'refuses' : 'still passes on'} ${method} ${sub} with custom sources off`, async () => {
       enabled = false;
 
