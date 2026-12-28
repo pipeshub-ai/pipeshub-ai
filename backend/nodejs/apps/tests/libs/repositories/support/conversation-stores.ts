@@ -336,6 +336,7 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${PG}::softDelete`]: { emits: true },
   [`${PG}::softDeleteAgent`]: { emits: true },
   [`${PG}::softDeleteWhere`]: { emits: true },
+  [`${PG}::softDeleteInactiveBefore`]: { emits: true },
   [`${PG}::setProjectLink`]: { emits: true },
   [`${PG}::setProjectVisibility`]: { emits: true },
   [`${PG}::reserveRun`]: RUN,
