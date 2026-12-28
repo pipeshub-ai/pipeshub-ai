@@ -403,7 +403,7 @@ def test_the_statements_the_search_builds_from_parts_are_exactly_these() -> None
     # conditions and the scope filter's condition in its two forms, admitting and deferring, and the range on a ranged column with its
     # payload probe for rows the column predates: fixed text, every column from a constant map, every value a ``$n``)
     assert found == {("dense.py", "exact_sql"): 1, ("dense.py", "index_sql"): 1, ("dense.py", "bounded_sql"): 1, ("dense.py", "count_sql"): 4,
-                     ("lexical.py", "lexical_sql"): 1, ("counted.py", "_first_groups"): 1, ("counted.py", "counted_sql"): 2, ("scope_filter.py", "predicate"): 2, ("sql_filters.py", "_match"): 3,
+                     ("lexical.py", "lexical_sql"): 1, ("counted.py", "_first_groups"): 1, ("counted.py", "first_points_sql"): 1, ("counted.py", "by_group_sql"): 1, ("counted.py", "counted_sql"): 1, ("scope_filter.py", "predicate"): 2, ("sql_filters.py", "_match"): 3,
                      ("sql_filters.py", "_range"): 1,
                      ("visibility.py", "admitted"): 1, ("visibility.py", "probe"): 1,
                      # the record index writer's statements, each its table's constant name and fixed text
@@ -701,7 +701,7 @@ class _LexTx:
     async def fetch(self, sql: str, *args: object) -> list[dict]:
         if "lexical_counted" in sql:                                        # which points the words are counted over
             self.counted.append((sql, args))
-            return [{"point_sk": i, "groups": 3} for i in range(3)]
+            return [{"point_sk": i, "groups": 3, "group_key": "g"} for i in range(3)]
         self.calls.append((sql, args))
         asked = args[9]                                                     # $10
         return [{"point_sk": i, "point_id": f"id{i}", "ok": self.ok(i)} for i in range(min(asked, self.total))]
@@ -760,6 +760,26 @@ async def test_words_are_counted_over_the_points_the_request_admits_and_over_the
     assert await asked(Scope(scope_filter=dataclasses.replace(deferring, generation=-2))) == ([], [])
 
 
+async def test_the_statements_of_a_keyword_search_share_one_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PostgreSQL's own limit starts again at every statement; each gets what the ones before it left."""
+    from app.services.vector_db.models import SparseVector
+    from app.services.vector_db.pgvector import lexical
+    from app.utils import store_deadline
+
+    clock, left = [100.0], []
+    monkeypatch.setattr(store_deadline.time, "monotonic", lambda: clock[0])
+
+    class Tx(_LexTx):
+        async def fetch(self, sql: str, *args: object) -> list[dict]:
+            left.append(store_deadline.store_timeout(None))
+            clock[0] += 0.3
+            return await super().fetch(sql, *args)
+
+    await lexical.search(_LexDb(Tx(5, lambda i: True)), ORG, 7, 1, SparseVector([4], [1.0]), Scope(["c1"], [], [], []), 20, T)
+    assert len(left) >= 2 and left == pytest.approx([T.h_timeout_ms(20) / 1000 - 0.3 * i for i in range(len(left))])
+    assert store_deadline.store_timeout(None) is None
+
+
 async def test_the_points_to_count_over_are_looked_for_in_more_groups_only_when_the_conditions_dropped_too_many() -> None:
     from app.services.vector_db.pgvector import counted
 
@@ -778,8 +798,28 @@ async def test_the_points_to_count_over_are_looked_for_in_more_groups_only_when_
                           ([(7, first), (9, second), (12, 40_000)], [first, second, every]), ([(0, 0), (0, 0), (0, 0)], [first, second, every])):
         tx = Tx(*answers)
         assert len(await counted.points(tx, ORG, 7, 1, scope)) == answers[-1][0] and tx.groups == read
-    tx = Tx((0, 0))                                                         # a condition alone names no group to read: asked once
-    assert await counted.points(tx, ORG, 7, 1, _extra()) == [] and tx.groups == [every]
+
+
+async def test_a_condition_on_point_columns_asks_group_by_group_only_when_long_records_filled_the_first_answer() -> None:
+    from app.services.vector_db.pgvector import counted
+
+    class Tx:
+        def __init__(self, groups: list[str]) -> None:
+            self.first, self.asked = [{"point_sk": i, "group_key": g} for i, g in enumerate(groups)], []
+
+        async def fetch(self, sql: str, *_: object) -> list[dict]:
+            self.asked.append("by_group" in sql)
+            return [{"point_sk": -1}] if self.asked[-1] else self.first
+
+    async def ask(groups: list[str]) -> tuple[list[int], list[bool]]:
+        tx = Tx(groups)
+        return await counted.points(tx, ORG, 7, 1, _extra()), tx.asked
+
+    assert await ask([]) == ([], [False])
+    assert await ask(["a"] * 20 + ["b"]) == ([*range(16), 20], [False])                                    # every point was seen
+    many = [f"g{i // 16}" for i in range(counted.MAX_POINTS)]
+    assert await ask(many) == (list(range(counted.MAX_POINTS)), [False])
+    assert await ask(["a"] * 17 + many[17:]) == ([-1], [False, True])
 
 
 async def test_a_selective_condition_pages_further_into_the_function_rows_and_says_so_when_the_bound_is_reached() -> None:

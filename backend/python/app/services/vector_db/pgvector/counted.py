@@ -4,7 +4,7 @@ A lexical score weighs a word by how few points have it. Counted over the organi
 the points inside it, so ``retrieval.search_sparse_counted`` is given the points to count over. They are chosen here, where every condition
 of the request is known, the ones the function cannot see included (the conditions on point columns, the stamps of the scope filter).
 
-The choice is the first ``MAX_POINTS`` points by group key, at most ``PER_GROUP`` of one group, among the points the request admits and whose
+The choice is the first ``MAX_POINTS`` points by group key and then point key, at most the first ``PER_GROUP`` of one group, among the points the request admits and whose
 read access is established (a deferring scope filter also lets undecided points through to the access check; those are searched, not counted).
 It never depends on a point outside that set, which rules out sizing it, or falling back, by the organisation's counts. A group key is a
 random id, so the first ones are a fair sample; up to that many points it is every point (but for ``PER_GROUP``).
@@ -12,6 +12,7 @@ random id, so the first ones are a fair sample; up to that many points it is eve
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -67,23 +68,61 @@ def groups_sql(scope: Scope, *, every: bool) -> tuple[str, str] | None:
     return _arms(), scope.tail()
 
 
-def counted_sql(scope: Scope, *, every: bool) -> str:
-    """The points to count over, and in every row the number of groups read. Parameters as the dense statements number them: ``$10`` the
-    points, ``$11`` the groups."""
-    base = f"{_BASE} AND p.lex_terms IS NOT NULL AND {_ALIVE_ROW}"
-    groups = groups_sql(scope, every=every)
-    if groups is None:
-        return f"""/* pipeshub:pgvector.lexical_counted */
+_COUNTABLE = f"{_BASE} AND p.lex_terms IS NOT NULL AND {_ALIVE_ROW}"
+# The first points of the group ``{0}``. ``+ 0`` keeps the planner on the index of the points by group: it could otherwise walk the primary key
+# until it has met enough points of the group, which for a group written last is the whole table.
+_OF_GROUP = "SELECT p.point_sk FROM retrieval.points p WHERE {base} AND p.group_key = {group}{conditions} ORDER BY p.point_sk + 0 LIMIT {n}"
+
+
+def first_points_sql(scope: Scope) -> str:
+    """For conditions on point columns alone, which name no group to read: the first ``$10`` points by group and point, however many of a group."""
+    return f"""/* pipeshub:pgvector.lexical_counted */
         WITH {_SCOPE_TYPES}
-        SELECT p.point_sk, 0 AS groups FROM retrieval.points p WHERE {base}{scope.tail()} ORDER BY p.group_key, p.point_sk LIMIT $10"""
+        SELECT p.point_sk, p.group_key FROM retrieval.points p WHERE {_COUNTABLE}{scope.tail()} ORDER BY p.group_key, p.point_sk LIMIT $10"""
+
+
+def by_group_sql(scope: Scope) -> str:
+    """The same with at most ``PER_GROUP`` points of a group: from each group's first points to the next group that has one, until ``$10`` are found.
+    (A window over the points would read and sort all of them.)"""
+    conditions = scope.tail()
+    return f"""/* pipeshub:pgvector.lexical_counted_by_group */
+        WITH RECURSIVE {_SCOPE_TYPES},
+        g(group_key, sks, found) AS (
+          SELECT ''::text, '{{}}'::bigint[], 0
+          UNION ALL
+          SELECT n.group_key, x.sks, g.found + cardinality(x.sks) FROM g
+           CROSS JOIN LATERAL (SELECT p.group_key FROM retrieval.points p WHERE {_COUNTABLE}{conditions} AND p.group_key > g.group_key ORDER BY p.group_key LIMIT 1) n
+           CROSS JOIN LATERAL (SELECT ARRAY({_OF_GROUP.format(base=_COUNTABLE, group='n.group_key', conditions=conditions, n=PER_GROUP)}) AS sks) x
+           WHERE g.found < $10)
+        SELECT c.point_sk FROM g CROSS JOIN LATERAL unnest(g.sks) AS c(point_sk) ORDER BY g.group_key, c.point_sk LIMIT $10"""
+
+
+def counted_sql(scope: Scope, groups: tuple[str, str]) -> str:
+    """The points to count over, and in every row the number of groups read. Parameters as the dense statements number them: ``$10`` the
+    points, ``$11`` the groups; ``groups``: :func:`groups_sql`."""
     names, conditions = groups
     return f"""/* pipeshub:pgvector.lexical_counted */
         WITH {_SCOPE_TYPES},
         g AS MATERIALIZED (SELECT DISTINCT n.group_key FROM ({names}) n ORDER BY n.group_key LIMIT $11)
         SELECT c.point_sk, (SELECT count(*) FROM g) AS groups FROM (
-          SELECT x.point_sk FROM (SELECT g.group_key FROM g ORDER BY g.group_key OFFSET 0) o CROSS JOIN LATERAL (
-            SELECT p.point_sk FROM retrieval.points p WHERE {base} AND p.group_key = o.group_key{conditions} LIMIT {PER_GROUP}) x
-           ORDER BY o.group_key LIMIT $10) c"""
+          SELECT x.point_sk FROM (SELECT g.group_key FROM g ORDER BY g.group_key OFFSET 0) o
+           CROSS JOIN LATERAL ({_OF_GROUP.format(base=_COUNTABLE, group='o.group_key', conditions=conditions, n=PER_GROUP)}) x
+           ORDER BY o.group_key, x.point_sk LIMIT $10) c"""
+
+
+async def _by_condition(tx: Tx, org: str, collection_id: int, space_id: int, scope: Scope) -> list[int]:
+    """The points for conditions on point columns alone. The first statement is enough unless it was filled by more than ``PER_GROUP`` of a group."""
+    args = (org, collection_id, space_id, None, *scope.args(), MAX_POINTS, _EVERY_GROUP, scope.keys(), *scope.extra_sql()[1])
+    rows = await tx.fetch(first_points_sql(scope), *args)
+    seen: Counter[str] = Counter()
+    kept = []
+    for r in rows:
+        seen[r["group_key"]] += 1
+        if seen[r["group_key"]] <= PER_GROUP:
+            kept.append(r["point_sk"])
+    if len(rows) < MAX_POINTS or len(kept) == len(rows):
+        return kept
+    return [r["point_sk"] for r in await tx.fetch(by_group_sql(scope), *args)]
 
 
 async def points(tx: Tx, org: str, collection_id: int, space_id: int, scope: Scope | None) -> list[int] | None:
@@ -94,15 +133,16 @@ async def points(tx: Tx, org: str, collection_id: int, space_id: int, scope: Sco
         return None
     if scope.matches_nothing:
         return []
+    if scope.scope_filter is None and scope.whole_org and scope.must_vrids is None:
+        return await _by_condition(tx, org, collection_id, space_id, scope)
     rows: list = []
     steps = GROUPS
     if scope.scope_filter is not None:
         steps = (GROUPS[0], _EVERY_GROUP)       # reading every group probes only the ones both lists name: cheaper than a second window
-    elif scope.whole_org and scope.must_vrids is None:
-        steps = (_EVERY_GROUP,)                 # conditions on point columns alone: the statement reads no groups
     for groups in steps:
         args = (org, collection_id, space_id, None, *scope.args(), MAX_POINTS, groups, scope.keys(), *scope.extra_sql()[1])
-        rows = await tx.fetch(counted_sql(scope, every=groups == _EVERY_GROUP), *args)
+        named = groups_sql(scope, every=groups == _EVERY_GROUP)
+        rows = await tx.fetch(counted_sql(scope, named), *args)
         if len(rows) >= MAX_POINTS or (rows and rows[0]["groups"] < groups):
             break
     return [r["point_sk"] for r in rows]

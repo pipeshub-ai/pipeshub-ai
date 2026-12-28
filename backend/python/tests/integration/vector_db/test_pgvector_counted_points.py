@@ -145,6 +145,33 @@ async def test_the_points_counted_are_the_ones_the_stamps_admit(store, monkeypat
                 assert set(await chosen(store, scope)) == admitted, (case.id, defer, arms.whole_org)
 
 
+@pytest.mark.parametrize("by_column", [False, True], ids=["arms", "a-condition-on-a-point-column"])
+async def test_the_first_points_of_each_record_are_counted_wherever_their_rows_lie(store, monkeypatch, by_column: bool) -> None:
+    from app.services.vector_db.pgvector import counted
+    from app.services.vector_db.pgvector.scope import org_scope
+    from app.services.vector_db.pgvector.visibility import Scope, scope_of
+
+    monkeypatch.setattr(counted, "MAX_POINTS", 24)
+    for v in ("k0", "k1"):
+        await store.upsert_points("records", [point(v, {FIRST: 1.0}, chunk=i, ownerId="me") for i in range(30)])
+    db, catalog = store._assert_connected()
+    coll = await catalog.require_collection("records")
+    condition = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A), FieldCondition(key="metadata.ownerId", value="me")])
+    scope = scope_of(condition) if by_column else Scope(["mine"], [], [], [])
+    with org_scope(A):
+        space = await catalog.active_space(A)
+
+        async def picked() -> list[int]:
+            return await db.run(lambda tx: counted.points(tx, A, coll.collection_id, space.space_id, scope), custom_plan=True)
+        rows = await db.run(lambda tx: tx.fetch("SELECT point_sk, vrid FROM retrieval.points WHERE org_id = $1 ORDER BY point_sk", A))
+        of = {v: [r["point_sk"] for r in rows if r["vrid"] == v] for v in ("k0", "k1")}
+        wanted = [*of["k0"][:counted.PER_GROUP], *of["k1"][:24 - counted.PER_GROUP]]
+        assert await picked() == wanted
+        # New versions of the first rows go to the end of the table: the order of the rows is not the order of the points any more.
+        await db.run(lambda tx: tx.execute("UPDATE retrieval.points SET said_at = 1 WHERE org_id = $1 AND point_sk = ANY($2::bigint[])", A, [*of["k0"][:10], *of["k1"][:10]]), write=True)
+        assert await picked() == wanted
+
+
 async def test_a_scope_larger_than_the_window_counts_the_same_points_whatever_else_is_stored(store, monkeypatch) -> None:
     from app.services.vector_db.pgvector import counted
     from app.services.vector_db.pgvector.visibility import Scope

@@ -13,12 +13,13 @@ from __future__ import annotations
 import logging
 import math
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app import platform_events
 from app.core.db import ConnectionLost, DbError, DbTimeout
 from app.services.vector_db.pgvector import counted
 from app.services.vector_db.pgvector.tuning import POOL_WAIT_MS
+from app.utils.store_deadline import store_deadline
 
 if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
@@ -85,6 +86,13 @@ async def _run(tx: Tx, org: str, collection_id: int, space_id: int, sparse: Spar
         asked = min(asked * 4, MAX_LEG)
 
 
+async def _run_in(tx: Tx, budget_ms: int, *args: Any) -> tuple[list[tuple[int, str]], bool]:      # noqa: ANN401
+    """``_run`` with ``budget_ms`` for its statements together: PostgreSQL's own limit starts again at each, and the leg holds one of the slots every
+    organisation of the process waits for."""
+    with store_deadline(time.monotonic() + budget_ms / 1000):
+        return await _run(tx, *args)
+
+
 async def search(
     db: KernelDB, org: str, collection_id: int, space_id: int, sparse: SparseVector, scope: Scope, leg: int, t: Tuning, *, asked: Scope | None = None
 ) -> tuple[list[tuple[int, str]], str | None]:
@@ -103,7 +111,7 @@ async def search(
     over = counted.scope_to_count(asked or scope)
     try:
         rows, partial = await db.run(
-            lambda tx: _run(tx, org, collection_id, space_id, sparse, scope, over, leg, t), timeout_ms=t.h_timeout_ms(leg), pool_wait_ms=POOL_WAIT_MS,
+            lambda tx: _run_in(tx, t.h_timeout_ms(leg), org, collection_id, space_id, sparse, scope, over, leg, t), timeout_ms=t.h_timeout_ms(leg), pool_wait_ms=POOL_WAIT_MS,
             custom_plan=True)
         if partial:
             platform_events.emit("vector_search.leg.degraded", reason="partial", tier="lexical", leg_size=leg)
