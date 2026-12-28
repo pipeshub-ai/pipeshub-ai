@@ -848,7 +848,7 @@ class Writer:
         if refused:
             self._broker_after = time.monotonic() + _BROKER_PAUSE
         if sent:
-            async with self._store.transaction() as tx:
+            async with self._store.transaction(explicit=True) as tx:
                 await self._forget_owed(tx, org_id, connector_id, sent)
         return len(sent.keys() - refused)
 
@@ -881,7 +881,7 @@ class Writer:
                 by_source.setdefault(row.connector_id, []).append(row.id)
         sent = 0
         for source_id, ids in by_source.items():
-            async with self._store.transaction() as tx:
+            async with self._store.transaction(explicit=True) as tx:
                 details = await self._rows.read_details(tx.txn, org_id, source_id, ids)
             owed = [
                 (node_id, key, message)
@@ -914,7 +914,7 @@ class Writer:
                 if owner not in uploads:
                     bodies[owner] = (body, rules.digests(change).body)
         if bodies:
-            async with self._store.transaction() as tx:
+            async with self._store.transaction(explicit=True) as tx:
                 rows = await self._rows.read_rows(tx.txn, ctx.org_id, ctx.connector_id, list(bodies))
             for owner, (body, digest) in bodies.items():
                 if body.kind == "ref":

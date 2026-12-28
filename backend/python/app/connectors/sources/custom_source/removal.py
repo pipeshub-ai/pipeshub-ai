@@ -125,7 +125,7 @@ class SourceRemoval:
         while True:
             if clock() >= until:
                 return "unfinished"
-            async with self._store.transaction() as tx:
+            async with self._store.transaction(explicit=True) as tx:
                 uploads = await self.rows.source_uploads(tx.txn, org_id, connector_id, after, UPLOADS_PAGE)
             if not uploads:
                 break
@@ -135,7 +135,7 @@ class SourceRemoval:
             gone = [u for u in done if (u.link_until or 0) <= open_link]
             waiting = waiting or len(gone) < len(done)
             if gone:
-                async with self._store.transaction() as tx:
+                async with self._store.transaction(explicit=True) as tx:
                     for u in gone:
                         # Only a ``removing`` row can be deleted.
                         await self.rows.move_upload(tx.txn, org_id, connector_id, u.upload_id, u.state, "removing")

@@ -81,7 +81,7 @@ def test_the_org_erase_keeps_the_intents_in_its_list() -> None:
 def _leaving(error: Exception) -> tuple[removal.SourceRemoval, MagicMock]:
     """A removal of a source with one file, whose delete ends in ``error``."""
     @asynccontextmanager
-    async def transaction():  # noqa: ANN202
+    async def transaction(*, explicit: bool | None = None):  # noqa: ANN202
         yield MagicMock()
 
     row = UploadRow("org-1", "source-1", "up_1", "owner", "kept", 1, 1, document_id="d1")
