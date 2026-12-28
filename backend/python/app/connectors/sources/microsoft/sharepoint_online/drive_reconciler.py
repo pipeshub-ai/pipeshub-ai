@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
         DataSourceEntitiesProcessor,
     )
+    from app.models.entities import Record
 
 _PAGE = 500
 
@@ -42,10 +43,12 @@ class DriveReconciler:
         self.logger = logger
 
     async def remove_unlisted(
-        self, drive_id: str, listed_external_ids: set[str], probe: Callable[[str], Awaitable[Unlisted]]
+        self, drive_id: str, listed_external_ids: set[str], probe: Callable[[str], Awaitable[Unlisted]],
+        *, on_failure: Callable[[Record, Exception], None] | None = None,
     ) -> int:
         """Deletes the library's records that the complete listing did not contain and that ``probe``
-        (given the record's external id) confirms the source no longer has."""
+        (given the record's external id) confirms the source no longer has. With ``on_failure``, a record that could not be
+        deleted is handed to it and the rest are still looked at."""
         removed = 0
         after_key = None
         while True:
@@ -58,7 +61,13 @@ class DriveReconciler:
                     continue
                 verdict = await probe(record.external_record_id)
                 if verdict is Unlisted.GONE:
-                    await self.processor.on_record_deleted(record_id=record.id)
+                    try:
+                        await self.processor.on_record_deleted(record_id=record.id)
+                    except Exception as e:
+                        if on_failure is None:
+                            raise
+                        on_failure(record, e)
+                        continue
                     removed += 1
                 elif verdict is Unlisted.KEPT:
                     self.processor.note_kept_records(self.connector_id, [record.id])
