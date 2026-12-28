@@ -8,6 +8,7 @@ import base64
 import json
 import logging
 import time
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import AsyncMock
 
@@ -904,6 +905,25 @@ class TestAccessControlSafety:
 
         assert {(p.entity_type, p.email or p.external_id) for p in db.record_group_permissions["10000"]} == {
             (EntityType.USER, "bob@example.com"), (EntityType.GROUP, "jira-software-users")}
+
+    async def test_the_creators_grant_does_not_stand_for_the_connected_accounts_while_roles_are_refused(
+        self, jira, db, store, search
+    ) -> None:
+        """Alice is the connected account, Bob set the connector up: his own grant is no reason to drop hers."""
+        stub_site(jira, search)
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        connector.creator_email, connector._own_key = "bob@example.com", "alice-key"
+        connector._stored_app_users = [AppUser(app_name="JIRA DATA CENTER", connector_id=CONNECTOR_ID,
+                                               source_user_id="alice-key", email="alice@example.com", full_name="Alice")]
+        db.record_group_permissions["10000"] = [
+            Permission(entity_type=EntityType.USER, email="alice@example.com", type=PermissionType.READ)]
+        project = SimpleNamespace(external_group_id="10000", short_name="ENG")
+        read = [Permission(entity_type=EntityType.USER, email="bob@example.com", type=PermissionType.READ)]
+
+        kept = await connector._with_stored_groups(project, read)
+
+        assert {p.email for p in kept} == {"alice@example.com", "bob@example.com"}
 
     @pytest.mark.parametrize("unread", ["user list", "handover"])
     async def test_forbidden_application_roles_with_something_else_unread_change_no_grant(

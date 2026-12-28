@@ -206,10 +206,11 @@ _PATH_TOKEN_END = re.compile(
     r"""([/"(),;:]|%2[289CF]|%3[AB]|(?<![A-Za-z0-9])(?:'|%27)|(?:'|%27)(?![A-Za-z0-9]))""", re.IGNORECASE
 )
 _AT_SIGN = re.compile(r"@|%(?:25)*40")  # raw, or percent-encoded once or more
+_ENCODED_DOT = re.compile(r"%(?:25)*2E", re.IGNORECASE)
 
 
 def _holds_email(token: str) -> bool:
-    before, *after = _AT_SIGN.split(token)
+    before, *after = _AT_SIGN.split(_ENCODED_DOT.sub(".", token))
     # A domain has a dot and no number as its last label, so `@alice` and `package@1.2.3` are no address.
     names = [part.rstrip(".").rpartition(".") for part in after]
     return any(bool(domain and last and not last[0].isdigit()) for domain, _, last in names) and bool(before or len(after) > 1)

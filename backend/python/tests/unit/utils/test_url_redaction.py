@@ -49,6 +49,8 @@ class TestRedactUrlForRequestLog:
         (f"{H}/users/ana@acme.example/messages?a=b@c.example", f"{H}/users/[REDACTED]/messages"),
         (f"{H}/users/ana%40acme.example", f"{H}/users/[REDACTED]"),
         (f"{H}/users/ana%2540acme.example/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/ana%40acme%2Eexample/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/ana%2540acme%252eexample/x", f"{H}/users/[REDACTED]/x"),
         (f"{H}/users/o'brien@acme.example/x", f"{H}/users/[REDACTED]/x"),
         (f"{H}/users/ana_acme.example%23EXT%23@tenant.example/x", f"{H}/users/[REDACTED]/x"),
         (f"{H}/users('ana@acme.example')/x", f"{H}/users('[REDACTED]')/x"),

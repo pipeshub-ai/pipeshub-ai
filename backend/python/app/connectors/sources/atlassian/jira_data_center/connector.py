@@ -1489,11 +1489,13 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         """What was read of a project's access, plus every group already stored on it, and the organisation grant an
         earlier version stored for "any logged-in user" while the project still names that."""
         own_emails = {(u.email or "").lower() for u in self._stored_app_users
-                      if self._own_key and u.source_user_id == self._own_key}
+                      if self._own_key and u.source_user_id == self._own_key} - {""}
+        # The stand-in grant is written for the creator's address, who may be someone else than the connected account.
+        creator = {(self.creator_email or "").lower()} - {""} - own_emails
         permissions, unread = await with_stored_groups(
             self.data_entities_processor, self.connector_id, group, permissions,
             fallback=self._refused_role_grants.get(group.short_name), own_id=self._own_key,
-            own_emails=(own_emails | {(self.creator_email or "").lower()}) - {""},
+            own_emails=[own_emails, creator],
             keep_org_grant=group.short_name in self._projects_open_to_any_user,
         )
         if unread:

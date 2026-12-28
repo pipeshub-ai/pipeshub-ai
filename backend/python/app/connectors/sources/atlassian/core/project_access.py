@@ -21,7 +21,7 @@ async def with_stored_groups(
     *,
     fallback: Permission | None,
     own_id: str | None,
-    own_emails: set[str],
+    own_emails: list[set[str]],
     keep_org_grant: bool = False,
 ) -> tuple[list[Permission], int]:
     """What was read of a project's access plus every group already stored on it, and how many of those were not read.
@@ -30,7 +30,8 @@ async def with_stored_groups(
     come from it and is kept. People, project roles and everyone else were read, removals included.
 
     ``fallback`` is the connected account's stand-in grant, for a project with nothing stored: here it is left out,
-    and the account (``own_id``, ``own_emails`` in lower case) keeps the grant it had.
+    and the account (``own_id``) keeps the grant it had. ``own_emails``: the addresses, in lower case, that grant may be
+    stored under, one set for each person they may belong to: a grant read for one says nothing about another's.
 
     ``keep_org_grant``: the project still names "any logged-in user", which an earlier version stored as a grant to the
     organisation. One already stored is kept like a group; one is never added where none is stored.
@@ -45,13 +46,14 @@ async def with_stored_groups(
     except Exception as e:
         raise StoredAccessReadError(f"Could not read the stored access of project {external_id}: {e}") from e
     permissions = [p for p in permissions if p is not fallback]
-    own_stored = next((u.email for u in users if (u.email or "").lower() in own_emails), None)
-    if own_stored and not any(
-        p.entity_type == EntityType.USER and (p.email or "").lower() in own_emails for p in permissions
-    ):
-        permissions.append(Permission(
-            entity_type=EntityType.USER, email=own_stored, external_id=own_id, type=PermissionType.READ,
-        ))
+    for emails in own_emails:
+        own_stored = next((u.email for u in users if (u.email or "").lower() in emails), None)
+        if own_stored and not any(
+            p.entity_type == EntityType.USER and (p.email or "").lower() in emails for p in permissions
+        ):
+            permissions.append(Permission(
+                entity_type=EntityType.USER, email=own_stored, external_id=own_id, type=PermissionType.READ,
+            ))
     read = {p.external_id for p in permissions if p.entity_type == EntityType.GROUP}
     unread = [g.source_user_group_id for g in groups if g.source_user_group_id not in read]
     kept = [Permission(entity_type=EntityType.GROUP, external_id=group_id, type=PermissionType.READ) for group_id in unread]
