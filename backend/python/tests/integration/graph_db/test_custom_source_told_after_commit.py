@@ -28,6 +28,15 @@ TITLES, RECORDS = "record-title-events", "record-events"
 STEPS = ["at once", "content", "access", "titles", "events", "forget"]
 
 
+#: The steps a write has nothing to do at, so that nothing can go wrong there.
+NOTHING_TO_DO = {
+    "move": {"content"},
+    "new text": {"access", "titles", "events"},
+    "delete item": {"content", "access"},
+    "delete container": {"content", "access", "events"},
+}
+
+
 class Held(Exception):
     """Another write held the rows for longer than this one may wait."""
 
@@ -94,7 +103,7 @@ def _told(sent: list[tuple[str, dict]]) -> set[tuple[str, str]]:
     return {(event, p.get("virtualRecordId") if event == "syncVectorMembership" else p["recordId"]) for event, p in sent}
 
 
-@pytest.mark.parametrize("what", ["move", "delete item", "delete container"])
+@pytest.mark.parametrize("what", list(NOTHING_TO_DO))
 # Nothing is asked of a store "at once", so no lock can be held there: only the kill.
 @pytest.mark.parametrize(("error", "step"), [(e, step) for e in (Held, Killed) for step in STEPS if (e, step) != (Held, "at once")])
 async def test_what_a_write_owes_is_told_after_a_refusal_or_a_kill(
@@ -105,6 +114,9 @@ async def test_what_a_write_owes_is_told_after_a_refusal_or_a_kill(
     if what == "move":
         ask = lambda w: w.apply(s.ctx, [_moved()])  # noqa: E731
         due = {("upsert", ids["doc"]), ("syncVectorMembership", "vrid-doc")}
+    elif what == "new text":
+        ask = lambda w: w.apply(s.ctx, [doc("doc", "ann", version=2, text="other")])  # noqa: E731
+        due = {("updateRecord", ids["doc"])}
     elif what == "delete item":
         ask = lambda w: w.delete(s.ctx, [DeleteTarget("item", "gone", 2)])  # noqa: E731
         due = {("delete", ids["gone"]), ("deleteRecord", ids["gone"])}
@@ -114,15 +126,15 @@ async def test_what_a_write_owes_is_told_after_a_refusal_or_a_kill(
     with monkeypatch.context() as broken:
         broken.setattr(writer, "_BROKER_PAUSE", 0)
         hit = _breaks(s, broken, step, error)
-        if error is Killed:
+        broke = step not in NOTHING_TO_DO[what]
+        if error is Killed and broke:
             with pytest.raises(Killed):
                 await ask(s.writer)
-            assert hit == [step]
         else:
             [outcome] = await ask(s.writer)
             assert outcome.error is None, outcome
             assert outcome.content != "unchanged", "the write was made again and so told nobody"
-            assert hit == [step]
+        assert hit == ([step] if broke else [])
     s.processor.messaging_producer.send_messages.side_effect = lambda _topic, messages: [True] * len(messages)
     told = _told(s.sent())
 
