@@ -491,6 +491,18 @@ class FakeRecordsDb:
         node = next((n for n in stored if getattr(n, "id", None) == stored_id), None)
         return bool(node is not None and getattr(node, "inherit_permissions", False))
 
+    async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
+        """The people (by lowercased email) and groups (by source id) with a stored grant on the record, and their roles."""
+        stored = next((e for e, r in self.records.items() if r.id == record_id), None)
+        people: dict[str, str] = {}
+        groups: dict[str, str] = {}
+        for grant in self.record_permissions.get(stored, []):
+            if grant.entity_type.value == "USER":
+                people[grant.email.lower()] = grant.type.value
+            elif grant.entity_type.value == "GROUP":
+                groups[grant.external_id] = grant.type.value
+        return people, groups
+
     async def on_record_deleted(self, record_id: str, **_: object) -> None:
         self.deleted.append(record_id)
         for external_id, record in list(self.records.items()):

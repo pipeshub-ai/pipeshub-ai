@@ -15,8 +15,9 @@ import contextlib
 import re
 import urllib.parse
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
 from http import HTTPStatus
+from types import SimpleNamespace
 from typing import Any, Optional
 
 from kiota_abstractions.base_request_configuration import RequestConfiguration
@@ -40,6 +41,7 @@ from app.connectors.sources.microsoft.common.expired_group_delta import (
 )
 from app.connectors.sources.microsoft.common.msgraph_client import (
     EmptyGraphAnswer,
+    RecordUpdate,
     map_msgraph_roles_to_permission_type,
 )
 from app.connectors.sources.microsoft.common.outlook_constants import (
@@ -69,6 +71,7 @@ from app.ee.permission_sync.m365_owners import (
 from app.models.entities import (
     AppUser,
     AppUserGroup,
+    Record,
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationSeverity, NotificationType
@@ -86,6 +89,13 @@ TENANT_CLAIM_PATTERN = re.compile(r'\|tenant\|([0-9a-fA-F-]{36})')
 DIRECTORY_ROLE_ODATA_TYPE = "#microsoft.graph.directoryRole"
 
 _PERMISSION_RANK = {PermissionType.READ: 0, PermissionType.WRITE: 1, PermissionType.OWNER: 2}
+
+# Per library: the folders and items whose rights are owed another read, with all below them that has rights of its own
+# (the library's id for all of it), who held rights on the site and the library when that was last noted, and the people
+# whose rights on its items were not written because their account was closed.
+OWED_RIGHTS_SYNC_POINT_KEY = "sharepoint-owed-rights"
+OWED_ITEMS_MAX = 1000  # more are kept as the whole library
+STORED_RECORDS_PAGE_SIZE = 1000
 
 
 def is_org_wide_claim(login_name: str) -> bool:
@@ -169,7 +179,7 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
             return None
         return await self._get_role_assignment_grants(
             f"{site_metadata.site_url.rstrip('/')}/_api/web/roleassignments?$expand=Member,RoleDefinitionBindings",
-            site_id,
+            site_id, holders_of=site_id,
         )
 
     @staticmethod
@@ -381,12 +391,16 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         for a SharePoint principal). While no disabled set is known, only for a user the listing showed as active:
         the others are withheld without failing the item, and the next run writes them once the set is known."""
         email = email.lower()
-        if email in self._inactive_emails or not self.source_accounts.may_grant(email, object_id):
+        if not self._account_is_open(email, object_id):
+            self._left_out.add(email)
             return False
         if self._disabled_set_unknown and email not in self._confirmed_active_emails:
             self._withheld_unknown_user = True
             return False
         return True
+
+    def _account_is_open(self, email: str, object_id: str | None = None) -> bool:
+        return email not in self._inactive_emails and self.source_accounts.may_grant(email, object_id)
 
     def _is_inactive_identity(self, user: object) -> bool:
         """A Graph identity whose grant is not written (see _user_may_be_granted)."""
@@ -702,13 +716,21 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         users behind ``source_accounts`` are ours, a SharePoint refusal is the source's)."""
         self._health.note(error)
 
-    async def _get_role_assignment_grants(self, role_assignments_url: str, site_id: str) -> list[Permission] | None:
+    async def _get_role_assignment_grants(
+        self, role_assignments_url: str, site_id: str, *, holders_of: str | None = None
+    ) -> list[Permission] | None:
         """Grants from a SharePoint role assignments collection, or None when it, or the members of a
-        group it names, can't be read."""
+        group it names, can't be read. ``holders_of``: the site or library whose holders these are (_note_rights_above)."""
         try:
             assignments: list[dict] = []
             async for body in self._sharepoint_rest_pages(role_assignments_url, follow_next=True):
                 assignments.extend(body.get('results', []))
+            if holders_of is not None:
+                # Not the group of a sharing link: it goes with the link, and delta names the item that was shared.
+                self._holders[holders_of] = {
+                    str(member.get('Id')) for member in (a.get('Member') or {} for a in assignments)
+                    if not str(member.get('Title') or '').startswith('SharingLinks.')
+                }
             return await self._role_assignments_to_permissions(assignments, site_id)
         except Exception as e:
             self.logger.warning(f"Could not read role assignments {role_assignments_url}: {error_text(e)}")
@@ -741,7 +763,7 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
         if not scope.has_unique_role_assignments:
             return True, []
         return False, await self._get_role_assignment_grants(
-            f"{scope.list_url}/roleassignments?$expand=Member,RoleDefinitionBindings", site_id
+            f"{scope.list_url}/roleassignments?$expand=Member,RoleDefinitionBindings", site_id, holders_of=drive_id
         )
 
     async def _scope_tells(self, scope: ListPermissionScope, unique_id: str | None, read: Callable[[], Any]) -> bool:
@@ -767,13 +789,18 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
             self._note_unreadable(e)
             return False
 
-    async def _drive_item_has_unique_permissions(self, item: DriveItem, drive_id: str) -> bool | None:
-        """None when it can't be told."""
+    async def _get_library_items_scope(self, drive_id: str) -> ListPermissionScope | None:
+        """``_get_library_scope`` with its items read."""
         scope = await self._get_library_scope(drive_id)
         if scope is not None and scope.unique_items is None:
             unread, scope = scope, await self._read_list_permission_scope(scope.web_url, scope.list_url)
             if self._library_scopes.get(drive_id) is unread:  # else a newer read is asked for (_process_drive_delta), or stored
                 self._library_scopes[drive_id] = scope
+        return scope
+
+    async def _drive_item_has_unique_permissions(self, item: DriveItem, drive_id: str) -> bool | None:
+        """None when it can't be told."""
+        scope = await self._get_library_items_scope(drive_id)
         if scope is None:
             return None
         unique_id = drive_item_unique_id(item)
@@ -815,6 +842,140 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
             )
         grants = self._page_library_grants[holder]
         return None if grants is None else (False, grants)
+
+    async def _note_folder_rights(self, folder: Record, drive_id: str, grants: list[Permission]) -> None:
+        """Whether a stored folder, as just read again, gives somebody less than what is stored for it.
+
+        SharePoint takes a person or group that is removed from a folder off everything below it as well, also off what
+        has rights of its own, and delta names the folder alone. So those items are owed another read
+        (``_read_owed_rights``). Noted before the folder is written: once it is, no later run sees the change. For
+        somebody whose account is closed that waits until it is open again (``_note_left_out``): read now, the items
+        would lose the rights they still hold.
+        """
+        if await self._copies_no_source_access():
+            return
+        people, groups = await self.data_entities_processor.get_roles_on_record(folder.id)
+        stored = people.keys() | groups.keys()
+        granted = {grant.email.lower() if grant.entity_type == EntityType.USER and grant.email else grant.external_id
+                   for grant in grants}
+        closed = {email for email in people.keys() - granted if not self._account_is_open(email)}
+        self._left_out |= closed
+        # With nothing stored for it the folder followed the part above it, and it stops that when it has rights of its own.
+        if stored - granted - closed or (not stored and not folder.inherit_permissions):
+            await self._save_owed_rights(
+                drive_id, {folder.external_record_id, *(await self._owed_rights(drive_id)).get("owed", [])}
+            )
+
+    async def _note_rights_above(self, site_id: str, drive_id: str, *, inherits: bool) -> None:
+        """Before a library's items are read: everything in it is owed another read when somebody was taken off the site
+        or the library, which delta never names, or when an account is open again whose rights were left out. A library
+        synced before this was first noted may have missed either, so it is owed as well.
+
+        The holders are those of SharePoint's role assignments, not of the grants made from them: a closed account
+        still holds its rights there, and one with Limited Access, because something below is shared with it, can be
+        taken off, too."""
+        self._left_out = set()
+        site, library = self._holders.get(site_id), {"inherits"} if inherits else self._holders.get(drive_id)
+        if site is None or library is None or await self._copies_no_source_access():
+            return
+        held = sorted([*(f"site:{holder}" for holder in site), *(f"library:{holder}" for holder in library)])
+        noted = await self._owed_rights(drive_id)
+        left_out = noted.get("leftOut", [])
+        still_closed = [email for email in left_out if not self._account_is_open(email)]
+        if noted.get("held") == held and still_closed == left_out:
+            return
+        if "held" in noted:
+            owed = still_closed != left_out or bool(set(noted["held"]) - set(held))
+        else:
+            owed = bool(await self.data_entities_processor.get_records_in_record_group(self.connector_id, drive_id, 1))
+        await self._save_owed_rights(
+            drive_id, {drive_id} if owed else set(noted.get("owed", [])), held=held, leftOut=still_closed
+        )
+
+    async def _note_left_out(self, drive_id: str) -> None:
+        """Before the items read since are done with: the people whose rights on them were not written, so that they are
+        read again once the account is open (``_note_rights_above``)."""
+        if not self._left_out:
+            return
+        noted = await self._owed_rights(drive_id)
+        if new := self._left_out.difference(noted.get("leftOut", [])):
+            await self._save_owed_rights(
+                drive_id, set(noted.get("owed", [])), leftOut=sorted(new.union(noted.get("leftOut", [])))
+            )
+        self._left_out = set()
+
+    async def _owed_rights(self, drive_id: str) -> dict:
+        return await self.drive_delta_sync_point.read_sync_point(f"{OWED_RIGHTS_SYNC_POINT_KEY}/{drive_id}")
+
+    async def _save_owed_rights(self, drive_id: str, owed: set[str], **noted: list[str]) -> None:
+        """Kept by a full sync's preparation: one that is cut off would leave nothing that says what is owed."""
+        if drive_id in owed or len(owed) > OWED_ITEMS_MAX:
+            owed = {drive_id}
+        await self.drive_delta_sync_point.update_sync_point(
+            f"{OWED_RIGHTS_SYNC_POINT_KEY}/{drive_id}", {"keepOnFullSync": True, "owed": sorted(owed), **noted}
+        )
+
+    async def _read_owed_rights(
+        self, site_id: str, drive_id: str
+    ) -> AsyncGenerator[tuple[Record, list[Permission], RecordUpdate], None]:
+        """The rights, as they are now, of the library's stored items that are owed another read. One that cannot be
+        read keeps what is stored and stays owed for the next run."""
+        owed = set((await self._owed_rights(drive_id)).get("owed", []))
+        if not owed or await self._copies_no_source_access():
+            return
+        scope = await self._get_library_items_scope(drive_id)
+        if scope is None:
+            self._health.skipped(f"permissions in library {drive_id}", "unreadable", source=True, part=drive_id, access=True)
+            return
+        unread: set[str] = set()
+        known = dict.fromkeys(owed, True)
+        after_key, more = None, bool(scope.unique_items)
+        while more:
+            page = await self.data_entities_processor.get_records_in_record_group(
+                self.connector_id, drive_id, STORED_RECORDS_PAGE_SIZE, after_key
+            )
+            more = len(page) == STORED_RECORDS_PAGE_SIZE
+            after_key = page[-1].id if page else None
+            for record in page:
+                item = SimpleNamespace(id=record.external_record_id, e_tag=record.external_revision_id)
+                if drive_item_unique_id(item) not in scope.unique_items:
+                    continue  # it inherits
+                if not (
+                    drive_id in owed or record.external_record_id in owed
+                    or await self._is_below_owed(record.parent_external_record_id, drive_id, known)
+                ):
+                    continue
+                access = await self._drive_item_access(item, drive_id, site_id)
+                if access is None:
+                    unread.add(record.external_record_id)
+                    continue
+                record.inherit_permissions, grants = access
+                yield (record, grants, RecordUpdate(
+                    record=record, is_new=False, is_updated=False, is_deleted=False, metadata_changed=False,
+                    content_changed=False, permissions_changed=True, new_permissions=grants,
+                    stored_indexing_status=record.indexing_status,
+                ))
+        if unread:
+            self._health.skipped(f"permissions in library {drive_id}", "unreadable", source=True, part=drive_id, access=True)
+        await self._note_left_out(drive_id)
+        # Read again: a reindex running meanwhile may have noted another folder.
+        noted_meanwhile = set((await self._owed_rights(drive_id)).get("owed", [])) - owed
+        await self._save_owed_rights(drive_id, noted_meanwhile | unread)
+
+    async def _is_below_owed(self, folder_id: str | None, drive_id: str, known: dict[str, bool]) -> bool:
+        """Whether a stored folder, or one above it, is owed a read. ``known`` holds the answers so far and takes the
+        new ones. One that cannot be followed up to the library's root counts as owed."""
+        passed: list[str] = []
+        while folder_id is not None and folder_id not in known and not folder_id.startswith(f"{drive_id}:root:"):
+            passed.append(folder_id)
+            known[folder_id] = True
+            folder = await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, folder_id, raise_on_error=True
+            )
+            folder_id = folder.parent_external_record_id if folder is not None else None
+        below = folder_id is None or known.get(folder_id, False)
+        known.update(dict.fromkeys(passed, below))
+        return below
 
     async def _drive_item_access(self, item: DriveItem, drive_id: str, site_id: str) -> tuple[bool, list[Permission]] | None:
         """``(inherit_permissions, grants)`` for a drive item, or None when they can't be read."""

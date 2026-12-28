@@ -937,6 +937,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._listed_site_groups: dict[str, dict[str, bool]] = {}
         # Entra groups a file named that the store holds, or that Graph does not know (_drive_item_access).
         self._entra_groups_stored: set[str] = set()
+        # Per site, and per library with permissions of its own, the ids of the principals that hold a role on it.
+        self._holders: dict[str, set[str]] = {}
+        # In the library at hand, the people whose rights were not written because their account is closed.
+        self._left_out: set[str] = set()
 
     @staticmethod
     def _build_credential(credential_cls: type, **kwargs: str) -> object:
@@ -1895,9 +1899,13 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             await self.data_entities_processor.on_new_record_groups(drive_record_groups_with_permissions)
 
         for drive_record_group, _permissions in drive_record_groups_with_permissions:
-            async for item_tuple in self._process_drive_delta(site_id, drive_record_group.external_group_id, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before):
+            drive_id = drive_record_group.external_group_id
+            await self._note_rights_above(site_id, drive_id, inherits=drive_record_group.inherit_permissions)
+            async for item_tuple in self._process_drive_delta(site_id, drive_id, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before):
                 yield item_tuple
-            self._library_scopes.pop(drive_record_group.external_group_id, None)  # the items of one library at a time
+            async for item_tuple in self._read_owed_rights(site_id, drive_id):
+                yield item_tuple
+            self._library_scopes.pop(drive_id, None)  # the items of one library at a time
 
     async def _drive_root_id(self, drive_id: str) -> str | None:
         """The id of a library's root folder item, read once per run (delta's order does not put it first)."""
@@ -2119,6 +2127,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 await asyncio.sleep(0)
 
             yield DRIVE_CHECKPOINT
+            await self._note_left_out(drive_id)
             if any(getattr(item, 'deleted', None) is not None and getattr(item, 'file', None) is None for item in page_items):
                 # A deleted folder took what was stored under it along, also what earlier pages named: a folder that was
                 # moved out of it, and is named on a later page, lists that again.
@@ -3359,6 +3368,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # full sync's first write.
             if restoring:
                 file_record.rewrite_permissions = True
+            elif existing_record and not is_root and not file_record.is_file:
+                await self._note_folder_rights(file_record, drive_id, permissions)
 
         return RecordUpdate(
             record=file_record,
