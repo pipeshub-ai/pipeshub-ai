@@ -80,18 +80,21 @@ interface HoldRow {
   pushHold?: string;
   /** The address the hold was decided for; see `holdOf`. */
   pushAddress?: string;
+  /** Moves with every change of the address: one that went away and came back is not the address that was looked up. */
+  updatedAt?: Date;
 }
+// `$literal`: an address may start with `$`, which would name a field here
+const storedAs = (field: string, value: unknown): Record<string, unknown> => ({
+  $eq: [{ $ifNull: [`$${field}`, null] }, { $literal: value ?? null }],
+});
 const unchangedSince = (row: HoldRow): Record<string, unknown> => ({
   // compared as stored: a filter on `email` would be put in lower case first
   $expr: {
     $and: [
-      { $eq: [{ $ifNull: ['$email', null] }, row.email ?? null] },
-      {
-        $eq: [{ $ifNull: ['$pushHold', null] }, row.pushHold ?? null],
-      },
-      {
-        $eq: [{ $ifNull: ['$pushAddress', null] }, row.pushAddress ?? null],
-      },
+      storedAs('email', row.email),
+      storedAs('pushHold', row.pushHold),
+      storedAs('pushAddress', row.pushAddress),
+      storedAs('updatedAt', row.updatedAt),
     ],
   },
 });
@@ -149,7 +152,7 @@ const isPerson = (row: { kind?: string }): boolean => row.kind !== 'service';
  */
 const NOT_A_SERVICE_ACCOUNT = { kind: { $ne: 'service' } } as const;
 
-const HOLD_FIELDS = 'orgId email kind +pushHold +pushAddress';
+const HOLD_FIELDS = 'orgId email kind updatedAt +pushHold +pushAddress';
 
 const SWITCHED_OFF = { $or: [{ isDeleted: true }, { isDisabled: true }] };
 const SWITCHED_ON = { isDeleted: { $ne: true }, isDisabled: { $ne: true } };
@@ -1496,6 +1499,7 @@ export class MongoUserRepository implements UserRepository {
       kind: user.kind,
       pushHold: user.pushHold,
       pushAddress: user.pushAddress,
+      updatedAt: user.get('updatedAt') as Date | undefined,
     };
     Object.assign(user, fields);
     const leaves = isPerson(before) && user.isDeleted === true;

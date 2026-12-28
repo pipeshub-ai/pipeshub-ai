@@ -659,7 +659,7 @@ describe('Identity repositories against a real MongoDB', function () {
     });
 
     // Runs `change` after the pass has read the accounts and before it writes them.
-    const between = async (o: string, change: () => Promise<unknown>): Promise<void> => {
+    const between = async (o: string, change: () => Promise<unknown>, pass: () => Promise<unknown> = () => users.settleOlderWrites(o)): Promise<void> => {
       const write = Users.bulkWrite.bind(Users) as (...args: unknown[]) => Promise<unknown>;
       let changed = 0;
       const stub = sinon.stub(Users, 'bulkWrite').callsFake((async (...args: unknown[]) => {
@@ -667,12 +667,40 @@ describe('Identity repositories against a real MongoDB', function () {
         return write(...args);
       }) as never);
       try {
-        await users.settleOlderWrites(o);
+        await pass();
       } finally {
         stub.restore();
       }
       expect(changed, 'the pass wrote').to.be.greaterThan(0);
     };
+
+    it('an address that goes away and comes back between read and write is looked up again', async () => {
+      const o = org();
+      const u = await users.create(o, { email: mail('round') });
+      await Users.collection.updateOne({ _id: new mongoose.Types.ObjectId(u._id) }, { $set: { pushHold: 'unchecked' } });
+      await between(o, async () => {
+        const lookup = sinon.stub(MongoUsedAddressRepository.prototype, 'usedAmong').rejects(new Error('no answer'));
+        try {
+          await users.changeEmail(u._id, mail('away'));
+          await users.changeEmail(u._id, u.email);
+        } finally {
+          lookup.restore();
+        }
+      }, () => users.settleHolds(o, [u._id]));
+      expect(await stored(u._id)).to.include({ email: u.email, pushAddress: u.email, pushHold: 'unchecked' });
+      await users.settleHolds(o, [u._id]);
+      expect((await stored(u._id)).pushHold).to.equal('full');
+    });
+
+    it('an address that starts with a dollar sign is looked up and changed like any other', async () => {
+      const o = org();
+      const u = await users.create(o, { email: `$${mail('email')}` });
+      expect((await stored(u._id)).pushHold).to.equal(undefined);
+      const next = `$${mail('next')}`;
+      expect((await users.changeEmail(u._id, next))?.email).to.equal(next);
+      expect(await stored(u._id)).to.include({ email: next, pushAddress: next }).and.not.have.property('pushHold');
+      expect(await used.usedAmong(o, [u.email, next])).to.deep.equal([u.email]);
+    });
 
     it('an account switched on between read and write is not switched to a removed one, and is held at the next pass', async () => {
       const o = org();
