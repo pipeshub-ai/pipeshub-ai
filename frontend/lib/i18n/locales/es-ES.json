@@ -2843,6 +2843,15 @@
           "noManualWork": "Se acabó invitar y quitar usuarios a mano"
         }
       },
+      "webhooks": {
+        "heading": "Los webhooks están disponibles en Enterprise Edition",
+        "message": "Envíe los eventos del espacio de trabajo a sus propios sistemas en cuanto ocurren.",
+        "benefits": {
+          "endpoints": "Envíe eventos a cualquier endpoint HTTPS",
+          "events": "Elija qué eventos recibe cada webhook",
+          "delivery": "Cargas firmadas, con reintentos y registro de entregas"
+        }
+      },
       "auditLogs": {
         "heading": "Los registros de auditoría están disponibles en Enterprise Edition",
         "message": "Vea quién hizo qué en su espacio de trabajo y cuándo.",
@@ -2996,6 +3005,10 @@
           "scim": {
             "name": "Aprovisionamiento SCIM",
             "description": "Automatice el aprovisionamiento y desaprovisionamiento de usuarios desde Okta o Microsoft Entra ID."
+          },
+          "webhooks": {
+            "name": "Webhooks",
+            "description": "Envíe los eventos del espacio de trabajo a sus propios sistemas en cuanto ocurren."
           },
           "collaborativeChat": {
             "name": "Chat colaborativo",
@@ -3819,6 +3832,7 @@
         "users": "Usuarios",
         "groups": "Grupos",
         "scim": "SCIM",
+        "webhooks": "Webhooks",
         "auditLogs": "Registros de auditoría",
         "usage": "Uso y facturación",
         "teams": "Equipos",
