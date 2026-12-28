@@ -71,7 +71,7 @@ export function PersonalInstructionsSection({ userId }: { userId: string | null 
           data-testid="personal-instructions-input"
         />
         <Flex align="center" justify="between" gap="2" wrap="wrap" style={{ marginTop: 'var(--space-2)' }}>
-          <Text size="1" style={{ color: 'var(--gray-10)' }}>
+          <Text size="1" style={{ color: 'var(--gray-11)' }}>
             {text.length}/{PERSONAL_INSTRUCTIONS_MAX}
           </Text>
           <Button
