@@ -320,7 +320,8 @@ async def test_who_cannot_open_a_moved_file_goes_where_the_sync_cannot_settle_it
         else:
             patched.setattr(type(sim.processor), "replace_record_grants", _no_answer)
         await sim.sync()
-        assert CAROL not in await _who(sim) and await _owed(sim)
+        # Alice had it from the group alone, so once that is gone the end of the sync has nobody left to ask.
+        assert CAROL not in await _who(sim) and bool(await _owed(sim)) == (undecided != "another answer is missing")
     sim.http.clear_faults()
     await sim.sync()
     assert await _who(sim) == {BOB} and not await _owed(sim)
