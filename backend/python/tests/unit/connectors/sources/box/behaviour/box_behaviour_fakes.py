@@ -1005,6 +1005,17 @@ class FakeBoxRecordsDb:
             if p.entity_type.value == "GROUP" and p.external_id in self.user_groups
         ]
 
+    async def get_groups_with_access_to_record(self, record: Any) -> list[Any]:  # noqa: ANN401
+        """The groups granted on the record and on the records above it, nearest first, as the processor answers."""
+        groups: list[Any] = []
+        node = record
+        for _ in range(9):
+            groups += [g for g in await self.get_groups_with_permission_to_node(node.id, "records") if g not in groups]
+            node = self.records.get(node.parent_external_record_id or "")
+            if node is None:
+                break
+        return groups
+
     async def get_grant_holder_collections(self, record_id: str) -> set[str]:
         """The collections of who holds a grant on the record itself."""
         self._check("get_grant_holder_collections")

@@ -8,7 +8,7 @@ import re
 import uuid
 import weakref
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
@@ -212,9 +212,11 @@ from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.conditions import EdgeSpec
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.box.box import (
+    CALLER_REFUSALS,
     BoxCCGConfig,
     BoxClient,
     BoxResponse,
+    IdentityUnusable,
     SignInRefused,
 )
 from app.sources.external.box.box import ALL_FILES_ID, BoxDataSource
@@ -230,6 +232,8 @@ BULK_CAP_ITEM = "box_bulk_cap"
 # An index fetch at the cap is answered 429 with this Retry-After; indexing's deferral waits it out.
 BULK_CAP_RETRY_AFTER = 3600
 REINDEX_CHUNK = 50
+# How many others are asked for a file at most, one after the other, when its owner cannot be (``_file_readers``).
+OTHER_READERS = 5
 # Owner hints kept for folders (``remember_picked_owner``, ``_save_chosen_owner_hints``), and chosen folders a look for
 # their owner did not find (``_save_unfound``).
 _MAX_OWNER_HINTS = 500
@@ -383,6 +387,10 @@ INCOMPLETE_RUNS_BEFORE_NOTICE = 3
 _PLAIN_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # The caller refusals (``CALLER_REFUSALS``) that are the app's own, whoever it acts as.
 _APP_REFUSALS = frozenset({"cors_origin_not_whitelisted", "insufficient_scope", "rate_limit_exceeded"})
+_NOBODY_TO_FETCH_AS = (
+    "Box gave this file to nobody PipesHub may ask. It may have been deleted, or its owner's Box account may be switched "
+    "off, belong to another company, or be closed to the app."
+)
 # Accounts asked at most, once Box refused one, to tell its own trouble from the app's (``_another_account_reads``).
 OTHERS_ASKED = 10
 # The people a stored record names (its owner, whom the hide step finds it by, among them). A record read back from the
@@ -6670,6 +6678,57 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 log_skipped_part(self.logger, e, f"❌ Failed to remove deleted Box item {external_id}: {e}")
                 self._mark_read_incomplete(e)
 
+    async def _file_readers(self, record: Record) -> AsyncIterator[Optional[str]]:
+        """Whom to fetch a file as, one after the other until Box gives it. First its owner, whose drive is the
+        record's group, or without one the app's own account. When the app may not act as the owner (their account is
+        switched off and its content kept available, say), or does not see the file itself (another company's), those
+        the graph gives it to, at most OTHER_READERS: the people with a grant on it or on a folder above it, then the
+        members of the groups granted there."""
+        owner = None if record.external_record_group_id in ("", NO_DRIVE) else record.external_record_group_id
+        yield owner
+        processor, asked = self.data_entities_processor, {owner}
+        for user in await processor.get_users_with_permission_to_node(
+            record.id, CollectionNames.RECORDS.value, raise_on_error=True,
+        ):
+            account = await processor.get_app_user_by_email(user.email, self.connector_id) if user.email else None
+            if account and account.source_user_id and account.source_user_id not in asked:
+                asked.add(account.source_user_id)
+                yield account.source_user_id
+                if len(asked) > OTHER_READERS:
+                    return
+        for group in await processor.get_groups_with_access_to_record(record):
+            for member in await self._members_to_ask(group.source_user_group_id):
+                if member not in asked:
+                    asked.add(member)
+                    yield member
+                    if len(asked) > OTHER_READERS:
+                        return
+
+    async def _members_to_ask(self, group_id: str) -> list[str]:
+        """Members of a group a file may be fetched as: by the last sync's list, or, in a process that has made none,
+        by one page of Box's. When Box cannot say now, nothing is settled about the file: it is asked for again later."""
+        if group_id in self._group_members:
+            return self._group_members[group_id]
+        response = await self.data_source.groups_get_group_memberships(group_id, limit=2 * OTHER_READERS)
+        if response.code == BudgetExhausted.code:
+            raise BudgetExhausted()
+        if not response.success and response.status not in (403, 404):
+            raise map_source_status(response.status or 503, connector=self.display_name)
+        entries = self._to_dict(response.data).get('entries') or [] if response.success else []
+        return [str(user['id']) for entry in entries if (user := entry.get('user') or {}).get('id')]
+
+    @staticmethod
+    def _another_may_open(record: Record, reader: Optional[str], error: Exception) -> bool:
+        """Whether somebody else may be given a file this account was refused: the app may not act as it now, or, of
+        who is not the owner, it does not see the file or may not download it (a previewer, say). An owner's own answer
+        about the file counts, and so does a refusal of the app itself or an outage."""
+        info = getattr(error, "response_info", None)
+        code = str(getattr(info, "code", None) or "").lower()
+        if isinstance(error, IdentityUnusable) or code in CALLER_REFUSALS:
+            return code not in _APP_REFUSALS
+        is_owner = reader is not None and reader == record.external_record_group_id
+        return not is_owner and getattr(info, "status_code", None) in (403, 404)
+
     async def get_signed_url(self, record: Record) -> Optional[str]:
         """
         Get a download URL for indexing (creates temporary shared link if needed).
@@ -6684,15 +6743,33 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             raise connector_not_ready(self.display_name)
 
         try:
-            # The owner's drive is the record's group; without one the service account asks.
-            ds = self.data_source.for_user(record.external_record_group_id or None)
-
             # Get download URL (creates temporary shared link if needed, expires ~24 hours). Indexing's fetch is bulk
-            # work the cap bounds; a person's preview is not.
+            # work the cap bounds; a person's preview is not. Who may open the file in PipesHub was decided before this;
+            # here it is only whom Box is asked as.
+            response, acted_as, first = None, False, None
             with call_class(CallClass.BULK_INDEX if is_streaming_for_indexing() else CallClass.INTERACTIVE):
-                response = await ds.downloads_get_download_file_url(
-                    file_id=record.external_record_id
-                )
+                async for reader in self._file_readers(record):
+                    try:
+                        response = await self.data_source.for_user(reader).downloads_get_download_file_url(
+                            file_id=record.external_record_id
+                        )
+                        break
+                    except Exception as e:
+                        if not self._another_may_open(record, reader, e):
+                            raise
+                        acted_as = acted_as or not isinstance(e, IdentityUnusable)
+                        first = first or e
+            if response is None:
+                if not acted_as:
+                    # The app could act as nobody: Box may refuse its own sign-in instead.
+                    app = await self.data_source.get_current_user()
+                    raise_for_stream_fetch(
+                        success=app.success, has_payload=True, connector=self.display_name, status=app.status,
+                        message=app.error,
+                    )
+                # 409, as until now, for an owner Box refused: that may pass, and a new token Box drops reads the same.
+                status = 401 if isinstance(first, IdentityUnusable) else 403
+                raise map_source_status(status, connector=self.display_name, reason=_NOBODY_TO_FETCH_AS)
 
             # Box API failures arrive as BoxAPIError and are mapped below; the
             # wrapper only reports success=False when the SDK never made the call.
@@ -6826,15 +6903,18 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             if not scope.owners.exclude and scope.owners.missing:
                 scope = scope.found_owner_keys((await self._walk_state.read_owner_scope(scope.owners.key())).found)
 
+            updated_records_batch = []
+            non_updated_records_batch = []
+
             # 1. Group records by Owner
             records_by_owner: Dict[str, List[Record]] = {}
             for record in records:
                 owner_id = record.external_record_group_id or self.current_user_id
-                if owner_id:
+                if owner_id and owner_id != NO_DRIVE:
                     records_by_owner.setdefault(owner_id, []).append(record)
-
-            updated_records_batch = []
-            non_updated_records_batch = []
+                else:
+                    # No owner to ask: indexed again as it is stored, fetched as somebody who may open it.
+                    non_updated_records_batch.append(record)
 
             # 2. Process per Owner, in chunks the governor admits (a reindex is bulk work, which the cap bounds)
             held_by_cap = 0
@@ -6856,6 +6936,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     for record, response in zip(owner_records, responses):
                         if isinstance(response, BoxResponse) and response.code == BudgetExhausted.code:
                             held_by_cap += 1
+                            continue
+                        if self._refused_as_user(response):
+                            # The same for an owner Box does not let the app act as now.
+                            non_updated_records_batch.append(record)
                             continue
                         if isinstance(response, Exception) or not response.success:
                             self.logger.warning(f"Could not fetch record {record.record_name} ({record.external_record_id}) during reindex. It may be deleted.")

@@ -511,3 +511,45 @@ async def test_nothing_goes_when_two_owners_come_back_one_after_the_other(box: B
         assert await box.reads("bob", all_of_it) == team | {"1700", "1701"}
     assert (await box.complete_full_sync(connector))[-1]
     assert await box.reads("bob", all_of_it) == team | {"1700", "1701"}
+
+
+@pytest.mark.parametrize("way", ["a share two folders up", "a group's share two folders up", "a share on the file"])
+@pytest.mark.parametrize("owner", ["a partner", "someone who left before", "someone who left", "someone Box refuses"])
+async def test_a_file_whose_owner_cannot_be_asked_is_fetched_as_who_reads_it(box: BoxWorld, owner: str, way: str) -> None:
+    """ann's Top holds Mid, that Low, and that the plan. bob reads it by a grant of his own or of his group, and Box is
+    asked as him, for a person and for indexing. cat has something else of ann's and is not tried for this one."""
+    api = box.api
+    api.resolves_groups = True
+    for name in ("bob", "cat"):
+        await box.account(name)
+    await box.account("ann", member=False)
+    api.add_group("g-1", "Team", ("u-bob",))
+    for folder, name, parent in (("800", "Top", "0"), ("900", "Mid", "800"), ("1000", "Low", "900"), ("1100", "Cat's", "0")):
+        api.add_folder(folder, name, "u-ann", parent=parent)
+    for file, parent in (("1001", "1000"), ("1101", "1100")):
+        api.add_file(file, f"{file}.txt", "u-ann", parent=parent)
+    api.collaborate("1100", "u-cat")
+    api.collaborate("1001" if way == "a share on the file" else "800", "g-1" if "group" in way else "u-bob", kind="group" if "group" in way else "user")
+    if owner == "a partner":
+        api.external_users.add("u-ann")
+        api.refuse_as_user.add("u-ann")
+    elif owner == "someone who left before":
+        api.set_status("u-ann", "inactive", keep_available=True)
+    await box.sync(await box.connector())
+    if owner == "someone who left":
+        api.set_status("u-ann", "inactive", keep_available=True)
+        await box.sync(await box.connector())
+    elif owner == "someone Box refuses":
+        api.refuse_content("terms_of_service_required", 400, as_user="u-ann")
+    assert (await box.reads("bob", ["1001", "1101"]), await box.reads("cat", ["1001", "1101"])) == ({"1001"}, {"1101"})
+
+    # The process that fetches need not be the one that made the sync.
+    connector = await box.connector()
+    processor, since = connector.data_entities_processor, len(api.requests)
+    record = await processor.get_file_record_by_id(await box.record_id("1001"))
+    assert await connector.get_signed_url(record)
+    asked = [r.as_user for r in api.requests[since:] if r.path == "/2.0/files/1001/content"]
+    assert asked == [record.external_record_group_id, "u-bob"]
+
+    await connector.reindex_records([record])
+    assert processor.messaging_producer.event_types() == ["reindexRecord"]
