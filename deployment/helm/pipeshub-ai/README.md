@@ -736,7 +736,15 @@ for step in v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a1
 done
 ```
 
-Use your values files, not `--reuse-values`: that flag replaces this chart's defaults with the previous chart's,
+On EKS, for a release that `deploy.sh` or `install.sh` installed, use
+`FLAGS=(--reset-then-reuse-values --set qdrant.storageGuard.checkRunningImage=true)` (Helm 3.14 or later). The second flag
+turns the check below on again after a step back that turned it off, which would otherwise stay stored. The scripts also set values that are in no file, and `values-eks.yaml` alone would undo
+`values-eks-single-az.yaml`, which keeps the load balancer internal. The two `qdrant.image` values then stay stored:
+clear them after the last step with `--set qdrant.image.tag=null --set qdrant.image.digest=null` on the next upgrade.
+If you kept the app stopped with `replicaCount=0`, that stays stored as well: set `replicaCount` to your usual number in
+that upgrade, and check that the app pods start.
+
+Otherwise use your values files, not `--reuse-values`: that flag replaces this chart's defaults with the previous chart's,
 so settings this chart added are missing (Helm 3.14+ has `--reset-then-reuse-values`, which keeps them). After the
 last step, later upgrades need no `qdrant.image` flags. The app is upgraded at the first step and runs against each
 release in between; it reads the server's version and uses only what that release supports.
@@ -804,6 +812,8 @@ Two checks keep a release from skipping a step:
   StatefulSet now names the newer image and the check refuses the step back as a downgrade: pass
   `--set qdrant.storageGuard.checkRunningImage=false` for that one upgrade. The init container still checks the
   volume itself.
+  With `--reset-then-reuse-values` the `false` stays stored: add `--set qdrant.storageGuard.checkRunningImage=true` to the
+  next upgrade.
 
   Recovery mode (`QDRANT__STORAGE__RECOVERY_MODE` in `qdrant.env`, or `QDRANT_ALLOW_RECOVERY_MODE: "true"`, with
   which the image's entrypoint enters it on its own after an out-of-memory kill during start-up) reports the pod

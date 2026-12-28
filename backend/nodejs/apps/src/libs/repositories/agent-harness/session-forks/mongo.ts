@@ -55,7 +55,10 @@ import {
   ForkSource,
   SessionForkStore,
 } from '../../../../modules/agent-harness/ports/session-forks';
-import { withMemoryWord } from '../../../../modules/enterprise_search/utils/viewer-redaction';
+import {
+  isEmptied,
+  withMemoryWord,
+} from '../../../../modules/enterprise_search/utils/viewer-redaction';
 import {
   answersACard,
   withheldCardAnswer,
@@ -221,6 +224,7 @@ export function sourceMessage(
       ),
     }),
     ...(message['copied'] === true ? { copied: true } : {}),
+    ...(isEmptied(message) && { emptied: true as const }),
     ...(holdsThreadText(message) && { holdsThread: true as const }),
   };
 }

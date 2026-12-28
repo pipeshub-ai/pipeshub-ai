@@ -34447,6 +34447,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         *,
         include_service_accounts: bool = False,
         raise_on_error: bool = False,
+        match_email: bool = True,
     ) -> tuple[list[dict], int]:
         """
         Get users in an organization with pagination and search.
@@ -34456,9 +34457,13 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
 
             # Build search filter (case-insensitive)
             search_filter = ""
-            if search:
+            if search and match_email:
                 search_filter = """
                 FILTER (LOWER(user.fullName) LIKE @search OR LOWER(user.email) LIKE @search)
+                """
+            elif search:
+                search_filter = """
+                FILTER (LOWER(user.fullName) LIKE @search AND NOT CONTAINS(user.fullName, "@"))
                 """
 
             # The row carries `userId`, which is the id an agent stores when
@@ -36279,6 +36284,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         try:
             query = f"""
             LET user_key = @user_id
+            // Teams and templates of the user's own organization only.
+            LET user_org = DOCUMENT(CONCAT('{CollectionNames.USERS.value}/', user_key)).orgId
 
             // Get user's teams
             LET user_teams = (
@@ -36286,7 +36293,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     FILTER perm._from == CONCAT('{CollectionNames.USERS.value}/', user_key)
                     FILTER perm.type == "USER"
                     FILTER STARTS_WITH(perm._to, '{CollectionNames.TEAMS.value}/')
-                    FILTER DOCUMENT(perm._to) != null
+                    LET team = DOCUMENT(perm._to)
+                    FILTER team != null
+                    FILTER user_org == null OR team.orgId == null OR team.orgId == user_org
                     RETURN perm._to
             )
 
@@ -36300,6 +36309,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     LET template = DOCUMENT(perm._to)
                     FILTER template != null
                     FILTER template.isDeleted != true
+                    FILTER user_org == null OR template.orgId == null OR template.orgId == user_org
                     RETURN MERGE(template, {{
                         access_type: perm.type,
                         user_role: perm.role,
@@ -36327,6 +36337,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     LET template = DOCUMENT(perm._to)
                     FILTER template != null
                     FILTER template.isDeleted != true
+                    FILTER user_org == null OR template.orgId == null OR template.orgId == user_org
                     RETURN MERGE(template, {{
                         access_type: perm.type,
                         user_role: perm.role,
@@ -36367,6 +36378,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         try:
             query = f"""
             LET user_key = @user_id
+            // Teams and templates of the user's own organization only.
+            LET user_org = DOCUMENT(CONCAT('{CollectionNames.USERS.value}/', user_key)).orgId
             LET template_path = CONCAT('{CollectionNames.AGENT_TEMPLATES.value}/', @template_id)
 
             // Get user's teams first
@@ -36375,7 +36388,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     FILTER perm._from == CONCAT('{CollectionNames.USERS.value}/', user_key)
                     FILTER perm.type == "USER"
                     FILTER STARTS_WITH(perm._to, '{CollectionNames.TEAMS.value}/')
-                    FILTER DOCUMENT(perm._to) != null
+                    LET team = DOCUMENT(perm._to)
+                    FILTER team != null
+                    FILTER user_org == null OR team.orgId == null OR team.orgId == user_org
                     RETURN perm._to
             )
 
@@ -36388,6 +36403,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     LET template = DOCUMENT(template_path)
                     FILTER template != null
                     FILTER template.isDeleted != true
+                    FILTER user_org == null OR template.orgId == null OR template.orgId == user_org
                     RETURN MERGE(template, {{
                         access_type: "INDIVIDUAL",
                         user_role: perm.role,
@@ -36412,6 +36428,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     LET template = DOCUMENT(template_path)
                     FILTER template != null
                     FILTER template.isDeleted != true
+                    FILTER user_org == null OR template.orgId == null OR template.orgId == user_org
                     RETURN MERGE(template, {{
                         access_type: "TEAM",
                         user_role: perm.role,
