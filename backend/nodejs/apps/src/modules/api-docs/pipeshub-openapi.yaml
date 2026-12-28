@@ -2746,6 +2746,10 @@ components:
                   properties:
                     kind: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}$' }
                     state: { type: string, enum: [ok, action_needed, unknown] }
+                    reasonCode:
+                      type: string
+                      enum: [engine_profile_untrusted, engine_image_missing]
+                      description: "images only, while the engine is action_needed there and not waiting on engine_sandbox: why. engine_profile_untrusted: its profile is signed by no key this deployment trusts, whether or not its image is there. engine_image_missing: the broker reports it unrunnable here and not for its profile's signature (its image is absent and cannot be pulled, or is not the image the release pins, or no ACP profile for it is installed)"
               fix:
                 type: object
                 additionalProperties: false
@@ -6378,8 +6382,10 @@ components:
         egressHosts:
           type: array
           maxItems: 32
-          description: Custom STDIO only — the hosts its program calls (`host` or `host:port`), which its MCP
-            runner may reach when STDIO servers run in runners. Changing them signs everyone out of the server.
+          description: Custom STDIO only — the hosts its program calls, which its MCP runner may reach when STDIO
+            servers run in runners. The server's secrets go to `host` (port 443) and `host:port` over https only; a plain
+            http request that carries one is refused. `http://host[:port]` (port 80 without one, never 443) lets
+            them go over plain http. Changing the hosts signs everyone out of the server.
           items:
             type: string
             maxLength: 261
@@ -108351,9 +108357,8 @@ paths:
         caller included, so `limit=1` returns the caller alone. A listed person is named
         by their name; an exact-email search may not find them (no email, or an address
         that search does not accept). The caller is listed even when no readable record
-        links them. The order uses only records the caller can read. When the database
-        in use cannot list recent records (PostgreSQL today), an empty `q` returns the
-        caller alone. Names match by prefix from 3 characters; 2 characters match a whole name only; an exact name
+        links them. The order uses only records the caller can read. Names match by
+        prefix from 3 characters; 2 characters match a whole name only; an exact name
         or email is preferred over a prefix. The lookup reads the people the name
         matches, never every record the caller can read, under a time limit: a name
         that cannot be checked in time answers 503, and more of the name narrows it.

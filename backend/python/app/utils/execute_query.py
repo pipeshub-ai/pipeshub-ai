@@ -208,13 +208,15 @@ def _is_query_safe(query: str) -> tuple[bool, str]:
     from app.agents.actions.util.read_only_sql import (
         MAX_SQL_CHARS,
         calls_side_effect_function,
+        split_values_from_words,
     )
 
     # The side-effect scan reads the whole text, so text it won't read is refused, not half-checked.
     if len(query) > MAX_SQL_CHARS:
         return False, "Blocked: the statement is too long to check"
 
-    query_upper = query.upper().strip()
+    # The checks below look for whole words, and `1.0INTO` has no word boundary before INTO.
+    query_upper = split_values_from_words(query).upper().strip()
 
     # Remove comments and extra whitespace
     query_clean = ' '.join(query_upper.split())
@@ -230,7 +232,7 @@ def _is_query_safe(query: str) -> tuple[bool, str]:
         # Procedure/function execution
         'EXEC', 'EXECUTE', 'CALL', 'DO',
         # File operations (MySQL, PostgreSQL)
-        'INTO OUTFILE', 'INTO DUMPFILE', 'LOAD_FILE', 'LOAD DATA', 'LOAD XML',
+        'OUTFILE', 'DUMPFILE', 'LOAD_FILE', 'LOAD DATA', 'LOAD XML',
         # Copy operations (PostgreSQL, Snowflake)
         'COPY', 'PUT', 'GET', 'REMOVE',
         # System operations

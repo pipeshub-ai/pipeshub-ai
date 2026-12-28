@@ -125,6 +125,8 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "frontend/lib/utils/rate-limit-pause.ts",
         "scripts/unit_shards.py",
         "scripts/unit_shard_durations.json",
+        # Installs LibreOffice and Tesseract in the Python unit job.
+        ".github/actions/apt-packages/**",
         # The core shard runs the key-value access map test (backend/db/tests/test_kv_access_map.py): changed alone, it must still run.
         "backend/db/tests/test_kv_access_map.py",
         # The engine image and licence tooling whose tests the Python unit job runs.
@@ -226,6 +228,10 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/image_harness.py",
     f"{PYTHON}/tests/unit/connectors/api/test_router_update_config.py",
     f"{PYTHON}/tests/unit/connectors/sources/test_connector_workflow_integration.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_field_security.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_files_follow_their_record.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_private_files.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_restored_items.py",
     f"{PYTHON}/tests/unit/connectors/attributes/cases.py",
     f"{PYTHON}/tests/unit/connectors/attributes/conformance.py",
     f"{PYTHON}/tests/unit/connectors/attributes/fakes.py",
@@ -544,7 +550,8 @@ for _i, (_kind, _folder) in enumerate(_LISTED):
 # local_fs, notion, web), runs every shard. An empty tuple is a connector with no
 # integration suite, so core alone. test_pr_changes.py checks this list against
 # the imports: a listed folder may be imported only from its own markers'
-# folders, the agents' actions and tools, and the connector registry.
+# folders, the agents' actions and tools, the connector registry, and the
+# steps in migrations/, which core runs because it starts the service.
 CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     **{
         name: ()

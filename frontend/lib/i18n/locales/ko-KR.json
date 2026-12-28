@@ -5736,7 +5736,7 @@
         "requiredEnvPlaceholder": "환경 변수 이름 추가 (예: API_KEY)",
         "egressHosts": "접속하는 호스트",
         "egressHostsPlaceholder": "호스트 추가 (예: api.example.com)",
-        "egressHostsHint": "MCP 러너는 이 호스트에만 접속합니다. 변경하면 모든 사용자가 이 서버에서 로그아웃됩니다.",
+        "egressHostsHint": "MCP 러너는 이 호스트에만 HTTPS로 접속합니다. 암호화되지 않은 HTTP를 사용하는 호스트는 http://로 시작하세요. 변경하면 모든 사용자가 이 서버에서 로그아웃됩니다.",
         "defaultTokenEnvHint": "변수를 지정하지 않으면 토큰이 {{name}}(으)로 명령에 전달됩니다.",
         "url": "URL",
         "authMode": "인증 모드",

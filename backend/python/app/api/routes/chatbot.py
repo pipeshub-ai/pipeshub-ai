@@ -547,15 +547,13 @@ async def _selected_model_key(
     config_service: ConfigurationService, model_key: str | None, model_name: str | None,
 ) -> str | None:
     """The key of the model this turn runs, for its budget: the entry `get_llm_for_chat` builds, with the same
-    selection and fallbacks (a key, else a name, else the default; an unmatched one falls back to the first entry).
+    selection and fallbacks (a key, else a name, else the default; an unmatched one falls back to the default too).
     None reads as the default model: no selection, or none configured (which the build refuses)."""
     if model_key is None and model_name is None:
         # `get_model_config`'s own test for no selection: an empty name is a name that matches nothing.
         return None
     selected, _ = await get_model_config(config_service, model_key, model_name)
-    if isinstance(selected, list):
-        selected = selected[0] if selected else None
-    key = selected.get("modelKey") if isinstance(selected, dict) else None
+    key = selected.get("modelKey")
     return key if isinstance(key, str) and key else None
 
 
@@ -589,7 +587,8 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
 
     Returns:
         Tuple of (model_config, ai_models_config) where:
-        - model_config: The specific LLM configuration for the selected model
+        - model_config: The specific LLM configuration for the selected model. A key or name that is not set up gets the
+          default model, and with none marked default the first one.
         - ai_models_config: The full AI models configuration object
     """
 
@@ -643,7 +642,7 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
     if not llm_configs:
         raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
 
-    return llm_configs, ai_models
+    return _find_config_by_default(llm_configs) or llm_configs[0], ai_models
 
 def chat_model_name(llm_config: dict[str, Any], model_key: str | None, model_name: str | None) -> str:
     """The model name a chat request runs on: the one asked for when the selected entry is that
@@ -674,10 +673,6 @@ async def get_llm_for_chat(
         llm_config, ai_models_config = await get_model_config(config_service, model_key, model_name)
         if not llm_config:
             raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
-
-        # Handle list of configs - extract first one if we got a list
-        if isinstance(llm_config, list):
-            llm_config = llm_config[0]
 
         model_provider = llm_config.get("provider")
         llm = await build_chat_model(

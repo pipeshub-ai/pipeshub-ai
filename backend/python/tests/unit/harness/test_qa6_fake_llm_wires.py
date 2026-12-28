@@ -217,7 +217,7 @@ async def test_qa6_w4_a_loop_that_repeats_the_task_runs_the_script_once(base: tu
     assert not third.tool_calls and _text(third) == "Filed it.", "a goal that quotes the request runs it once"
 
 
-@pytest.mark.parametrize("wire", ["anthropic_messages", "bedrock", "gemini", "openai_chat"])
+@pytest.mark.parametrize("wire", sorted(CLIENTS))
 async def test_qa6_w5_a_reviewer_step_gets_a_conforming_verdict(base: tuple[Any, str], wire: str) -> None:
     """A plan critique asks for structured output (a tool call or a JSON schema); the answer passes the review."""
     from pydantic import BaseModel

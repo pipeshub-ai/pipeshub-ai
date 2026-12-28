@@ -104,6 +104,27 @@ class TestNeo4j:
         assert all("kind" not in q for q in queries)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("make", "email_match", "no_address_as_name"),
+    [
+        (_arango, "LOWER(user.email) LIKE @search", 'NOT CONTAINS(user.fullName, "@")'),
+        (_neo4j, "toLower(u.email) CONTAINS", "NOT u.fullName CONTAINS '@'"),
+    ],
+    ids=["arango", "neo4j"],
+)
+async def test_with_emails_hidden_neither_the_rows_nor_the_count_match_on_the_email(
+    make, email_match: str, no_address_as_name: str,
+) -> None:
+    provider, queries = make()
+    await provider.get_organization_users(org_id="org-1", search="ann")
+    assert len(queries) == 2 and all(email_match in q and no_address_as_name not in q for q in queries)
+
+    queries.clear()
+    await provider.get_organization_users(org_id="org-1", search="ann", match_email=False)
+    assert len(queries) == 2 and all(email_match not in q and no_address_as_name in q for q in queries)
+
+
 # ---------------------------------------------------------------------------
 # The address, beside `kind`.
 #

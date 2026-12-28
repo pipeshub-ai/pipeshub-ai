@@ -113,12 +113,12 @@ saved_line() { # args: .env key -> the line that sets it, as written ("" when no
   { grep "^${2}=" "$1" 2>/dev/null || true; } | tail -1
 }
 # Puts the image digests back as they were: a pin names one release, so it goes back with the files and the tag of a
-# run that started nothing. args: .env app-line sandbox-line (as saved_line printed them)
+# run that started nothing. args: .env app-line sandbox-line migrate-line (as saved_line printed them)
 put_pins_back() {
   local env="$1" key line tmp
   [[ -f "$env" ]] || return 0
-  for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED; do
-    line="$2"; shift
+  for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED PIPESHUB_MIGRATE_PINNED; do
+    line="${2:-}"; shift
     [[ "$(saved_line "$env" "$key")" != "$line" ]] || continue
     # Written beside first: piped straight into .env, an awk that stops part way would leave .env cut short.
     tmp="$(mktemp)" || return 1
@@ -177,6 +177,7 @@ begin_swap() {
   local dir="$1" old="$2" keep="$3" mark="$4" env="$5" journal="$1/.pipeshub-swap"; shift 5
   { printf 'old=%s\nkeep=%s\nmark=%s\nenv=%s\nwas=%s\n' "$old" "$keep" "$mark" "$env" "$(version_tag "$dir/.env")"
     printf 'app_pin=%s\nsandbox_pin=%s\n' "$(saved_line "$dir/.env" PIPESHUB_APP_PINNED)" "$(saved_line "$dir/.env" PIPESHUB_SANDBOX_PINNED)"
+    printf 'migrate_pin=%s\n' "$(saved_line "$dir/.env" PIPESHUB_MIGRATE_PINNED)"
     printf 'owner=%s\nowner_since=%s\n' "$$" "$(proc_started "$$")"
     [[ $# -eq 0 ]] || printf 'file=%s\n' "$@"; } >"$journal.new" && mv -f "$journal.new" "$journal"
 }
@@ -185,7 +186,7 @@ begin_swap() {
 # already names it; otherwise the old files and image digests come back. A rollback that was cut off before starting is
 # undone with its whole .env.
 finish_cut_swap() { # args: install-folder
-  local dir="$1" journal="$1/.pipeshub-swap" line key val old="" keep="" mark="" env="" was="" app_pin="" sandbox_pin=""
+  local dir="$1" journal="$1/.pipeshub-swap" line key val old="" keep="" mark="" env="" was="" app_pin="" sandbox_pin="" migrate_pin=""
   local file from bad=false
   local -a files=()
   [[ -f "$journal" ]] || return 1
@@ -194,7 +195,7 @@ finish_cut_swap() { # args: install-folder
     key="${line%%=*}"; val="${line#*=}"
     case "$key" in
       old) old="$val" ;; keep) keep="$val" ;; mark) mark="$val" ;; env) env="$val" ;; was) was="$val" ;; file) files+=("$val") ;;
-      app_pin) app_pin="$val" ;; sandbox_pin) sandbox_pin="$val" ;;
+      app_pin) app_pin="$val" ;; sandbox_pin) sandbox_pin="$val" ;; migrate_pin) migrate_pin="$val" ;;
     esac
   done <"$journal"
   # old is a release or a branch and is only ever written into the marker; every other value is a path in this folder.
@@ -213,7 +214,7 @@ finish_cut_swap() { # args: install-folder
     if [[ -n "$env" && -f "$dir/$env" ]]; then
       write_env_file "$dir/.env" <"$dir/$env" || die "Could not put ${dir}/.env back; the earlier one is ${dir}/${env}."
     elif [[ -z "$env" ]]; then
-      put_pins_back "$dir/.env" "$app_pin" "$sandbox_pin" || die "Could not put the image digests back in ${dir}/.env."
+      put_pins_back "$dir/.env" "$app_pin" "$sandbox_pin" "$migrate_pin" || die "Could not put the image digests back in ${dir}/.env."
     fi
     for file in ${files[@]+"${files[@]}"}; do
       if [[ -f "$from/$file" ]]; then

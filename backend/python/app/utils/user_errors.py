@@ -627,6 +627,18 @@ def rate_limited_gave_up(
     )
 
 
+def source_settling_will_retry(waits_for: str, retry_at_ms: int, now_ms: int) -> str:
+    """A record waiting for its source to settle: ``waits_for`` is the connector's own words."""
+    return f"{waits_for} PipesHub tries again after {_utc_time(retry_at_ms, now_ms)}."
+
+
+def source_settling_gave_up(waits_for: str, max_wait_hours: float) -> str:
+    return (
+        f"{waits_for} It was still waiting {max_wait_hours:g} hours after it began, so PipesHub stopped trying. "
+        "Reindex it after the next sync."
+    )
+
+
 def _ai_messages(model: str) -> dict[str, str]:
     unreachable = (
         f"The {model} didn't respond, so this file wasn't indexed. Reindex it in a few "

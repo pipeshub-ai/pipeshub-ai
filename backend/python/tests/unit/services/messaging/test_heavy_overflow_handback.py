@@ -332,6 +332,30 @@ async def test_the_queue_age_warning_tells_a_retry_delay_from_a_backlog(
     logged_line(caplog.records, logging.WARNING, "indexing.queue_age_high", f"oldest_in_retry_delay={said}")
 
 
+@pytest.mark.parametrize("place", ["buffered", "dispatched", "parked", "record_wait", "unread"])
+async def test_the_queue_age_warning_says_where_the_oldest_event_waits(place: str, caplog: pytest.LogCaptureFixture) -> None:
+    """One event waits in each place of the same lane: only the oldest one's place is named."""
+    consumer = _consumer()
+    now_ms = int(time.time() * 1000)
+
+    def first_queued(where: str) -> int:
+        return now_ms - (900_000 if where == place else 400_000)
+
+    await _buffer_heavy(consumer, 2, age=1.0)
+    buffered, parked = consumer._scheduler.purge(lambda _i: True)
+    buffered[3].payload["_first_enqueued_ms"] = first_queued("buffered")
+    consumer._scheduler.enqueue(consumer.key_extractor.extract(buffered[3]), buffered)
+    parked[3].payload["_first_enqueued_ms"] = first_queued("parked")
+    consumer._deferred_entries.append((*parked[:4], consumer.key_extractor.extract(parked[3]), time.monotonic()))
+    consumer._dispatched[("record-events", "2-0")] = float(first_queued("dispatched"))
+    consumer._wait_for_record_lease("rec-1", "record-events", "3-0", {"_first_enqueued_ms": first_queued("record_wait")})
+    _undelivered(consumer, [(f"{first_queued('unread')}-0", {"recordId": "a"})])
+
+    with caplog.at_level(logging.WARNING, logger="test.heavy_overflow"):
+        await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    logged_line(caplog.records, logging.WARNING, "indexing.queue_age_high", f"oldest_waits_in={place}")
+
+
 async def test_an_event_that_sleeps_out_its_retry_delay_in_its_task_is_said_to_wait_for_it(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -24,6 +24,7 @@ from box_behaviour_fakes import (
     FakeConfigService,
     ccg_config,
     ready_connector,
+    run_may_fail,
 )
 from box_walk_worlds import add, box_reads, differences, mail, platform_full_sync
 
@@ -1483,3 +1484,29 @@ class TestRemovalsUnderFaults:
         tries = len(governor.SERVER_BACKOFF) + 1
         assert len(reads) == 10 * tries, len(reads)
         assert {r.path for r in reads} == {f"/2.0/files/s-{n}" for n in range(10)}
+
+
+async def test_a_folder_read_through_a_colleague_is_owed_until_all_that_it_holds_was_read(box_api, db, checkpoints) -> None:
+    """Box refused to list ann's folder as her, so bob, who has it too, is asked for what it holds. The month's calls end
+    after the folder's own list: the folder in it was not read, so the work is kept for the next sync."""
+    team(box_api, db)
+    box_api.collaborate("fold-t", "u-bob")
+    connector = await synced(box_api, db, checkpoints)
+    box_api.refuse_content("terms_of_service_required", 400, as_user="u-ann")
+    box_api.add_folder("fold-in", "Inner", "u-ann", parent="fold-t")
+    box_api.add_file("deep", "deep.txt", "u-ann", parent="fold-in")
+    marks = box_events.EventReconciler(connector)
+    assert await marks.load()
+    marks._add(box_events.Mark(
+        "item", "fold-t", "folder", "u-ann", event_type=box_events.LISTING_REFUSED, restore=True, shared_with=["u-bob"],
+    ))
+    assert await marks.save()
+
+    connector._walk_budget = lambda: "fold-in" not in db.records        # stored with its folder's list, before its own is asked for
+    await run_may_fail(connector.run_sync())
+    assert "fold-in" in db.records and "deep" not in db.records
+    assert "item:fold-t" in pending(checkpoints)
+
+    connector._walk_budget = None
+    await run_may_fail(connector.run_sync())
+    assert "deep" in db.records and "item:fold-t" not in pending(checkpoints)
