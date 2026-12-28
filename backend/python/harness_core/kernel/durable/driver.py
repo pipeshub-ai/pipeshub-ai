@@ -2449,8 +2449,9 @@ class _ClaimedRun:
 
     async def _held_history(self) -> list[Message] | None:
         """The history this run's first request starts from, for a note-aware step to leave out what it already holds;
-        None when it cannot be rendered (the step then leaves out nothing). Notes stay unresolved: their passages are
-        the steps' ``noted_refs``, and resolving them here would cost a call to the resolver before every run."""
+        None when it is not known (the step then leaves out no history; the run's own input is still held). Notes stay
+        unresolved: their passages are the steps' ``noted_refs``, and resolving them here would cost a call to the
+        resolver before every run."""
         # shortcut: the first request's planned auto-compaction is applied here, but a summary that fails or is refused
         # keeps those turns (one run serves them again: serve when unsure), and neither the forced compaction after a
         # too-large refusal nor a reduction before a later request of this run is (the slot is journaled once;
@@ -2459,7 +2460,7 @@ class _ClaimedRun:
         # it back; move the packet's filter to the first request if measurement shows it.
         if self.claim.compact is not None and USER_COMPACT_SLOT not in self.run.slots:
             # The person's /compact runs after pre-run and before the first request: what this history holds is not
-            # what that request will, so nothing is counted as held.
+            # what that request will, so no history is counted as held.
             return None
         try:
             # The reducer the first request runs before it is sent: the compiler's full ladder, else the shaped
@@ -2471,8 +2472,9 @@ class _ClaimedRun:
                 )
                 if reduction is not None and reduction.kind == "compact":
                     # shortcut: a shown note's size is its resolved text, which the journal does not hold, so where one
-                    # sits in the tail the ladder sizes, the span the first request journals is unknown here and no
-                    # echo is filtered (one run may be given a turn it holds; `recall_memories` reads each request).
+                    # sits in the tail the ladder sizes, the span the first request journals is unknown here: no history
+                    # filter, the run's own input is still held (one run may be given a turn it holds; `recall_memories`
+                    # reads each request).
                     # Under the compiler with a packet this is the usual case; upgrade when a later PR journals the
                     # note's size, which both plans then read.
                     sized = sized_from(items, policy=ctx.policy, window_tokens=ctx.window_tokens)

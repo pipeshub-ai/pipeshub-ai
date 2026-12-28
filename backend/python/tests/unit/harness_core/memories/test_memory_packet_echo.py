@@ -123,8 +123,11 @@ async def test_pe5_only_echoes_is_none_and_the_log_counts_them(caplog: pytest.Lo
     assert (line.harness["echoed"], line.harness["shown"]) == (2, 0)
 
 
-async def test_pe6_no_history_means_nothing_is_left_out() -> None:
+async def test_pe6_no_history_means_no_history_is_left_out_but_the_input_still_is() -> None:
     slot = await _step(Gate([VENUE]), Index([VENUE])).run_after_notes("offsite?", (), None)
+    assert _refs(slot) == (VENUE.candidate.ref,)
+    # The run's own input does not depend on the history: it is held even when the history is not known.
+    slot = await _step(Gate([VENUE, DATE]), Index([VENUE, DATE])).run_after_notes(DATE.text, (), None)
     assert _refs(slot) == (VENUE.candidate.ref,)
 
 
@@ -244,14 +247,17 @@ class FailsOnce(PlainImportedHistory):
         return await super().messages(transcript)
 
 
-async def test_pe13_driver_a_history_that_cannot_be_rendered_leaves_nothing_out(caplog: pytest.LogCaptureFixture) -> None:
+async def test_pe13_driver_a_history_that_cannot_be_rendered_leaves_out_only_the_input(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     world = World()
     legacy = [{"role": "user_query", "content": VENUE.text}]
-    world.admit("run-1", text="and the date?", spec=_spec(), imported=LegacyImport(legacy, 1))
+    world.admit("run-1", text=DATE.text, spec=_spec(), imported=LegacyImport(legacy, 1))
     history = FailsOnce()
     with caplog.at_level(logging.WARNING):
         slot = await _packet_run(world, "run-1", [VENUE, DATE], history=history)
-    assert _refs(slot) == (DATE.candidate.ref, VENUE.candidate.ref)
+    # The imported turn is not known, so it is served; the run's own input is still held.
+    assert _refs(slot) == (VENUE.candidate.ref,)
     assert logged_line(caplog.records, logging.WARNING, "run.pre_run_history_unavailable").harness["errorType"] == "OSError"
 
 
@@ -461,7 +467,9 @@ def _texts(note_chars: int) -> dict[str, str]:
     return {"item_1": "Kept: " + "a" * note_chars, "item_2": "Kept: the team is Atlas."}
 
 
-async def _noted_run(note_chars: int, *, compiled: bool, early: bool) -> tuple[World, Any]:
+async def _noted_run(
+    note_chars: int, *, compiled: bool, early: bool, text: str = "and the venue?"
+) -> tuple[World, Any]:
     """Run-1 said VENUE over two lookups; run-2's answer (ANSWER) was counted above the compaction line; a resolved note
     is journaled by run-2 (in the tail the ladder sizes) or, with ``early``, by run-1 (before it)."""
     world = World(extension_writers=WRITERS)
@@ -479,14 +487,14 @@ async def _noted_run(note_chars: int, *, compiled: bool, early: bool) -> tuple[W
     _, port = scripted(answered(int(WINDOW * 0.9), text=ANSWER.text))
     assert (await world.run(noting(port, not early), "run-2")).status == "completed"
     assert world.events("context.noted", run_id="run-1" if early else "run-2"), "the note is journaled"
-    world.admit("run-3", text="and the venue?", spec=_spec())
+    world.admit("run-3", text=text, spec=_spec())
     kernel = _reducer(compiled, host=NotedHost())
     slot = await _packet_run(world, "run-3", [VENUE, ANSWER, DATE], notes=Resolver(texts=_texts(note_chars)), **kernel)
     return world, slot
 
 
 @pytest.mark.parametrize("compiled", [False, True], ids=["shaped", "compiler_on"])
-async def test_pe23a_driver_a_note_in_the_sized_tail_leaves_nothing_counted_as_held(
+async def test_pe23a_driver_a_note_in_the_sized_tail_counts_no_history_as_held(
     compiled: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     # Unresolved at pre-run, the note's size is unknown, and it can move where the first request's span ends
@@ -494,11 +502,12 @@ async def test_pe23a_driver_a_note_in_the_sized_tail_leaves_nothing_counted_as_h
     slots = []
     for note_chars in (40, 4_000, 8_000):
         with caplog.at_level(logging.INFO):
-            world, slot = await _noted_run(note_chars, compiled=compiled, early=False)
+            world, slot = await _noted_run(note_chars, compiled=compiled, early=False, text=DATE.text)
         assert world.events("context.compacted", run_id="run-3"), "run-3's first request compacts"
         note = packet_note(slot)
         assert note is not None and note.refs[0] == PACKET_HEADER_REF
-        assert _refs(slot) == (DATE.candidate.ref, ANSWER.candidate.ref, VENUE.candidate.ref)
+        # No history is held, so both turns are served; the run's own input (DATE's words) still is held.
+        assert _refs(slot) == (ANSWER.candidate.ref, VENUE.candidate.ref)
         line = logged_line(caplog.records, logging.INFO, "run.pre_run_history_unresolved")
         assert line.harness["notes"] == 1
         caplog.clear()
