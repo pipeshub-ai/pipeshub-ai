@@ -396,7 +396,8 @@ async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             provider = await connect_neo4j(logger, monkeypatch)
         else:
             database = request.getfixturevalue("arango_database")
-            database.created = True  # before the connect, which creates it: a failure after that must still drop it
+            # before the connect, which creates it: a failure after that must still drop it. Without an address it skips.
+            database.created = it_backends.configured("ARANGO_IT_URL") is not None
             provider = await connect_arango(logger, database.name)
     except Exception as exc:
         backend_unavailable(request.param, exc)

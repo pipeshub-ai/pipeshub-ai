@@ -380,7 +380,10 @@ async def test_a_waiting_copy_is_not_finished_by_a_text_it_was_given_before(p: P
         {"_key": other, "id": other, "md5Checksum": "md5-second"},
     ], C.RECORDS.value)
     await p.item(3, "first text", container="box", access=access(3, "ann"))
-    await p.provider.batch_update_nodes([{"_key": doc, "id": doc, "indexingStatus": "QUEUED"}], C.RECORDS.value)
+    await p.provider.batch_update_nodes([
+        {"_key": doc, "id": doc, "indexingStatus": "QUEUED"},
+        {"_key": other, "id": other, "indexingStatus": "COMPLETED", "virtualRecordId": "v-other"},
+    ], C.RECORDS.value)
     await p.provider.update_queued_duplicates_status(other, "COMPLETED", "v-other", run_md5="md5-second")
     record = await p.record()
     assert record["indexingStatus"] == "QUEUED"
