@@ -28,6 +28,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any, Final, override
 
 from harness_core.memories.packet import (
+    Held,
     PacketCandidate,
     PacketUnavailable,
     render_passage,
@@ -40,9 +41,10 @@ from harness_core.tools.base import ParameterType, Tag, Tool, ToolOutput, ToolPa
 from harness_core.tools.tags import TAG_EFFECT_READ
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, MutableSequence
+    from collections.abc import Collection, MutableSequence, Sequence
     from datetime import tzinfo
 
+    from harness_core.kernel.core.messages import Message
     from harness_core.memories.packet import SaidPeriod
     from harness_core.memories.passage_recall import PassageRecall, RecalledPassages
     from harness_core.memories.ports import MemorySource
@@ -122,7 +124,9 @@ class RecallMemoriesTool(Tool):
     tool only where its journal records them. ``zone``: the person's, for the day each note was learned and the dates
     the model names. ``source``: the person's kept notes, None when the run has none. ``passages``: their earlier
     conversations, where the run has the pre-run packet. ``given``: references of passages the run's packet notes gave,
-    read on each call (the shaper fills it), so a recall does not serve them again."""
+    read on each call (the shaper fills it), so a recall does not serve them again. ``held``: the messages of the
+    run's current request, read on each call (the shaper replaces them per request); a passage whose words they hold
+    is not served. Empty: nothing is left out for it."""
 
     def __init__(
         self,
@@ -132,6 +136,7 @@ class RecallMemoriesTool(Tool):
         zone: tzinfo | None = None,
         passages: PassageRecall | None = None,
         given: Collection[str] = (),
+        held: Sequence[Message] = (),
     ) -> None:
         if source is None and passages is None:
             raise ValueError("recall_memories needs notes or passages to search")
@@ -140,6 +145,7 @@ class RecallMemoriesTool(Tool):
         self._zone = zone
         self._passages = passages
         self._given = given
+        self._held = held
         # shortcut: per attempt (the tool is rebuilt for each); a retried attempt counts again. Move to the journal if
         # retried attempts are seen looping.
         self._calls = 0
@@ -249,7 +255,9 @@ class RecallMemoriesTool(Tool):
             return None
         given = [c for ref in self._given if (c := PacketCandidate.of_ref(ref)) is not None]
         try:
-            return await self._passages.find(query, said=period, shown=[*self._shown_passages, *given])
+            return await self._passages.find(
+                query, said=period, shown=[*self._shown_passages, *given], held=Held.of(self._held) if self._held else None,
+            )
         except PacketUnavailable:
             return None
 
