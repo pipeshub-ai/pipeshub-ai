@@ -524,24 +524,27 @@ def test_a_fold_keeps_no_frequency_row_for_a_term_that_has_no_postings_left(rdb)
 
 def bm25_reference(cluster, name, org, terms, weights, groups=None, leg=10) -> list[tuple[int, float]]:
     """The exhaustive answer, computed here from the rows: every posting of every query term summed per point, the points whose group is in
-    ``groups`` (None: all), best first and the lower point id first on a tie."""
+    ``groups`` (None: all), best first and the lower point id first on a tie. When ``groups`` narrows the points (a permission filter),
+    term rarity is counted over those admitted points alone, as GHSA-5m8p requires: n is the admitted points bearing any query term and a
+    term's df its admitted postings. Unfiltered (``groups`` is None), n is the collection-wide point count and df the global frequency."""
     import math
 
     with cluster.admin(name) as c:
-        n = c.execute("SELECT coalesce(sum(n_points), 0) FROM retrieval.collection_stats WHERE org_id = %s", (org,)).fetchone()[0] + \
+        n_global = c.execute("SELECT coalesce(sum(n_points), 0) FROM retrieval.collection_stats WHERE org_id = %s", (org,)).fetchone()[0] + \
             c.execute("SELECT coalesce(sum(d), 0) FROM retrieval.lexical_df_delta WHERE org_id = %s AND term = -1", (org,)).fetchone()[0]
         rows = c.execute("SELECT q.term, q.point_sk, q.w, p.group_key, p.point_id FROM retrieval.postings q JOIN retrieval.points p USING (org_id, point_sk) "
                          "WHERE q.org_id = %s AND q.term = ANY(%s)", (org, list(terms))).fetchall()
+    scored_rows = rows if groups is None else [r for r in rows if r[3] in groups]
     df: dict[int, int] = {}
-    for t, *_ in rows:
+    for t, *_ in scored_rows:
         df[t] = df.get(t, 0) + 1
+    n = n_global if groups is None else len({sk for _, sk, *_ in scored_rows})
     score: dict[int, float] = {}
     ids: dict[int, object] = {}
-    for t, sk, w, g, point_id in rows:
-        if groups is None or g in groups:
-            f = sum(qw for qt, qw in zip(terms, weights, strict=True) if qt == t) * (math.log(max(n, df[t]) + 1) - math.log(df[t] + 0.5))
-            score[sk] = score.get(sk, 0.0) + f * w
-            ids[sk] = point_id
+    for t, sk, w, g, point_id in scored_rows:
+        f = sum(qw for qt, qw in zip(terms, weights, strict=True) if qt == t) * (math.log(max(n, df[t]) + 1) - math.log(df[t] + 0.5))
+        score[sk] = score.get(sk, 0.0) + f * w
+        ids[sk] = point_id
     return sorted(score.items(), key=lambda kv: (-kv[1], ids[kv[0]]))[:leg]
 
 
@@ -861,13 +864,17 @@ def test_a_full_answer_in_final_order_ends_the_search_and_a_narrowing_that_admit
 
 
 def test_a_search_that_admits_nothing_reads_its_candidates_in_windows_of_bounded_size(rdb):
-    """A narrowing that admits none of 20,000 candidates sets no answer to stop at, so every candidate is checked; the windows double up
-    to 4,096 candidates and stay there (they doubled without end: a window of half the candidates)."""
+    """An unfiltered search of 20,000 candidates that are all tombstoned admits none, so no answer stops it and every candidate is checked;
+    the windows double up to 4,096 candidates and stay there (they doubled without end: a window of half the candidates). A permission
+    filter no longer reaches this path -- it scores the admitted points directly (GHSA-5m8p) -- so admitting nothing is reached by
+    tombstoning every point, which the candidate windows buffer before the tombstone filter drops them, as the arms did before."""
     import re
 
     cluster, name = rdb
     adopt(cluster, name, ORG_A)
     tied_corpus(cluster, name, ORG_A, 20_000)
+    with cluster.admin(name) as a:
+        a.execute("INSERT INTO retrieval.point_tombstones (org_id, point_sk) SELECT org_id, point_sk FROM retrieval.points WHERE org_id = %s", (ORG_A,))
     notes: list[str] = []
     with cluster.admin(name) as a:
         a.add_notice_handler(lambda d: notes.append(d.message_primary or ""))
@@ -881,7 +888,7 @@ def test_a_search_that_admits_nothing_reads_its_candidates_in_windows_of_bounded
                 a.execute(f"SET LOCAL auto_explain.{setting}")
             a.execute("SET LOCAL ROLE pipeshub_query")
             a.execute("SELECT set_config('app.org_id', %s, true)", (ORG_A,))
-            assert a.execute("SELECT * FROM retrieval.search_sparse(1::smallint, '{9}', '{1}', NULL, NULL, NULL, NULL, '{nobody}', 1)").fetchall() == []
+            assert a.execute("SELECT * FROM retrieval.search_sparse(1::smallint, '{9}', '{1}', NULL, NULL, NULL, NULL, NULL, 1)").fetchall() == []
             a.execute("RESET ROLE")
     windows = [int(n) for p in notes for n in re.findall(r"Function Scan on c .*?\(actual[^)]*?rows=(\d+)", p)]
     first = next(i for i in range(len(windows) + 1) if sum(windows[:i]) >= 128)
@@ -964,7 +971,7 @@ def test_every_table_the_lexical_search_reads_is_filtered_by_the_bound_org():
     fn = next(f for f in vetted.load(Path(__file__).parents[1] / "versions/retrieval/vetted/manifest.yaml") if f.name == "search_sparse")
     refs = re.findall(r"\b(?:FROM|JOIN)\s+retrieval\.(\w+)\s+(\w+)", fn.body)
     assert {t for t, _ in refs} == {"org_spaces", "collection_stats", "lexical_df_delta", "postings", "points", "group_members", "point_tombstones",
-                                    "lexical_df", "lexical_term_delta", "lexical_df_pending"}
+                                    "lexical_df", "lexical_term_delta", "lexical_df_pending", "point_groups"}
     assert scopes_without_org(fn.body) == []
     assert "p_org" not in fn.body and all("org" not in a.name for a in fn.args)               # no argument can name an org
 
@@ -1079,10 +1086,11 @@ def test_a_tie_cut_by_the_leg_in_a_large_collection_keeps_the_lowest_point_ids_w
         assert read < 20_000, (leg, read)                # of over 216,000: the tie is read in full, the common terms are not
 
 
-def test_choosing_the_path_reads_a_wide_arms_groups_only_until_it_admits_too_many_points(rdb):
+def test_choosing_the_path_reads_a_wide_arms_whole_group_set_to_scope_term_rarity(rdb):
     """A reader whose arm holds 100,000 groups of one point each among 2,000,000 membership rows, the other arms empty as the service sends
-    them: choosing the path counts the arm's points only up to the most the direct path takes (100,000 / 20 terms = 5,000). Under one
-    UNION ALL of the arms the count read every key of the arm (a bitmap) before its limit applied. The answer is the reference's."""
+    them. GHSA-5m8p: a filtered search now counts term rarity over the admitted points alone, which means enumerating the admitted set, so
+    it reads every key of the arm (100,000) rather than stopping once it has admitted too many -- the old arm-by-arm count and its direct /
+    pruned path choice are now reached only by an unfiltered search. The answer is still the reference's."""
     cluster, name = rdb
     adopt(cluster, name, ORG_A)
     with cluster.admin(name) as c:
@@ -1104,7 +1112,7 @@ def test_choosing_the_path_reads_a_wide_arms_groups_only_until_it_admits_too_man
     want = bm25_reference(cluster, name, ORG_A, terms, [1.0] * 20, {f"w{i}" for i in range(1, 100001)}, 10)
     assert [r[0] for r in got] == [r[0] for r in want]
     assert [r[1] for r in got] == pytest.approx([r[1] for r in want], rel=1e-5, abs=1e-6)
-    assert read < 10_000                                    # 5,001 keys to count, a probe per candidate after; the whole arm is 100,000
+    assert read == 100_000                                  # the whole arm: the admitted set is enumerated to scope the idf (GHSA-5m8p)
 
 
 def test_downgrading_the_arm_by_arm_count_restores_the_previous_search_and_an_upgrade_brings_it_back(rdb):

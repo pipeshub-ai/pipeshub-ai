@@ -63,6 +63,28 @@ def rows_asked(leg: int, scope: Scope, t: Tuning) -> int:
     return min(leg * (t.lexical_overfetch if scope.filtered else 1), MAX_LEG)
 
 
+async def _set_idf_scope(tx: Tx, scope: Scope) -> None:
+    """GHSA-5m8p: hand ``search_sparse`` the caller's established-read scope-filter stamps as transaction-local settings, so it counts term
+    rarity (the idf) over the points the stamps let the caller read, not the whole collection. These scope the idf only; which rows the leg
+    returns is still decided by the ``ok`` post-filter below (the request's own defer) and the graph check after the search.
+
+    The settings are ``SET LOCAL`` (``set_config(..., true)``), so they last the one transaction the search runs in and cannot leak to another
+    on a pooled connection; the lists go through PostgreSQL's own array I/O (``$n::text[]::text``), so an id that holds the array delimiter
+    cannot corrupt them. No scope filter: nothing is set and the function counts rarity as before (``pipeshub.sf_on`` unset reads as off)."""
+    sf = scope.scope_filter
+    if sf is None:
+        return
+    cur, opn, grp, reach, exc, pen, blk = sf.lists()
+    await tx.execute(
+        "SELECT set_config('pipeshub.sf_on', 'true', true),"
+        " set_config('pipeshub.sf_cur', $1::text[]::text, true), set_config('pipeshub.sf_opn', $2::text[]::text, true),"
+        " set_config('pipeshub.sf_grp', $3::text[]::text, true), set_config('pipeshub.sf_reach', $4::text[]::text, true),"
+        " set_config('pipeshub.sf_exc', $5::text[]::text, true), set_config('pipeshub.sf_pen', $6::text[]::text, true),"
+        " set_config('pipeshub.sf_blk', $7::text[]::text, true), set_config('pipeshub.sf_ver', $8, true),"
+        " set_config('pipeshub.sf_gen', $9, true)",
+        cur, opn, grp, reach, exc, pen, blk, str(sf.version), str(sf.generation))
+
+
 async def _run(tx: Tx, org: str, collection_id: int, sparse: SparseVector, scope: Scope, leg: int, t: Tuning) -> tuple[list[tuple[int, str]], bool]:
     """``(rows, partial)``. With extra conditions the function cannot apply them, so when its answer was full and the conditions dropped
     rows the statement is asked again for four times as many, up to ``MAX_LEG``; ``partial``: that bound was reached with fewer than
@@ -70,6 +92,7 @@ async def _run(tx: Tx, org: str, collection_id: int, sparse: SparseVector, scope
     terms, weights = terms_of(sparse)
     extra, extra_params = scope.extra_sql(first_param=11)
     asked = rows_asked(leg, scope, t)
+    await _set_idf_scope(tx, scope)
     while True:
         rows = await tx.fetch(lexical_sql(extra), org, collection_id, terms, weights, *scope.args(), asked, *extra_params)
         kept = [(r["point_sk"], str(r["point_id"])) for r in rows if r["ok"]][:leg]

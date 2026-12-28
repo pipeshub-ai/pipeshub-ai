@@ -489,49 +489,137 @@ functions:
       - {name: p_leg, type: int, range: [1, 1000]}
     returns: "TABLE (point_sk bigint, score double precision)"
     reads: [retrieval.postings, retrieval.points, retrieval.group_members, retrieval.point_tombstones, retrieval.collection_stats, retrieval.lexical_df_delta, retrieval.org_spaces,
-            retrieval.lexical_df, retrieval.lexical_term_delta, retrieval.lexical_df_pending]
+            retrieval.lexical_df, retrieval.lexical_term_delta, retrieval.lexical_df_pending, retrieval.point_groups]
     body: |
       DECLARE v_space smallint; v_n bigint; v_kept boolean; v_tomb boolean; v_big boolean; v_tot bigint; v_k int; v_t bigint[]; v_f double precision[];
               v_ub double precision[]; v_df bigint[]; v_nt int; v_j int; v_i int; v_pj double precision; v_sk bigint; v_sc double precision;
               v_bsk bigint[]; v_bsc double precision[]; v_nc int; v_w int; v_cut boolean; v_last double precision; v_sks bigint[];
               v_scs double precision[]; v_theta double precision; v_pids uuid[];
+              -- GHSA-5m8p: the scope-filter stamps of the caller's established-read set, set as session-locals by the lexical leg (pgvector
+              -- lexical.py) so the idf counts term rarity over the points the stamps let the caller read, not the collection. defer=false (the
+              -- established read) always: these scope the idf ONLY; which rows are returned stays the arms here plus the leg's own stamp
+              -- post-filter (the request's own defer) and graph check -- this never widens or narrows that.
+              v_sf_on boolean; v_sf_cur text[]; v_sf_opn text[]; v_sf_grp text[]; v_sf_reach text[]; v_sf_exc text[]; v_sf_pen text[];
+              v_sf_blk text[]; v_sf_ver text; v_sf_gen text;
       BEGIN
         IF cardinality(p_terms) < 1 OR cardinality(p_weights) <> cardinality(p_terms) THEN
           RAISE EXCEPTION 'search_sparse: invalid arguments' USING ERRCODE = '22023';
         END IF;
         SELECT o.space_id INTO v_space FROM retrieval.org_spaces o WHERE o.org_id = v_org AND o.role = 'active';
         IF v_space IS NULL THEN RETURN; END IF;
-        SELECT coalesce((SELECT s.n_points FROM retrieval.collection_stats s
-                          WHERE s.org_id = v_org AND s.collection_id = p_collection AND s.space_id = v_space), 0)
-             + coalesce((SELECT sum(d.d) FROM retrieval.lexical_df_delta d
-                          WHERE d.org_id = v_org AND d.collection_id = p_collection AND d.space_id = v_space AND d.term = -1), 0)
-          INTO v_n;
-        -- a term's frequency is kept (retrieval_0005: folded + deltas, in this statement's snapshot) unless the collection's postings
-        -- predate it and recount has not run: then it is the number of the term's postings, counted, and its bound is not known
-        SELECT NOT EXISTS (SELECT 1 FROM retrieval.lexical_df_pending x
-                            WHERE x.org_id = v_org AND x.collection_id = p_collection AND x.space_id = v_space) INTO v_kept;
         SELECT EXISTS (SELECT 1 FROM retrieval.point_tombstones x WHERE x.org_id = v_org) INTO v_tomb;
-        -- the query terms, most common first and those whose bound is not known last: f = query weight x idf, c the frequency,
-        -- ub = |f| x the largest |weight|; a bound is not known when the folded row or any delta of the term lacks it
-        SELECT coalesce(array_agg(s.term ORDER BY s.ub IS NULL, s.c DESC, s.o), '{}'), coalesce(array_agg(s.f ORDER BY s.ub IS NULL, s.c DESC, s.o), '{}'),
-               coalesce(array_agg(s.ub ORDER BY s.ub IS NULL, s.c DESC, s.o), '{}'), coalesce(array_agg(s.c ORDER BY s.ub IS NULL, s.c DESC, s.o), '{}')
-          INTO v_t, v_f, v_ub, v_df
-          FROM (SELECT q.term, q.o, d.c, q.qw * (ln(greatest(v_n, d.c) + 1) - ln(d.c + 0.5)) AS f,
-                       abs(q.qw * (ln(greatest(v_n, d.c) + 1) - ln(d.c + 0.5))) * d.wmax AS ub
-                  FROM (SELECT CASE WHEN t.term > 2147483647 THEN t.term - 4294967296 ELSE t.term END AS term, t.qw, t.o
-                          FROM unnest(p_terms, p_weights) WITH ORDINALITY AS t(term, qw, o) WHERE t.term IS NOT NULL AND t.qw IS NOT NULL) q
-                  CROSS JOIN LATERAL (
-                    SELECT CASE WHEN v_kept THEN coalesce(f.df, 0) + coalesce(x.d, 0)
-                                ELSE (SELECT count(*) FROM retrieval.postings p
-                                       WHERE p.org_id = v_org AND p.collection_id = p_collection AND p.space_id = v_space AND p.term = q.term) END AS c,
-                           CASE WHEN v_kept AND NOT coalesce(x.unknown, false) AND (f.term IS NULL OR f.wmax IS NOT NULL)
-                                THEN greatest(f.wmax, x.wmax) END AS wmax
-                      FROM (SELECT sum(t.d) AS d, max(t.wmax) AS wmax, bool_or(t.wmax IS NULL) AS unknown FROM retrieval.lexical_term_delta t
-                             WHERE t.org_id = v_org AND t.collection_id = p_collection AND t.space_id = v_space AND t.term = q.term) x
-                      LEFT JOIN retrieval.lexical_df f
-                        ON f.org_id = v_org AND f.collection_id = p_collection AND f.space_id = v_space AND f.term = q.term
-                     LIMIT 1) d       -- LIMIT keeps it from being pulled up: d.c is used three times and is read once per term
-                 WHERE d.c > 0) s;
+        v_sf_on := coalesce(current_setting('pipeshub.sf_on', true) = 'true', false);       -- NULL (unset) means off, not an unknown that would null the estab flag
+        IF v_sf_on THEN     -- the stamp lists are PostgreSQL array literals (set via set_config); version and generation are compared as text, so the body casts no text to a number (vetted check 67)
+          v_sf_cur := current_setting('pipeshub.sf_cur', true)::text[]; v_sf_opn := current_setting('pipeshub.sf_opn', true)::text[];
+          v_sf_grp := current_setting('pipeshub.sf_grp', true)::text[]; v_sf_reach := current_setting('pipeshub.sf_reach', true)::text[];
+          v_sf_exc := current_setting('pipeshub.sf_exc', true)::text[]; v_sf_pen := current_setting('pipeshub.sf_pen', true)::text[];
+          v_sf_blk := current_setting('pipeshub.sf_blk', true)::text[];
+          v_sf_ver := current_setting('pipeshub.sf_ver', true); v_sf_gen := current_setting('pipeshub.sf_gen', true);
+        END IF;
+        IF NOT (p_apps IS NULL AND p_groups IS NULL AND p_roots IS NULL AND p_direct IS NULL AND p_must_vrids IS NULL) THEN
+          -- GHSA-5m8p: a permission filter is in force, so term rarity (the idf) is counted over the admitted points ALONE -- the ones the
+          -- arms, p_must_vrids and the tombstones let the caller read -- not the whole collection. The global collection_stats and lexical_df
+          -- count every point, so a record the caller cannot open would otherwise shift the caller's own scores through the idf. v_n is the
+          -- admitted points that bear any query term and a term's df its admitted postings, both read from the one scan of hits below; the
+          -- admitted points are then scored in full and the top p_leg kept. The global-df WAND path is the unfiltered branch alone: it reads
+          -- the whole collection's postings and prunes with the collection-wide df, which is correct only when the caller reads it all.
+          RETURN QUERY
+          WITH adm AS MATERIALIZED (
+            SELECT p.point_sk AS sk, p.point_id AS pid,
+                   -- GHSA-5m8p: whether the group's stamp lets the caller read this point (the established read, defer=false); when a scope
+                   -- filter is in force the idf is counted over these points alone, so one the stamp hides does not shift a readable score. It
+                   -- does NOT drop the point from the answer: the arms above still score it and the leg's own stamp post-filter decides it.
+                   (NOT v_sf_on OR EXISTS (SELECT 1 FROM retrieval.point_groups sg
+                       WHERE sg.org_id = v_org AND sg.collection_id = p_collection AND sg.group_key = p.group_key
+                         AND sg.scope_version::text = v_sf_ver AND sg.scope_generation::text = v_sf_gen
+                         AND cardinality(sg.connector_ids) > 0 AND sg.connector_ids <@ v_sf_cur
+                         AND NOT coalesce(sg.path_ids && v_sf_pen, false)
+                         AND ((sg.scope_stamp = 'container' AND NOT (sg.connector_ids && v_sf_blk)
+                                AND (sg.record_group_ids && v_sf_grp OR sg.root_record_group_ids && v_sf_grp OR sg.connector_ids && v_sf_opn))
+                              OR (sg.scope_stamp IN ('container', 'union', 'intersection', 'override') AND sg.acl_scope && v_sf_reach
+                                  AND (sg.scope_stamp <> 'container' OR NOT (sg.connector_ids && v_sf_blk)))
+                              OR (sg.scope_stamp IN ('union', 'intersection') AND sg.path_ids && v_sf_reach AND NOT (sg.path_ids && v_sf_exc))))) AS estab
+              FROM (
+                     SELECT m.group_key FROM retrieval.group_members m
+                      WHERE m.org_id = v_org AND m.collection_id = p_collection AND m.kind = 1 AND m.member_id = ANY(p_apps)
+                     UNION SELECT m.group_key FROM retrieval.group_members m
+                      WHERE m.org_id = v_org AND m.collection_id = p_collection AND m.kind = 2 AND m.member_id = ANY(p_groups)
+                     UNION SELECT m.group_key FROM retrieval.group_members m
+                      WHERE m.org_id = v_org AND m.collection_id = p_collection AND m.kind = 3 AND m.member_id = ANY(p_roots)
+                     UNION SELECT unnest(p_direct)
+                     UNION SELECT unnest(p_must_vrids)
+                            WHERE p_apps IS NULL AND p_groups IS NULL AND p_roots IS NULL AND p_direct IS NULL) g
+              JOIN retrieval.points p ON p.org_id = v_org AND p.collection_id = p_collection AND p.group_key = g.group_key
+             WHERE p.space_id = v_space AND (p_must_vrids IS NULL OR p.group_key = ANY(p_must_vrids))
+               AND NOT (v_tomb AND EXISTS (SELECT 1 FROM retrieval.point_tombstones tb WHERE tb.org_id = v_org AND tb.point_sk = p.point_sk))),
+               q AS (SELECT CASE WHEN t.term > 2147483647 THEN t.term - 4294967296 ELSE t.term END AS term, t.qw
+                       FROM unnest(p_terms, p_weights) AS t(term, qw) WHERE t.term IS NOT NULL AND t.qw IS NOT NULL),
+               hits AS MATERIALIZED (       -- each admitted point probed for each query term by (term, point_sk): only admitted postings are read,
+                 SELECT dq.term, a.sk, a.pid, a.estab, x.w FROM adm a CROSS JOIN (SELECT DISTINCT term FROM q) dq      -- never the whole term's postings
+                   CROSS JOIN LATERAL (SELECT p.w FROM retrieval.postings p
+                                        WHERE p.org_id = v_org AND p.collection_id = p_collection AND p.space_id = v_space
+                                          AND p.term = dq.term AND p.point_sk = a.sk LIMIT 1) x),
+               df AS (SELECT term, count(*) FILTER (WHERE estab) AS c FROM hits GROUP BY term)      -- a term's df over the established-read bearers; v_n likewise
+          SELECT h.sk, sum(q.qw * (ln(greatest((SELECT count(DISTINCT sk) FROM hits WHERE estab), df.c) + 1) - ln(df.c + 0.5)) * h.w) AS sc
+            FROM q JOIN df ON df.term = q.term JOIN hits h ON h.term = q.term
+           GROUP BY h.sk, h.pid ORDER BY sc DESC, h.pid LIMIT p_leg;       -- every admitted point is scored; ties by point id, like the unfiltered path
+          RETURN;
+        ELSE
+          SELECT coalesce((SELECT s.n_points FROM retrieval.collection_stats s
+                            WHERE s.org_id = v_org AND s.collection_id = p_collection AND s.space_id = v_space), 0)
+               + coalesce((SELECT sum(d.d) FROM retrieval.lexical_df_delta d
+                            WHERE d.org_id = v_org AND d.collection_id = p_collection AND d.space_id = v_space AND d.term = -1), 0)
+            INTO v_n;
+          -- a term's frequency is kept (retrieval_0005: folded + deltas, in this statement's snapshot) unless the collection's postings
+          -- predate it and recount has not run: then it is the number of the term's postings, counted, and its bound is not known
+          SELECT NOT EXISTS (SELECT 1 FROM retrieval.lexical_df_pending x
+                              WHERE x.org_id = v_org AND x.collection_id = p_collection AND x.space_id = v_space) INTO v_kept;
+          -- the query terms, most common first and those whose bound is not known last: f = query weight x idf, c the frequency,
+          -- ub = |f| x the largest |weight|; a bound is not known when the folded row or any delta of the term lacks it
+          -- GHSA-5m8p: with a scope filter in force over the whole org, the idf counts term rarity over the caller's established-read points
+          -- (the stamp-admitted set, defer=false) instead of the collection; se.c is a term's df over them and (SELECT count(DISTINCT sk) FROM eh)
+          -- the bearer count. The GLOBAL df d.c (s.c -> v_df) is kept, so the pruning size (v_tot and v_big) and the whole-postings scan below are
+          -- unchanged -- only the idf (f, ub) is scoped. Which rows are returned is unchanged too: the leg's own stamp post-filter decides them.
+          WITH est AS MATERIALIZED (       -- the established-read points, driven from the stamp-admitted groups (empty, and skipped, when no scope filter is set)
+                 SELECT p.point_sk AS sk FROM retrieval.point_groups sg
+                   JOIN retrieval.points p ON p.org_id = v_org AND p.collection_id = p_collection AND p.group_key = sg.group_key AND p.space_id = v_space
+                  WHERE v_sf_on AND sg.org_id = v_org AND sg.collection_id = p_collection
+                    AND sg.scope_version::text = v_sf_ver AND sg.scope_generation::text = v_sf_gen
+                    AND cardinality(sg.connector_ids) > 0 AND sg.connector_ids <@ v_sf_cur
+                    AND NOT coalesce(sg.path_ids && v_sf_pen, false)
+                    AND ((sg.scope_stamp = 'container' AND NOT (sg.connector_ids && v_sf_blk)
+                           AND (sg.record_group_ids && v_sf_grp OR sg.root_record_group_ids && v_sf_grp OR sg.connector_ids && v_sf_opn))
+                         OR (sg.scope_stamp IN ('container', 'union', 'intersection', 'override') AND sg.acl_scope && v_sf_reach
+                             AND (sg.scope_stamp <> 'container' OR NOT (sg.connector_ids && v_sf_blk)))
+                         OR (sg.scope_stamp IN ('union', 'intersection') AND sg.path_ids && v_sf_reach AND NOT (sg.path_ids && v_sf_exc)))
+                    AND NOT (v_tomb AND EXISTS (SELECT 1 FROM retrieval.point_tombstones tb WHERE tb.org_id = v_org AND tb.point_sk = p.point_sk))),
+               eh AS MATERIALIZED (        -- established-read bearers, probed per (term, point): only their postings are read, never the whole term's
+                 SELECT dq.term, e.sk FROM est e CROSS JOIN (SELECT DISTINCT CASE WHEN t.term > 2147483647 THEN t.term - 4294967296 ELSE t.term END AS term
+                                                               FROM unnest(p_terms) AS t(term) WHERE t.term IS NOT NULL) dq
+                  WHERE EXISTS (SELECT 1 FROM retrieval.postings p WHERE p.org_id = v_org AND p.collection_id = p_collection AND p.space_id = v_space
+                                  AND p.term = dq.term AND p.point_sk = e.sk))
+          SELECT coalesce(array_agg(s.term ORDER BY s.ub IS NULL, s.c DESC, s.o), '{}'), coalesce(array_agg(s.f ORDER BY s.ub IS NULL, s.c DESC, s.o), '{}'),
+                 coalesce(array_agg(s.ub ORDER BY s.ub IS NULL, s.c DESC, s.o), '{}'), coalesce(array_agg(s.c ORDER BY s.ub IS NULL, s.c DESC, s.o), '{}')
+            INTO v_t, v_f, v_ub, v_df
+            FROM (SELECT q.term, q.o, d.c,
+                         q.qw * (ln(greatest(CASE WHEN v_sf_on THEN (SELECT count(DISTINCT sk) FROM eh) ELSE v_n END, coalesce(se.c, d.c)) + 1) - ln(coalesce(se.c, d.c) + 0.5)) AS f,
+                         abs(q.qw * (ln(greatest(CASE WHEN v_sf_on THEN (SELECT count(DISTINCT sk) FROM eh) ELSE v_n END, coalesce(se.c, d.c)) + 1) - ln(coalesce(se.c, d.c) + 0.5))) * d.wmax AS ub
+                    FROM (SELECT CASE WHEN t.term > 2147483647 THEN t.term - 4294967296 ELSE t.term END AS term, t.qw, t.o
+                            FROM unnest(p_terms, p_weights) WITH ORDINALITY AS t(term, qw, o) WHERE t.term IS NOT NULL AND t.qw IS NOT NULL) q
+                    CROSS JOIN LATERAL (
+                      SELECT CASE WHEN v_kept THEN coalesce(f.df, 0) + coalesce(x.d, 0)
+                                  ELSE (SELECT count(*) FROM retrieval.postings p
+                                         WHERE p.org_id = v_org AND p.collection_id = p_collection AND p.space_id = v_space AND p.term = q.term) END AS c,
+                             CASE WHEN v_kept AND NOT coalesce(x.unknown, false) AND (f.term IS NULL OR f.wmax IS NOT NULL)
+                                  THEN greatest(f.wmax, x.wmax) END AS wmax
+                        FROM (SELECT sum(t.d) AS d, max(t.wmax) AS wmax, bool_or(t.wmax IS NULL) AS unknown FROM retrieval.lexical_term_delta t
+                               WHERE t.org_id = v_org AND t.collection_id = p_collection AND t.space_id = v_space AND t.term = q.term) x
+                        LEFT JOIN retrieval.lexical_df f
+                          ON f.org_id = v_org AND f.collection_id = p_collection AND f.space_id = v_space AND f.term = q.term
+                       LIMIT 1) d       -- LIMIT keeps it from being pulled up: d.c is used three times and is read once per term
+                    LEFT JOIN LATERAL (SELECT count(*) AS c FROM eh WHERE eh.term = q.term) se ON v_sf_on       -- a term's established-read df, when a scope filter is set
+                   WHERE d.c > 0) s;
+        END IF;
         v_nt := cardinality(v_t);
         IF v_nt = 0 THEN RETURN; END IF;
         -- at most 200,000 postings in all: the exhaustive sum below (v_j = 0) is the cheapest way, unless the arms admit so few points

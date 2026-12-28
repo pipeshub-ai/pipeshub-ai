@@ -355,5 +355,9 @@
  "retrieval/0012_lexical_tie_order.py": {
   "ban-drop-function": 1,
   "formatted-sql": 4
+ },
+ "retrieval/0017_lexical_scope_idf.py": {
+  "ban-drop-function": 1,
+  "formatted-sql": 4
  }
 }
