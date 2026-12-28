@@ -6,7 +6,7 @@ import { ENTERPRISE_GLIMPSES } from '@/app/(main)/workspace/components/enterpris
 
 /**
  * Settings pages only the Enterprise Edition has, each listed locked in the sidebar where
- * `section` says: right under People, or in the Usage & credits or Security section. Groups and
+ * `section` says: right under People, or in the Integrations, Usage & credits or Security section. Groups and
  * Tenants keep the routes the Enterprise Edition uses, which `config-pages` hands to its own
  * pages; the rest live under /workspace/enterprise/ because the Enterprise Edition owns
  * /workspace/usage and the others.
@@ -56,7 +56,7 @@ export const ENTERPRISE_FEATURES = {
     ],
   },
   webhooks: {
-    section: 'overview',
+    section: 'integrations',
     icon: 'webhook',
     route: '/workspace/enterprise/webhooks',
     labelKey: 'workspace.sidebar.nav.webhooks',

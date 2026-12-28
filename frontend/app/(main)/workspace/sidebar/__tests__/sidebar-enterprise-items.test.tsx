@@ -110,26 +110,25 @@ describe('WorkspaceSidebar — Enterprise Edition pages', () => {
     }
   });
 
-  it('lists Groups, Tenants, SCIM and Webhooks in that order right under People', () => {
+  it('lists Groups, Tenants and SCIM in that order right under People', () => {
     renderSidebar();
 
     const people = screen.getByText(SECTIONS.people);
     expect(before(people, linkTo(NAV.groups))).toBe(true);
     expect(before(linkTo(NAV.groups), linkTo(NAV.tenants))).toBe(true);
     expect(before(linkTo(NAV.tenants), linkTo(NAV.scim))).toBe(true);
-    expect(before(linkTo(NAV.scim), linkTo(NAV.webhooks))).toBe(true);
   });
 
-  it('lists Groups, Tenants, SCIM and Webhooks under Overview, Audit logs then Agent activity last under Security, and Usage before Developer settings', () => {
+  it('lists Groups, Tenants and SCIM under Overview, Webhooks last under Integrations, Audit logs then Agent activity last under Security, and Usage before Developer settings', () => {
     renderSidebar();
 
     // The section and its one item share a name; the header is the one outside a link.
     const usageSection = screen.getAllByText(SECTIONS.usageAndCredits).find((el) => !el.closest('a'))!;
     const header = (title: string) => screen.getByText(title);
     const inOrder = [
-      header(SECTIONS.overview), linkTo(NAV.groups), linkTo(NAV.tenants), linkTo(NAV.scim), linkTo(NAV.webhooks),
+      header(SECTIONS.overview), linkTo(NAV.groups), linkTo(NAV.tenants), linkTo(NAV.scim),
       header(SECTIONS.ai), linkTo(NAV.aiModels), linkTo(NAV.prompts), linkTo(NAV.webSearch),
-      header(SECTIONS.integrations), linkTo(NAV.connectors), linkTo(NAV.actions), linkTo(NAV.mcpServers), linkTo(NAV.bots),
+      header(SECTIONS.integrations), linkTo(NAV.connectors), linkTo(NAV.actions), linkTo(NAV.mcpServers), linkTo(NAV.bots), linkTo(NAV.webhooks),
       header(SECTIONS.security), linkTo(NAV.authentication), linkTo(NAV.serviceAccounts), linkTo(NAV.mcpAccess), linkTo(NAV.auditLogs), linkTo(NAV.agentActivity),
       header(SECTIONS.system), linkTo(NAV.mail), linkTo(NAV.services),
       usageSection, linkTo(NAV.usage),
