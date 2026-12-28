@@ -2199,7 +2199,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             # run that stops here leaves the token or the check.
             if stored.get("pageToken") or stored.get(DRIVE_RELISTED):
                 await self.drive_delta_sync_point.update_sync_point(
-                    key, {"pageToken": "", FAILED_ITEMS: [], DRIVE_RELISTED: True, **released(stored)})
+                    key, {"pageToken": "", FAILED_ITEMS: [], HELD_REMOVED_CHANGES: [], DRIVE_RELISTED: True,
+                          **released(stored)})
             else:
                 await self.drive_delta_sync_point.delete_sync_point(key)
             if reseed:
