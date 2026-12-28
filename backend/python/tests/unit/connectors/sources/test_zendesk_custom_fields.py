@@ -23,6 +23,7 @@ from app.connectors.sources.atlassian.jira.custom_attributes import (
     SOURCE as JIRA_SOURCE,
 )
 from app.connectors.sources.zendesk import custom_fields
+from app.connectors.sources.zendesk.connector import ZendeskAuthError
 from app.connectors.sources.zendesk.custom_fields import END_USER, SOURCE, STAFF
 from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION
 from app.models import entities
@@ -278,7 +279,7 @@ class TestDefinitionsPass:
         assert not zendesk_connector._ticket_fields_read
         assert zendesk_connector._ticket_fields.fetched == {}
         # Saved, the cut list would have deprecated every field past the first page.
-        assert await GenerationalCatalogStore(config).load_scope(ORG, CONN) == before
+        assert _unconfirmed(await GenerationalCatalogStore(config).load_scope(ORG, CONN), before)
 
     async def test_a_malformed_page_registers_nothing(self, zendesk_connector) -> None:
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
@@ -312,7 +313,60 @@ class TestDefinitionsPass:
         zendesk_connector.config_service = config
         await zendesk_connector._load_ticket_fields()
         assert not zendesk_connector._ticket_fields_read
-        assert await GenerationalCatalogStore(config).load_scope(ORG, CONN) == before
+        assert _unconfirmed(await GenerationalCatalogStore(config).load_scope(ORG, CONN), before)
+
+    @pytest.mark.parametrize("failure", ["cut_short", "malformed", "store_down", "auth"])
+    async def test_a_walk_that_fails_serves_no_field_under_its_old_visibility(self, zendesk_connector,
+                                                                              failure: str) -> None:
+        # Zendesk may have made a field staff-only or deactivated it since; that moves no ticket, so the values
+        # tickets already hold would keep reaching end users under the visibility stored before.
+        _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        await zendesk_connector._load_ticket_fields()
+        config = zendesk_connector.config_service
+        before = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
+        assert any(d.visibility is Visibility.RECORD for d in before)
+        pages = {
+            "cut_short": [_fields_page(zendesk_world.TICKET_FIELDS[:4], "c1"),
+                          _make_response(success=False, error="forbidden", status_code=403)],
+            "malformed": [_fields_page([*zendesk_world.TICKET_FIELDS, None], None)],
+            "store_down": [_fields_page(zendesk_world.TICKET_FIELDS, None)],
+            "auth": [ZendeskAuthError("expired")],
+        }[failure]
+        _wire(zendesk_connector, pages)
+        zendesk_connector.config_service = config
+        if failure == "store_down":
+            zendesk_connector._ticket_field_kit = MagicMock(return_value=MagicMock(
+                register=AsyncMock(side_effect=ConnectionError("store down")),
+                restrict_stored=custom_fields.attribute_kit_for(CONN, "ZENDESK").restrict_stored))
+        if failure == "auth":
+            with pytest.raises(ZendeskAuthError):
+                await zendesk_connector._load_ticket_fields()
+        else:
+            await zendesk_connector._load_ticket_fields()
+        assert not zendesk_connector._ticket_fields_read
+        assert _unconfirmed(await GenerationalCatalogStore(config).load_scope(ORG, CONN), before)
+
+    async def test_the_next_walk_that_finishes_gives_each_field_the_visibility_zendesk_shows(
+            self, zendesk_connector) -> None:
+        _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        await zendesk_connector._load_ticket_fields()
+        config = zendesk_connector.config_service
+        before = {d.key: d.visibility for d in await GenerationalCatalogStore(config).load_scope(ORG, CONN)}
+        _wire(zendesk_connector, [_fields_page([*zendesk_world.TICKET_FIELDS, None], None)])
+        zendesk_connector.config_service = config
+        await zendesk_connector._load_ticket_fields()
+        _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+        zendesk_connector.config_service = config
+        await zendesk_connector._load_ticket_fields()
+        assert {d.key: d.visibility for d in await GenerationalCatalogStore(config).load_scope(ORG, CONN)} == before
+
+
+def _unconfirmed(stored: Any, before: Any) -> bool:  # noqa: ANN401
+    """The fields stored before, each kept with its chunk, every one restricted."""
+    return (sorted((d.key, d.values_chunk, d.status) for d in stored)
+            == sorted((d.key, d.values_chunk, d.status) for d in before)
+            and all(d.visibility is Visibility.RESTRICTED and d.fails_closed for d in stored))
+
 
 async def _ticket_record(connector: Any, ticket: dict[str, Any]) -> Any:  # noqa: ANN401
     record, _ = await connector._ticket_to_record({
@@ -386,6 +440,48 @@ class TestClaims:
                                    AsyncMock(side_effect=RuntimeError("down")))
         assert sorted(failed) == ["501", "502", "503", "504"]
         assert zendesk_connector._ticket_values_unwritten
+
+    @pytest.mark.parametrize("claims", [True, False])
+    async def test_a_stored_ticket_takes_its_new_grants_in_the_upsert_that_writes_its_fields(
+            self, zendesk_connector, mock_data_entities_processor, mock_tx_store, values_on,
+            monkeypatch: pytest.MonkeyPatch, claims: bool) -> None:
+        # Added to the old grants, a ticket moved to another requester or group would stand readable by its former
+        # readers with this read's fields (on the record, or through its claims) until the replacement after it.
+        monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", claims)
+        mock_tx_store.get_record_by_external_id = AsyncMock(return_value=MagicMock(
+            id="rec-1", version=1, source_updated_at=0, source_attributes=None))
+        sent: list[Any] = []
+        saved = mock_data_entities_processor.on_new_records.side_effect
+
+        async def upsert(batch: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            sent.extend(record for record, _ in batch)
+            return saved(batch, **kwargs)
+
+        mock_data_entities_processor.on_new_records = AsyncMock(side_effect=upsert)
+        await self._batch(zendesk_connector, mock_data_entities_processor, AsyncMock())
+        assert sent and all(r.rewrite_permissions for r in sent)
+
+    async def test_claims_are_written_only_after_the_grants_are_replaced(
+            self, zendesk_connector, mock_data_entities_processor, mock_tx_store, claims_on) -> None:
+        mock_tx_store.get_record_by_external_id = AsyncMock(return_value=MagicMock(
+            id="rec-1", version=1, source_updated_at=0, source_attributes=None))
+        order: list[str] = []
+        mock_data_entities_processor.on_updated_record_permissions = AsyncMock(
+            side_effect=lambda *_a, **_k: order.append("grants"))
+        write = AsyncMock(side_effect=lambda *_a, **_k: order.append("claims"))
+        await self._batch(zendesk_connector, mock_data_entities_processor, write)
+        assert order and order[-1] == "claims" and set(order[:-1]) == {"grants"}
+
+    async def test_a_sync_stopped_before_the_grants_are_replaced_publishes_no_new_claim(
+            self, zendesk_connector, mock_data_entities_processor, mock_tx_store, claims_on) -> None:
+        # The upsert stamped this read's version, so the ticket's old claims already read as unknown.
+        mock_tx_store.get_record_by_external_id = AsyncMock(return_value=MagicMock(
+            id="rec-1", version=1, source_updated_at=0, source_attributes=None))
+        mock_data_entities_processor.on_updated_record_permissions = AsyncMock(side_effect=RuntimeError("stopped"))
+        write = AsyncMock()
+        with pytest.raises(RuntimeError):
+            await self._batch(zendesk_connector, mock_data_entities_processor, write)
+        write.assert_not_awaited()
 
     async def test_no_chunk_is_written_while_claims_are_off(
             self, zendesk_connector, mock_data_entities_processor, values_on) -> None:

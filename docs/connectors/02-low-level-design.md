@@ -230,7 +230,12 @@ identity and the live keys keep their chunks; a field that returns is live again
 separate: RESTRICTED keeps it out of what any asker may name (`record_query.attributes.visible`), so a filter on its
 key raises `UnknownAttribute` like any key the asker cannot see, and the values records still hold for it are shown to
 nobody. `register` reads the stored scope for that, so pass it only a complete definitions answer:
-a cut list would deprecate every field past the cut. Zendesk's adapter (`zendesk/custom_fields.py`) uses both.
+a cut list would deprecate every field past the cut. When a pass does not finish (a cut walk, a malformed answer, a
+failed save or an auth failure), call `restrict_stored`: it keeps every stored key and chunk but makes each definition
+RESTRICTED, since a source can make a field staff-only without changing any record, and the stored visibility is no
+longer confirmed. The next pass that finishes sets each field's visibility again. A key the source stops listing, and one
+that returns to the scope, loses `indexed` in the coverage write `register` makes before it saves the scope. Zendesk's
+adapter (`zendesk/custom_fields.py`) uses all of these.
 
 Every adapter registers a case in `tests/unit/connectors/attributes/cases.py` and passes the conformance suite there
 (complete definitions, stable keys, values from the list call, fail-closed visibility with a hidden-twin per audience,

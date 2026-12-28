@@ -563,6 +563,21 @@ async def test_a_removed_key_that_returns_to_chunk_one_is_building_until_a_full_
 
 
 @pytest.mark.asyncio
+async def test_an_unconfirmed_scope_is_restricted_with_every_key_and_chunk_kept() -> None:
+    config, kit = InMemoryConfigService(), _kit()
+    found = await kit.register(config, ORG, _site(CHUNK_SIZE + 3))  # type: ignore[arg-type]
+    opened = sum(1 for d in found.definitions if not d.fails_closed)
+    assert opened
+    assert await kit.restrict_stored(config, ORG) == opened  # type: ignore[arg-type]
+    stored = await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)  # type: ignore[arg-type]
+    assert {d.key: d.values_chunk for d in stored} == _placed(found)
+    assert all(d.fails_closed for d in stored)
+    assert await kit.restrict_stored(config, ORG) == 0  # type: ignore[arg-type]
+    again = await kit.register(config, ORG, _site(CHUNK_SIZE + 3))  # type: ignore[arg-type]
+    assert sum(1 for d in again.definitions if not d.fails_closed) == opened, "a pass that finishes opens them again"
+
+
+@pytest.mark.asyncio
 async def test_a_healthy_coverage_store_saves_the_new_placement() -> None:
     config, kit = InMemoryConfigService(), _kit()
     fields = _site(CHUNK_SIZE)

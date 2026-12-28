@@ -258,6 +258,22 @@ class AttributeKit:
                   restricted=found.restricted, fetched=len(found.fetched), deprecated_removed=removed)
         return found
 
+    async def restrict_stored(self, config: ConfigurationService, org_id: str) -> int:
+        """After a definitions pass that did not finish: the stored scope saved again with every definition RESTRICTED,
+        so no reader is shown a value under a visibility this run could not confirm (the source may have made the field
+        staff-only or removed it since). Chunks are kept as stored; the next pass that finishes gives each field the
+        visibility the source shows. Returns how many definitions were open; a read or save that fails raises."""
+        store = GenerationalCatalogStore(config)
+        stored = await store.load_scope(org_id, self.connector_id)
+        opened = sum(1 for d in stored if d.visibility is not Visibility.RESTRICTED)
+        if opened:
+            await store.save_scope(org_id, self.connector_id, tuple(
+                d if d.visibility is Visibility.RESTRICTED else dataclasses.replace(d, visibility=Visibility.RESTRICTED)
+                for d in stored))
+        log_event(logger, "attributes.adapter.restricted_unconfirmed", level=logging.WARNING,
+                  connector_id=self.connector_id, definitions=len(stored), restricted=opened)
+        return opened
+
     @staticmethod
     def _keep_removed(found: DefinitionsPass, stored: Iterable[AttributeDefinition],
                       max_definitions: int) -> tuple[DefinitionsPass, int]:

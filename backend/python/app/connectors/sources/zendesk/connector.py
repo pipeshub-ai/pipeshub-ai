@@ -934,8 +934,10 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
     async def _load_ticket_fields(self) -> None:
         """Read every ticket field and register the custom ones in the attribute catalog: one paged walk per run.
 
-        A walk that stops short, a malformed page or a failed save leaves the catalog as stored and the run without
-        values, never failed: saved, a cut list would deprecate every field past the cut.
+        A walk that stops short, a malformed page or a failed save keeps the catalog's fields and leaves the run without
+        values, never failed: saved, a cut list would deprecate every field past the cut. Their stored visibility is not
+        kept: Zendesk may have made a field staff-only or deactivated it since, and that change moves no ticket, so
+        every stored field is restricted until a walk finishes.
         """
         self._ticket_fields = DefinitionsPass(())
         self._ticket_fields_read = False
@@ -948,11 +950,13 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             if not complete:
                 log_event(self.logger, "zendesk.ticket_fields.incomplete", level=logging.WARNING,
                           connector_id=self.connector_id, fields=len(fields))
+                await self._restrict_unconfirmed_ticket_fields()
                 return
             found = await self._ticket_field_kit().register(
                 self.config_service, self.data_entities_processor.org_id, read_definitions([fields])
             )
         except ZendeskAuthError:
+            await self._restrict_unconfirmed_ticket_fields()
             raise
         except Exception as e:
             # A malformed answer (DefinitionsUnreadable) or a store outage: tickets still sync, without values.
@@ -961,12 +965,22 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 include_error_text=False, connector_id=self.connector_id,
                 malformed=isinstance(e, DefinitionsUnreadable),
             )
+            await self._restrict_unconfirmed_ticket_fields()
             return
         self._ticket_fields = found
         self._ticket_fields_read = True
         log_event(self.logger, "zendesk.ticket_fields.registered", connector_id=self.connector_id,
                   definitions=len(found.definitions), fetched=len(found.fetched), restricted=found.restricted,
                   left_out=found.left_out, refused=found.refused)
+
+    async def _restrict_unconfirmed_ticket_fields(self) -> None:
+        """Every stored ticket field restricted, after a walk that did not confirm what Zendesk shows end users now."""
+        try:
+            await self._ticket_field_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id)
+        except Exception as e:
+            # Tickets still sync; the next run restricts again or registers what Zendesk shows.
+            error_class.log_failure(self.logger, "zendesk.ticket_fields.restrict_failed", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
 
     def _set_ticket_values(self, record: TicketRecord, ticket_data: dict[str, Any],
                            existing: Record | None, updated_at: int | None) -> None:
@@ -1378,6 +1392,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 records_with_permissions.append(record_tuple)
         saved_ids: set[str] = set()
         if records_with_permissions:
+            for record, _ in records_with_permissions:
+                if self._replaces_ticket_grants(record, replace_all=replace_grants):
+                    # In the upsert's own transaction: added to the old grants, the ticket would stand readable by
+                    # people Zendesk no longer lets see it until the replacement below, with this read's fields.
+                    record.rewrite_permissions = True
             quarantined: set[str] = set()
             for start in range(0, len(records_with_permissions), BATCH_PROCESSING_SIZE):
                 outcome = await self.data_entities_processor.on_new_records(
@@ -1393,10 +1412,6 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     elif not await self._remove_quarantined_copy(record):
                         failed_ids.append(record.external_record_id)
                 records_with_permissions = kept
-            unwritten = await self._write_ticket_values(
-                [record for record, _ in records_with_permissions if record.id in saved_ids]
-            )
-            failed_ids.extend(unwritten)
             if self._clear_ticket_projections or clear_projections:
                 # Only what was written: cleared, a record the processor left out (quarantined
                 # after a schema rejection, or skipped) would be projected again from the copy the
@@ -1408,6 +1423,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             await self._replace_changed_record_permissions(
                 records_with_permissions, replace_all=replace_grants
             )
+            # Only after the grants: the upsert stamped this read's version, so until the claims land the old values
+            # read as unknown, and a sync stopped before the grants were replaced never publishes the new ones.
+            unwritten = await self._write_ticket_values(
+                [record for record, _ in records_with_permissions if record.id in saved_ids]
+            )
+            failed_ids.extend(unwritten)
             # At sync time, not on the streaming path: an attachment is a record in
             # its own right and must exist even if its ticket is never indexed. This
             # is also what rebuilds their edges after a full sync wipes them, so an
@@ -1668,13 +1689,17 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         by people Zendesk no longer lets see it. After a full sync the edges are gone
         already, and adding is correct.
         """
-        if self._rebuild_ticket_edges:
-            return
         for record, permissions in records_with_permissions:
-            if replace_all or record.version > 0 or self._refresh_ticket_grants:
+            if self._replaces_ticket_grants(record, replace_all=replace_all):
                 await self.data_entities_processor.on_updated_record_permissions(
                     record, permissions
                 )
+
+    def _replaces_ticket_grants(self, record: Record, *, replace_all: bool) -> bool:
+        """Whether this ticket's stored grants are swapped for the ones just computed, not added to."""
+        if self._rebuild_ticket_edges:
+            return False
+        return replace_all or record.version > 0 or self._refresh_ticket_grants
 
     def _is_deleted_ticket(self, ticket_data: dict[str, Any]) -> bool:
         return str(ticket_data.get("status") or "").lower() == DELETED_TICKET_STATUS
