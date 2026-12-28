@@ -127,25 +127,51 @@ class Stream:
         return next((f.id for f in reversed(self.frames) if f.id), None)
 
 
-@contextlib.contextmanager
-def cut_after(response: Any, seconds: float) -> Iterator[threading.Event]:  # noqa: ANN401
-    """Shuts the response's connection down once ``seconds`` have passed, which ends a read that waits for a byte or for the
-    end of a line; the event says it did. A socket timeout starts again with every byte."""
-    cut = threading.Event()
-    with socket.socket(fileno=os.dup(response.fileno())) as connection:
-        def shut() -> None:
-            cut.set()
-            with contextlib.suppress(OSError):      # the server closed it first
-                connection.shutdown(socket.SHUT_RDWR)
+class TurnLimit:
+    """Ends the request opened with it once ``seconds`` have passed, by shutting its connection down: whatever it waits for then
+    (a header, a byte, the end of a line) fails. A socket timeout starts again with every byte. The stacks answer on plain HTTP."""
 
-        timer = threading.Timer(max(seconds, 0), shut)
-        timer.daemon = True
-        timer.start()
-        try:
-            yield cut
-        finally:
-            timer.cancel()
-            timer.join()
+    def __init__(self, seconds: float) -> None:
+        self.passed = False
+        self._socket: socket.socket | None = None
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(seconds, self._end)
+        self._timer.daemon = True
+
+    def __enter__(self) -> TurnLimit:
+        self._timer.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._timer.cancel()
+        self._timer.join()
+
+    def _end(self) -> None:
+        with self._lock:
+            self.passed = True
+            self._shut()
+
+    def _shut(self) -> None:
+        if self._socket is not None:
+            with contextlib.suppress(OSError):      # closed already
+                self._socket.shutdown(socket.SHUT_RDWR)
+
+    def open(self, req: urllib.request.Request, *, timeout: float) -> Any:  # noqa: ANN401
+        limit = self
+
+        class Connection(http.client.HTTPConnection):
+            def connect(self) -> None:
+                super().connect()
+                with limit._lock:
+                    limit._socket = self.sock
+                    if limit.passed:
+                        limit._shut()
+
+        class Handler(urllib.request.HTTPHandler):
+            def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+                return self.do_open(Connection, req)
+
+        return urllib.request.build_opener(Handler).open(req, timeout=timeout)
 
 
 def read_sse(response: Any, stop: Callable[[Frame], bool] | None = None) -> Iterator[Frame]:  # noqa: ANN401
@@ -233,25 +259,26 @@ class Api(Http):
         for name, value in (headers or {}).items():
             req.add_header(name, value)
         out = Stream(status=0)
-        until = time.monotonic() + limit
-        cut = threading.Event()
-        try:
-            with urllib.request.urlopen(req, timeout=min(timeout, limit)) as response, \
-                    cut_after(response, until - time.monotonic()) as cut:
-                out.status = response.status
-                if "text/event-stream" not in response.headers.get("Content-Type", ""):
-                    out.error = f"not a stream: {response.read()[:300]!r}"
-                    return out
-                for frame in read_sse(response, stop):
-                    out.frames.append(frame)
-                    if stop is not None and stop(frame):
-                        out.dropped = True
-                        break
-        except urllib.error.HTTPError as error:
-            out.status, out.error = error.code, error.read().decode(errors="replace")[:500]
-        except (OSError, http.client.HTTPException) as error:
-            out.error = f"{type(error).__name__}: {error}"
-        if cut.is_set() and not out.dropped:
+        with TurnLimit(limit) as turn:
+            try:
+                with turn.open(req, timeout=min(timeout, limit)) as response:
+                    out.status = response.status
+                    if "text/event-stream" not in response.headers.get("Content-Type", ""):
+                        out.error = f"not a stream: {response.read()[:300]!r}"      # also headers the cut left short
+                    else:
+                        for frame in read_sse(response, stop):
+                            out.frames.append(frame)
+                            if stop is not None and stop(frame):
+                                out.dropped = True
+                                break
+            except urllib.error.HTTPError as error:
+                out.status, out.error = error.code, error.read().decode(errors="replace")[:500]
+            except (OSError, http.client.HTTPException) as error:
+                out.error = f"{type(error).__name__}: {error}"
+            except UnicodeDecodeError:
+                if not turn.passed:      # else the cut fell inside a character
+                    raise
+        if turn.passed and not out.dropped:
             out.overdue = True
             last = out.frames[-1] if out.frames else None
             out.error = f"still open after {limit:.0f} s, last frame {(last.name or last.type) if last else None}"

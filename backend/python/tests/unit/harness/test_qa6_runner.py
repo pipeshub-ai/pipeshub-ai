@@ -6,6 +6,7 @@ import contextlib
 import http.server
 import json
 import re
+import socket
 import threading
 import time
 from dataclasses import replace
@@ -893,8 +894,34 @@ def test_an_approvals_deadline_passes_only_once_its_run_waits_for_a_person(monke
     assert ended.moved() == []
 
 
+def test_the_turn_limit_also_ends_an_answer_whose_headers_never_end() -> None:
+    import lane
+
+    server = socket.create_server(("127.0.0.1", 0))
+    done = threading.Event()
+
+    def answer() -> None:
+        connection, _ = server.accept()
+        with connection, contextlib.suppress(OSError):      # the client has left
+            connection.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+            while not done.wait(0.01):
+                connection.sendall(b".")
+
+    serving = threading.Thread(target=answer, daemon=True)
+    serving.start()
+    try:
+        api = lane.Api(f"http://127.0.0.1:{server.getsockname()[1]}", "a@example.com", "p")
+        api._token = "t"
+        stream = api.stream("GET", "/s", limit=0.5, timeout=20)
+    finally:
+        done.set()
+        server.close()
+    assert stream.overdue and stream.frames == [] and "still open" in str(stream.error)
+
+
 @pytest.mark.parametrize("chunked", [False, True])
-@pytest.mark.parametrize("filler", [b": keep-alive\n\n", b".", b""], ids=["comment lines", "a line without an end", "silence"])
+@pytest.mark.parametrize("filler", [b": keep-alive\n\n", b".", "é".encode()[:1], b""],
+                         ids=["comment lines", "a line without an end", "half a character", "silence"])
 def test_a_run_that_never_ends_fails_its_row_instead_of_the_whole_lane(filler: bytes, chunked: bool) -> None:
     """Node keeps the stream of a waiting run open with comment lines, so no single read ever times out. The limit also ends a read that
     waits for a byte or for the end of a line."""
