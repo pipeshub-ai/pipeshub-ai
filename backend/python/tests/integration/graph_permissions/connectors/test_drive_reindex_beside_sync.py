@@ -359,6 +359,24 @@ async def test_a_group_that_changed_is_followed_on_a_restricted_drive_nobody_lis
             assert [await sim.opens(who, item) for who in (ALICE, CAROL)] == [True, False]
 
 
+async def test_a_full_sync_asks_who_still_opens_a_file_of_a_drive_whose_sharing_nobody_reads(
+    graph: Callable[[str], object], monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """Alice's share stays and Carol's goes, once the drive has readers only. No feed reports it."""
+    org, http = uuid.uuid4().hex[:24], fakes.FakeGoogleHttp()
+    http.install(monkeypatch)
+    async with _org(Sim(graph(org), org, http)) as sim:
+        sim.world.add_drive(OWN, "Own", {BOB: "organizer"})
+        sim.world.add_item("f", "f.txt", parent=OWN, drive_id=OWN, perms=[_reader(ALICE), _reader(CAROL)])
+        await sim.sync()
+        sim.world.drives[OWN]["members"][BOB] = "reader"
+        await sim.sync()
+        assert await _who(sim) == {ALICE, BOB, CAROL}
+        sim.world.files["f"].perms[:] = [_reader(ALICE)]
+        await sim.full_resync()
+        assert await _who(sim) == {ALICE, BOB}
+
+
 async def test_a_group_that_lost_a_file_nobody_can_list_loses_it(shared: Sim) -> None:
     sim, world = shared, shared.world
     world.files["f"].perms.append({"type": "group", "role": "reader", "emailAddress": TEAM})

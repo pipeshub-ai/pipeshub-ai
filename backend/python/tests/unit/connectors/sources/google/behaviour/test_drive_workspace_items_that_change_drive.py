@@ -354,8 +354,8 @@ async def test_who_meets_a_moved_item_through_a_second_group_holds_a_read_grant_
     ws.world.groups[ENG]["members"].clear()
     await _run(ws, then)
     assert ENG not in _groups(ws, "f") or CAROL not in {m.email for m in ws.records.user_groups[ENG][1]}
-    # Kept until Drive reports the item to her again.
-    assert CAROL in _people(ws, "f")
+    # A full sync asks her about her own grant, for nobody can list the sharing here. Else it is kept until Drive reports the item to her again.
+    assert (CAROL in _people(ws, "f")) == (then == "sync")
     ws.world._mutate("f", lambda: ws.world._bump("f"))
     ws.world.log[-1].affected.add(CAROL)
     await ws.sync()
@@ -486,6 +486,7 @@ async def test_a_move_told_only_to_somebody_who_is_not_shown_the_item_by_id_is_f
     ws.http.clear_faults()
     await ws.sync()
     assert ws.records.records["f"].inherit_permissions and not _groups(ws, "f"), "read again, and filed"
+    assert CAROL not in _people(ws, "f")
 
 
 @pytest.mark.parametrize("answer", ["refused", "no answer"])

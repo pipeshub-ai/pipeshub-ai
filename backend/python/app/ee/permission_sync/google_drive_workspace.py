@@ -1214,6 +1214,15 @@ class GoogleDriveWorkspacePermissionsMixin:
         if not relist and any(now.values()) and asking is None:
             relist = not await self._sharing_is_read(drive_id)
         if not relist:
+            if not asking and self.data_entities_processor.full_sync_running(self.connector_id) is True and (
+                not await self._sharing_is_read(drive_id)
+            ):
+                # No list replaces the grants people hold on its items: a full sync starts a round of asking them.
+                asking, asked = True, {
+                    DRIVE_ASKING_HOLDERS: True, DRIVE_ASKED_AFTER: "", DRIVE_SURE_OF: [], DRIVE_ROUND_FROM: "",
+                    DRIVE_ROUND_TURNED: False, "keepOnFullSync": True,
+                }
+                await self.drive_delta_sync_point.update_sync_point(round_key, asked)
             if asking:
                 if asked.get(DRIVE_SURE_OF) and (not any(now.values()) or "driveMembersOnly" not in (stored or {})):
                     # No mark tells when one of these leaves a group from now on, so they are asked as well.

@@ -4007,6 +4007,43 @@ async def test_the_questions_of_a_drive_stop_at_a_rate_limit_and_go_on_there(ws:
         assert BOB not in ws.records.perm_emails(item) and CAROL in ws.records.perm_emails(item)
 
 
+@pytest.mark.parametrize("answer", ["not found", "none"])
+@pytest.mark.parametrize("sharing", ["nobody reads it", "a Manager reads it"])
+async def test_a_full_sync_asks_who_still_opens_the_items_of_a_drive_whose_sharing_nobody_reads(
+    ws: Workspace, sharing: str, answer: str,
+) -> None:
+    """Bob and Carol hold grants of their own; Bob had the items another way, which is gone."""
+    _team_files(ws, None)
+    ws.records.active_users.append(User(id="u-carol", email=CAROL, is_active=True))
+    for item in ("f1", "f2"):
+        ws.world.files[item].perms[:] = [reader(BOB), reader(CAROL)]
+    await ws.sync()
+    assert {BOB, CAROL} <= ws.records.perm_emails("f1") & ws.records.perm_emails("f2")
+    if sharing == "nobody reads it":
+        ws.world.drives["sd-1"]["members"][ALICE] = "reader"
+    for item in ("f1", "f2"):
+        ws.world.files[item].perms[:] = [reader(CAROL)]
+    if answer == "none":
+        ws.http.fail("GET", "/drive/v3/files/f[12]", 500, "backendError", when=lambda r: r.identity == BOB)
+
+    before = len(ws.http.requests)
+    await ws.sync()
+    assert not _questions(ws, before), "an ordinary run asks nobody"
+    ws.sync_points.prepare_full_sync()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    await ws.sync()
+    ws.records.full_sync_seen = None
+
+    asked = _questions(ws, before)
+    assert {(who, item) for who, item in asked} >= {(BOB, "f1"), (BOB, "f2")} if sharing == "nobody reads it" else not asked
+    for item in ("f1", "f2"):
+        assert CAROL in ws.records.perm_emails(item)
+        assert (BOB in ws.records.perm_emails(item)) == (sharing == "nobody reads it" and answer == "none")
+    ws.http.clear_faults()
+    await ws.sync()
+    assert not any(BOB in ws.records.perm_emails(item) for item in ("f1", "f2")), "without an answer, asked again"
+
+
 async def test_a_drive_whose_marks_an_earlier_version_lost_is_asked_about_once(ws: Workspace) -> None:
     await _nobody_synced_in_a_restricted_drive(ws)
     stored = next(v for k, v in ws.sync_points.sync_points.items() if k.endswith("shared_drive_restrictions_sd-1"))
