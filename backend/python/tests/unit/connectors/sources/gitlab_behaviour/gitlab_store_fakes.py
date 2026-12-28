@@ -589,7 +589,8 @@ class FakeDataStore:
             raise ConnectionError("graph unavailable")
         if collection == "recordGroups":
             nodes = [{"id": g.id, "connectorId": g.connector_id, "externalGroupId": g.external_group_id,
-                      "name": g.name} for g in self.db.record_groups.values()]
+                      "name": g.name, "groupName": g.name, "isDeletedAtSource": bool(g.is_deleted_at_source),
+                      } for g in self.db.record_groups.values()]
         elif collection == "codeFiles":
             # A code file's own document: its stored path, under the group its record belongs to.
             groups = {ext: g.id for ext, g in self.db.record_groups.items()}

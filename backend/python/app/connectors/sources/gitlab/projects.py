@@ -156,7 +156,8 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
 
         Also seeds ``c._gitlab_included_group_paths`` so each project's
         ``RecordGroup`` can be linked to a parent group node. ``prune`` (the sync's
-        own call) removes stored projects a complete listing no longer names.
+        own call) removes stored projects that ``PROJECT_IDS IN`` does not name, or
+        that a complete listing no longer does.
         """
         c = self.c
         if not c.data_source:
@@ -179,6 +180,8 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
         by_id: dict[int, Project] = {}
         listing_complete = True
         unreadable: list[str] = []
+        refused: dict[str, int | None] = {}     # selected paths GitLab shows no project at, with the one each led to before
+        undecided = False       # GitLab failed on one that no sync has read, which says nothing about it
 
         if proj_in:
             for pth in proj_in:
@@ -192,6 +195,9 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                         unreadable.append(pth)
                     if res.status_code != 404:
                         c.note_failed_read(f"project {pth}", res)
+                    if prune:
+                        refused[pth] = await c.removed_projects.known_id(pth)
+                        undecided |= refused[pth] is None and res.status_code not in (403, 404)
                     continue
                 by_id[int(project.id)] = project
                 await c.removed_projects.remember(pth, int(project.id))
@@ -240,7 +246,9 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                 if not _namespace_under_any_prefix(_namespace_full_path(p), grp_not_in)
             ]
 
-        if prune and listing_complete and not proj_in:
+        if prune and proj_in:
+            await c.removed_projects.remove_deselected({int(p.id) for p in candidates}, refused, undecided=undecided)
+        elif prune and listing_complete:
             # The path filter answers a missing project by its own 404 above; here a project
             # that left the listing (transferred out of the group, deleted, unreadable) would
             # otherwise keep the members it had on its last sync.
