@@ -4,6 +4,7 @@ Environment: NEO4J_IT_URI, ARANGO_IT_URL (see ``tests/integration/real_graph.py`
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import uuid
@@ -14,7 +15,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.config.constants.arangodb import CollectionNames as C
-from app.config.constants.arangodb import Connectors, OriginTypes, PermissionModel
+from app.config.constants.arangodb import (
+    Connectors,
+    OriginTypes,
+    PermissionModel,
+    ProgressStatus,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -706,3 +712,33 @@ async def test_a_custom_source_is_never_stamped_for_the_fast_listing(w: World, m
 
     await w.write(close)
     assert await listed() == [box]
+
+
+async def test_a_listing_total_counts_only_what_the_reader_may_open(w: World) -> None:
+    """A number is a disclosure too: the total of a pushed source's listing, exact ones and filtered ones included, holds
+    only what its reader may open. ``cat`` was given the container and has no open door, so nothing is counted for them."""
+    await w.provider.batch_update_nodes([{"_key": w.conn, "id": w.conn, "type": Connectors.CUSTOM_SOURCE.value}], C.APPS.value)
+    await w.provider.batch_update_nodes(
+        [{"_key": k, "id": k, "pushOpenFor": u} for n, (k, u) in w.people.items() if n != "cat"], C.USERS.value)
+    box, seen, hidden = ids(w, "box", "seen", "hidden")
+    await w.container(box, "ann", "cat")
+    await w.item(seen, box, inherit="container")
+    await w.item(hidden, box, "bob")
+    await w.listing_ready()
+
+    # A provider that counts every row when asked is asked too.
+    asks = [{}]
+    if "exact_total" in inspect.signature(w.provider.get_knowledge_hub_connector_page_v3).parameters:
+        asks.append({"exact_total": True})
+    for name, may_open in (("ann", {box, seen}), ("bob", {hidden}), ("cat", set())):
+        key = w.people[name][0]
+        access = await w.provider.get_knowledge_hub_access_v3(key, w.org)
+        for filters in (None, {"indexing_status": [status.value for status in ProgressStatus]}):
+            for ask in asks:
+                page = await w.provider.get_knowledge_hub_connector_page_v3(
+                    w.conn, w.org, access["grantee_ids"], access["gated_app_ids"], user_key=key, start_id=w.conn,
+                    start_type="app", flatten=True, limit=50, filters=filters, include_total=True, **ask)
+                listed = {r["id"] for r in page["rows"]}
+                wanted = may_open if filters is None else may_open - {box}
+                assert listed == wanted, (name, filters, ask)
+                assert page["total"] == len(wanted), (name, filters, ask, page)

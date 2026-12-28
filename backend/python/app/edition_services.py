@@ -2,6 +2,9 @@ import contextlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from logging import Logger
+
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
     from app.connectors.core.base.token_service.mcp_token_refresh_service import (  # noqa: F401
         MCPTokenRefreshService,
     )
@@ -15,6 +18,7 @@ if TYPE_CHECKING:
         get_oauth_config_registry,
     )
     from app.connectors.sources.custom_source.model import CustomSourceEdition
+    from app.edition_containers import ConnectorAppContainer
     from app.modules.record_rows.ext import RecordRowsExt
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider  # noqa: F401
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider  # noqa: F401
@@ -262,6 +266,20 @@ async def skills_shown_with_an_agent(
 ) -> list[dict[str, Any]]:
     """The skill entries an agent shows the caller. OSS: every entry as stored."""
     return skills
+
+
+def connector_app_container() -> "type[ConnectorAppContainer]":
+    """The connector service's container class."""
+    from app.edition_containers import ConnectorAppContainer
+
+    return ConnectorAppContainer
+
+
+def build_graph_data_store(logger: "Logger", graph_provider: "IGraphDBProvider", org_id: str) -> "GraphDataStore":
+    """The graph data store of one organization."""
+    from app.edition_config import build_graph_data_store as build
+
+    return build(logger, graph_provider, org_id)
 
 
 def get_data_entities_processor_cls():

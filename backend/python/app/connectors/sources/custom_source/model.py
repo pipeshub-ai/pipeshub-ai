@@ -7,7 +7,7 @@ stored value stays) and ``None`` means cleared. The same holds for the fields of
 :class:`Content`.
 """
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
@@ -72,6 +72,9 @@ class CustomSourceEdition:
     shared_access_current: Callable[[], Awaitable[bool]] | None = None
     #: What a command, which runs in a process of its own, needs before it uses this; called once, with its container.
     on_command: Callable[[object], None] | None = None
+    #: Removes what this edition itself read out of items' texts and keeps beside them. Called with the store of the
+    #: transaction that replaces or takes away the texts, the org and the records' ids; ``None``: it keeps nothing.
+    on_text_replaced: Callable[[object, str, Collection[str]], Awaitable[None]] | None = None
 
     async def can_update_shared_access(self) -> bool:
         """``False`` also where that cannot be read."""

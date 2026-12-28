@@ -117,8 +117,10 @@ async def source(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
             try:
                 await connectors_main.stop_custom_source_writer(service, logger)
                 rows = ingest_rows_for(provider)
-                for name, entity in ((C.RECORD_GROUPS.value, "container"), (C.GROUPS.value, "group")):
-                    world.made[name] |= {row.id for row in (await rows.page(world.org, world.conn, entity, None, 100)).rows}
+                for name, entity in (
+                    (C.RECORDS.value, "item"), (C.RECORD_GROUPS.value, "container"), (C.GROUPS.value, "group"),
+                ):
+                    world.made[name] |= {row.id for row in (await rows.page(world.org, world.conn, entity, None, 1000)).rows}
                 while await rows.delete_source_page(world.org, world.conn, 100):
                     pass
                 await world.clean()

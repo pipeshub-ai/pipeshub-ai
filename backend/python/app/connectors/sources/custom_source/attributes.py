@@ -24,6 +24,7 @@ from app.models.record_metadata import (
 )
 from app.modules.attributes import keys
 from app.modules.attributes.catalog_store import (
+    CatalogPagesMissing,
     CatalogWriteConflict,
     GenerationalCatalogStore,
 )
@@ -200,7 +201,10 @@ class Schemas:
         registered = [_registered(prop) for prop in properties]
         async with self._locked(org_id, connector_id):
             versions = await self._registry.versions(org_id, connector_id)
-            stored = await self._catalog.load_scope(org_id, connector_id)
+            try:
+                stored, lost = await self._catalog.load_scope(org_id, connector_id), False
+            except CatalogPagesMissing:
+                stored, lost = (), True
             definitions = {d.key: d for d in stored}
             # Only a name some version holds binds.
             held = {p.name: p.type for schema in versions for p in schema.properties}
@@ -229,7 +233,7 @@ class Schemas:
                                                        "set that was declared before.")
             definitions = _merged(connector_id, definitions, properties)
             try:
-                await self._save(org_id, connector_id, definitions, expected=stored)
+                await self._save(org_id, connector_id, definitions, expected=stored, rebuild=lost)
                 schema = await self._registry.register(org_id, connector_id, registered, after=len(versions))
             except (CatalogWriteConflict, SchemaConflict):
                 raise SchemaBusy from None
@@ -272,15 +276,16 @@ class Schemas:
 
     async def forget(self, org_id: str, connector_id: str) -> bool:
         """Remove what a removed source declared; False when part of it could not be removed."""
-        await self._catalog.save_scope(org_id, connector_id, [])
+        await self._catalog.save_scope(org_id, connector_id, [], rebuild=True)
         await self._coverage.update(org_id, connector_id, lambda _: {})
         return await delete_connector_schemas(self._config, connector_id)
 
     async def _save(
         self, org_id: str, connector_id: str, definitions: Mapping[str, AttributeDefinition], *,
-        expected: Sequence[AttributeDefinition],
+        expected: Sequence[AttributeDefinition], rebuild: bool = False,
     ) -> None:
-        await self._catalog.save_scope(org_id, connector_id, list(definitions.values()), expected=expected)
+        await self._catalog.save_scope(org_id, connector_id, list(definitions.values()), expected=expected,
+                                       rebuild=rebuild)
         # Values are written with the item itself, so every key is complete. Without this a search takes each
         # value as unknown. Last: its presence says the definitions are stored.
         indexed = dict.fromkeys(definitions, INDEXED)

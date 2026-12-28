@@ -191,7 +191,8 @@ async def test_two_that_read_both_and_write_one_each(g, org_id) -> None:
                 if "x" not in names:
                     await g.update_node(target, R, {"recordName": "x"}, transaction=tx.txn)
 
-        await asyncio.gather(one(a), one(b), return_exceptions=True)
+        for failed in await asyncio.gather(one(a), one(b), return_exceptions=True):
+            assert failed is None or g.is_transient_error(failed, explicit=True), failed  # refused for the other, nothing else
         assert [(await _doc(g, k))["recordName"] for k in (a, b)].count("x") <= 1
 
 

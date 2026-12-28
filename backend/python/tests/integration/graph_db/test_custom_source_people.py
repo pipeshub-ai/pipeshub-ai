@@ -17,6 +17,7 @@ from app.connectors.sources.custom_source import graph_writes as gw
 from app.connectors.sources.custom_source import people
 from app.connectors.sources.custom_source.model import Grant
 from app.connectors.sources.custom_source.push_addresses import AddressAnswer
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.push_rows import pen_id, push_rows_for
 from tests.integration.graph_db.test_custom_source_graph_writes import World, ids, w
 
@@ -202,7 +203,7 @@ async def test_a_fixed_number_of_store_calls(w: World, count: int, monkeypatch: 
 
         monkeypatch.setattr(on, name, call)
 
-    for name in ("batch_upsert_nodes", "batch_update_nodes", "get_users_by_emails", "get_people_by_emails"):
+    for name in ("batch_upsert_nodes", "lock_nodes", "batch_update_nodes", "get_users_by_emails", "get_people_by_emails"):
         counted(w.provider, name)
     counted(type(push_rows_for(w.provider)), "persons")
     known = {"ann@x.io", "bob@x.io"}
@@ -215,8 +216,10 @@ async def test_a_fixed_number_of_store_calls(w: World, count: int, monkeypatch: 
         return await people.recheck(tx, w.org, seen)
 
     assert await w.write(work) == seen
-    # The pens, the lock on the two accounts' nodes, one look at them, and whose they are now.
-    assert calls == ["batch_upsert_nodes", "batch_update_nodes", "persons", "batch_update_nodes"]
+    # The pens, the lock on the two accounts' nodes, one look at them, and whose they are now. The lock is one update on
+    # Neo4j and PostgreSQL, and a statement of its own on ArangoDB.
+    lock = ["lock_nodes"] if isinstance(w.provider, ArangoHTTPProvider) else ["lock_nodes", "batch_update_nodes"]
+    assert calls == ["batch_upsert_nodes", *lock, "persons", "batch_update_nodes"]
 
 
 class Writer:
