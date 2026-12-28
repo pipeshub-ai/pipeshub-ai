@@ -536,6 +536,8 @@ jobs:
         working-directory: backend/python
         env:
           PCC_GATE: '1'          # a missing database fails the case instead of skipping it
+          REDIS_IT_HOST: localhost          # the job's Redis: test_custom_source_push_without_redis.py takes it away and brings it back
+          REDIS_IT_PORT: '6379'
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_custom_sources)"
