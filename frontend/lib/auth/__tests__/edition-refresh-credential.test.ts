@@ -22,6 +22,7 @@ describe('edition refresh credential', () => {
     installEditionRefreshCredential(null);
     electron.on = false;
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     fetchMock.mockReset();
   });
 
@@ -70,6 +71,17 @@ describe('edition refresh credential', () => {
     fetchMock.mockResolvedValue(new Response('<html>', { status: 401 }));
     expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
     expect(refused).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([401, 403])('is still refused on a %i when the reader of the reason throws', async (status) => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failure = new Error('reader failed');
+    vi.stubGlobal('fetch', fetchMock.mockResolvedValue(jsonResponse(status, { error: { code: 'HTTP_FORBIDDEN' } })));
+    installEditionRefreshCredential(() => ({ Authorization: 'Bearer workspace-refresh' }), null, () => {
+      throw failure;
+    });
+    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
+    expect(logged).toHaveBeenCalledExactlyOnceWith(expect.any(String), failure);
   });
 
   it('is refused without a request when the edition holds no session', async () => {

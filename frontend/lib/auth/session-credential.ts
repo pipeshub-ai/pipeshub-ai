@@ -169,7 +169,14 @@ async function endsSession(response: Response): Promise<boolean> {
     // No body to read.
   }
   const ends = response.status === 401 || (typeof error?.code === 'string' && error.code.startsWith('HTTP_'));
-  if (ends && error) editionRefusalReader?.(error);
+  if (ends && error) {
+    try {
+      editionRefusalReader?.(error);
+    } catch (readerError) {
+      // The session has ended whatever the reader did: thrown on, this would read as no answer and keep it.
+      console.error('[session] the refusal reader failed', readerError);
+    }
+  }
   return ends;
 }
 
