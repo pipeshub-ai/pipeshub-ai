@@ -44,7 +44,7 @@ async def route_accepts_ingest(request: Request) -> bool:
                     return False
                 return await is_custom_sources_enabled(request.app.container.config_service()) is True
     except Exception as e:
-        logger.warning("Could not check whether the route takes a push token: %s", type(e).__name__)
+        logger.warning("Could not check whether the route is open to pushed items: %s", type(e).__name__)
     return False
 
 

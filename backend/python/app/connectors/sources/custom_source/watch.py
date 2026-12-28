@@ -184,7 +184,7 @@ def log_write(source_id: str, credential_id: str, route: str, results: Iterable[
                 codes[code if code in CODES else "other"] += 1
                 refused(code)
         logger.info(
-            "custom_source.write source=%s credential=%s route=%s items=%d refused=%d codes=%s bytes=%d ms=%d",
+            "custom_source.write source=%s cred=%s route=%s items=%d refused=%d codes=%s bytes=%d ms=%d",
             _id(source_id), _id(credential_id), _route(route), entries, sum(codes.values()),
             ",".join(f"{code}:{n}" for code, n in sorted(codes.items())) or "-",
             int(digits) if digits.isdecimal() and len(digits) <= 12 else 0, int(seconds * 1000),
