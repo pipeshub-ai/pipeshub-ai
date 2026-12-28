@@ -772,6 +772,29 @@ class TestAccessControlSafety:
         assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == [
             (EntityType.GROUP, "devs")], "the real access, removals included"
 
+    @pytest.mark.parametrize(("holder", "parts"), [
+        pytest.param({"type": "applicationRole", "parameter": "jira-software"}, 1, id="named role"),
+        pytest.param({"type": "applicationRole"}, 1, id="any logged-in user"),
+        pytest.param({"type": "group", "parameter": "devs"}, 0, id="no role"),
+    ])
+    async def test_a_run_that_could_not_read_the_roles_a_project_names_ends_partial(
+        self, jira, db, store, search, holder, parts
+    ) -> None:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": holder}]})
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        before = acl_summary(db.record_group_permissions["10000"])
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["busy"]}, status=503))
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            assert unread_parts() == parts
+        finally:
+            reset_run_stats(token)
+        assert acl_summary(db.record_group_permissions["10000"]) == before
+
     @pytest.mark.parametrize(("holder", "org_stays"), [
         pytest.param({"type": "applicationRole", "parameter": "jira-software"}, False, id="named role"),
         pytest.param({"type": "applicationRole"}, True, id="any logged-in user"),

@@ -1930,6 +1930,26 @@ class TestUnreadApplicationRoles:
         await connector.run_sync()
         assert "acc-bo" in {u.source_user_id for u in site_db.app_users}, "linked once his product access is read"
 
+    @pytest.mark.parametrize("names_a_role", [True, False])
+    async def test_a_run_that_could_not_read_the_roles_a_project_names_ends_partial(
+        self, api, site_db, checkpoints, search, names_a_role
+    ) -> None:
+        self._stub_application_role(api)
+        if not names_a_role:
+            api.on("GET", f"{JIRA}/permissionscheme/1/permission", {"permissions": [
+                {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "qa", "value": "grp-qa"}}]})
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        before = acl(site_db)
+        api.on("GET", f"{JIRA}/applicationrole", json_response({"errorMessages": ["busy"]}, status=503))
+        token = bind_run_stats(SyncRunStats())
+        try:
+            await connector.run_sync()
+            assert unread_parts() == int(names_a_role)
+        finally:
+            reset_run_stats(token)
+        assert acl(site_db) == before
+
     async def test_an_unread_application_role_list_still_updates_projects_that_do_not_use_one(
         self, api, site_db, checkpoints, search
     ) -> None:

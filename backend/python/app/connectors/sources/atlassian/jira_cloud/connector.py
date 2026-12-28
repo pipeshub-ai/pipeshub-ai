@@ -1410,6 +1410,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Each is a project whose access may be out of date: the run is not a plain success.
             note_unread_parts(sum(
                 perms is None or group.short_name in self._projects_scheme_refused for group, perms in projects))
+            if self._projects_naming_unread_roles and not self._app_roles_forbidden:
+                note_unread_parts()  # the role list, for the projects that name a role; a refused one is counted above
             readable_projects = await self._keep_stored_project_access(readable_projects)
             await self.data_entities_processor.on_new_record_groups(readable_projects)
             # A project kept as stored may still be granted through roles under its old key.
