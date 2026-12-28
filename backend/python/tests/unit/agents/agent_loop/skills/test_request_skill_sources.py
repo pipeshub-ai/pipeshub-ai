@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -526,6 +527,32 @@ async def test_a_text_is_read_when_a_skill_is_saved_and_only_once(monkeypatch: p
     assert first.label == again.label
     assert first.label is not None and [s["recordId"] for s in first.label["sources"]] == ["rec-1"]
     assert read == [True], "in another thread"
+
+
+async def test_a_skill_shown_while_a_save_reads_the_others_counts_for_the_next_save(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two calls of one turn: the words that are saved were written before the other call answered."""
+    graph, state = FakeGraphProvider(), _state()
+    await _seen_skill(graph, "a run's")
+    await _run_store(graph, _state("rec-2")).create_skill("second", SECOND)
+    manager, reading, go_on = await _manager_of(graph, state), threading.Event(), threading.Event()
+    manager._shown(["second"])
+
+    def waits(text: str, **kwargs: Any) -> Any:  # noqa: ANN401
+        reading.set()
+        assert go_on.wait(30)
+        return parse_skill_md(text, **kwargs)
+
+    monkeypatch.setattr(provenance_module, "parse_skill_md", waits)
+    save = asyncio.create_task(RequestSkillProvenance(state)())
+    try:
+        assert await asyncio.to_thread(reading.wait, 30)
+        _ = await manager.activate_skill(NAME)
+    finally:
+        go_on.set()
+    first, after = (await save).label, (await RequestSkillProvenance(state)()).label
+    assert first is not None and after is not None
+    assert [s["recordId"] for s in first["sources"]] == ["rec-2"]
+    assert [s["recordId"] for s in after["sources"]] == ["rec-1", "rec-2"]
 
 
 async def test_a_text_that_was_changed_since_counts_as_it_was_shown() -> None:
