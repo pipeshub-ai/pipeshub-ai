@@ -11,6 +11,7 @@ import json
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
+from app import edition_services
 from app.config.constants.arangodb import UNSEARCHABLE_STATUSES, ProgressStatus
 from app.connectors.sources.custom_source import contract, graph_writes
 
@@ -93,6 +94,27 @@ def indexing_reason(record: dict) -> str | None:
 _CURSOR_CHARS = 1024  # a connector id and a ledger id, encoded
 
 
+class ShownUnreadable(Exception):
+    """The state a record is shown with could not be read: the caller is to ask again."""
+
+
+async def shown_as(records: dict[str, dict], graph: object) -> None:
+    """Puts the state a user is to see on records already read for one source. Only state and reason change."""
+    shown = edition_services.custom_source_edition().shown_records
+    if shown is None or not records:
+        return
+    pairs = [
+        (record, {"id": i, "indexingStatus": record.get("indexingStatus"), "reason": record.get("reason")})
+        for i, record in records.items()
+    ]
+    try:
+        await shown([row for _, row in pairs], graph)
+    except Exception as e:
+        raise ShownUnreadable(type(e).__name__) from e
+    for record, row in pairs:
+        record["indexingStatus"], record["reason"] = row["indexingStatus"], row["reason"]
+
+
 class BadQuery(ValueError):
     """A ``limit`` or ``cursor`` this source's list does not take; the text says which."""
 
@@ -173,11 +195,17 @@ async def page(
     # One more than asked from each: the first ``limit`` ids of the two together are then complete.
     rows = {r.id: r for r in (await store.page_problems(org_id, connector_id, after, limit + 1)).rows}
     records = await graph_writes.unsearchable_records(graph, org_id, connector_id, after, limit + 1)
+    if (more := edition_services.custom_source_edition().more_unsearchable) is not None:
+        try:
+            records |= await more(graph, org_id, connector_id, after or "", limit + 1)
+        except Exception as e:
+            raise ShownUnreadable(type(e).__name__) from e
     ready = set(await _ready(graph, org_id, connector_id, after, limit + 1))
     merged = sorted(rows.keys() | records.keys() | ready)
     ids = merged[:limit]
     if missing := [i for i in ids if i not in rows]:
         rows |= await graph_writes.rows_by_id(graph, store, org_id, connector_id, missing)
+    await shown_as({i: records[i] for i in ids if i in records}, graph)
     found = []
     for i in ids:
         row = rows.get(i)
@@ -185,7 +213,8 @@ async def page(
             continue
         # What the source has to do comes first. It is not told whose address waited, or why.
         again = i in ready and row.state == "live"
-        if code := "resend_needed" if again else _code(row, unsearchable=i in records):
+        unsearchable = i in records and records[i].get("indexingStatus") in UNSEARCHABLE_STATUSES
+        if code := "resend_needed" if again else _code(row, unsearchable=unsearchable):
             since = row.updated_at if again else row.problem_since or row.updated_at
             found.append({
                 "entity": row.entity, "id": row.external_id, "code": code,
