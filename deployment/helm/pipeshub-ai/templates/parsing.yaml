@@ -147,6 +147,7 @@ spec:
       {{- . | nindent 6 }}
       {{- end }}
       serviceAccountName: {{ include "pipeshub-ai.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- /* readOnlyRootFilesystem follows `hardened` while unset, as on the app pods. What the pod writes then needs volumes:
