@@ -7022,9 +7022,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
-    "setWhereAside",
-    "validateRequest",
-    "putWhereBack"
+    "validateRequest"
    ]
   },
   {
