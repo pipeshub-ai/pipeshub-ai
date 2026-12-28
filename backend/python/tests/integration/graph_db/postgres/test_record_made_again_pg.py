@@ -42,8 +42,9 @@ async def test_a_failed_clear_writes_nothing(pg_provider: Any, pg_db: Any, monke
     await scenario.a_failed_clear_writes_nothing(pg_provider, _drop(pg_db), monkeypatch, path)
 
 
-async def test_a_child_follows_its_parent(pg_provider: Any, pg_db: Any) -> None:  # noqa: ANN401
-    await scenario.a_child_follows_its_parent(pg_provider, _drop(pg_db), link_stays=True)
+@pytest.mark.parametrize("back", scenario.BACKS)
+async def test_a_parent_made_again_lends_nothing_yet(pg_provider: Any, pg_db: Any, back: str) -> None:  # noqa: ANN401
+    await scenario.a_parent_made_again_lends_nothing_yet(pg_provider, _drop(pg_db), back)
 
 
 @pytest.mark.parametrize("first", ["parent", "child"])

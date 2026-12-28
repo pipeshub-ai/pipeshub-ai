@@ -25,6 +25,7 @@ from app.models.entities import (
     RecordGroup,
     RecordGroupType,
     RecordType,
+    WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.push_claim import PushSet
@@ -40,6 +41,7 @@ KINDS = ["person", "group", "inherited"]
 SOURCES = ["left", "race"]
 PATHS = ["new_records", "content_update", "push"]
 FAILS = ["slice", "at_its_turn", "content_update"]
+BACKS = ["other_readers", "another_group", "another_type", "child_stopped_inheriting"]
 HOLDS = ["after_the_delete", "after_the_writes", "rolled_back"]
 logger = logging.getLogger("made-again-it")
 
@@ -223,32 +225,49 @@ async def rightful_access_stays(graph: Any) -> None:  # noqa: ANN401
         assert await a.opens(a.now, child) == {child}
 
 
-async def _parent_and_child(a: Again) -> tuple[str, str]:
-    """A parent ``before`` reads, and a child that opens only through it."""
-    parent, child = (f"{a.w.conn}-{n}" for n in ("parent", "child"))
-    await a.processor.on_new_records([(a.record(parent), a.listed(a.before)), (a.record(child, inherit_permissions=True, parent_external_record_id=f"e-{parent}",
-                                                                                        parent_record_type=RecordType.FILE), [])])
-    assert await a.opens(a.before, parent, child) == {parent, child}
-    return parent, child
+def _child(a: Again, key: str, over: str) -> FileRecord:
+    return a.record(key, inherit_permissions=True, parent_external_record_id=f"e-{over}", parent_record_type=RecordType.FILE)
 
 
-async def a_child_follows_its_parent(graph: Any, drop: Callable[[list[str]], Awaitable[object]], *, link_stays: bool) -> None:  # noqa: ANN401
-    """Only the parent is made again: its child opens for the parent's readers of now and no others, until its source says it does not inherit.
-    Where a store cannot keep the child's link (``link_stays`` false) it opens for nobody until it is written again."""
+async def a_parent_made_again_lends_nothing_yet(graph: Any, drop: Callable[[list[str]], Awaitable[object]], back: str) -> None:  # noqa: ANN401
+    """Only the parent comes back: with other readers, in another group, as another type, or after its child stopped inheriting while it was
+    gone. What inherited from it, directly or further down, opens for nobody new, and opens again once it is written with its source's inheritance."""
     async with world(graph) as a:
-        parent, child = await _parent_and_child(a)
-        await drop([parent])
-        await a.processor.on_new_records([(a.record(parent), a.listed(a.now))])
-        assert await a.opens(a.now, parent, child) == ({parent, child} if link_stays else {parent})
-        assert await a.opens(a.before, parent, child) == set()
-        await a.processor.on_new_records([(a.record(child, inherit_permissions=False), [])])
-        assert await a.opens(a.now, parent, child) == {parent}
+        parent, child, below = f"{a.w.conn}-parent", f"{a.w.conn}-child", a.w.replaced
+        await drop([below])
+        await a.processor.on_new_records([(a.record(parent), a.listed(a.before)), (_child(a, child, parent), []), (_child(a, below, child), [])])
+        assert await a.opens(a.before, parent, child, below) == {parent, child, below}
+        other, own = f"{a.record_group}-2", a.w.users[2]
+        await graph.batch_upsert_record_groups([RecordGroup(id=other, org_id=a.w.org, name="rg2", external_group_id=other, connector_name=Connectors.GOOGLE_DRIVE,
+                                                            connector_id=a.w.conn, group_type=RecordGroupType.DRIVE)])
+        try:
+            await drop([parent])
+            if back == "child_stopped_inheriting":
+                await a.processor.on_updated_record_permissions(_child(a, child, parent).model_copy(update={"inherit_permissions": False}), a.listed(own))
+            again = a.record(parent, **({"external_record_group_id": other} if back == "another_group" else {}))
+            if back == "another_type":
+                shared = {f: getattr(again, f) for f in ("id", "org_id", "record_name", "external_record_id", "version", "origin", "connector_name", "connector_id",
+                                                         "mime_type", "inherit_permissions", "external_record_group_id", "record_group_type")}
+                again = WebpageRecord(**shared, record_type=RecordType.WEBPAGE)
+            await a.processor.on_new_records([(again, a.listed(a.now))])
+            assert await a.opens(a.now, parent, child, below) == {parent}
+            assert await a.opens(a.before, parent, child, below) == set()
+            if back == "child_stopped_inheriting":
+                assert await a.opens(own, parent, child, below) == {child, below}
+            elif back != "another_group":
+                await a.processor.on_new_records([(_child(a, child, parent), [])])
+                assert await a.opens(a.now, parent, child, below) == {parent, child, below}
+                assert await a.opens(a.before, parent, child, below) == set()
+        finally:
+            await graph.delete_nodes_and_edges([other], RG)
 
 
 async def both_made_again(graph: Any, drop: Callable[[list[str]], Awaitable[object]], first: str) -> None:  # noqa: ANN401
     """The child was deleted too and no longer inherits: the link of its earlier life opens it for nobody, whichever comes back first."""
     async with world(graph) as a:
-        parent, child = await _parent_and_child(a)
+        parent, child = (f"{a.w.conn}-{n}" for n in ("parent", "child"))
+        await a.processor.on_new_records([(a.record(parent), a.listed(a.before)), (_child(a, child, parent), [])])
+        assert await a.opens(a.before, parent, child) == {parent, child}
         await drop([parent, child])
         back = [(a.record(parent), a.listed(a.now)), (a.record(child), [])]
         for each in back if first == "parent" else reversed(back):

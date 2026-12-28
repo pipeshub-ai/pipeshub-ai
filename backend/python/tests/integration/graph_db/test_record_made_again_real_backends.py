@@ -76,12 +76,14 @@ async def test_a_failed_clear_writes_nothing_arango(arango: Any, monkeypatch: py
     await scenario.a_failed_clear_writes_nothing(arango, _drop(arango), monkeypatch, path)
 
 
-async def test_a_child_follows_its_parent_arango(arango: Any) -> None:  # noqa: ANN401
-    await scenario.a_child_follows_its_parent(arango, _drop(arango), link_stays=True)
+@pytest.mark.parametrize("back", scenario.BACKS)
+async def test_a_parent_made_again_lends_nothing_yet_arango(arango: Any, back: str) -> None:  # noqa: ANN401
+    await scenario.a_parent_made_again_lends_nothing_yet(arango, _drop(arango), back)
 
 
-async def test_a_child_follows_its_parent_neo4j(neo4j: Any) -> None:  # noqa: ANN401
-    await scenario.a_child_follows_its_parent(neo4j, _drop_neo4j(neo4j), link_stays=False)
+@pytest.mark.parametrize("back", scenario.BACKS)
+async def test_a_parent_made_again_lends_nothing_yet_neo4j(neo4j: Any, back: str) -> None:  # noqa: ANN401
+    await scenario.a_parent_made_again_lends_nothing_yet(neo4j, _drop_neo4j(neo4j), back)
 
 
 @pytest.mark.parametrize("first", ["parent", "child"])
