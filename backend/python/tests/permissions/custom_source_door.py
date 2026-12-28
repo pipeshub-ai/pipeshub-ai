@@ -180,7 +180,7 @@ def _unread_names(world: World, got: dict, reference: dict, *, exact: bool) -> s
     """The records search names that the viewer may not read. A store whose list is ``exact`` names none, and none names one of an
     app-level connector. Otherwise the list is what retrieval then checks record by record, and only the very records that the walks of
     the ``reference`` world reach for this viewer may be among them."""
-    whole = {n.id for n in world.nodes if n.kind == "app" and n.model == "APP_LEVEL"}
+    whole = {n.id for n in world.nodes if n.kind == "app" and (n.access_limit or n.opens and n.app_type != "KB")}    # limited or not
     listed = set() if exact else reference["search_copies"] - {n.id for n in world.nodes if n.connector in whole}
     return got["search"] - got["check"] - listed
 

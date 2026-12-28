@@ -25,6 +25,7 @@ from app.services.graph_db.postgres import access, entity_access, identity, perm
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.edition_overlay import OVERLAY_DIR, extended
 from tests.permissions import custom_source_door as sweep
+from tests.permissions.model import Node
 from tests.support.app_tree import may_contain_name, sources
 
 ROOT = Path(access.__file__).parents[1]
@@ -457,7 +458,7 @@ def test_door_value() -> None:
 
 def _small_world(*records: tuple[str, str, str | None], model: str | None = None) -> SimpleNamespace:
     """Records (id, connector, virtual id) of the source S and of the connector O."""
-    apps = [SimpleNamespace(id=i, connector=None, vrid=None, kind="app", model=m) for i, m in (("S", None), ("O", model))]
+    apps = [Node(i, "app", model=m) for i, m in (("S", None), ("O", model))]
     return SimpleNamespace(nodes=[*apps, *(SimpleNamespace(id=i, connector=c, vrid=v, kind="record") for i, c, v in records)])
 
 
