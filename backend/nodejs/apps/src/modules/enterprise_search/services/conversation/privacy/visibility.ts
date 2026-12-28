@@ -363,6 +363,7 @@ export interface VisibilityDeps {
   /**
    * The answers and errors of these chats that one of `runIds` wrote, at their current version or an archived one, with
    * their label fields; removed rows included. A row of another run may come back; it is not taken.
+   * A build that sets `threadText` in `labels` sets it on these rows too: they are not read through `labels` again.
    */
   runs(
     orgId: string,

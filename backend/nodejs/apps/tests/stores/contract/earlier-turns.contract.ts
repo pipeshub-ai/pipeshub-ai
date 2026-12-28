@@ -287,7 +287,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
 
   type PageRow = { messageType: string; content: string; answerHidden?: { reason?: string } };
   /** The questions and answers `user` reads on the chat's page; of the records they can open only the `open` ones. */
-  const pageShownTo = async (org: string, user: string, chat: ToldChat, open: string[] = [], limit = 100): Promise<PageRow[]> => {
+  const pageShownTo = async (org: string, user: string, chat: ToldChat, open: string[] = [], limit = 100, page = 1): Promise<PageRow[]> => {
     accessCheckBreakers.reset();
     const ai = new FakeAIBackend();
     ai.install();
@@ -302,7 +302,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
             headers: { authorization: 'Bearer token' },
             params: paramsOf(chat),
             body: {},
-            query: { page: '1', limit: String(limit) },
+            query: { page: String(page), limit: String(limit) },
             user: { userId: user, orgId: org, email: 'ann@example.com' },
             context: { requestId: 'req-2' },
           } as never,
@@ -1527,6 +1527,37 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           'the chat list': history, 'the archive list': archivedList, 'in the lists': listed.map(String), 'the words of the thread': holding,
         };
       };
+
+      for (const kind of ['chat', 'agent'] as const)
+        it(`${kind === 'agent' ? "an agent's chat" : 'a plain chat'}: a step on a page without its run's answer goes with that answer`, async () => {
+          const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+          const made = (inThread: boolean) => inOrg(org, async (): Promise<ToldChat> => {
+            const { _id } = await repo.openSession(
+              { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...(kind === 'agent' ? ofAgent : { sessionType: 'chat' }) } as never,
+              { ...question('threaded asked'), authorUserId: ann, ...(inThread && { carriedThread: true }) } as never,
+            );
+            await repo.setSharing(kind === 'agent' ? { kind: 'agent', agentKey: AGENT } : { kind: 'chat' }, _id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: org });
+            const rows = await repo.appendMessages(_id, org, [
+              { messageType: 'tool_call', content: 'stepwords', runId: 'run-1', requestedBy: ann, createdAt: new Date(), updatedAt: new Date(), tools: [{ toolName: 'ask_user_question', toolResult: { question: 'stepwords' } }] } as never,
+              plainTurn('threaded', { ...known, ...(inThread && { sourcesGiven: withUnnamedWords({ recordIds: [], complete: true }) }), runId: 'run-1', requestedBy: ann })[1]!,
+            ]);
+            return { chatId: _id, lastAnswer: rows.at(-1)!._id, ...(kind === 'agent' && { agentKey: AGENT }) };
+          }, ann);
+          const stepOf = async (user: string, chat: ToldChat) => {
+            const cut = await pageShownTo(org, user, chat, [], 1, 2);
+            expect(cut.map((m) => m.messageType)).to.deep.equal(['tool_call']);
+            const whole = await pageShownTo(org, user, chat);
+            return {
+              reason: cut[0]!.answerHidden?.reason,
+              words: JSON.stringify(cut).includes('stepwords') || JSON.stringify(whole).includes('stepwords'),
+              asItsAnswer: [whole.find((m) => m.messageType === 'tool_call'), whole.at(-1)].every((m) => m!.answerHidden?.reason === cut[0]!.answerHidden?.reason),
+            };
+          };
+          const [threaded, typed] = [await made(true), await made(false)];
+          expect(await stepOf(bob, threaded)).to.deep.equal({ reason: 'sources_not_known', words: false, asItsAnswer: true });
+          expect(await stepOf(bob, typed)).to.deep.equal({ reason: undefined, words: false, asItsAnswer: true });
+          for (const chat of [threaded, typed]) expect(await stepOf(ann, chat)).to.deep.equal({ reason: undefined, words: true, asItsAnswer: true });
+        });
 
       for (const loop of ['chat loop', 'durable harness'] as const)
         for (const kind of ['chat', 'agent'] as const)
