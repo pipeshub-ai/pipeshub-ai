@@ -47,9 +47,12 @@ from tests.integration.graph_db.test_custom_source_graph_writes import (
     _connect,
     _disconnect,
 )
+from tests.support.saved_ingest_rows import saved_rows  # noqa: F401 - watches every test here
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
+
+    from tests.support.saved_ingest_rows import SavedRows
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -630,7 +633,7 @@ async def test_an_address_on_hold_waits_and_no_answer_is_an_error(s: Source, mon
 
 
 async def test_the_open_deletes_reach_everything_above_and_below_their_roots(
-    s: Source, monkeypatch: pytest.MonkeyPatch
+    s: Source, monkeypatch: pytest.MonkeyPatch, saved_rows: SavedRows,  # noqa: F811
 ) -> None:
     await s.writer.apply(s.ctx, [
         box("outer"), box("inner", parent="outer"), box("sub", parent="inner"), box("aside"),
@@ -640,7 +643,8 @@ async def test_the_open_deletes_reach_everything_above_and_below_their_roots(
     row = await s.row("container", "sub")
     async with s.processor.write_transaction() as tx:
         await tx.lock_ingest_rows(s.org, s.conn, [RowKey(row.id, "container", "sub")])
-        await tx.save_ingest_rows(s.org, [dataclasses.replace(row, state="deleting")])
+        with saved_rows.by_hand():
+            await tx.save_ingest_rows(s.org, [dataclasses.replace(row, state="deleting")])
     seen: dict[str, tuple[bool, bool]] = {}
     facts = writer.Facts
 
@@ -1980,6 +1984,24 @@ async def test_the_organization_is_not_set_through_the_processors_setter(s: Sour
 
     assert passed_on == []
     assert {p["orgId"] for _, p in s.sent()} == {s.org}
+
+
+async def test_a_row_left_for_a_job_would_be_noticed(
+    s: Source, monkeypatch: pytest.MonkeyPatch, saved_rows: SavedRows,  # noqa: F811
+) -> None:
+    """The control of ``saved_rows``: a delete that is saved as begun, for a job to finish."""
+    await s.writer.apply(s.ctx, folder_tree())
+    assert (saved_rows.seen > 0, saved_rows.take()) == (True, [])
+    decide = rules.decide_delete
+
+    def begun(*args: Any) -> Any:  # noqa: ANN401
+        decision = decide(*args)
+        return dataclasses.replace(
+            decision, writes=dataclasses.replace(decision.writes, needs_job=False, remove=None))
+
+    monkeypatch.setattr(rules, "decide_delete", begun)
+    await s.writer.delete(s.ctx, [DeleteTarget("container", "top", 2, cascade=True)])
+    assert saved_rows.take() == [("container", "top")]
 
 
 @pytest.mark.parametrize("case", ["big_cascade", "long_list_delete", "long_list_change", "large_move"])

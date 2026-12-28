@@ -39,10 +39,13 @@ from tests.integration.graph_db.test_custom_source_graph_writes import (
     _connect,
     _disconnect,
 )
+from tests.support.saved_ingest_rows import saved_rows  # noqa: F401 - watches every test here
 from tests.support.schema_config import SchemaConfig
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Collection
+
+    from tests.support.saved_ingest_rows import SavedRows
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -156,7 +159,7 @@ async def test_a_container_pushed_over_the_route_is_stored_read_by_whom_it_names
 
 @pytest.mark.parametrize("under_way", [False, True], ids=["deleted", "delete-under-way"])
 async def test_nobody_gets_in_through_a_container_that_is_deleted(
-    source: Source, monkeypatch: pytest.MonkeyPatch, under_way: bool,
+    source: Source, monkeypatch: pytest.MonkeyPatch, saved_rows: SavedRows, under_way: bool,  # noqa: F811
 ) -> None:
     """``outer`` > ``mid`` > ``inner``, and ``mid`` goes. A delete is one transaction today: no step of it shows outside.
     The state in between is written here by hand: what is pushed below ``mid`` meanwhile must not reach ``mid``'s readers."""
@@ -190,7 +193,8 @@ async def test_nobody_gets_in_through_a_container_that_is_deleted(
         key = rules.internal_id(world.org, world.conn, "container", "mid")
         async with connectors_main.app.state.custom_source_processor.write_transaction() as tx:
             row = (await tx.lock_ingest_rows(world.org, world.conn, [RowKey(key, "container", "mid")]))[key]
-            await tx.save_ingest_rows(world.org, [replace(row, state="deleting")])
+            with saved_rows.by_hand():
+                await tx.save_ingest_rows(world.org, [replace(row, state="deleting")])
     else:
         ids = [rules.internal_id(world.org, world.conn, *key) for key in
                (("container", "mid"), ("container", "inner"), ("item", "there"))]
