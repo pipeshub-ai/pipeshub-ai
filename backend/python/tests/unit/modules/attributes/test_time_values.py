@@ -54,6 +54,7 @@ def test_a_time(value: object, ms: int) -> None:
 
 @pytest.mark.parametrize("value", [
     "2026-06-30", "2026-06-30T10:00:00", "2026-06-30 10:00:00Z", "2026-02-30T10:00:00Z", "soon",
+    "2026-06-30T10:00:00+00:60", "2026-06-30T10:00:00-05:99", "2026-06-30T10:00:00+24:00",
     MAX_MS + 1, 1.5, True, None,
 ])
 def test_not_a_time(value: object) -> None:
