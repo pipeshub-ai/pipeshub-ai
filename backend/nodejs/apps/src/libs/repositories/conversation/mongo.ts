@@ -3142,10 +3142,9 @@ export class MongoConversationRepository implements ConversationRepository {
         sessionId: oid(sessionId),
         seq: { $lte: maxSeq },
         messageType: { $in: ['bot_response', 'error'] },
-        label: { $ne: null },
       }),
     )
-      .select('-_id seq label sourcesRead sourcesGiven')
+      .select('-_id seq labelVer label sourcesRead sourcesGiven')
       .sort({ seq: 1 })
       .lean()
       .exec();

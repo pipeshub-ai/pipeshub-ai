@@ -14,6 +14,8 @@ import {
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { MAX_READ_GIVEN, sourcesGivenToOthers, sourcesGivenToRun, type SourcesGiven } from '../../../../src/modules/agent-harness/domain/sources-given'
 import { readNothingOf, sourcesReadOfRun } from '../../../../src/modules/agent-harness/domain/sources-read'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 
 /**
@@ -686,7 +688,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const LISTS = { sourcesRead: { ...NONE, callsCounted: true, memories: false }, sourcesGiven: { ...NONE, memories: false } }
     const store = (rows: Row[], over: object = {}) => {
       const labels = sinon.stub().callsFake((_org: string, _chat: string, last: number) =>
-        Promise.resolve(rows.filter((m) => m.label !== undefined && (m.seq as number) <= last).map(({ seq, label: of, sourcesRead, sourcesGiven }) => ({ seq, label: of, sourcesRead, sourcesGiven }))))
+        Promise.resolve(rows.filter((m) => m.messageType !== 'user_query' && (m.seq as number) <= last).map(({ seq, labelVer, label: of, sourcesRead, sourcesGiven }) => ({ seq, labelVer, label: of, sourcesRead, sourcesGiven }))))
       setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), listMessages: sinon.stub().resolves(rows.map((dto) => ({ dto }))), listLabelledAnswers: labels, ...over } as never)
       return labels
     }
@@ -756,6 +758,60 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       expect(await page(CAROL, known, rows)).to.deep.equal([UNCONFIRMED])
       expect(known.storeUnread).to.equal(true)
       expect(await page(DANA, settled(), rows)).to.deep.equal([undefined])
+    })
+
+    it('an answer written again since its words were read is unconfirmed, and read with its new label the next time', async () => {
+      const rows = [ask(1), answer(2, { ...LISTS, labelVer: 'v1', label: label('rec-1') })]
+      const labels = store([ask(1), answer(2, { ...LISTS, labelVer: 'v2', label: label() })])
+      const known = settled()
+      expect(await page(CAROL, known, rows)).to.deep.equal([UNCONFIRMED])
+      expect(known.storeUnread).to.equal(true)
+      expect(await page(DANA, settled(), rows)).to.deep.equal([undefined])
+      expect(await page(CAROL, known, [ask(1), answer(2, { ...LISTS, labelVer: 'v2' })])).to.deep.equal([undefined])
+      expect(labels.callCount).to.equal(2)
+    })
+
+    it('only what an answer in hand counts is asked: not what the ones before a whole label name', async () => {
+      const S = { sourcesRead: { recordIds: ['rec-2'], complete: true, callsCounted: true, memories: false }, sourcesGiven: { ...NONE, memories: false } }
+      const rows = [ask(1), answer(2, { ...LISTS, label: label('rec-1') }), ask(3), answer(4, { ...S, label: label('rec-2') }), ask(5), answer(6, LISTS)]
+      store(rows)
+      const idsOf = (call: unknown) => (JSON.parse((call as { body: string }).body) as { recordIds: string[] }).recordIds
+      const asked = async (from: number, to: number) => {
+        const post = sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: unknown) {
+          return { statusCode: 200, data: { accessible: idsOf(this), accessibleUrls: [], unmatchedUrls: [] } } as never
+        })
+        accessCheckBreakers.reset()
+        const seen = await redactMessagesFor({ aiBackend: 'http://ai.test', jwtSecret: 'j', scopedJwtSecret: 's' } as never, viewerOf(CAROL, ORG), rows.slice(from, to).map(({ label: _label, ...m }) => m as Row), ownerOf, { known: newReadable(), whole: true })
+        expect(seen.some((m) => (m as { answerHidden?: unknown }).answerHidden !== undefined)).to.equal(false)
+        const ids = post.thisValues.flatMap(idsOf).sort()
+        post.restore()
+        return ids
+      }
+      expect(await asked(2, 4), 'a whole label').to.deep.equal(['rec-2'])
+        // `rec-2` is on its own answer's list: its label adds only `rec-1`'s.
+      expect(await asked(4, 6), 'no whole label: all before it count').to.deep.equal(['rec-1'])
+    })
+
+    it('the labels and the access check share one time', async () => {
+      const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      try {
+        const rows = [ask(1), answer(2, { ...LISTS, labelVer: 'v1', label: label('rec-1') })]
+        const slow = (value: unknown, ms: number) => new Promise((resolve) => setTimeout(() => resolve(value), ms))
+        store(rows, { listLabelledAnswers: () => slow([{ seq: 2, labelVer: 'v1', label: label('rec-1'), ...LISTS }], 4_000) })
+        sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(() => slow({ statusCode: 200, data: { accessible: ['rec-1'] } }, 60_000) as never)
+        accessCheckBreakers.reset()
+        const known = newReadable()
+        const began = Date.now()
+        let took: number | undefined
+        const read = redactMessagesFor({ aiBackend: 'http://ai.test', jwtSecret: 'j', scopedJwtSecret: 's' } as never, viewerOf(CAROL, ORG), rows.map(({ label: _label, ...m }) => m as Row), ownerOf, { known, whole: true, timeoutMs: 5_000 })
+          .then((seen) => { took = Date.now() - began; return seen })
+        await clock.tickAsync(30_000)
+        expect(((await read)[1] as { answerHidden?: unknown }).answerHidden).to.deep.equal(UNCONFIRMED)
+        expect(took).to.be.within(4_900, 5_100)
+        expect(known.deadline, 'nothing kept for a later read').to.equal(undefined)
+      } finally {
+        clock.restore()
+      }
     })
 
     it('are read once for a chat, however long', async () => {

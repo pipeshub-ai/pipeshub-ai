@@ -457,10 +457,13 @@ export interface RunStepsRow {
   sourcesRead?: unknown;
 }
 
-/** What an answer's stored label names, with the lists kept beside it: no text, step or person. */
+/** What an answer's stored label names, with the lists kept beside it and its version: no text, step or person. */
 export interface LabelledAnswerRow {
   seq: number;
-  label: unknown;
+  /** The version of the answer all this is of. */
+  labelVer?: string;
+  /** Left out for an answer that keeps none. */
+  label?: unknown;
   sourcesRead?: unknown;
   sourcesGiven?: unknown;
 }
@@ -1747,8 +1750,8 @@ export interface ConversationRepository {
     runIds: string[],
   ): Promise<RunStepsRow[]>;
   /**
-   * The answers and errors of a chat of the org that keep a label, oldest first, up to `maxSeq`, removed ones
-   * included. For the reader check only.
+   * The labels of the answers and errors of a chat of the org, oldest first, up to `maxSeq`, removed ones included; one
+   * that keeps none comes without. For the reader check only.
    */
   listLabelledAnswers(
     orgId: string,

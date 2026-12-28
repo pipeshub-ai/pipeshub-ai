@@ -3930,21 +3930,23 @@ export class PgConversationRepository
       assertOrg(k, orgId);
       const { rows } = await k.query<{
         seq: number | string;
+        label_ver: string | null;
         label: unknown;
         sources_read: unknown;
         sources_given: unknown;
       }>(
-        `/* pipeshub:conversation.list_labelled_answers */ SELECT m.seq, m.label,
+        `/* pipeshub:conversation.list_labelled_answers */ SELECT m.seq, m.label_ver, m.label,
             m.harness->'sourcesRead' AS sources_read, m.harness->'sourcesGiven' AS sources_given
           FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text AND m.message_type IN ('bot_response', 'error')
-            AND m.label IS NOT NULL AND m.seq <= $3
+            AND m.seq <= $3
           ORDER BY m.seq`,
         [k.orgId, session, maxSeq],
       );
       return rows.map((r) => ({
         seq: Number(r.seq),
-        label: r.label,
+        ...(r.label_ver !== null && { labelVer: r.label_ver }),
+        ...(r.label !== null && { label: r.label }),
         ...(r.sources_read !== null && { sourcesRead: r.sources_read }),
         ...(r.sources_given !== null && { sourcesGiven: r.sources_given }),
       }));

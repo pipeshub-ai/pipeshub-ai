@@ -78,6 +78,8 @@ export interface EarlierTurnsFixture {
   transactional: boolean;
   /** Whether Compare can branch a chat: the PostgreSQL store keeps no branches. */
   branches: boolean;
+  /** Takes the version off every row of a chat, as the rows stored before there was one have none. */
+  withoutVersions: (sessionId: string) => Promise<void>;
 }
 
 const ASKS = ['follow-up', 'regenerate', 'edit'] as const;
@@ -338,6 +340,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     const label = (...recordIds: string[]) => ({ complete: true, sources: recordIds.map((recordId) => ({ kind: 'indexed', recordId })) });
     const none = { recordIds: [], complete: true, memories: false };
     const lists = { sourcesRead: { ...none, callsCounted: true }, sourcesGiven: none };
+    const reads = (...recordIds: string[]) => ({ sourcesRead: { ...lists.sourcesRead, recordIds }, sourcesGiven: none });
     beforeEach(() => {
       configureHeldSources(undefined, async () => false);
       visibility.configureVisibility({ appConfig: () => appConfig });
@@ -405,7 +408,64 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       sinon.restore();
     });
 
-    const reads = (...recordIds: string[]) => ({ sourcesRead: { ...lists.sourcesRead, recordIds }, sourcesGiven: none });
+    // The answer is written again after the page read its words, before the page reads its label.
+    for (const [what, before, after, open] of [
+      ['a label that names less', { ...lists, label: label(READ) }, { ...lists, label: label(OWN) }, [OWN]],
+      ['no label', { ...lists, label: label(READ) }, lists, [OWN]],
+      ['a label that names more', { ...lists, label: label(OWN) }, { ...lists, label: label(READ) }, [OWN, READ]],
+    ] as const)
+      it(`an answer remade with ${what} while a page reads it is unconfirmed on that page alone, and never for its asker`, async () => {
+        const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), eve = fx.newId();
+        const chat = await chatWith(org, bob, ann, {}, turnOf(bob, 'wren', before));
+        const [, remade] = turnOf(bob, 'rook', after);
+        const read = repo.listLabelledAnswers.bind(repo);
+        const remake = () =>
+          sinon.stub(repo, 'listLabelledAnswers').onFirstCall().callsFake(async (...of) => {
+            expect(await repo.replaceMessage(chat.lastAnswer, org, remade!)).to.not.equal(null);
+            return read(...of);
+          });
+        remake();
+        const during = await shownTo(org, ann, chat, [...open]);
+        expect(during.map((row) => row.answerHidden?.reason), 'that page').to.deep.equal(['access_check_unavailable']);
+        expect(JSON.stringify(during)).to.not.include('answered');
+        sinon.restore();
+        expect(among(await shownTo(org, ann, chat, [...open])), 'the next one').to.deep.equal(['rook']);
+        expect(among(await shownTo(org, ann, chat)), 'nothing open').to.deep.equal(what === 'no label' ? ['rook'] : []);
+        const own = await chatWith(org, eve, undefined, {}, turnOf(eve, 'wren', before));
+        const [, theirs] = turnOf(eve, 'rook', after);
+        const stub = sinon.stub(repo, 'listLabelledAnswers').callsFake(async (...of) => {
+          await repo.replaceMessage(own.lastAnswer, org, theirs!);
+          return read(...of);
+        });
+        expect(among(await shownTo(org, eve, own)), 'its asker').to.deep.equal(['wren']);
+        stub.restore();
+        sinon.restore();
+      });
+
+    it('one stored before its version was goes by its label as any other', async () => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+      const chat = await chatOf(org, bob, ann, {}, true);
+      await fx.withoutVersions(chat.chatId);
+      const rows = (await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), bob)).map(({ dto }) => dto as { labelVer?: string });
+      expect(rows.map((row) => row.labelVer)).to.deep.equal(rows.map(() => undefined));
+      expect(among(await shownTo(org, ann, chat, [READ]))).to.deep.equal(NAMES);
+      expect(among(await shownTo(org, ann, chat))).to.deep.equal([]);
+    });
+
+    it('an answer with no whole label rests on what an earlier one off the page names, read or not', async () => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+      const chat = await chatWith(org, bob, ann, {}, [
+        ...turnOf(bob, 'wren', { ...lists, label: label(READ) }),
+        ...turnOf(bob, 'rook', { ...lists, label: label(OWN) }),
+        ...turnOf(bob, 'dove', lists),
+      ]);
+      const last = async (open: string[]) => among((await pageShownTo(org, ann, chat, open, 2, 1)).filter((m) => m.messageType === 'bot_response'));
+      expect(await last([OWN, READ])).to.deep.equal(['dove']);
+      expect(await last([OWN]), 'the first one closed').to.deep.equal([]);
+      expect(await last([READ]), 'the one between closed').to.deep.equal([]);
+      expect(among(await shownTo(org, ann, chat, [OWN])), 'whole page').to.deep.equal(['rook']);
+    });
+
     for (const [what, first, later] of [
       ['whose lists name it, with its own label', { ...reads(READ), label: label(READ) }, { ...reads(OWN), label: label(OWN) }],
       ['whose lists name it, with no label', { ...reads(READ), label: label(READ) }, reads(OWN)],

@@ -153,6 +153,8 @@ const ANSWER_UNCONFIRMED_TEXT =
 // One request asks for every record id of a read, up to this many: the query service resolves the
 // reader and their grants once and splits the ids itself.
 export const ACCESS_CHECK_BATCH = 10_000;
+/** How long a read's access check takes at most where the caller names no time. */
+const ACCESS_CHECK_TIMEOUT_MS = 15_000;
 // Addresses are looked up one by one, so a request carries fewer of them.
 export const ACCESS_CHECK_URL_BATCH = 500;
 // Calls one read keeps in flight: its chunks are checked side by side, but no read takes more of
@@ -562,7 +564,7 @@ export const readableRecordIds = async (
   recordIds: string[],
   webUrls: string[] = [],
   known: Readable = newReadable(),
-  timeoutMs = 15000,
+  timeoutMs = ACCESS_CHECK_TIMEOUT_MS,
   opts: { provenance?: boolean } = {},
   placeholders = false,
 ): Promise<Readable> => {
@@ -2168,6 +2170,8 @@ const isListedCopyOfAnothers = (m: ViewerMessage, userId: string): boolean =>
 /** A stored answer's label, beside its lists: what it names that they don't (`namedByLabelAlone`). */
 export interface NamedByLabel {
   seq: number;
+  /** The version of the answer the label is of. */
+  labelVer: string | undefined;
   recordIds: readonly string[];
   /** It names a live item, which no record check decides. */
   unknown: boolean;
@@ -2181,6 +2185,7 @@ const labelledAlone = (row: LabelledAnswerRow): NamedByLabel => {
   const label = parseTurnLabel(row.label);
   return {
     seq: row.seq,
+    labelVer: row.labelVer,
     recordIds: namedByLabelAlone(row),
     unknown: (label?.sources ?? []).some((source) => source.kind === 'live'),
     whole: label?.complete === true,
@@ -2202,7 +2207,8 @@ interface LabelsFor {
 
 /**
  * What the stored labels of the chats `answers` are in name alone, for each of them; null for one whose chat or place
- * in it was not read in time. One that is not stored has nothing here: what its run read is on it.
+ * in it was not read in time, or that was written again since it was read. One with no place in a chat has nothing
+ * here: what its run read is on it.
  */
 const namedByLabelsOf = async <M extends ViewerMessage>(
   viewer: Viewer,
@@ -2269,7 +2275,17 @@ const namedByLabelsOf = async <M extends ViewerMessage>(
       }
       try {
         const labels = await held.labels;
-        for (const { m, seq } of rows) out.set(m, { seq, labels });
+        for (const { m, seq } of rows) {
+          const { labelVer } = m as { labelVer?: string };
+          if (labels.find((own) => own.seq === seq)?.labelVer === labelVer) {
+            out.set(m, { seq, labels });
+            continue;
+          }
+          // Written again between the two reads: the label is of other words than those in hand. The next read has both.
+          known.storeUnread = true;
+          read.delete(sessionId);
+          out.set(m, null);
+        }
       } catch (error) {
         read.delete(sessionId);
         unread(
@@ -2298,6 +2314,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
 ): Promise<M[]> => {
   const { timeoutMs, fresh } = opts;
   const known = opts.known ?? newReadable();
+  // One time for the whole read, the labels it reads first included. Not kept on `known`, which a later read may share.
+  const began = Date.now();
+  const left = (budget: number): number =>
+    Math.max(0, began + budget - Date.now());
   const isOthers = (m: M): boolean => ownerOf(m) !== viewer.userId;
   // The user's own files and filters (the question's, and a card reply's) are used by the turn's
   // answer too; a stopped answer stores none.
@@ -2562,23 +2582,19 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const labels = await namedByLabelsOf(viewer, byLabelToo, known, {
     sessionId: opts.sessionId,
     placesOf: opts.placesOf,
-    deadline:
-      known.deadline ?? Date.now() + (timeoutMs ?? TURN_READ_TIMEOUT_MS),
+    deadline: known.deadline ?? began + (timeoutMs ?? TURN_READ_TIMEOUT_MS),
   });
-  const ownLabels = new Map(
-    [...labels].flatMap(([m, at]) => {
-      const own = at?.labels.find(({ seq }) => seq === at.seq);
-      return own === undefined ? [] : [[m, own] as const];
-    }),
-  );
-  /** All those labels name alone, for the one check below. */
-  const labelledIds = [
-    ...new Set(
-      [...new Set([...labels.values()].map((at) => at?.labels ?? []))].flatMap(
-        (of) => of.flatMap(({ recordIds }) => recordIds),
-      ),
-    ),
-  ];
+  const ownLabels = new Map<M, NamedByLabel>();
+  /** What those labels name alone and an answer here counts, for the one check below. */
+  const labelledIds = new Set<string>();
+  for (const [m, at] of labels) {
+    if (at === null) continue;
+    const own = at.labels.find(({ seq }) => seq === at.seq);
+    if (own !== undefined) ownLabels.set(m, own);
+    for (const { seq, recordIds } of at.labels)
+      if (seq === at.seq || (seq < at.seq && own?.whole !== true))
+        for (const id of recordIds) labelledIds.add(id);
+  }
   const goneAsked = new Set<string>();
   for (const m of checked) {
     for (const c of m.citations ?? [])
@@ -2616,7 +2632,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     viewer,
     saidReads,
     ownerOf as (message: ViewerMessage) => string | undefined,
-    { ...(opts as RedactOptions<ViewerMessage>), known },
+    {
+      ...(opts as RedactOptions<ViewerMessage>),
+      known,
+      ...(timeoutMs !== undefined && { timeoutMs: left(timeoutMs) }),
+    },
   );
   const readable = await readableRecordIds(
     appConfig,
@@ -2650,7 +2670,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       ...(givenOf(m)?.urls ?? []),
     ]),
     known,
-    timeoutMs,
+    left(timeoutMs ?? ACCESS_CHECK_TIMEOUT_MS),
   );
   const lostToAgents = await agentReads;
   const agentLost = new Map(

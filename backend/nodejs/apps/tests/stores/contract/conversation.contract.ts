@@ -2024,7 +2024,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listStepsOfRuns(org, s._id, []), 'no run').to.deep.equal([]);
     });
 
-    it('listLabelledAnswers reads the labels answers keep, with the lists beside them, of one chat up to a place in it', async () => {
+    it('listLabelledAnswers reads the labels answers keep, with the lists beside them and their versions, of one chat up to a place in it', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user), other = await open(org, user);
       const label = { complete: true, sources: [{ kind: 'indexed', recordId: 'rec-1' }] };
@@ -2038,10 +2038,20 @@ export function describeConversationContract(fx: ConversationFixture): void {
         7,
       );
       await repo.appendMessages(other._id, org, [answer({ label })]);
-      const [first, empty, both, failed] = [rows[1]!.seq, rows[2]!.seq, rows[4]!.seq, rows[5]!.seq];
-      expect(await repo.listLabelledAnswers(org, s._id, failed)).to.deep.equal([
-        { seq: first, label }, { seq: empty, label: { complete: true, sources: [] } }, { seq: both, label, ...lists }, { seq: failed, label },
+      const [first, both, failed] = [rows[1]!.seq, rows[4]!.seq, rows[5]!.seq];
+      const at = (i: number) => {
+        const { seq, labelVer } = rows[i]!;
+        expect(labelVer).to.be.a('string');
+        return { seq, labelVer };
+      };
+      const read = await repo.listLabelledAnswers(org, s._id, failed);
+      expect(read).to.deep.equal([
+        { ...at(1), label }, { ...at(2), label: { complete: true, sources: [] } }, at(3), { ...at(4), label, ...lists }, { ...at(5), label },
       ]);
+      // Written again, it comes with its new version and what is kept with that.
+      const remade = await repo.replaceMessage(rows[4]!._id, org, answer({}));
+      expect(remade?.labelVer).to.be.a('string').and.not.equal(rows[4]!.labelVer);
+      expect((await repo.listLabelledAnswers(org, s._id, both)).at(-1)).to.deep.equal({ seq: both, labelVer: remade!.labelVer });
       expect(await repo.listLabelledAnswers(org, s._id, first), 'up to a place').to.have.length(1);
       expect(await repo.listLabelledAnswers(fx.newId(), s._id, failed), 'another org').to.deep.equal([]);
       expect(await repo.listLabelledAnswers(org, 'no-id', failed), 'no chat').to.deep.equal([]);
@@ -3586,7 +3596,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const shown = await redactMessagesFor(undefined as never, viewerOf(reader, org), rows, () => user, { known: newReadable(), whole: true });
         return shown.map((m) => (m as { answerHidden?: unknown }).answerHidden);
       };
-      setConversationRepository(fx.unbound);
+      setConversationRepository(repo);
       try {
         const unnamed = { redacted: true, reason: 'sources_not_known' };
         expect(await answers(fx.newId())).to.deep.equal([unnamed, unnamed, undefined]);
