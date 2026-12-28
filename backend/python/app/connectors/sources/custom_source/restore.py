@@ -189,10 +189,7 @@ async def _main(argv: list[str]) -> int:
     opening.add_argument("--source", required=True)
     args = parser.parse_args(argv)
 
-    from app.edition_config import build_graph_data_store
-    from app.edition_containers import ConnectorAppContainer
-
-    container = ConnectorAppContainer.init(_JOB)
+    container = edition_services.connector_app_container().init(_JOB)
     if (on_command := edition_services.custom_source_edition().on_command) is not None:
         on_command(container)
     # Not through the container's data store: an edition may start work of the running service when that is made.
@@ -201,7 +198,7 @@ async def _main(argv: list[str]) -> int:
     async def open_processor(org_id: str) -> DataSourceEntitiesProcessor:
         """As the service makes it, on a store and settings of this org alone."""
         config, store = await edition_services.scope_org_resources(
-            container, build_graph_data_store(logger, graph_provider, org_id), org_id)
+            container, edition_services.build_graph_data_store(logger, graph_provider, org_id), org_id)
         processor = edition_services.get_data_entities_processor_cls()(logger, store, config)
         processor.org_id = org_id
         return processor
