@@ -36772,6 +36772,13 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    IngestServiceFailed:
+      description: 'The service that keeps the credentials failed (`502`) or did not answer in time (`504`):
+        read the list again before you send the request again.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     IngestAdminNotAuthenticated:
       description: Not signed in (`not_authenticated`).
       content:
@@ -76485,8 +76492,12 @@ paths:
           $ref: '#/components/responses/IngestAdminNotFound'
         '429':
           $ref: '#/components/responses/IngestTooManyRequests'
+        '502':
+          $ref: '#/components/responses/IngestServiceFailed'
         '503':
           $ref: '#/components/responses/IngestServerBusy'
+        '504':
+          $ref: '#/components/responses/IngestServiceFailed'
     post:
       tags:
       - Custom Source Admin
@@ -76536,8 +76547,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
           $ref: '#/components/responses/IngestTooManyRequests'
+        '502':
+          $ref: '#/components/responses/IngestServiceFailed'
         '503':
           $ref: '#/components/responses/IngestServerBusy'
+        '504':
+          $ref: '#/components/responses/IngestServiceFailed'
   /connectors/{connectorId}/ingest-admin/credentials/{clientId}:
     delete:
       tags:
@@ -76571,8 +76586,12 @@ paths:
           $ref: '#/components/responses/IngestAdminNotFound'
         '429':
           $ref: '#/components/responses/IngestTooManyRequests'
+        '502':
+          $ref: '#/components/responses/IngestServiceFailed'
         '503':
           $ref: '#/components/responses/IngestServerBusy'
+        '504':
+          $ref: '#/components/responses/IngestServiceFailed'
   /connectors/{connectorId}/ingest-admin/credentials/{clientId}/revoke-and-close:
     post:
       tags:
@@ -76629,8 +76648,12 @@ paths:
           $ref: '#/components/responses/IngestUnsupportedMedia'
         '429':
           $ref: '#/components/responses/IngestTooManyRequests'
+        '502':
+          $ref: '#/components/responses/IngestServiceFailed'
         '503':
           $ref: '#/components/responses/IngestServerBusy'
+        '504':
+          $ref: '#/components/responses/IngestServiceFailed'
   /connectors/{connectorId}/ingest-admin/settings:
     get:
       tags:
