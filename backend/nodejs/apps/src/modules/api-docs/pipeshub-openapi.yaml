@@ -68829,7 +68829,8 @@ paths:
         only the text of records a redaction was requested for. An id here says the request was recorded, not that the
         text is gone: the request is recorded before the text is cleared. `cited` lists those among the asked ids that
         a citation of the org, not yet redacted, names: the sweep leaves such a record until its redaction was asked
-        for or an admin allowed it. Not callable with a user's bearer token.
+        for or an admin allowed it. `requests` gives the request that reached each of `redacted` last, which
+        `/conversations/internal/records/withdraw` takes. Not callable with a user's bearer token.
       operationId: internalRedactedConversationRecords
       security:
         - scopedToken: []
@@ -68860,12 +68861,27 @@ paths:
                 type: object
                 required:
                   - redacted
+                  - requests
                   - cited
                 properties:
                   redacted:
                     type: array
                     items:
                       type: string
+                  requests:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        - recordId
+                        - request
+                      properties:
+                        recordId:
+                          type: string
+                        request:
+                          type: string
+                          nullable: true
+                          description: Null for a record an older release requested.
                   cited:
                     type: array
                     items:
@@ -68885,7 +68901,9 @@ paths:
         requested for and has not finished at this release's version: a run that failed part way, or one an older
         release ran before a later step existed. At most `limit` records in id order after the record `after`; `next`
         is the record the following page starts after, null at the end. The connectors service's deleted-record sweep
-        runs them again. Not callable with a user's bearer token.
+        runs them again. With `finished: true` the page is of the other requested records, whose redaction is finished:
+        the sweep takes back those requested for a record group or an app that still exists. Not callable with a user's
+        bearer token.
       operationId: internalUnfinishedConversationRecords
       security:
         - scopedToken: []
@@ -68906,6 +68924,9 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 1000
+                finished:
+                  type: boolean
+                  description: List the requested records whose redaction is finished instead.
       responses:
         '200':
           description: A page of the records whose redaction is unfinished.
@@ -68926,6 +68947,68 @@ paths:
                     nullable: true
         '400':
           description: The body is not a cursor and a limit of 1 to 1000.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/withdraw:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Take back redactions asked for something that still exists (service-to-service)
+      description: |
+        The connectors service's deleted-record sweep once took the record groups and apps an answer lists for deleted
+        records and asked for their redaction (`/conversations/internal/records/redact`). While such a request stays
+        recorded, finished or not, an answer that names the group or app is redacted again when a run is admitted to
+        its conversation or the conversation is copied. This route removes those requests, in the org named by the
+        scoped token, each only while `request` is still the one that reached the id last. Text already cleared stays
+        cleared. Not callable with a user's bearer token.
+      operationId: internalWithdrawConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - requests
+              properties:
+                requests:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - recordId
+                      - request
+                    properties:
+                      recordId:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                      request:
+                        type: string
+                        nullable: true
+                        minLength: 1
+                        maxLength: 64
+      responses:
+        '200':
+          description: How many requests were taken back.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - withdrawn
+                properties:
+                  withdrawn:
+                    type: integer
+        '400':
+          description: The body is not a list of 1 to 200 requests.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 

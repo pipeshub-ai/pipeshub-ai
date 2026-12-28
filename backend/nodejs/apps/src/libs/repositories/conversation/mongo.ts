@@ -138,6 +138,7 @@ import type {
   ErasureRequestDto,
   SessionDeletionDto,
   RecordRedactionDto,
+  RedactionRequestRef,
   UserSessionDto,
   ShareMarkRow,
   DeletedSessionCursor,
@@ -4242,20 +4243,46 @@ export class MongoConversationRepository implements ConversationRepository {
     );
   }
 
+  async reopenRedactions(
+    orgId: string,
+    recordIds: readonly string[],
+    request: string,
+  ): Promise<string[]> {
+    const ids = redactableRecordIds(recordIds);
+    if (!validIds(orgId) || ids.length === 0) return [];
+    const org = String(oid(orgId));
+    // Never an upsert: a request taken back before this is not there to update, and one updated first no longer carries
+    // the request `withdrawRedactions` was given.
+    await RedactedRecord.updateMany(
+      // By id alone, as in `listRedactedRecordIds`.
+      { _id: { $in: ids.map((id) => `${org}/${id}`) } },
+      { $set: { request }, $unset: { version: '', doneAt: '' } },
+      { writeConcern: { w: 'majority' } },
+    );
+    return this.listRedactedRecordIds(orgId, ids);
+  }
+
   async redactRecordText(
     orgId: string,
     recordIds: readonly string[],
-    opts: { beforeMarking?: () => Promise<void>; request?: string } = {},
+    opts: {
+      beforeMarking?: () => Promise<void>;
+      request?: string;
+      stillRequested?: boolean;
+    } = {},
   ): Promise<RecordRedactionDto> {
-    const ids = redactableRecordIds(recordIds);
+    const ids = opts.stillRequested
+      ? await this.listRedactedRecordIds(orgId, recordIds)
+      : redactableRecordIds(recordIds);
     const done: RecordRedactionDto = { citations: 0, messages: 0 };
     if (!validIds(orgId) || ids.length === 0) return done;
     const org = oid(orgId);
     // The records first: a sweep of an org whose graph is empty redacts again only these, so text written later goes too.
     // A caller's own request was recorded before its other steps: a later request since then stays the one to finish.
-    await this.requestRedaction(orgId, ids, opts.request ?? randomUUID(), {
-      ifAbsent: opts.request !== undefined,
-    });
+    if (!opts.stillRequested)
+      await this.requestRedaction(orgId, ids, opts.request ?? randomUUID(), {
+        ifAbsent: opts.request !== undefined,
+      });
     // Every citation of the records, redacted ones too: a call that stopped after them must still find their rows.
     const citations = await Citation.find(
       { 'metadata.orgId': orgId, 'metadata.recordId': { $in: ids } },
@@ -4703,6 +4730,42 @@ export class MongoConversationRepository implements ConversationRepository {
     return ids.filter((id) => redacted.has(id));
   }
 
+  async listRedactionRequests(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<RedactionRequestRef[]> {
+    const ids = redactableRecordIds(recordIds);
+    if (!validIds(orgId) || ids.length === 0) return [];
+    const org = String(oid(orgId));
+    const found = await RedactedRecord.find(
+      { _id: { $in: ids.map((id) => `${org}/${id}`) }, orgId: oid(orgId) },
+      { recordId: 1, request: 1 },
+    ).lean();
+    const requests = new Map(found.map((r) => [r.recordId, r.request ?? null]));
+    return ids.flatMap((recordId) => {
+      const request = requests.get(recordId);
+      return request === undefined ? [] : [{ recordId, request }];
+    });
+  }
+
+  async withdrawRedactions(
+    orgId: string,
+    requests: readonly RedactionRequestRef[],
+  ): Promise<number> {
+    if (!validIds(orgId) || requests.length === 0) return 0;
+    const org = String(oid(orgId));
+    const { deletedCount } = await RedactedRecord.bulkWrite(
+      requests.map(({ recordId, request }) => ({
+        deleteOne: {
+          // `null` matches a row without a request too (one an older release wrote).
+          filter: { _id: `${org}/${recordId}`, orgId: oid(orgId), request },
+        },
+      })),
+      { ordered: false, writeConcern: { w: 'majority' } },
+    );
+    return deletedCount;
+  }
+
   async finishRedaction(
     orgId: string,
     recordIds: readonly string[],
@@ -4727,17 +4790,22 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     after: string | null,
     limit: number,
+    opts: { finished?: boolean } = {},
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
     const rows = await RedactedRecord.find(
       {
         orgId: oid(orgId),
         ...(after !== null ? { recordId: { $gt: after } } : {}),
-        $or: [
-          { version: { $exists: false } },
-          { version: null },
-          { version: { $lt: CURRENT_REDACTION_VERSION } },
-        ],
+        ...(opts.finished === true
+          ? { version: { $gte: CURRENT_REDACTION_VERSION } }
+          : {
+              $or: [
+                { version: { $exists: false } },
+                { version: null },
+                { version: { $lt: CURRENT_REDACTION_VERSION } },
+              ],
+            }),
       },
       { recordId: 1 },
     )
