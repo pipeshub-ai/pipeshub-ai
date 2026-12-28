@@ -16877,7 +16877,7 @@ components:
             `access_check_unavailable`: access could not be confirmed; try again.
             `sources_not_known`: the answer used something
             whose readers can't be determined (a connector or MCP tool's result,
-            or code), so only the person who asked can read it; trying again
+            or code), so at most the person who asked can read it; trying again
             changes nothing. On the reader's own tool card it is said of someone
             else's answer in the same turn. In a shared chat, someone else's answer, judged
             by its label, gives one class of reason and never which source, tool,
