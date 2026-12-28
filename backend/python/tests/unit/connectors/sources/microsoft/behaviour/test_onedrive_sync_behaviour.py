@@ -57,6 +57,9 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectionCheckResult,
 )
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    SavedRecords,
+)
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.registry.filters import FilterCollection, IndexingFilterKey
 from app.connectors.core.sync import sync_runner
@@ -820,8 +823,9 @@ class TestDriveDeltaSync:
         assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
         assert unread_parts() == 1  # the run ends partial, not a plain success
 
+    @pytest.mark.parametrize("quarantined", [False, True])
     async def test_a_new_file_that_can_not_be_saved_is_passed_over_after_five_attempts_and_the_run_says_so(
-        self, cloud, tenant, db, checkpoints, monkeypatch
+        self, cloud, tenant, db, checkpoints, monkeypatch, quarantined
     ) -> None:
         feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
         feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
@@ -834,10 +838,12 @@ class TestDriveDeltaSync:
         await connector.run_sync()
         save = db.on_new_records
 
-        async def refuse_the_bad_one(records, **kwargs) -> None:
+        async def refuse_the_bad_one(records, **kwargs) -> SavedRecords | None:
             if any(record.external_record_id == "f-bad" for record, _ in records):
+                if quarantined and len(records) == 1:  # refused by the schema: reported, not raised
+                    return SavedRecords(saved=[], quarantined=[records[0][0].id])
                 raise RuntimeError("the row is locked")
-            await save(records, **kwargs)
+            return await save(records, **kwargs)
 
         with monkeypatch.context() as locked:
             locked.setattr(connector.data_entities_processor, "on_new_records", refuse_the_bad_one)

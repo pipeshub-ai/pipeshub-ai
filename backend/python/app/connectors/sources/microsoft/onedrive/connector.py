@@ -1347,7 +1347,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             self.logger.warning("OneDrive items could not be saved together; saving them one by one: %s", failure_reason(e))
         for record, permissions in records:
             try:
-                await self.data_entities_processor.on_new_records([(record, permissions)])
+                result = await self.data_entities_processor.on_new_records([(record, permissions)], report=True)
+                if result.quarantined:
+                    self._pass_over_record(record)
             except Exception as e:
                 log_skipped_part(self.logger, e, f"❌ Item {record.external_record_id} could not be saved; the sync goes on without it")
                 self._pass_over_record(record)
