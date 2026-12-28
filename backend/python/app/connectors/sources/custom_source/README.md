@@ -112,7 +112,9 @@ Text up to 1 MB goes into the item. Longer texts and files are uploaded first, w
 3. `POST /uploads/complete` with `{"uploads": ["<uploadId>"]}`. The answer holds a `contentRef`, which works for a day.
 4. Send the item with `"content": {"contentRef": "<contentRef>"}`.
 
-Not every file type is taken. Older Office files (`.doc`, `.xls`, `.ppt`) and `.pptx` are refused with `type_not_allowed`: send them as PDF.
+Accepted: PDF; Word (`.docx`, `.docm`, `.dotx`); Excel (`.xlsx`, `.xlsm`); PowerPoint (`.pptm`, `.potx`, not `.pptx`); `.csv`, `.tsv`, `.txt`, `.md`, `.html`, `.json`, `.yaml`, `.epub`, `.eml`, `.msg`, `.log` and common program files. Images (`.png`, `.jpg`, `.webp`, `.gif`, `.bmp`, `.tiff`, `.svg`) are accepted too, but their text is found only if your administrator has added an AI model that reads images. The full list is `x-ingest-file-types` in the OpenAPI file.
+
+Every other type is refused with `type_not_allowed`. Send older Office files (`.doc`, `.xls`, `.ppt`) and `.pptx` as PDF.
 
 An item without text takes `"content": {"none": "no_text"}`.
 

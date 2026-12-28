@@ -2,6 +2,7 @@
 
 import inspect
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -218,6 +219,17 @@ def test_the_accepted_types_are_these() -> None:
         "dart scala groovy lua sh bash"
     ).split())
     assert contract.TEXT_ENDINGS == {"text/plain": "txt", "text/markdown": "md", "text/html": "html"}
+
+
+def test_the_guide_names_only_file_types_that_are_accepted() -> None:
+    guide = (Path(contract.__file__).parent / "README.md").read_text(encoding="utf-8")
+    [accepted] = [line for line in guide.splitlines() if line.startswith("Accepted: ")]
+    [refused] = [line for line in guide.splitlines() if line.startswith("Every other type is refused")]
+    named, not_taken = (set(re.findall(r"`\.([a-z0-9]+)`", line)) for line in (accepted, refused))
+    assert {"docx", "xlsx", "eml", "png"} <= named
+    assert named - set(contract.FILE_TYPES) == {"pptx"}  # "not .pptx"
+    assert not_taken == {"doc", "xls", "ppt", "pptx"}
+    assert not not_taken & set(contract.FILE_TYPES)
 
 
 @pytest.mark.parametrize(
