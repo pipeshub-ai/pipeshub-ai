@@ -1,0 +1,219 @@
+"""An item that comes to another drive while nobody can read its sharing keeps the grants Drive confirms there, and no
+other: from a My Drive to a shared drive, the way back, and between shared drives."""
+
+import pytest
+from test_drive_workspace_sync_behaviour import (  # noqa: F401
+    ALICE,
+    BOB,
+    CAROL,
+    CONNECTOR_ID,
+    PARTNER,
+    Workspace,
+    no_pacing_delays,
+    reader,
+    ws,
+)
+
+from app.models.entities import User
+
+TEAM, DAVE = "team@example.com", "dave@example.com"
+
+
+async def _full_sync(ws: Workspace) -> None:  # noqa: F811
+    ws.sync_points.prepare_full_sync()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    try:
+        await ws.sync()
+    finally:
+        ws.records.full_sync_seen = None
+
+
+async def _run(ws: Workspace, then: str) -> None:  # noqa: F811
+    await (ws.sync() if then == "sync" else _full_sync(ws))
+
+
+@pytest.fixture
+def drives(ws: Workspace) -> Workspace:  # noqa: F811
+    """Two shared drives with readers only, and Bob's My Drive. Carol is in neither drive."""
+    w = ws.world
+    w.add_user(CAROL)
+    ws.records.active_users.append(User(id="u-carol", email=CAROL, is_active=True))
+    w.add_drive("sd-1", "One", {ALICE: "reader", BOB: "reader"})
+    w.add_drive("sd-2", "Two", {ALICE: "reader", BOB: "reader"})
+    w.folder("private", "Private", parent="root-bob", owner=BOB)
+    w.folder("shared", "Shared", parent="root-bob", owner=BOB, perms=[reader(CAROL)])
+    return ws
+
+
+def _to(ws: Workspace, item: str, parent: str, drive_id: str | None, *, perms: list | None = None) -> None:  # noqa: F811
+    w, before = ws.world, ws.world.files[item].meta.get("driveId")
+
+    def change() -> None:
+        w.files[item].meta.pop("owners", None)
+        if perms is not None:
+            w.files[item].perms[:] = perms
+        w._bump(item, parents=[parent], driveId=drive_id, **({} if drive_id else {"owners": [{"emailAddress": BOB}]}))
+
+    w._mutate(item, change)
+    if before:  # its old drive reports it as well
+        w.log.append(type(w.log[-1])(len(w.log) + 1, item, before, set(w.users)))
+
+
+def _people(ws: Workspace, item: str) -> set[str]:  # noqa: F811
+    return {who for who, *_ in ws.grants(item)}
+
+
+THEN = pytest.mark.parametrize("then", ["sync", "full sync"])
+
+
+@THEN
+@pytest.mark.parametrize("had", ["through its folder", "a share, taken back", "a share, kept"])
+async def test_from_a_my_drive_to_a_shared_drive(drives: Workspace, had: str, then: str) -> None:
+    ws = drives  # noqa: F811
+    inside = had == "through its folder"
+    ws.world.add_item("f", "f.txt", parent="shared" if inside else "private", owner=BOB, perms=[] if inside else [reader(CAROL)])
+    await ws.sync()
+    assert CAROL in _people(ws, "f")
+    _to(ws, "f", "sd-2", "sd-2", perms=[reader(CAROL)] if had == "a share, kept" else [])
+    for step in (then, "sync"):
+        await _run(ws, step)
+        assert (CAROL in _people(ws, "f")) == (had == "a share, kept")
+        assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.incomplete
+
+
+@THEN
+async def test_a_folder_and_what_is_in_it_from_a_my_drive_to_a_shared_drive(drives: Workspace, then: str) -> None:
+    ws = drives  # noqa: F811
+    ws.world.folder("dir", "Folder", parent="shared", owner=BOB)
+    ws.world.add_item("f", "f.txt", parent="dir", owner=BOB)
+    await ws.sync()
+    assert CAROL in _people(ws, "dir") & _people(ws, "f")
+    _to(ws, "dir", "sd-2", "sd-2")
+    _to(ws, "f", "dir", "sd-2")
+    await _run(ws, then)
+    assert CAROL not in _people(ws, "dir") | _people(ws, "f")
+
+
+@THEN
+@pytest.mark.parametrize("had", ["a share, taken back", "a share, kept", "the drive"])
+@pytest.mark.parametrize("to", ["another shared drive", "a My Drive"])
+async def test_out_of_a_shared_drive(drives: Workspace, to: str, had: str, then: str) -> None:
+    ws = drives  # noqa: F811
+    ws.world.folder("place", "Place", parent="sd-1", drive_id="sd-1")
+    ws.world.add_item("f", "f.txt", parent="place", drive_id="sd-1", perms=[] if had == "the drive" else [reader(CAROL)])
+    ws.world.drives["sd-1"]["members"][ALICE] = "organizer"
+    await ws.sync()
+    assert (CAROL in _people(ws, "f")) == (had != "the drive") and ws.records.records["f"].inherit_permissions
+    ws.world.drives["sd-1"]["members"][ALICE] = "reader"
+    kept = [reader(CAROL)] if had == "a share, kept" else []
+    _to(ws, "f", *(("sd-2", "sd-2") if to == "another shared drive" else ("private", None)), perms=kept)
+    ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
+    for step in (then, "sync"):
+        await _run(ws, step)
+        assert (CAROL in _people(ws, "f")) == (had == "a share, kept")
+        assert ws.records.records["f"].inherit_permissions == (to == "another shared drive")
+
+
+async def test_who_cannot_be_asked_does_not_keep_a_grant_of_the_old_drive(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(PARTNER), reader(CAROL)])
+    await ws.sync()
+    assert {PARTNER, CAROL} <= _people(ws, "f")
+    _to(ws, "f", "sd-2", "sd-2", perms=[])
+    await _full_sync(ws)
+    assert not {PARTNER, CAROL} & _people(ws, "f")
+
+
+async def test_a_group_of_the_old_drive_goes_and_a_member_who_opens_it_keeps_it(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
+    await ws.sync()
+    assert "GROUP" in {kind for _, kind, _ in ws.grants("f")}
+    _to(ws, "f", "sd-2", "sd-2", perms=[reader(CAROL)])
+    await _full_sync(ws)
+    assert "GROUP" not in {kind for _, kind, _ in ws.grants("f")} and CAROL in _people(ws, "f")
+
+
+async def test_an_answer_that_fails_leaves_the_item_where_it_was_until_it_is_read_again(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    before = ws.records.records["f"].external_record_group_id
+    _to(ws, "f", "sd-2", "sd-2", perms=[])
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == CAROL)
+    await _full_sync(ws)
+    assert ws.incomplete and ws.records.records["f"].external_record_group_id == before
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and CAROL not in _people(ws, "f")
+
+
+async def test_a_file_that_stays_is_not_asked_about(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1", perms=[reader(CAROL)])
+    ws.world.add_item("mine", "mine.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    for item in ("f", "mine"):
+        ws.world.rename(item, f"{item} 2.txt")
+    ws.http.requests.clear()
+    await ws.sync()
+    assert not [r for r in ws.http.requests if r.identity == CAROL and r.path.endswith(("/files/f", "/files/mine"))]
+
+
+@pytest.mark.parametrize("then", ["the file changes", "full sync"])
+async def test_who_could_not_be_asked_has_it_again_once_its_sharing_is_read(drives: Workspace, then: str) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(PARTNER)])
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2", perms=[reader(PARTNER)])
+    await ws.sync()
+    assert PARTNER not in _people(ws, "f")
+    ws.world.drives["sd-2"]["members"][ALICE] = "organizer"
+    if then == "the file changes":
+        ws.world.rename("f", "f 2.txt")
+    await _run(ws, "sync" if then == "the file changes" else then)
+    assert PARTNER in _people(ws, "f") and not ws.incomplete
+
+
+async def test_a_lasting_failure_is_asked_again_each_run_and_who_cannot_open_it_goes_at_once(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL), reader(DAVE)])
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2", perms=[])
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+    for _ in range(3):
+        ws.http.requests.clear()
+        await _full_sync(ws)
+        assert [r for r in ws.http.requests if r.identity == DAVE and r.path.endswith("/files/f")]
+        assert CAROL not in _people(ws, "f") and DAVE in _people(ws, "f")
+    ws.http.clear_faults()
+    await ws.sync()
+    assert DAVE not in _people(ws, "f") and ws.records.records["f"].external_record_group_id == "sd-2"
+
+
+async def test_each_stored_person_is_asked_once_for_each_item(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    people = [f"p{i}@example.com" for i in range(5)]
+    for i, email in enumerate(people):
+        ws.world.add_user(email)
+        ws.records.active_users.append(User(id=f"u-p{i}", email=email, is_active=True))
+    files = [f"x{i}" for i in range(60)]
+    for item in files:
+        ws.world.add_item(item, f"{item}.txt", parent="private", owner=BOB, perms=[reader(p) for p in people])
+    await ws.sync()
+    for item in files:
+        _to(ws, item, "sd-2", "sd-2", perms=[])
+
+    def asked() -> int:
+        return len([r for r in ws.http.requests if r.identity in people and r.path.startswith("/drive/v3/files/x")])
+    ws.http.requests.clear()
+    await _full_sync(ws)
+    assert not set(people) & set().union(*(_people(ws, item) for item in files))
+    assert asked() == len(people) * len(files)
+    await _full_sync(ws)
+    assert asked() == len(people) * len(files)
