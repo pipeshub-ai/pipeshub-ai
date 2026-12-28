@@ -16,6 +16,7 @@ from app.connectors.services.connector_delete_request import (
 from app.connectors.services.storage_release import list_pending_storage_releases
 from app.services.graph_db.conditions import Cond, holds
 from app.utils.store_deadline import store_timeout
+from harness_core.testing.virtual_time import on_virtual_time
 from tests.support.in_memory_config import InMemoryConfigService
 
 log = logging.getLogger("test")
@@ -363,6 +364,23 @@ async def test_a_mark_nobody_answered_is_still_cleared() -> None:
         raise TimeoutError
 
     graph.update_nodes_if = written_unanswered  # type: ignore[method-assign]
-    with pytest.raises(TimeoutError):
+    with pytest.raises(ConnectorBusyError):
         await _request(graph, _Producer(), "IDLE")
     assert graph.node is not None and graph.node["status"] is None
+
+
+@on_virtual_time
+async def test_a_graph_that_never_answers_ends_the_wait() -> None:
+    graph = _Graph("IDLE")
+
+    async def silent(*_: object) -> None:
+        await asyncio.Event().wait()
+
+    clear, graph.update_node_fields_if_match = graph.update_node_fields_if_match, silent  # type: ignore[method-assign]
+    unmarked = await asyncio.wait_for(connector_delete_request._unmark(graph, "c1", 1, logging.getLogger("t")), 60)
+    assert unmarked is None
+    graph.update_node_fields_if_match = clear  # type: ignore[method-assign]
+    graph.update_nodes_if = silent  # type: ignore[method-assign]
+    with pytest.raises(ConnectorBusyError):
+        await asyncio.wait_for(_request(graph, _Producer(), "IDLE"), 60)
+    assert graph.node == {"_key": "c1", "type": "RSS", "status": "IDLE"}
