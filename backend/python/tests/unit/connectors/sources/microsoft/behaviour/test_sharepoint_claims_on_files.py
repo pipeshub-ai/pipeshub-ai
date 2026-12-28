@@ -664,7 +664,7 @@ class TestAFileThatCannotBeRead:
         save = connector.drive_delta_sync_point.update_sync_point
 
         async def dies(key: str, sync_point_data: dict[str, Any], *rest: object) -> Any:  # noqa: ANN401
-            if sync_point_data.get("owed") if before == "it is noted" else set(sync_point_data) == {"readWith", "owed"}:
+            if sync_point_data.get("owed") if before == "it is noted" else set(sync_point_data) == {"readWith", "owed", "owedDrafts"}:
                 raise asyncio.CancelledError
             return await save(key, sync_point_data, *rest)
 

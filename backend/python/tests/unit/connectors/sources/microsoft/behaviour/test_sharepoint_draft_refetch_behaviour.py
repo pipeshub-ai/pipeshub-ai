@@ -180,9 +180,12 @@ def reindexed(db: FakeRecordsDb) -> list[str]:
     return [r.external_record_id for r in db.content_updates]
 
 
-async def sync_site(connector: SharePointConnector) -> None:
-    """One run's sync of the site: its per-run reads (draft settings among them) start empty, as in ``run_sync``."""
+async def sync_site(connector: SharePointConnector, *, groups_read: bool = False) -> None:
+    """One run's sync of the site: its per-run reads (draft settings among them) start empty, as in ``run_sync``. Only a run that
+    has read the site's groups lists a library again for what it is owed."""
     connector._reset_permission_caches()
+    if groups_read:
+        connector._site_groups_read.add(SITE_ID)
     await connector._sync_site_content(site_record_group(connector))
 
 
@@ -542,6 +545,48 @@ class TestFiles:
         assert tokens(api) == [None, "d1", None, "d2"]
         assert reindexed(db) == ["i1"]
 
+    async def test_a_file_unread_under_unread_settings_is_listed_for_again(self, connector, api, db, checkpoints) -> None:
+        """What is noted for it names no settings then, and is stored all the same."""
+        for item_id in ("i1", "i2"):
+            serve_item(api, item_id, [])
+        delta_pages(api, {None: page([draft_file("i1", version=2)], delta_link=delta_url("d1"))})
+        await sync_site(connector)
+        link = checkpoints.values_for(f"{SITE_ID}/{DRIVE_ID}")
+        link["readWith"] = None  # as before an update that lists each library in full once
+        delta_pages(api, {None: page([draft_file("i1", version=2), draft_file("i2", version=2)], delta_link=delta_url("d2")),
+                          "d1": page([], delta_link=delta_url("d1"))})
+
+        def settings_refused(request: httpx.Request) -> httpx.Response:
+            if "DraftVersionVisibility" in api.query(request).get("$select", ""):
+                return httpx.Response(503)
+            return json_response(rest_body({"Id": LIST_ID, "HasUniqueRoleAssignments": False}))
+
+        api.on("GET", LIBRARY_REST, settings_refused)
+        api.on("GET", f"{WEB_REST}/GetFileById('{UID['i2']}')/ListItemAllFields", httpx.Response(503))
+        await sync_site(connector, groups_read=True)
+        assert "i2" not in db.records
+        assert link["owed"][0] == 1 and link["owedDrafts"] is None and link["deltaLink"] == delta_url("d1")
+
+        library(api, EDITORS_ONLY)
+        for item_id in ("i1", "i2"):
+            file_state(api, item_id, EDITORS_ONLY, "1.0", ["1.0"])
+        await sync_site(connector, groups_read=True)
+        assert "i2" in db.records and not link["owed"] and link["deltaLink"] == delta_url("d2")
+
+    @pytest.mark.parametrize("noted", [[4, 0, 0], [4, 0, 0, None], [4, 0, 0, "the settings, as a digest"]], ids=["", "no settings", "settings"])
+    async def test_what_an_earlier_version_noted_is_read(self, connector, api, db, checkpoints, noted) -> None:
+        """PostgreSQL and ArangoDB took a list with the settings' digest at its end."""
+        delta_pages(api, {None: page([draft_file("i1", version=2)], delta_link=delta_url("d1")), "d1": page([], delta_link=delta_url("d1"))})
+        serve_item(api, "i1", [])
+        library(api, ANY_READER)
+        await sync_site(connector, groups_read=True)
+        link = checkpoints.values_for(f"{SITE_ID}/{DRIVE_ID}")
+        link["owed"] = noted
+
+        await sync_site(connector, groups_read=True)
+
+        assert tokens(api) == [None, "d1", None] and not link["owed"]
+
     @pytest.mark.parametrize("before", ["readers saw drafts", "no run had looked at the settings"])
     async def test_a_file_refused_for_good_leaves_no_other_with_the_text_of_its_draft(
         self, connector, api, db, checkpoints, monkeypatch, before,
@@ -555,9 +600,7 @@ class TestFiles:
             earlier = tokens(api).count(None)
             for _ in range(count):
                 clock[0] += 3_600_000
-                connector._reset_permission_caches()
-                connector._site_groups_read.add(SITE_ID)
-                await connector._sync_site_content(site_record_group(connector))
+                await sync_site(connector, groups_read=True)
             return tokens(api).count(None) - earlier
 
         for item_id in ("i1", "i2"):

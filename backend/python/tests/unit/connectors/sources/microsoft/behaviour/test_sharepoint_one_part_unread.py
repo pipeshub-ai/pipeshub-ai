@@ -40,6 +40,7 @@ from sharepoint_behaviour_fakes import (
     root_item,
     route_sharepoint_http,
     serve_library_permissions,
+    serve_site_pages_permissions,
     site_payload,
     sp_group,
     sp_user,
@@ -450,14 +451,51 @@ class TestAWholeSite:
         assert library.asked() == [None, None, "d0", "d0", None, "d0", "d0"]
 
 
-async def test_one_library_holds_up_neither_the_other_nor_the_pages(synced, api, library, db) -> None:
+def serve_second(api: Any, **s1: Any) -> str:  # noqa: ANN401
+    """A second library in Eng, listed after the first, with s1.pdf, which every list of changes names. Its id."""
     second, root = "b!second", {**root_item(), "id": "root-second", "parentReference": {"driveId": "b!second"}}
-    filed = file("s1", "s1.pdf", "root-second")
+    filed = {**file("s1", "s1.pdf", "root-second"), **s1}
     filed["parentReference"]["driveId"] = second
     api.on("GET", drive_path(), page([drive_payload(), drive_payload(second, "Second")]))
     api.on("GET", f"/v1.0/drives/{second}/root", root)
     api.on("GET", delta_path(second), page([root, filed], delta_link=delta_url("s", second)))
     serve_library_permissions(api, drive_id=second)
+    return second
+
+
+async def test_a_file_that_cannot_be_read_leaves_nobody_on_the_next_library_and_the_pages(synced, api, library, db, checkpoints) -> None:
+    """Its library is listed in full in that hour, and what is noted there for the file has to be a value that each store takes:
+    refused, the note ends the site's run, and Bo stays on all that comes after it."""
+    own_access(api, library, "t1", readers=(ANA, BO))
+    number, unique_id = 51, "00000051-0000-4000-8000-000000000000"
+    second = serve_second(api, sharepointIds={"listItemUniqueId": unique_id})
+    api.on("GET", f"/v1.0/drives/{second}/items/s1/permissions", page([]))
+    serve_library_permissions(api, unique_items=(OWN["t1"], (number, unique_id)))
+
+    def shared_with(*people: dict[str, Any]) -> None:
+        roles = tuple(role_assignment(who, "Read") for who in people)
+        api.on("GET", f"{LIBRARY_REST}/items({number})/roleassignments", rest_results(*roles))
+        serve_site_pages_permissions(api, ((3, "home"),), {3: roles})
+
+    shared_with(ANA, BO)
+    library.changed(library.items["t1"])
+    assert await run(synced) == "succeeded"
+    both = {"ana@contoso.com", "bo@contoso.com"}
+    assert [readers_of(db, item_id) for item_id in ("t1", "s1", "home")] == [both] * 3
+    link = checkpoints.values_for(f"{SITE_ID}/{DRIVE_ID}")
+    link["readWith"], began = None, link["deltaLink"]  # as before an update that lists each library in full once
+
+    shared_with(ANA)
+    api.on("GET", roles_on("t1"), REFUSED)
+    library.changed(library.items["t1"])
+    assert await run(synced) == "partial"
+
+    assert [readers_of(db, item_id) for item_id in ("t1", "s1", "home")] == [both, {"ana@contoso.com"}, {"ana@contoso.com"}]
+    assert link["owed"][0] == 1 and link["deltaLink"] == began
+
+
+async def test_one_library_holds_up_neither_the_other_nor_the_pages(synced, api, library, db) -> None:
+    second = serve_second(api)
     assert await run(synced) == "succeeded" and "s1" in stored(db)
 
     for path in (f"/v1.0/drives/{second}", f"/v1.0/drives/{second}/root", delta_path(second)):

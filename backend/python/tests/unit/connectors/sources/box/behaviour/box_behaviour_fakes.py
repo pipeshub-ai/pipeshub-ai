@@ -41,6 +41,7 @@ from app.connectors.core.sync.run_context import (
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.sources.client.box import box as box_client
 from tests.support.config_double import bridge_cas_class
+from tests.support.neo4j_values import storable
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -1519,11 +1520,7 @@ class FakeCheckpointStore:
         return self.sync_points.get(key)
 
     async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
-        # As Neo4j stores a sync point (SET sp += $data): a property is a plain value or a list of them, never a map.
-        for name, value in data.items():
-            if isinstance(value, dict) or (isinstance(value, list) and any(isinstance(v, (dict, list)) for v in value)):
-                raise TypeError(f"sync point property {name!r} holds a map; Neo4j refuses it")
-        self.sync_points.setdefault(key, {}).update(data)
+        self.sync_points.setdefault(key, {}).update(storable(data))
 
     async def delete_sync_point(self, key: str) -> None:
         self.sync_points.pop(key, None)

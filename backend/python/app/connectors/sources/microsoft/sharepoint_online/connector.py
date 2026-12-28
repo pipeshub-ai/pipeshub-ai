@@ -2034,12 +2034,13 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         # What the last full listing could not read, or held back, is owed: how often it was listed for that, and when. Each of
         # the next runs lists the library again, up to the fifth time, then one a day: a file refused for good must not have its
         # library listed every hour for ever.
-        tries, last, folder_unread, owed_drafts = ([*((sync_point or {}).get('owed') or ()), 0, 0, 0, 0])[:4]
+        # Numbers only, and the draft settings it was listed under in a field of their own: Neo4j stores no list of two kinds.
+        tries, last, folder_unread = ([*((sync_point or {}).get('owed') or ()), 0, 0, 0])[:3]
         due = site_id in self._site_groups_read and tries and (tries < 5 or not 0 <= get_epoch_timestamp_in_ms() - last < 86_400_000)
         # Changed draft settings may have changed what readers see of every file, also in a library that is owed a listing: at once,
         # unless its last one was read under these settings.
         drafts_key = f"library/{drive_id}"
-        drafts_moved = drafts_key in self._drafts_changed and not (tries and owed_drafts == self._drafts_changed[drafts_key])
+        drafts_moved = drafts_key in self._drafts_changed and not (tries and (sync_point or {}).get('owedDrafts') == self._drafts_changed[drafts_key])
         # Everything is listed as well: after the changes, whose link stays saved, marked None, until it is through.
         again = bool(moved or due or drafts_moved) and not listing_everything
 
@@ -2270,10 +2271,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # It came to its end, so it is not repeated every hour for the items it could not read or holds back. They keep what
                 # they had, and the link stays where the changes left it: an item they name is asked for in every run. A folder among
                 # them still names who it did: what comes back in this library waits for the next listing.
-                await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"readWith": self._read_with(site_id, read_with)[0], "owed": [tries + 1, get_epoch_timestamp_in_ms(), int(bool(below.unread_folders)), self._drafts_listed_under(drafts_key)]})
+                await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"readWith": self._read_with(site_id, read_with)[0], "owed": [tries + 1, get_epoch_timestamp_in_ms(), int(bool(below.unread_folders))], "owedDrafts": self._drafts_listed_under(drafts_key)})
             if not item_failed and not relist and not restores:
                 # Asked again: a group read meanwhile (_store_new_group) may hold a claim, too.
-                await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": None, "deltaLink": result.get('delta_link'), "filters": applied, "readWith": None if again else self._read_with(site_id, read_with)[0], **({"owed": [tries + 1, get_epoch_timestamp_in_ms(), 0, self._drafts_listed_under(drafts_key)] if unanswered else None} if listing_everything else {})})
+                await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": None, "deltaLink": result.get('delta_link'), "filters": applied, "readWith": None if again else self._read_with(site_id, read_with)[0], **({"owed": [tries + 1, get_epoch_timestamp_in_ms(), 0] if unanswered else None, "owedDrafts": self._drafts_listed_under(drafts_key) if unanswered else None} if listing_everything else {})})
                 if went_on and not listing_everything and not again:  # what changed since it was cut, on the pages before that, too
                     went_on, began, url = False, result.get('delta_link'), result.get('delta_link')
                     listed.clear()  # which items have permissions of their own is read after its first answer, too
@@ -2283,7 +2284,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             url = None
 
         if again:
-            await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"readWith": None, **({"owed": None} if moved or drafts_moved else {})})
+            await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"readWith": None, **({"owed": None, "owedDrafts": None} if moved or drafts_moved else {})})
             async for written in self._process_drive_delta(site_id, drive_id, **dates, everything=True):
                 yield written
 

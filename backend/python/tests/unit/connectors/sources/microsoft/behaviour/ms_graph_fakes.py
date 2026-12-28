@@ -36,6 +36,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
 from app.services.graph_db.common.record_visibility import is_live_record
+from tests.support.neo4j_values import storable
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -215,7 +216,7 @@ def bearer(request: httpx.Request) -> str:
 
 
 class FakeCheckpointStore:
-    """In-memory sync points with ArangoDB ``UPDATE`` (merge) semantics."""
+    """In-memory sync points with ArangoDB ``UPDATE`` (merge) semantics. Refuses the values that Neo4j refuses."""
 
     def __init__(self) -> None:
         self.sync_points: dict[str, dict[str, Any]] = {}
@@ -228,14 +229,14 @@ class FakeCheckpointStore:
         return dict(stored) if stored is not None else None
 
     async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
-        self.writes.append((key, dict(data)))
+        self.writes.append((key, storable(data)))
         self.sync_points.setdefault(key, {}).update(data)
 
     async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
         stored = self.sync_points.get(key)
         if stored is None or any(stored.get(field) != value for field, value in expected.items()):
             return False
-        self.writes.append((key, dict(data)))
+        self.writes.append((key, storable(data)))
         stored.update(data)
         return True
 
