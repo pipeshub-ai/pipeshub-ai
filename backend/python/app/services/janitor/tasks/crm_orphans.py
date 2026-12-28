@@ -181,8 +181,8 @@ class CrmOrphansTask:
                 with for_org(org_id, job=f"janitor.{self.name}"):
                     page = await sweep_page(graph, org_id, phase, after, limit=self.page_size, dry_run=ctx.dry_run)
             except Exception as exc:
-                # The others keep their turn, and the next run takes this one again. The batch ends: during an outage the
-                # next one fails on its first read, and the runner waits.
+                # The others keep their turn, and this one has its next in the walk that starts after this one. The batch
+                # ends: during an outage the next one fails on its first read, and the runner waits.
                 result.failed = 1
                 log_failure(ctx.logger, "janitor.crm_orphans.failed", exc, include_error_text=False, org_id=org_id, phase=phase)
             if page.deleted or page.kept:

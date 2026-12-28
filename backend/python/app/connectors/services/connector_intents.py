@@ -88,6 +88,10 @@ class ConnectorIntentStore:
         self.error_type = error_type
         self.what = what
 
+    def _combined(self, entries: list[dict[str, Any]]) -> dict[str, Any]:
+        """What one connector's entries say together."""
+        return _merged(entries, self.keep_first)
+
     def prefix(self, org_id: str, connector_id: str) -> str:
         return f"{self.directory}{org_id}/{connector_id}/"
 
@@ -263,5 +267,5 @@ class ConnectorIntentStore:
                 values.append(earlier)
                 extra[UNSCOPED_AT] = earlier.get("requestedAt")
             if values:
-                intents.append({**_merged(values, self.keep_first), **extra})
+                intents.append({**self._combined(values), **extra})
         return sorted(intents, key=lambda i: (int(i.get("requestedAt") or 0), str(i["connectorId"])))

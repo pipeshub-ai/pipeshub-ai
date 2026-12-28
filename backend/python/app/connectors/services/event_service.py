@@ -169,6 +169,10 @@ async def _delete_turn(org_id: str) -> AsyncIterator[None]:
         yield
 
 
+# (org, connector) whose delete has put it back and is only finishing.
+_restored_here: set[tuple[str, str]] = set()
+
+
 def delete_runs_here(org_id: str, connector_id: str) -> bool:
     """Whether this process runs the connector's delete, or has it waiting for its turn."""
     return connector_delete_task_manager.is_running(_delete_task_key(org_id, connector_id))
@@ -803,7 +807,8 @@ class EventService:
             self.logger.info(f"Handling {connector_name} connector event: {action}")
 
             bound = peek()
-            if action != "delete" and bound is not None and delete_runs_here(str(bound.org_id), str(payload.get("connectorId"))):
+            here = (str(bound.org_id), str(payload.get("connectorId"))) if bound is not None else None
+            if action != "delete" and here is not None and here not in _restored_here and delete_runs_here(*here):
                 # The delete no longer holds the queue, so an event sent before it can come while it runs.
                 self.logger.info(f"Dropping the {action} event of a connector that is being deleted")
                 return True
@@ -2456,6 +2461,10 @@ class EventService:
             run.app = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
             if run.app is None or run.intent.get("previousIsActive") is None:
                 return False
+            # Every entry counts: a newer request may be ``ASKED`` beside an older one whose run has removed something.
+            now = await read_pending_storage_release(self.app_container.config_service(), run.org_id, connector_id) or {}
+            if now.get("state") != ASKED:
+                return False
             if not await set_storage_release_state(
                 self.app_container.config_service(), run.intent, PUT_BACK, expected=(ASKED,),
                 putBackSeq=int(run.app.get("toggleSeq") or 0) + 1,
@@ -2490,15 +2499,21 @@ class EventService:
                 {connector_id: {"status": None, "isActive": was_active, **numbers, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}},
                 [Cond("status", NOT_NULL), Cond("toggleSeq", IS_NULL) if stored is None else Cond("toggleSeq", EQ, stored)],
             )
-        if restored:
-            self.logger.info(f"Reverted status for connector {connector_id}")
-            await self._clear_cache_marks(org_id, connector_id)
-            if was_active:
-                await self._queue_parked_records(org_id, connector_id, app)
-            await self._delete_notices().reverted(
-                org_id, app, run.intent.get("initiatedBy"), dedupe_key=f"connectorDeleteReverted:{connector_id}:{number}",
-            )
-        await clear_pending_storage_release(self.app_container.config_service(), run.intent)
+        here = (org_id, connector_id)
+        try:
+            if restored:
+                self.logger.info(f"Reverted status for connector {connector_id}")
+                # People use it again from here on, so an event that comes while the rest is done is a new one.
+                _restored_here.add(here)
+                await self._clear_cache_marks(org_id, connector_id)
+                if was_active:
+                    await self._queue_parked_records(org_id, connector_id, app)
+                await self._delete_notices().reverted(
+                    org_id, app, run.intent.get("initiatedBy"), dedupe_key=f"connectorDeleteReverted:{connector_id}:{number}",
+                )
+            await clear_pending_storage_release(self.app_container.config_service(), run.intent)
+        finally:
+            _restored_here.discard(here)
 
     async def _queue_parked_records(self, org_id: str, connector_id: str, app: dict[str, Any]) -> None:
         """Turning the connector off for its delete parked its queued files; this queues them again, without a sync. Best

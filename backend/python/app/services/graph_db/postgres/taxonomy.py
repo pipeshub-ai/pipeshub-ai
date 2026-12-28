@@ -274,10 +274,13 @@ class TaxonomyMixin(PgBase):
                 JOIN graph.nodes r ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id
                 WHERE e.org_id = $1 AND e.coll = $2 AND e.to_coll = $3 AND e.to_id = $4 AND e.from_coll = 'records' AND r.doc->>'orgId' = $5
                   AND ($6::text IS NULL OR e.doc->>$7::text = $6::text)""", *match), transaction) or 0)
-        target = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.move_taxonomy_edges_target */ SELECT n.doc->>'orgId' AS org FROM graph.nodes n
-            WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3""", org, collection, to_key), transaction)
-        check_edge_move_target(collection, to_key, org_id, found=target is not None, target_org=target["org"] if target else None,
-                               provenance=provenance, only_merged_from=only_merged_from)
+        async def check_target() -> None:
+            target = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.move_taxonomy_edges_target */ SELECT n.doc->>'orgId' AS org FROM graph.nodes n
+                WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3""", org, collection, to_key), transaction)
+            check_edge_move_target(collection, to_key, org_id, found=target is not None, target_org=target["org"] if target else None,
+                                   provenance=provenance, only_merged_from=only_merged_from)
+
+        await check_target()
         # A forward move keeps an edge's first provenance, so a chain of merges still knows where each edge came from; a restore sets it (None
         # removes it), and a restore of a migration clears the merge history too.
         clear_merge = only_merged_from is not None and provenance == "migratedFrom"
@@ -307,7 +310,8 @@ class TaxonomyMixin(PgBase):
                   AND e.to_coll = $3 AND e.to_id = $4 AND e.ekey = m.ekey RETURNING 1)
                 SELECT count(*) FROM gone""", *match, ids, to_key, set_merged_from, clear_merge), transaction, write=True) or 0)
             total += moved
-            if not moved:       # found but not moved (changed underneath, or the target went): reading again would find the same batch for ever
+            if not moved:       # found but not moved: reading again would find the same batch for ever
+                await check_target()      # raises when it went meanwhile, or the caller would point the merged node at nothing
                 return total
 
     async def find_legacy_taxonomy_nodes(self, collection: str, org_id: str, limit: int, after_key: str | None = None, transaction: str | None = None) -> list[dict[str, Any]]:

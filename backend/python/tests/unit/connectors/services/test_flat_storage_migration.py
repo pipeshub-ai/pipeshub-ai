@@ -2,10 +2,13 @@
 storage) are moved under their owner's path; one replica leads, progress is
 resumable per org, and a pass that hit failures is run again."""
 
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 
+from app.connectors.core.base.data_processor.storage_cleanup import Handover
 from app.connectors.services.flat_storage_migration import (
     MAX_PASSES,
     FlatStorageMigration,
@@ -344,3 +347,15 @@ async def test_a_copy_several_connectors_hold_goes_to_one_that_stays_and_is_anno
     assert moved.call_args.args[4] == "records/conn/b"
     assert len(announced) == 1 and not [k for k in kv.data if "/handover/" in k]
     assert kv.data[KEY]["moved"] == 1 and kv.data[KEY]["done"] is True
+
+
+@pytest.mark.parametrize(("error", "waits"), [
+    (aiohttp.ClientConnectorError(MagicMock(), OSError("refused")), False), (TimeoutError(), True),
+])
+async def test_only_a_move_storage_may_have_got_is_waited_for(error: Exception, waits: bool) -> None:
+    """While a handover may still be under way every release of the organisation waits, up to ten minutes."""
+    m, _ = _migration([], {})
+    handover = Handover(time.monotonic())
+    with patch(MOVE, AsyncMock(side_effect=error)), pytest.raises(type(error)):
+        await m._move_copy("org-1", "http://node", {}, "v1", [_holder("r1")], {}, handover)
+    assert handover.unanswered is waits

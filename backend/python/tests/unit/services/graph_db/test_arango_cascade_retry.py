@@ -357,3 +357,13 @@ async def test_an_edge_collection_that_fails_once_is_tried_again_and_the_delete_
     p._delete_edges_by_connector_id = AsyncMock(side_effect=[(3, ["permission"]), (2, [])])
     result = await p.delete_connector_instance("c1", "o1")
     assert result["success"] is True and result["deleted_edges_count"] == 5
+
+
+@pytest.mark.asyncio
+async def test_labels_are_put_back_also_when_the_late_edge_sweep_fails(p) -> None:
+    """Only this delete still has the labels it removed and a record was linked to meanwhile."""
+    p._clear_edges = AsyncMock(side_effect=ConnectionError("the store blinked"))
+    p._put_linked_labels_back = AsyncMock()
+    result = await p.delete_connector_instance("c1", "org1")
+    assert result["success"] is True
+    p._put_linked_labels_back.assert_awaited_once()

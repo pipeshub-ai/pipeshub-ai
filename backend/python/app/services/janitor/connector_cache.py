@@ -3,10 +3,14 @@
 GitHub Teams and GitLab keep repositories in a local cache, and its cleaner runs as part of their syncs. After the last
 such connector is deleted, or on a host none of them syncs on any more, nothing else would remove the source code. A
 directory in use by a running git process is left for the next run, and one of a connector that exists is never touched.
+
+The cache root is a setting, so it may hold other people's files too. Only a folder named like a connector is ever taken
+for one that is gone.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from typing import TYPE_CHECKING
 
@@ -22,6 +26,9 @@ from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from app.services.janitor.task import JanitorContext
+
+
+_CONNECTOR_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")  # as the connector registry makes them
 
 
 class ConnectorCacheOrphansTask:
@@ -42,6 +49,8 @@ class ConnectorCacheOrphansTask:
             raise RuntimeError("the graph provider is not ready")
 
         async def status(_org: str, connector: str) -> str | None:
+            if not _CONNECTOR_ID.fullmatch(connector):
+                return "NOT_A_CONNECTOR"
             app = await graph.get_document(connector, CollectionNames.APPS.value, raise_on_error=True)
             return None if app is None else app.get("status") or "ACTIVE"
 

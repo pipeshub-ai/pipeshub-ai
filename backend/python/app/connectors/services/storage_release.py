@@ -109,7 +109,17 @@ class StorageReleaseIntentError(Exception):
     """The intent could not be recorded; the deletion must not go ahead."""
 
 
-_STORE = ConnectorIntentStore(PENDING_DIRECTORY, StorageReleaseIntentError, "storage release", keep_first=INTENT_FIELDS)
+class _StorageReleases(ConnectorIntentStore):
+    def _combined(self, entries: list[dict[str, Any]]) -> dict[str, Any]:
+        """A delete can be asked for again while an earlier request's run has begun: a sync wrote over the mark. What that
+        run removed is gone whatever the newer entry says, so together they are a delete that has begun."""
+        combined = super()._combined(entries)
+        if combined.get("state") == ASKED and any(e.get("state") in (DELETE_BEGUN, ROWS_GONE) for e in entries):
+            combined["state"] = DELETE_BEGUN
+        return combined
+
+
+_STORE = _StorageReleases(PENDING_DIRECTORY, StorageReleaseIntentError, "storage release", keep_first=INTENT_FIELDS)
 
 
 async def record_pending_storage_release(

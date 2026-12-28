@@ -57,3 +57,14 @@ async def test_a_record_without_a_resolution_is_repeated_too() -> None:
     transformer, store, _ = _step(gone=1)
     await transformer.save_metadata_to_db("rec-1", _metadata(topics=["Plan"]), "vr-1")
     assert _topic_writes(store) == 2
+
+
+async def test_a_node_written_again_gets_the_aliases_it_had() -> None:
+    """The resolver knew "Roadmap" as an alias of the topic: found by that name before, it has to be found so again."""
+    known = ResolvedEntity(
+        kind=TOPIC, key="t1", name="Plan", normalized="plan", is_new=False, decision="matched", extracted_names=["Roadmap"], aliases=["Roadmap"],
+    )
+    transformer, _, provider = _step(gone=1)
+    await transformer.save_metadata_to_db("rec-1", _metadata(topics=["Roadmap"]), "vr-1", resolution=_resolution_with_spellings(known))
+    (call,) = provider.add_taxonomy_aliases.await_args_list
+    assert call.args == (TOPICS, "t1", ["Roadmap"], ["roadmap"])

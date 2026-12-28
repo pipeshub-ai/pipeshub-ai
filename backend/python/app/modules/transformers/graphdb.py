@@ -288,13 +288,15 @@ class GraphDBTransformer(Transformer):
                         "createdAtTimestamp": get_epoch_timestamp_in_ms(),
                     },
                 )
-            if entity.new_aliases:
+            # A node made again has lost the aliases it had.
+            aliases = list(dict.fromkeys([*entity.aliases, *entity.new_aliases])) if all_nodes else list(entity.new_aliases)
+            if aliases:
                 try:
                     await provider.add_taxonomy_aliases(
                         collection,
                         entity.key,
-                        list(entity.new_aliases),
-                        [normalize_name(alias) for alias in entity.new_aliases],
+                        aliases,
+                        [normalize_name(alias) for alias in aliases],
                         org_id=resolution.org_id,
                     )
                 except Exception as exc:

@@ -118,6 +118,27 @@ class TestTheEventIsAcknowledgedAtOnce:
         built_by_init.assert_not_awaited()
         await connector_delete_task_manager.cancel_all()
 
+    async def test_an_event_that_comes_once_the_connector_is_back_is_handled(self, world: World) -> None:
+        """The run still tells people and settles its record; the connector is in use again, so the event is a new one."""
+        world.refusals = 3
+        assert await world.ask()
+        back, go_on = asyncio.Event(), asyncio.Event()
+
+        async def queues(*_: object) -> None:
+            back.set()
+            await go_on.wait()
+
+        with patch.object(EventService, "_queue_parked_records", side_effect=queues), \
+                patch.object(EventService, "_handle_start_sync", new_callable=AsyncMock, return_value=True) as started:
+            await _handle(_service(world))
+            await asyncio.wait_for(back.wait(), 5)
+            assert world.app["status"] is None
+            assert await _handle(_service(world), "start") is True
+            started.assert_awaited_once()
+            go_on.set()
+            await runs_end()
+        assert world.untouched() and world.owed() == [] and not event_service._restored_here
+
     async def test_deletes_take_turns_by_org_first_so_one_org_never_takes_them_all(self) -> None:
         running: list[str] = []
         most: dict[str, int] = {}

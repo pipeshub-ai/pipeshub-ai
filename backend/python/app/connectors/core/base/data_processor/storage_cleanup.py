@@ -105,6 +105,11 @@ class Handover:
     def answered(self, status: int) -> None:
         self.unanswered = status in _NOT_FROM_STORAGE
 
+    def failed(self, error: Exception) -> None:
+        """The request raised: one that could not connect never reached storage."""
+        if isinstance(error, aiohttp.ClientConnectorError):
+            self.unanswered = False
+
 
 # Node's cap on one missing-documents lookup (MAX_MISSING_DOCUMENT_IDS).
 MISSING_DOCUMENTS_BATCH = 500
@@ -582,8 +587,7 @@ class StorageCleanupHelper:
         except StorageHandoverError:
             raise
         except Exception as e:
-            if isinstance(e, aiohttp.ClientConnectorError):
-                handover.unanswered = False  # it never reached storage
+            handover.failed(e)
             self.logger.warning(
                 "Storage release: relocate request failed | org=%s connector=%s moves=%d: %s",
                 org_id, connector_id, len(moves), _text_of(e),

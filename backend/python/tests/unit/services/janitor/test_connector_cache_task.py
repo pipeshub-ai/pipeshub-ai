@@ -17,24 +17,37 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 APPS = CollectionNames.APPS.value
+DELETED, OFF = "0b7f3c52-6a1d-4c1e-9f55-1f0d6a3f7e01", "0b7f3c52-6a1d-4c1e-9f55-1f0d6a3f7e02"
 
 
 @pytest.fixture
 def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv(CACHE_DIR_ENV, str(tmp_path / "cache"))
     monkeypatch.setenv(SCRATCH_ENV, str(tmp_path / "scratch"))
-    for connector in ("deleted", "off"):
+    for connector in (DELETED, OFF):
         (layout.connector_dir(tmp_path / "cache", "org-a", connector) / "r1" / "content.git").mkdir(parents=True)
     return tmp_path / "cache" / "org-a"
 
 
 async def test_the_source_code_of_a_deleted_connector_goes_without_any_sync(cache: Path) -> None:
     graph = FakeGraph()
-    graph.put(APPS, "off", orgId="org-a", isActive=False)  # turned off, not deleted: no status
+    graph.put(APPS, OFF, orgId="org-a", isActive=False)  # turned off, not deleted: no status
 
     result = await ConnectorCacheOrphansTask().run_batch(make_ctx(graph))
 
-    assert [d.name for d in cache.iterdir()] == ["off"] and (result.deleted, result.more) == (1, False)
+    assert [d.name for d in cache.iterdir()] == [OFF] and (result.deleted, result.more) == (1, False)
+
+
+async def test_a_folder_that_is_not_named_like_a_connector_is_never_removed(cache: Path) -> None:
+    """The cache root is a setting. ``staging`` is a name our cache uses, and one that other people use too."""
+    project = cache.parent / "uploads" / "2026" / "project"
+    (project / "staging").mkdir(parents=True)
+    (project / "important.pdf").write_text("pdf")
+
+    result = await ConnectorCacheOrphansTask().run_batch(make_ctx(FakeGraph()))
+
+    assert result.deleted == 2 and not any(cache.iterdir())
+    assert (project / "important.pdf").read_text() == "pdf" and (project / "staging").is_dir()
 
 
 async def test_a_graph_that_cannot_be_read_and_a_dry_run_remove_nothing(cache: Path) -> None:
@@ -43,7 +56,7 @@ async def test_a_graph_that_cannot_be_read_and_a_dry_run_remove_nothing(cache: P
     assert (await ConnectorCacheOrphansTask().run_batch(make_ctx(graph))).skipped == 2
     graph.fail_on = set()
     assert (await ConnectorCacheOrphansTask().run_batch(make_ctx(graph, dry_run=True))).deleted == 2
-    assert {d.name for d in cache.iterdir()} == {"deleted", "off"}
+    assert {d.name for d in cache.iterdir()} == {DELETED, OFF}
 
 
 def test_every_host_runs_it_live() -> None:

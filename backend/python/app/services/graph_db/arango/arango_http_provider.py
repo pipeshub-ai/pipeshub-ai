@@ -17439,10 +17439,15 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                                 ) for key in collected[field]),
                                 f"{CollectionNames.APPS.value}/{connector_id}",
                             ])
-                            await self._put_linked_labels_back(emptied)
                         except Exception as sweep_err:
                             error_class.log_failure(self.logger, "graph.provider.step_failed", sweep_err, include_error_text=False,
                                                     op="delete_connector_instance", step="late_edge_sweep",
+                                                    connector_id=connector_id)
+                        try:      # on its own: only ``emptied`` still has these labels
+                            await self._put_linked_labels_back(emptied)
+                        except Exception as labels_err:
+                            error_class.log_failure(self.logger, "graph.provider.step_failed", labels_err, include_error_text=False,
+                                                    op="delete_connector_instance", step="linked_labels_back",
                                                     connector_id=connector_id)
                         try:
                             late_rows = await self.http_client.execute_aql(

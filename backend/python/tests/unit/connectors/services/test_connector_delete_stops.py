@@ -619,6 +619,26 @@ async def test_a_delete_an_earlier_version_began_is_finished_and_not_put_back(mo
     assert world.gone() and _ended_well(world) is None
 
 
+@pytest.mark.parametrize("earlier", [DELETE_BEGUN, ROWS_GONE])
+async def test_a_newer_request_never_makes_a_delete_that_has_begun_one_that_is_put_back(
+    monkeypatch: pytest.MonkeyPatch, earlier: str,
+) -> None:
+    """A sync wrote over the mark while the first run was at it, and somebody asked again: that entry alone says nothing is gone."""
+    world = install(World(), monkeypatch)
+    world.app["status"] = "DELETING"
+    for state, at in ((earlier, world.now - 1), (ASKED, world.now)):
+        await record_pending_storage_release(
+            world.settings, org_id=ORG, connector_id=CONNECTOR, state=state, previousIsActive=True, now_ms=at,
+        )
+    world.refusals = 3
+    world.now += 16 * MINUTE_MS
+    assert await world.tick() == "started"
+    assert world.graph_deletes == 3 and world.app["status"] == "DELETING" and world.told == []
+
+    await world.live()
+    assert world.gone() and _ended_well(world) is None
+
+
 async def test_a_second_request_is_refused_while_the_first_one_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     world = install(World(), monkeypatch)
     assert [await world.ask(), await world.ask()] == [True, False]

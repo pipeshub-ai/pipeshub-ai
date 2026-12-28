@@ -651,6 +651,33 @@ async def test_moving_to_a_missing_node_is_refused(w: Org) -> None:
     assert [t for t, _, _ in await w.edges("r1")] == ["a"]
 
 
+async def test_moving_to_a_node_that_goes_meanwhile_is_refused(w: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller would point the merged node at one that is gone."""
+    await w.node(TOPICS, "a", "Alpha")
+    await w.node(TOPICS, "b", "Beta")
+    await w.link("r1", TOPICS, "a")
+    check, asked = pg_taxonomy.check_edge_move_target, []
+
+    def checked(*args: object, **kwargs: object) -> None:
+        asked.append(kwargs["found"])
+        check(*args, **kwargs)
+
+    monkeypatch.setattr(pg_taxonomy, "check_edge_move_target", checked)
+    read = w.p._q
+
+    async def deleted_after_the_first_check(fn: object, *args: object, **kwargs: object) -> object:
+        if asked == [True]:
+            asked.append("deleted")
+            await w.p.delete_nodes(["b"], TOPICS)
+        return await read(fn, *args, **kwargs)
+
+    monkeypatch.setattr(w.p, "_q", deleted_after_the_first_check)
+    with pytest.raises(ValueError, match="not found"):
+        await w.p.move_taxonomy_edges(TOPICS, "a", "b", w.org, set_merged_from="a")
+    assert asked == [True, "deleted", False]
+    assert [t for t, _, _ in await w.edges("r1")] == ["a"]
+
+
 async def test_a_shared_legacy_hub_moves_only_this_orgs_edges_in_batches(w: Org, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg_taxonomy, "_EDGE_MOVE_BATCH", 2)
     await w.node(TOPICS, "legacy", "Pricing strategy", org=None)

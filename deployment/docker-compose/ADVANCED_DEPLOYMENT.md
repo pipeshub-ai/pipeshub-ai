@@ -1204,8 +1204,10 @@ an hour after the first start with it. There is nothing to do.
   `docker compose exec etcd etcdctl --endpoints=https://localhost:2379 --cacert=/tls/ca.crt --cert=/tls/tls.crt --key=/tls/tls.key defrag`
   (etcd answers nothing while it runs, a few seconds). It also takes the old values out of the data file; the
   write-ahead log beside it keeps them until etcd rotates it.
-- If etcd already refuses writes (`mvcc: database space exceeded`), run the same command with `defrag` and then with
-  `alarm disarm`, after the first compaction.
+- In a Compose file whose etcd has no TLS (`docker-compose.prod-legacy.yml`, the hot-reload files) the command is
+  `docker compose exec etcd etcdctl --endpoints=http://localhost:2379 defrag`.
+- If etcd already refuses writes (`mvcc: database space exceeded`), run that command after the first compaction, and then
+  once more with `alarm disarm` in place of `defrag`.
 - **Your own etcd** (outside this file): set `--auto-compaction-retention=1h` there.
 
 ### Data of a deleted organization

@@ -135,6 +135,14 @@ describe('MongoSemanticSearchRepository against a real MongoDB', function () {
       await EnterpriseSemanticSearch.syncIndexes();
     });
 
+    it('drops a record named by its graph document id from a search that lists it by its key', async () => {
+      const orgId = newId();
+      const userId = newId();
+      const { _id } = await repo.create({ orgId, userId, query: 'q', limit: 1, records: new Map([['x', '{}'], ['kept', '{}']]) });
+      expect(await repo.dropRecords(orgId, ['records/x'])).to.equal(1);
+      expect((await repo.findVisible(orgId, userId, _id))!.records).to.deep.equal({ kept: '{}' });
+    });
+
     it("reads only the searches that list it, not the organisation's", async () => {
       const orgId = newId();
       for (let i = 0; i < 400; i++) {

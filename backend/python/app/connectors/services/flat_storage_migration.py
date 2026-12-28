@@ -253,6 +253,10 @@ class FlatStorageMigration:
             if handover:
                 handover.answered(e.status_code)
             raise
+        except Exception as e:
+            if handover:
+                handover.failed(e)
+            raise
         if handover:
             handover.answered(HttpStatusCode.SUCCESS.value)
         if result.get("moved") and not result.get("failed"):

@@ -362,10 +362,10 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     orgId: string,
     recordIds: readonly string[],
   ): Promise<number> {
-    // A map key cannot hold a dot or start with a dollar, so no search lists such an id.
-    const ids = redactableRecordIds(recordIds).filter(
-      (id) => !id.includes('.') && !id.startsWith('$'),
-    );
+    // By the bare id, as `recordKey` does. A map key cannot hold a dot or start with a dollar, so no search lists such an id.
+    const ids = redactableRecordIds(
+      recordIds.map((id) => id.replace(/^records\//, '')),
+    ).filter((id) => !id.includes('.') && !id.startsWith('$'));
     if (!mongoose.Types.ObjectId.isValid(orgId) || ids.length === 0) return 0;
     const org = oid(orgId);
     await keyOlderSearches(org);
