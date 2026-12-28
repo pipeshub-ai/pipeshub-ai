@@ -11,6 +11,7 @@ import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import {
   givenUnnamedWords,
+  namedByLabelAlone,
   parseSourcesGiven,
   sourcesOfCopy,
   recordsBehindText,
@@ -633,8 +634,8 @@ const MARKED_CHANGED =
  *
  * A copied citation a redaction already marked is not found again by the deleted-record sweep, so the copied rows
  * lose the tool results the redaction removed from the original (`redactRecordText`'s rule): a row that cites or
- * read the record, and a row with no `sourcesRead`. The original's rows may have been read before the redaction
- * reached them. A row with no `sourcesRead` copied on an earlier page cannot be cleared here, so the fork fails.
+ * read the record, or names it in its label, and a row with no `sourcesRead`. The original's rows may have been read
+ * before the redaction reached them. A row with no `sourcesRead` copied on an earlier page cannot be cleared here, so the fork fails.
  */
 async function withCopiedCitations(
   messages: IMessage[],
@@ -672,7 +673,7 @@ async function withCopiedCitations(
   const cleared = messages.map((message) => {
     // A stored row may hold null where the type says absent.
     const unknownReads = (message.sourcesRead ?? null) === null;
-    const read = recordsBehindText(message);
+    const read = [...recordsBehindText(message), ...namedByLabelAlone(message)];
     const clear =
       (message.citations ?? []).some((link) => {
         const id = citationIdOf(link);
@@ -1383,16 +1384,18 @@ export const compareAskerOf = (
   // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
   rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId);
 
-/** `row` without its run's label where the steps of the row it stands for used what that does not name: the copy may have lost them. */
-const withoutShortLabel = (
+/**
+ * `row` with its run's label as one that is not whole where the steps of the row it stands for used what that does not
+ * name: the copy may have lost them. What the label names still counts.
+ */
+const withShortLabel = (
   row: MessageRow,
   stored: object | undefined,
 ): MessageRow => {
   if (stored !== undefined && !turnLabelMayLack(stored)) return row;
-  const { label: _label, ...dto } = row.dto as typeof row.dto & {
-    label?: unknown;
-  };
-  return { ...row, dto: dto as typeof row.dto };
+  const { label, ...dto } = row.dto as typeof row.dto & { label?: object };
+  const short = label ? { ...dto, label: { ...label, complete: false } } : dto;
+  return { ...row, dto: short as typeof row.dto };
 };
 
 /**
@@ -1602,7 +1605,7 @@ export async function createCompareBranch(
     );
     const rows = await copiesFor(
       source,
-      shown.map((row, i) => withoutShortLabel(row, thread[i]?.dto)),
+      shown.map((row, i) => withShortLabel(row, thread[i]?.dto)),
       compareCopyOf(ownerId, userId),
       thread,
     );

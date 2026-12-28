@@ -170,6 +170,8 @@ _CLAIM_READERS = {
     "services/graph_db/postgres/records.py", "services/graph_db/postgres/record_query.py",
     # names the claim fields a whole-record replacement keeps and refuses; reads no value
     "services/graph_db/attr_rev.py",
+    # compares a record's stored map with the one just read from Salesforce, to skip an unchanged row; returns only a yes or no
+    "connectors/sources/salesforce/connector.py",
 }
 
 
