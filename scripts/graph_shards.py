@@ -109,6 +109,7 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_connector_enumeration_memory.py",  # not measured
         "tests/integration/graph_db/test_custom_source_derived_data.py",  # 36 / 18
         "tests/integration/graph_db/test_custom_source_graph_writes.py",  # 30 / 15
+        "tests/integration/graph_db/test_custom_source_lost_event.py",  # 7 / 4
         "tests/integration/graph_db/test_custom_source_writer_replaced_content.py",  # 12 / 22
         "tests/integration/graph_db/test_deletion_log_real_backends.py",  # 21 / 6
         "tests/integration/graph_db/test_finished_copy_of_other_content_real_backends.py",  # 490 / 780
