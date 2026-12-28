@@ -19,6 +19,13 @@ import {
   addMessageStream,
   addMessageStreamToAgentConversation,
   addMessageToAgentConversation,
+  archiveAgentConversation,
+  archiveConversation,
+  getAllAgentConversations,
+  getAllConversations,
+  listAllArchivesAgentConversation,
+  listAllArchivesConversation,
+  searchArchivedConversations,
   forkAgentConversation,
   forkConversation,
   getAgentConversationById,
@@ -26,13 +33,15 @@ import {
   regenerateAgentAnswers,
   regenerateAnswers,
 } from '../../../src/modules/enterprise_search/controller/es_controller';
+import { senderHistoryCheck } from '../../../src/modules/enterprise_search/utils/own-answers';
+import { withUnnamedWords } from '../../../src/modules/agent-harness/domain/sources-given';
 import { formatUntrustedThreadContextQuery } from '../../../src/integrations/slack-bot/src/helpers';
 import { threadTurn } from '../../../src/modules/enterprise_search/services/conversation/http/thread-turn';
 import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend, FakeSSEResponse, streamCalled, type RecordedCall } from '../../modules/enterprise_search/controller/chat-test-harness';
-import { behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
+import { behind, behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
 import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
 import { chatsShowingWords } from '../../../src/modules/enterprise_search/utils/shown-matches';
 import { FORK_COPY_BATCH_SIZE } from '../../../src/modules/enterprise_search/utils/fork-conversation';
@@ -1211,6 +1220,224 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           expect(await viewsShowing(org, ann, copy)).to.deep.equal([]);
           expect(await viewsShowing(org, ann, await copied(org, ann, copy)), 'a copy of it').to.deep.equal([]);
         });
+
+    describe('a chat shared with someone, its question kept as typed and asked in a thread, then a next one in the web app', () => {
+      /** A next question that quotes the thread's answer. */
+      const QUOTING = 'Quoted excerpt:\n"""\nthreaded answered\n"""\n\nquoting asked';
+      const handled = async (org: string, user: string, handler: unknown, req: object): Promise<Record<string, any>> => {
+        accessCheckBreakers.reset();
+        const ai = new FakeAIBackend();
+        ai.install();
+        ai.replyWith(/\/chat\/records\/access/, access([]));
+        const out: { body?: Record<string, any>; error?: unknown } = {};
+        const res = { status: () => res, json: (body: Record<string, any>) => ((out.body = body), res), end: () => res, setHeader: () => res };
+        await inOrg(
+          org,
+          () =>
+            (handler as (...args: unknown[]) => Promise<unknown>)(
+              { headers: { authorization: 'Bearer token' }, params: {}, body: {}, query: {}, user: { userId: user, orgId: org, email: 'x@example.com' }, context: { requestId: 'req-3' }, ...req },
+              res,
+              (error: unknown) => (out.error = error),
+            ),
+          user,
+        );
+        sinon.restore();
+        if (out.error) throw out.error;
+        return out.body!;
+      };
+
+      /** `ann` asks through the streaming handler, and the AI service answers `answer`, calling all it used known. */
+      const answered = async (org: string, ann: string, chat: ToldChat, answer: string, body: Record<string, unknown>): Promise<Record<string, unknown>> => {
+        accessCheckBreakers.reset();
+        const ai = new FakeAIBackend();
+        ai.install();
+        ai.replyWith(/\/chat\/records\/access/, access([]));
+        const handler = (chat.agentKey ? addMessageStreamToAgentConversation : addMessageStream)(appConfig, turnDeps({ appConfig })) as unknown as (...args: never[]) => unknown;
+        const res = new FakeSSEResponse();
+        let refused: unknown;
+        const done = inOrg(
+          org,
+          () =>
+            behindGuard(
+              realGuards(),
+              'send',
+              ((req: never, response: never, next: never) => {
+                if ('slackThread' in body) threadTurn(req, response, (() => undefined) as never);
+                return handler(req, response, next);
+              }) as never,
+              kindOf(chat),
+            )(
+              { headers: { authorization: 'Bearer token' }, params: paramsOf(chat), body: { chatMode: 'quick', ...body }, query: {}, user: { userId: ann, orgId: org, email: 'ann@example.com' }, context: { requestId: 'req-4' } } as never,
+              res as never,
+              ((error: unknown) => (refused = error)) as never,
+            ),
+          ann,
+        );
+        for (let i = 0; i < 400 && ai.streamCalls.length === 0 && refused === undefined; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(refused).to.equal(undefined);
+        const sent = ai.streamCalls[0]!.body as Record<string, unknown>;
+        ai.send('TEXT_MESSAGE_CONTENT', { runId: 'run-root', messageId: 'm1', delta: answer });
+        ai.send('RUN_FINISHED', { runId: 'run-root', result: { answer, citations: [], confidence: 'High', sourcesRead: known.sourcesRead, label: { complete: true, sources: [] } } });
+        ai.finish();
+        await done;
+        sinon.restore();
+        expect(res.body).to.contain(answer);
+        const isStored = async () => (await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), ann)).some(({ dto }) => dto.content === answer);
+        for (let i = 0; i < 400 && !(await isStored()); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+        return sent;
+      };
+
+      /** The chat, its rows as the chat loop's handlers or the durable harness's writer store them. */
+      const threaded = async (org: string, ann: string, bob: string, loop: 'chat loop' | 'durable harness', kind: 'chat' | 'agent'): Promise<ToldChat> => {
+        const chat = await inOrg(
+          org,
+          async (): Promise<ToldChat> => {
+            const { _id } = await repo.openSession(
+              { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...(kind === 'agent' ? ofAgent : { sessionType: 'chat' }) } as never,
+              plainTurn('plover', known)[0]!,
+            );
+            await repo.setSharing(kind === 'agent' ? { kind: 'agent', agentKey: AGENT } : { kind: 'chat' }, _id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: org });
+            const [row] = await repo.appendMessages(_id, org, [plainTurn('plover', known)[1]!]);
+            return { chatId: _id, lastAnswer: row!._id, ...(kind === 'agent' && { agentKey: AGENT }) };
+          },
+          ann,
+        );
+        if (loop === 'chat loop') {
+          const sent = await answered(org, ann, chat, 'threaded answered', { query: formatUntrustedThreadContextQuery('threaded asked', ['Bob: threadonly']), slackThread: { channel: 'C0123456789', threadTs: '1792183630.868055' } });
+          expect(sent.query).to.contain('threadonly');
+          await answered(org, ann, chat, 'following answered', { query: 'following asked' });
+          await answered(org, ann, chat, 'quoting answered', { query: QUOTING });
+        } else {
+          registerAppUpstreams(appConfig);
+          const store = (rows: NewMessage[]) => inOrg(org, () => repo.appendMessages(chat.chatId, org, rows), ann);
+          await store(plainTurn('threaded', { sourcesRead: known.sourcesRead, sourcesGiven: withUnnamedWords({ recordIds: [], complete: true }) }));
+          for (const [name, asked] of [['following', 'following asked'], ['quoting', QUOTING]] as const) {
+            accessCheckBreakers.reset();
+            const ai = new FakeAIBackend();
+            ai.install();
+            ai.replyWith(/\/chat\/records\/access/, access([]));
+            const checked = await inOrg(org, () => senderHistoryCheck(() => appConfig)({ orgId: org, actorId: ann, sessionId: chat.chatId, ...(chat.agentKey && { agentKey: chat.agentKey }) } as never), ann);
+            sinon.restore();
+            await store(plainTurn(name, { sourcesRead: known.sourcesRead, sourcesGiven: checked!.given }, { content: asked }));
+          }
+        }
+        const rows = (await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), ann)).map(({ dto }) => dto);
+        expect(rows.map((row) => row.content)).to.deep.equal(['plover asked', 'plover answered', 'threaded asked', 'threaded answered', 'following asked', 'following answered', QUOTING, 'quoting answered']);
+        return { ...chat, lastAnswer: rows.at(-1)!._id };
+      };
+
+      const NAMES = ['plover', 'threaded', 'following', 'quoting'];
+      const named = (rows: ReadonlyArray<{ content?: unknown }>): string[] => NAMES.filter((name) => rows.some((row) => row.content === `${name} answered`));
+
+      /** What each view of the chat shows `user` of its three answers. */
+      const seenBy = async (org: string, ann: string, user: string, chat: ToldChat): Promise<Record<string, string[]>> => {
+        /** A view that refuses the reader the whole chat. */
+        const refusedAs = (error: unknown): string[] => {
+          sinon.restore();
+          if (!/NotFoundError: Conversation n/.test(String(error))) throw error;
+          return ['refused'];
+        };
+        const pageOf = async () => named(await shownTo(org, user, chat));
+        const page = await pageOf();
+        const quotes = (rows: ReadonlyArray<{ content?: unknown }>): string[] => (rows.some((row) => String(row.content).includes('threaded answered')) ? ['threaded'] : []);
+        const pageQuotes = quotes(await shownTo(org, user, chat));
+        const newest = named(await shownTo(org, user, chat, [], 1));
+        const viewer = viewerOf(user, org);
+        const reading = async <T>(read: () => Promise<T>): Promise<T> => {
+          accessCheckBreakers.reset();
+          const ai = new FakeAIBackend();
+          ai.install();
+          ai.replyWith(/\/chat\/records\/access/, access([]));
+          visibility.configureVisibility({ appConfig: () => appConfig });
+          try {
+            return await inOrg(org, read, user);
+          } finally {
+            sinon.restore();
+          }
+        };
+        const rows = (await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), user)).map(({ dto }) => dto);
+        const session = { _id: chat.chatId, orgId: org, userId: ann, initiator: ann, isShared: true, sharedWith: [{ userId: rows.length > 0 && user !== ann ? user : ann, accessLevel: 'read' }], ...(chat.agentKey && ofAgent) };
+        const stored = await reading(() => redactWithTurns(appConfig, viewer, rows as never[], () => ann));
+        const one: string[] = [];
+        for (const name of NAMES) {
+          const { seq } = rows.find((row) => row.content === `${name} answered`)!;
+          if (await reading(() => storedAnswerShown(appConfig, viewer, chat.chatId, seq as number, () => ann))) one.push(name);
+        }
+        const ended = await reading(() => searchUtils.redactRunConversationFor(appConfig, viewer, { ...session, messages: rows } as never, { citationsDecided: false, checkFailed: false }));
+        const frame = await reading(async () =>
+          searchUtils.conversationForViewer(appConfig, viewer, (await searchUtils.attachPopulatedCitations(await repo.findById(chat.chatId), [], [], null, user)) as never));
+        const finds = async (archived: boolean): Promise<string[]> => {
+          const out: string[] = [];
+          for (const name of NAMES) {
+            const req = { query: { search: `${name} answered`, page: '1', limit: '20', ...(!archived && { source: user === ann ? 'owned' : 'shared' }) } };
+            visibility.configureVisibility({ appConfig: () => appConfig });
+            const { conversations } = await handled(org, user, archived
+              ? behind(realGuards().listScope('chat', { archived: 'only' }), searchArchivedConversations(appConfig) as never)
+              : behind(realGuards().listScope('any', { includeOwned: user === ann, includeShared: user !== ann, archived: 'exclude' }), getAllConversations as never), req);
+            if ((conversations as Array<{ _id: unknown }>).some((c) => String(c._id) === chat.chatId)) out.push(name);
+          }
+          return out;
+        };
+        const found = await finds(false);
+        /** The answers whose words a list's response holds anywhere; the chat is in it. */
+        const lists = async (handler: unknown, kind: 'chat' | 'agent' | 'any', scope: object, req: object = {}): Promise<string[]> => {
+          visibility.configureVisibility({ appConfig: () => appConfig });
+          const text = JSON.stringify(await handled(org, user, behind(realGuards().listScope(kind, scope as never), handler as never), { query: { page: '1', limit: '20' }, params: { ...(chat.agentKey && { agentKey: chat.agentKey }) }, ...req }));
+          listed.push(text.includes(chat.chatId));
+          return NAMES.filter((name) => text.includes(`${name} answered`));
+        };
+        const listed: boolean[] = [];
+        const history = chat.agentKey
+          ? await lists(getAllAgentConversations, 'agent', { shareRows: 'never', sharedWithMeList: true, archived: 'exclude' })
+          : await lists(getAllConversations, 'any', { includeOwned: user === ann, includeShared: user !== ann, archived: 'exclude' }, { query: { page: '1', limit: '20', source: user === ann ? 'owned' : 'shared' } });
+        const copy = await copied(org, user, chat).catch(refusedAs);
+        const ofCopy: Record<string, string[]> = Array.isArray(copy)
+          ? { 'a copy': copy }
+          : await (async () => {
+              const shown = await shownTo(org, user, copy);
+              const next = named(await told('follow-up', org, user, copy));
+              sinon.restore();
+              const sent = JSON.stringify(await sentFor('follow-up', org, user, copy, { query: 'Quoted excerpt:\n"""\nplover answered\n"""\n\nwhat of it' }));
+              sinon.restore();
+              return {
+                'a copy': named(shown),
+                'the quote in a copy': quotes(shown),
+                "the model of a copy's next turn": next,
+                'all a model is sent for a question that quotes': NAMES.filter((name) => sent.includes(`${name} answered`)),
+              };
+            })();
+        await handled(org, ann, behindGuard(realGuards(), 'archiveSelf', (chat.agentKey ? archiveAgentConversation : archiveConversation) as never, kindOf(chat)), { params: paramsOf(chat) });
+        const archive = await finds(true);
+        const archivedPage = await pageOf().catch(refusedAs);
+        const archivedList = await lists(chat.agentKey ? listAllArchivesAgentConversation() : listAllArchivesConversation(appConfig), kindOf(chat), { archived: 'only' });
+        visibility.resetVisibility();
+        return {
+          page, 'page of the newest': newest, 'stored rows': named(stored as never[]), 'one stored row': one,
+          'end of a run': named((ended as { messages: never[] }).messages), "a turn's frame": named((frame as { messages: never[] }).messages),
+          search: found, ...ofCopy, 'search of the archive': archive, 'an archived page': archivedPage,
+          'the quote on the page': pageQuotes,
+          'the chat list': history, 'the archive list': archivedList, 'in the lists': listed.map(String),
+        };
+      };
+
+      for (const loop of ['chat loop', 'durable harness'] as const)
+        for (const kind of ['chat', 'agent'] as const)
+          it(`${loop}, ${kind === 'agent' ? "an agent's chat" : 'a plain chat'}: who asked reads all in every view, the other person none given from the thread or after it`, async () => {
+            const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+            const own = await seenBy(org, ann, ann, await threaded(org, ann, bob, loop, kind));
+            const other = await seenBy(org, ann, bob, await threaded(org, ann, bob, loop, kind));
+            const VIEWS = ['page', 'stored rows', 'one stored row', 'end of a run', "a turn's frame"];
+            for (const view of VIEWS) {
+              expect(own[view], view).to.deep.equal(NAMES);
+              expect(other[view], view).to.deep.equal(['plover']);
+            }
+            for (const [view, names] of Object.entries(other)) {
+              expect(names, view).to.not.include('threaded');
+              expect(names, view).to.not.include('following');
+              expect(names, view).to.not.include('quoting');
+            }
+          });
+    });
 
     it('a copy of a copy from before rows kept a note is read as that one is', async () => {
       const org = fx.newId(), ann = fx.newId();
