@@ -848,8 +848,8 @@ async def remove(request: Request, repo_key: str) -> JSONResponse:
     instance = await _instance(request, connector_id)
     deleting = instance is not None
     if deleting:
-        # DELETING set by another request is not yet a deletion: it is cleared when that request cannot record the deletion, and the
-        # connector is kept. So its files are not touched here; the event removes them. The repeated DELETE is answered as the first was.
+        # DELETING set by another request is not yet a deletion: it is cleared when that deletion is refused or cannot be recorded, and the
+        # connector is kept. So its files are not touched here; the deletion removes them. The repeated DELETE is answered as the first was.
         if instance.get("status") == "DELETING":
             return accepted
         try:
@@ -870,6 +870,6 @@ async def remove(request: Request, repo_key: str) -> JSONResponse:
         if exc.reason == "repository_busy":
             if not deleting:
                 raise  # no connector's deletion will remove the files: retry
-            return accepted  # the connector's deletion, published above, removes them
+            return accepted  # the connector's deletion, started above, removes them
         raise HTTPException(status_code=500, detail="The repository was removed from the index, but its files could not be removed from the server") from exc
     return accepted

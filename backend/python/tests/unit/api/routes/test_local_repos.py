@@ -2743,7 +2743,8 @@ class _ConnectorNodes:
         return list(updates)
 
     async def update_node_fields_if_match(self, cid, collection, fields, match):
-        self.registry.instances[cid].update(fields)
+        if all(self.registry.instances[cid].get(k) == v for k, v in match.items()):
+            self.registry.instances[cid].update(fields)
 
     async def get_document(self, cid, collection, **kwargs):
         return self.registry.instances.get(cid)
@@ -2790,13 +2791,33 @@ async def test_a_second_delete_removes_no_file_of_a_deletion_that_then_fails(wor
     transport = httpx.ASGITransport(app=world.app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         first = asyncio.create_task(client.delete(url))
-        assert await until(recording.is_set)
+        assert await until(lambda: recording.is_set() or first.done())
+        assert not first.done(), f"the first DELETE ended before it recorded the deletion: {first.result().status_code}"
         second = await client.delete(url)
         assert second.status_code == 202 and second.json() == {"repoKey": KEY, "state": "deleting"}, second.text
         fail.set()
         assert (await first).status_code == 500
     assert instance["status"] is None and connector_id in world.registry.instances  # the connector was kept
     assert repo.exists() and repo.file_count() == 1  # so are its files
+
+
+@pytest.mark.parametrize("meanwhile", ["DELETING", "gone"])
+@pytest.mark.parametrize("status", [403, 404, 500])
+def test_a_failure_of_the_connectors_delete_other_than_409_is_passed_on(world, status, meanwhile):
+    """Only a 409 can mean that another request is deleting it; any other failure is the answer, whatever became of the connector."""
+    _pushed(world, KEY)
+
+    async def delete(cid, request, graph):
+        if meanwhile == "gone":
+            del world.registry.instances[cid]
+        else:
+            world.registry.instances[cid]["status"] = meanwhile
+        raise HTTPException(status_code=status, detail="failed")
+
+    local_repos.delete_connector_instance.side_effect = delete
+    r = world.c.delete(f"/api/v1/local-repos/{KEY}")
+    assert r.status_code == status and r.json() == {"detail": "failed"}, r.text
+    assert store.Repo("org1", "u1", KEY).exists()
 
 
 def test_the_openapi_delete_of_a_repository_declares_the_busy_503() -> None:

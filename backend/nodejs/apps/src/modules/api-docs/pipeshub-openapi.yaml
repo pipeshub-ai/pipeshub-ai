@@ -84166,6 +84166,8 @@ paths:
           description: Unauthorized
         '403':
           description: The token lacks the required scope, or it is limited to some connections and the repository would be a new one or is outside its limit. Such a token cannot add a source.
+        '404':
+          description: The repository was deleted while this request was registering or updating it
         '409':
           description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged (`state_unreadable`). The refusal names which in `detail.reasonCode` (`repository_deleting`, `repository_limit`, `state_unreadable`)
           content:
@@ -84246,13 +84248,17 @@ paths:
         - oauth2: [code:write]
       responses:
         '202':
-          description: Deletion started, or a repository registered under the key since the request arrived was left in place, or the deletion was already under way. In the last case this request removes nothing; if that deletion could not be started, the connector and the files are kept, and the DELETE can be sent again. A deletion that was started runs in the background, and the files may be gone before the connector is, so a repeated DELETE can then answer 404.
+          description: Deletion started, or a repository registered under the key since the request arrived was left in place, or the deletion was already under way. In the last case this request removes nothing; if that deletion could not be started, the connector and the files are kept, and the DELETE can be sent again. A deletion that was started runs in the background, and the files may be gone before the connector is, so a repeated DELETE can then answer 404. In the rare case that the connector is put back because its deletion keeps failing with nothing removed, files already removed stay removed. A deletion that was interrupted and left the connector marked as being deleted is finished by the connectors service, within about half an hour; until then a DELETE answers 202 and removes nothing.
         '401':
           description: Unauthorized
         '403':
           description: The token lacks the required scope
         '404':
           description: No such repository for this user, or one outside the token's connection limit
+        '409':
+          description: >-
+            The connector was not deleted: an agent uses it, or who uses it changed during the request, or another deletion of it was refused just
+            as this request met it. The message says which; nothing was removed.
         '500':
           description: The repository was removed from the index but its files could not be removed from the server
         '503':
