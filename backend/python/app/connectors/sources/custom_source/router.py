@@ -19,6 +19,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from starlette.routing import Match
 
 from app.api.middlewares.auth import deny_service_tokens
@@ -34,7 +35,10 @@ from app.connectors.sources.custom_source import (
     watch,
 )
 from app.connectors.sources.custom_source.entrance import Process as _Process
-from app.connectors.sources.custom_source.entrance import enter
+from app.connectors.sources.custom_source.entrance import (
+    enter,
+    refuse_where_not_offered,
+)
 from app.connectors.sources.custom_source.entrance import place as _place
 from app.connectors.sources.custom_source.entrance import process as _process
 from app.connectors.sources.custom_source.entrance import refuse as _refuse
@@ -101,6 +105,11 @@ class _FlagMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and _PUSH_PATH.match(scope.get("path", "")):
+            try:
+                refuse_where_not_offered()
+            except HTTPException as refusal:
+                await JSONResponse({"detail": refusal.detail}, refusal.status_code)(scope, receive, send)
+                return
             try:
                 config = scope["app"].container.config_service()
                 scope[_FLAG] = await is_custom_sources_enabled(config) is True

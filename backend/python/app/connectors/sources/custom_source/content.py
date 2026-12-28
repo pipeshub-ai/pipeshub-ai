@@ -450,13 +450,13 @@ class Content:
         for attempt in range(1, _TRIES):
             tries.begin()
             try:
-                async with self._store.transaction() as tx:
+                async with self._store.transaction(explicit=True) as tx:
                     return await work(tx)
             except Exception as error:
                 if not self.lost_its_turn(error) or not tries.again():
                     raise
                 await asyncio.sleep(0.02 * attempt)
-        async with self._store.transaction() as tx:
+        async with self._store.transaction(explicit=True) as tx:
             return await work(tx)
 
     async def _check_source(self, tx: Any, ctx: IngestContext) -> None:  # noqa: ANN401

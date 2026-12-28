@@ -97,7 +97,9 @@ Maya reads the folder, so she reads the item. Leo reads the item only.
 | Ask how entries are doing | `POST /status` | `{"items": ["doc-1"]}` |
 | List what needs attention | `GET /problems` | page by page with `?cursor=` |
 
-`baseVersion` is the access version your change starts from. To bring back something deleted, send it in full, with higher versions and with `restoreOf` set to the version it was deleted with (`deleteVersion` in the answer of `/status`).
+`baseVersion` is the access version your change starts from. To bring back something deleted, send it in full, with `restoreOf` set to the version it was deleted with (`deleteVersion` in the answer of `/status`). Its access may repeat the stored `accessVersion` with the same readers; other readers need a higher one.
+
+A restore may carry an older content version, such as one from a backup: its content is taken, and the stored number does not go down. The next change of the content needs a version above the stored one, which is `version` in the answer of `/status`.
 
 ## 6. Files and long texts
 

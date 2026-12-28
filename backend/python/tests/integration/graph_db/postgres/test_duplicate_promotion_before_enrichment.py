@@ -482,7 +482,7 @@ NO_ORG_CALLS = [
     ("remove_orphan_owed_markers", ("k", REV), {}),
     ("stage_state_followers_cas", ("k",), {"expected_attempt": 1, "expected_after_key": None, "after_key": None, "clear_due": True}),
     ("stage_states_followers_due", (1, 1), {}),
-    ("update_queued_duplicates_status", ("k", "COMPLETED", "v"), {}),
+    ("update_queued_duplicates_status", ("k", "COMPLETED", "v"), {"run_md5": MD5}),
 ]
 
 

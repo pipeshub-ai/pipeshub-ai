@@ -14,6 +14,7 @@ both run the cases in ``contracts/custom-source/places-cases.json``.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -56,6 +57,21 @@ class Ticket:
     granted: asyncio.Future[None] | None = None
 
 
+class _Held:
+    """What the places held now count against, worked out once for a whole walk of the queue."""
+
+    def __init__(self, held: dict[Ticket, None]) -> None:
+        ordinary = [ticket for ticket in held if not ticket.kept]
+        uploads = [ticket for ticket in ordinary if ticket.kind == "upload"]
+        self.kept = len(held) - len(ordinary)
+        self.kept_orgs = {ticket.org for ticket in held if ticket.kept}
+        self.ordinary = len(ordinary)
+        self.orgs = Counter(ticket.org for ticket in ordinary)
+        self.sources = Counter(ticket.source for ticket in ordinary)
+        self.uploads = len(uploads)
+        self.org_uploads = Counter(ticket.org for ticket in uploads)
+
+
 class PlaceRule:
     """The rule itself, with no clock: who holds a place and who gets the next one."""
 
@@ -74,7 +90,7 @@ class PlaceRule:
         self._arrivals += 1
         ticket = Ticket(org, (org, source), kind, self._arrivals)
         # Refused before it is queued, so that a flood costs no scan of the queue.
-        if self._place_for(ticket) is None and self._list_is_full(ticket):
+        if self._place_for(ticket, _Held(self._held)) is None and self._list_is_full(ticket):
             return ticket
         self._queue[ticket] = None
         self._dispatch()
@@ -112,22 +128,19 @@ class PlaceRule:
             ticket.kind != "urgent" and ordinary >= self.caps.waiting - self.caps.urgent_waiting
         )
 
-    def _place_for(self, ticket: Ticket) -> str | None:
-        kept = [other for other in self._held if other.kept]
-        ordinary = [other for other in self._held if not other.kept]
-        if ticket.kind == "urgent" and len(kept) < self.caps.urgent and all(o.org != ticket.org for o in kept):
+    def _place_for(self, ticket: Ticket, held: _Held) -> str | None:
+        if ticket.kind == "urgent" and held.kept < self.caps.urgent and ticket.org not in held.kept_orgs:
             return "kept"
         free = (
-            len(ordinary) < self.caps.process - self.caps.urgent
-            and sum(o.org == ticket.org for o in ordinary) < self.caps.org
-            and sum(o.source == ticket.source for o in ordinary) < self.caps.source
-            and (ticket.kind != "upload" or self._upload_fits(ticket, ordinary))
+            held.ordinary < self.caps.process - self.caps.urgent
+            and held.orgs[ticket.org] < self.caps.org
+            and held.sources[ticket.source] < self.caps.source
+            and (ticket.kind != "upload" or self._upload_fits(ticket, held))
         )
         return "ordinary" if free else None
 
-    def _upload_fits(self, ticket: Ticket, held: list[Ticket]) -> bool:
-        uploads = [other for other in held if other.kind == "upload"]
-        return len(uploads) < self.caps.upload and sum(o.org == ticket.org for o in uploads) < self.caps.org_upload
+    def _upload_fits(self, ticket: Ticket, held: _Held) -> bool:
+        return held.uploads < self.caps.upload and held.org_uploads[ticket.org] < self.caps.org_upload
 
     def _turn_of(self, ticket: Ticket) -> tuple[int, ...]:
         """The org and in it the source served longest ago, then whoever asked first."""
@@ -135,8 +148,9 @@ class PlaceRule:
 
     def _next(self) -> tuple[Ticket, bool] | None:
         best: tuple[tuple[int, ...], Ticket, bool] | None = None
+        held = _Held(self._held)
         for ticket in self._queue:
-            place = self._place_for(ticket)
+            place = self._place_for(ticket, held)
             if place is None:
                 continue
             # Kept places are shared out among urgent calls alone, by their own turns: the org, then in it the source.

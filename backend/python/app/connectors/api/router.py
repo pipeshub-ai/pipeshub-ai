@@ -248,6 +248,7 @@ from app.connectors.sources.atlassian.core.auth_fields import (
 )
 from app.connectors.sources.custom_source import contract, credentials
 from app.connectors.sources.custom_source.entrance import refuse as refuse_push
+from app.connectors.sources.custom_source.entrance import refuse_where_not_offered
 from app.connectors.sources.custom_source.model import PUSH_MODE, is_custom_source
 from app.connectors.sources.custom_source.upload_storage import (
     CANNOT_STORE_MESSAGE,
@@ -1028,7 +1029,8 @@ async def _resolve_record_content_response(
 
     if convert_to == MimeTypes.PDF.value:
         # Before fetching, so a failed fetch cannot hide why there is no preview.
-        _refuse_epub_pdf_preview(get_pdf_conversion_info(record)[2])
+        if not (_is_pushed(record) and get_mime_type_from_record(record) == MimeTypes.PDF.value):
+            _refuse_epub_pdf_preview(get_pdf_conversion_info(record)[2])
         _refuse_pushed_pdf_preview(record)
 
     if record.record_type == RecordType.ARTIFACT or record.connector_name in (
@@ -6791,6 +6793,8 @@ async def _push_credentials(
     request: Request, call: Callable[[], Awaitable[object]], *, binds: bool = False,
 ) -> object:
     # With the feature off an admin still sees and revokes the credentials; none is bound.
+    if binds:
+        refuse_where_not_offered()
     if binds and not await is_custom_sources_enabled(request.app.container.config_service()):
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Not Found")
     try:
@@ -8432,6 +8436,7 @@ def _refuse_sync_of_a_push_source(instance: dict[str, Any]) -> None:
 async def _check_custom_source_create(request: Request, connector_type: str, body: dict[str, Any], org_id: str) -> None:
     """Before anything is written: the feature is on, the mode is one there is, no sync settings come with it, and the
     storage in use can keep what is pushed."""
+    refuse_where_not_offered()
     if not await is_custom_sources_enabled(request.app.container.config_service()):
         raise HTTPException(
             status_code=HttpStatusCode.NOT_FOUND.value, detail=f"Connector type '{connector_type}' not found in registry"

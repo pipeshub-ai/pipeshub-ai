@@ -85,6 +85,21 @@ class CustomSourceWatchTask:
         failed: set[str] = set()
         heads: dict[str, tuple[int, int]] = {}
         orgs = await org_ids(ctx.graph_provider)
+        try:
+            await self._measure_orgs(ctx, orgs, values, failed, heads)
+        except BaseException:
+            for name, read in values.items():    # what was read so far may raise a value, never lower it
+                self._last[name] = max(read, self._last.get(name, 0.0))
+            raise
+        self._heads = heads
+        for name, read in values.items():
+            self._last[name] = max(read, self._last.get(name, 0.0)) if name in failed else read
+        return BatchResult(processed=len(orgs), failed=len(failed))
+
+    async def _measure_orgs(
+        self, ctx: JanitorContext, orgs: list[str], values: dict[str, float], failed: set[str],
+        heads: dict[str, tuple[int, int]],
+    ) -> None:
         for org in orgs:
             with for_org(org, job=f"janitor.{self.name}"):
                 for name, measure in (
@@ -113,10 +128,6 @@ class CustomSourceWatchTask:
                     heads[org] = (head, since if seen == head else ctx.now_ms)
                     values[watch.CHANGE_HEAD_AGE] = max(
                         values[watch.CHANGE_HEAD_AGE], (ctx.now_ms - heads[org][1]) / 1000)
-        self._heads = heads
-        for name, read in values.items():
-            self._last[name] = max(read, self._last.get(name, 0.0)) if name in failed else read
-        return BatchResult(processed=len(orgs), failed=len(failed))
 
     async def _not_indexed_age(self, ctx: JanitorContext, org: str) -> float:
         graph = ctx.graph_provider

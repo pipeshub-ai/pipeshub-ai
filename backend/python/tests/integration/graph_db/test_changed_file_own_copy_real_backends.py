@@ -43,6 +43,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.core.org_context import for_org
+from app.events import events as events_module
 from app.events.events import EventProcessor
 from app.events.processor import Processor
 from app.models.entities import FileRecord, RecordType
@@ -363,6 +364,31 @@ class World:
         got = await self.reads(who)
         assert got == dict.fromkeys(got, {mark}), f"{who} must get {mark}: {got}"
 
+    async def write_over(self, shared: str, *whose: str) -> None:
+        """Leave the shared copy as releases before the holder checks left it: the finished text of ``whose`` is stored over it, and
+        their rows name it. Written into the stores, so that no check of the product has to be switched off."""
+        [own] = {await self.vrid(who) for who in whose}
+        assert own != shared
+        org = self.owner_org[whose[0]]
+
+        def renamed(value: Any) -> Any:  # noqa: ANN401
+            return json.loads(json.dumps(value).replace(own, shared))
+
+        for held in (self.blob.content, self.blob.meta):
+            held[(org, shared)] = renamed(held.pop((org, own)))
+        points = self.vdb.collections["records"]
+        named = {v: [k for k, p in points.items() if p.payload["metadata"]["virtualRecordId"] == v] for v in (own, shared)}
+        assert all(named.values()), "both copies have points"
+        # whose points they are is read from the rows after a write, so it is what the shared copy's points say already
+        holders = {k: v for k, v in points[named[shared][0]].payload.items() if k not in ("metadata", "page_content")}
+        for key in named[shared]:
+            del points[key]
+        for key in named[own]:
+            points[key].payload = {**renamed(points[key].payload), **holders}
+        with for_org(org, job="rows"):
+            for who in whose:
+                assert await self.graph.update_node(self.ids[who], RECORDS, {"virtualRecordId": shared})
+
     async def clean(self) -> None:
         records = list(self.ids.values())
         vrids = list({k[1] for k in self.blob.content})
@@ -475,6 +501,17 @@ async def test_a_saved_change_leaves_the_other_files_copy(make_world, mime: str,
     await _assert_a_has_its_own_copy(world, shared, "b")
 
 
+async def test_a_new_record_run_asks_for_the_holders_itself(make_world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A changed file sent as a new record leaves the shared copy before the holders are counted for every other run."""
+    world = make_world()
+    shared = await _twins(world, "a", "b")
+    monkeypatch.setattr(world.events, "_held_by_another_record", AsyncMock(return_value=False))
+    world.change("a")
+    await world.save("a")
+    await world.drain()
+    await _assert_a_has_its_own_copy(world, shared, "b")
+
+
 async def test_a_forced_run_sent_as_a_new_record(make_world) -> None:
     world = make_world()
     shared = await _twins(world, "a", "b")
@@ -497,18 +534,15 @@ async def _force(world: World, who: str) -> None:
 
 
 @pytest.mark.parametrize("order", [("a", "a2", "b", "b2"), ("b", "b2", "a", "a2"), ("a", "b", "a2", "b2"), ("b", "a", "b2", "a2")])
-async def test_forced_runs_over_a_mixed_copy_give_each_file_its_own_text(
-    make_world, monkeypatch: pytest.MonkeyPatch, order: tuple[str, ...],
-) -> None:
+async def test_forced_runs_over_a_mixed_copy_give_each_file_its_own_text(make_world, order: tuple[str, ...]) -> None:
     """A copy that holds one side's new text while the other side still names it: each file is forced once."""
     world = make_world()
     shared = await _twins(world, "a", "a2", "b", "b2")
-    with monkeypatch.context() as unchecked:  # leaves the copy as a run that did not count holders left it
-        unchecked.setattr(world.events, "_held_by_another_record", AsyncMock(return_value=False), raising=False)
-        for who in ("a", "a2"):
-            world.change(who)
-            await world.save(who)
-            await world.drain()
+    for who in ("a", "a2"):
+        world.change(who)
+        await world.save(who)
+        await world.drain()
+    await world.write_over(shared, "a", "a2")
     assert {await world.vrid(who) for who in order} == {shared}
     await world.assert_serves("b", "secondversion")  # the state to repair
 
@@ -603,10 +637,15 @@ async def test_a_holder_without_a_checksum_keeps_the_copy_from_being_rebuilt(mak
     assert await world.vrid("b") == shared
 
 
-@pytest.mark.parametrize("mixed", [True, False], ids=["a-holder-with-other-bytes", "clean"])
-async def test_a_duplicate_for_another_collection(make_world, mixed: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    """It takes the twin's id only while every holder has its bytes; on clean data that costs one checksum read."""
+@pytest.mark.parametrize(("mixed", "compared"), [(True, True), (True, False), (False, True)],
+                         ids=["a-holder-with-other-bytes", "a-holder-with-other-bytes-seen-by-the-count", "clean"])
+async def test_a_duplicate_for_another_collection(make_world, mixed: bool, compared: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It takes the twin's id only while every holder has its bytes; on clean data that costs one checksum read.
+
+    A copy that does not name the twin's checksum is refused before the holders are counted. Without that comparison the count refuses it."""
     world = make_world()
+    if not compared:
+        monkeypatch.setattr(events_module, "copy_is_of", AsyncMock(return_value=True))
     shared = await _twins(world, "w", "r")
     if mixed:  # a metadata save: the new checksum over the old blocks
         with for_org(world.org, job="save"):
@@ -636,8 +675,9 @@ async def test_a_duplicate_for_another_collection(make_world, mixed: bool, monke
     await world.assert_serves("w", "firstversion")
     await world.assert_serves("n", "secondversion" if mixed else "firstversion")
     assert (await world.vrid("n") == shared) is not mixed
-    assert counted == [world.ids["n"]]
-    assert len(checksum_reads) == 1
+    refused_by_its_copy = mixed and compared
+    assert counted == ([] if refused_by_its_copy else [world.ids["n"]])
+    assert len(checksum_reads) == (0 if refused_by_its_copy else 1)
 
 
 async def test_a_stranded_record_is_sent_again(make_world, monkeypatch: pytest.MonkeyPatch) -> None:
