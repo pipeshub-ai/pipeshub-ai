@@ -15,6 +15,7 @@ from object_store_behaviour_fakes import (
     make_connector,
 )
 
+from app.config.constants.arangodb import DeleteSource
 from app.connectors.core.base.connector.connector_service import BaseConnector
 
 
@@ -254,3 +255,25 @@ class TestAListingResumedPastAMarker:
         assert db.by_path()[path("d")].id == "legacy", "the marker's record moved to its folder"
         assert db.by_path()[path("d/x.txt")].parent_external_record_id == path("d")
         assert db.deleted == []
+
+
+class TestATrashedMarkerRecordUnderItsRawKey:
+    @pytest.mark.asyncio
+    async def test_one_the_connector_trashed_is_not_moved_and_the_folder_is_written(
+            self, connector, store, db, checkpoints) -> None:
+        # A move of a trashed record is skipped by the processor, so moving it would write no folder.
+        store.put("d/", "")
+        await connector.run_sync()
+        legacy_copy(db, db.by_path()[path("d")].id, path("d/"), "legacy", "legacy-content")
+        db.records["legacy"] = db.records["legacy"].model_copy(
+            update={"is_deleted": True, "delete_source": DeleteSource.CONNECTOR}
+        )
+        for record_id in [r.id for r in db.records.values() if r.id != "legacy"]:
+            del db.records[record_id]
+
+        checkpoints.sync_points.clear()
+        await connector.run_sync()
+
+        assert db.by_path()[path("d")].id != "legacy"
+        # Its raw key is not listed any more, so the sweep removes it like any other trashed record.
+        assert db.moved == [] and db.deleted == ["legacy"]

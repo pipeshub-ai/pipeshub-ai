@@ -122,6 +122,7 @@ from app.connectors.core.base.error.stream_errors import (
     not_found_at_source,
     to_stream_error,
 )
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.utils.api_call import ApiCallError
 from app.utils.error_class import (
     log_failure,
@@ -1701,7 +1702,9 @@ class GCSConnector(BaseConnector):
                 legacy = await legacy_marker_record(
                     self.data_entities_processor, self.connector_id, bucket_name, normalized_key
                 )
-                if legacy:
+                # One the connector trashed is not moved: the processor skips a move of a record in the
+                # trash, so no folder would be written. The marker gets a new folder record instead.
+                if legacy and not in_connector_trash(legacy):
                     existing_record = legacy
                     self._legacy_markers_found.add(existing_record.external_record_id)
                     self._moved_record_ids[existing_record.id] = existing_record.external_record_id

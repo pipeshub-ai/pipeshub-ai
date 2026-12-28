@@ -104,6 +104,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import Permission
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
@@ -1812,7 +1813,9 @@ class S3CompatibleBaseConnector(BaseConnector):
                 legacy = await legacy_marker_record(
                     self.data_entities_processor, self.connector_id, bucket_name, normalized_key
                 )
-                if legacy:
+                # One the connector trashed is not moved: the processor skips a move of a record in the
+                # trash, so no folder would be written. The marker gets a new folder record instead.
+                if legacy and not in_connector_trash(legacy):
                     existing_record = legacy
                     self._legacy_markers_found.add(existing_record.external_record_id)
                     self._moved_record_ids.setdefault(bucket_name, {})[existing_record.id] = (
