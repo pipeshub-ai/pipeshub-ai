@@ -79,12 +79,13 @@ extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exi
 definitions=""
 for fn in external_store_override project_has_mongodb \
           volume_exists mongo_container_ids mongo_counts_js mongo_probe_name \
-          stop_mongo_probe start_mongo_probe migrate_mongo_to_replset; do
+          stop_mongo_probe start_mongo_probe mongo_volume_created verify_mongo_conversion migrate_mongo_to_replset; do
   definition="$(extract_fn "$fn" "$installer")"
   [[ -n "$definition" ]] || { echo "install.sh no longer defines ${fn}()" >&2; exit 1; }
   eval "$definition"
   definitions+="${definition}"$'\n'
 done
+mark_started() { :; }
 with_store_watch() { "$@"; }   # the watch beside a start has its own tests (installer_day2_test.sh)
 info()    { printf '    > %s\n' "$*"; }
 success() { printf '    + %s\n' "$*"; }

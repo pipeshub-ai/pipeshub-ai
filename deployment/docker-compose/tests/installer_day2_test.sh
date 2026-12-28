@@ -397,12 +397,15 @@ check_exact "the run fails" "$rc" 1
 check "naming the slow store" "$out" "neo4j is not ready yet"
 check "saying nothing was deleted" "$out" "Nothing was deleted"
 check "and to run the same command again" "$out" "run the same command again: it carries on from here"
+check "ending with that" "$out" "Run the same command again once they show healthy."
+refute "not with an error to fix" "$out" "Fix the error above"
 check "with the command that shows its progress" "$out" "logs -f neo4j"
 refute "a healthy store is not named" "$out" "redis is not ready"
 refute "and it is not called a crash" "$out" "keeps stopping"
 UP_FAILS=1 STORE_STATES="neo4j=running starting 0 0;mongodb=restarting starting 4 14" run_in "$work" --yes
 check "a store in a restart loop is named with its exit code" "$out" "mongodb keeps stopping (restarted 4 times, last exit code 14)"
 check "as a failure, not slowness" "$out" "not only slow"
+check "with an error to fix, though another is only slow" "$out" "Fix the error above and re-run install.sh."
 refute "and is not told to just wait" "$out" "mongodb is not ready yet"
 UP_FAILS=1 STORE_STATES="redis=running starting 2 0" run_in "$work" --yes
 check "one that is running again after restarts too" "$out" "redis keeps stopping (restarted 2 times)"
@@ -422,6 +425,9 @@ check "a paused one too, whatever its last health was" "$out" "etcd is paused"
 check "with the command that resumes it" "$out" "unpause etcd"
 refute "neither is called slow" "$out" "is not ready yet"
 refute "nor a crash" "$out" "keeps stopping"
+check "and there is something to fix" "$out" "Fix the error above"
+UP_FAILS=1 STORE_STATES="neo4j=running starting 0 0" run_in "$work" --yes
+check "a store still starting is not what failed the start" "$out" "Fix the error above"
 : >"$DOCKER_LOG"
 UP_FAILS=1 run_in "$work" --yes
 check "before the start: how long a database may take" "$out" "up to 4 minutes"
@@ -504,7 +510,7 @@ check_exact "each store's own time, the log command once, and no promise of when
 echo "== The watch on a start leaves nothing behind =="
 watch_script="$TMP_ROOT/watched.sh"
 { printf 'set -euo pipefail\n'
-  for f in with_store_watch watch_stores; do fn_text "$f" | sed 's/local after=30 every=30 /local after=1 every=1 /'; done
+  for f in with_store_watch watch_stores stop_watch; do fn_text "$f" | sed 's/local after=30 every=30 /local after=1 every=1 /'; done
   printf '%s\n' 'report_waiting_stores() { echo "waiting ${1}s"; [[ -z "${PROBE_FAILS:-}" ]] || { false; exit 9; }; }' \
     'rc=0; with_store_watch bash -c "$UP" -- --progress "${MODE:-plain}" || rc=$?' \
     'echo "rc=$rc jobs=$(jobs -p)"'
@@ -536,7 +542,7 @@ kill -KILL -- "-$group" 2>/dev/null || true   # the stand-in's own sleep, starte
 # A start that ends at once stops the watch before it has settled; it must not run what the script does on exit.
 quick="$TMP_ROOT/quick.sh"
 { printf 'set -euo pipefail\n'
-  for f in with_store_watch watch_stores; do fn_text "$f"; done
+  for f in with_store_watch watch_stores stop_watch; do fn_text "$f"; done
   printf '%s\n' 'report_waiting_stores() { :; }' "trap 'echo left >>\"$TMP_ROOT/quick.log\"' EXIT" \
     'for i in {1..100}; do with_store_watch true --progress plain; done'
 } >"$quick"
@@ -545,11 +551,32 @@ bash "$quick" 2>"$TMP_ROOT/quick.err"
 check_exact "the script's own exit work runs once, however fast the starts end" "$(grep -c left "$TMP_ROOT/quick.log")" 1
 check_exact "and stopping the watch says nothing" "$(cat "$TMP_ROOT/quick.err")" ""
 
+# The start ends while the watch is waiting for Docker to answer: the question ends with the watch, so that nothing holds
+# the output of whoever called the installer. Nothing else the script started is touched.
+slow="$TMP_ROOT/slow-probe.sh"
+{ printf 'set -euo pipefail\n'
+  grep '^STORE_START_SECONDS=' "$INSTALLER"
+  for f in duration_shown store_states restarts_this_run report_waiting_stores stop_watch with_store_watch watch_stores; do
+    fn_text "$f" | sed 's/local after=30 every=30 /local after=1 every=1 /'
+  done
+  printf '%s\n' 'compose_shown() { echo "docker compose"; }; warn() { :; }; info() { :; }' \
+    "docker() { bash -c 'echo \$\$ >>\"$TMP_ROOT/asked\"; exec sleep 20'; }" \
+    'COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e' 'sleep 30 >/dev/null 2>&1 &' 'other=$!' \
+    'with_store_watch bash -c "sleep 3" -- --progress plain' \
+    'kill -0 "$other" && echo "the other one runs"' 'kill "$other"'
+} >"$slow"
+: >"$TMP_ROOT/asked"
+began=$SECONDS
+got="$(bash "$slow" 2>&1)"
+check_exact "a Docker that does not answer holds nothing of the caller's" "$(( SECONDS - began < 12 )) [$got]" "1 [the other one runs]"
+running=""; for p in $(cat "$TMP_ROOT/asked"); do kill -0 "$p" 2>/dev/null && running+="$p "; done
+check_exact "Docker was asked, and no question is left" "$([[ -s "$TMP_ROOT/asked" ]] && echo asked) [$running]" "asked []"
+
 echo "== A start on a terminal =="
 terminal_script="$TMP_ROOT/terminal.sh"
 { printf 'set -euo pipefail\n'
   fn_text compose_up
-  printf '%s\n' 'with_store_watch() { echo "watched: $*"; "$@"; }' 'mark_started() { :; }' "SCRIPT_DIR=$TMP_ROOT/terminal" \
+  printf '%s\n' 'with_store_watch() { echo "watched: $*"; "$@"; }' 'mark_started() { :; }' 'warn() { echo "! $*"; }' "SCRIPT_DIR=$TMP_ROOT/terminal" \
     'docker() { echo "docker $*"; [[ " $* " != *" create "* ]] || return "${CREATE_RC:-0}"; return "${UP_RC:-0}"; }' \
     '_PROGRESS=(--progress "${MODE:-tty}"); _UP_ARGS=(--no-build); COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e' \
     'rc=0; compose_up || rc=$?; echo "rc=$rc"'
@@ -559,9 +586,113 @@ plain="compose --progress plain -f c.yml -p p --env-file e"
 check_exact "images and containers with Compose's display, then a start that can be spoken beside" \
   "$(bash "$terminal_script" 2>&1)" "$(printf 'docker %s create --no-build\nwatched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=0' "$base" "$plain" "$plain")"
 check_exact "a create that fails leaves the start as it was, to report it" \
-  "$(CREATE_RC=1 UP_RC=3 bash "$terminal_script" 2>&1)" "$(printf 'docker %s create --no-build\nwatched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=3' "$base" "$base" "$base")"
+  "$(CREATE_RC=1 UP_RC=3 bash "$terminal_script" 2>&1 | grep -v '^! ')" "$(printf 'docker %s create --no-build\nwatched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=3' "$base" "$base" "$base")"
+check "and says why it is tried again" "$(CREATE_RC=1 bash "$terminal_script" 2>&1)" "Trying once more as part of the start"
+check_exact "a create stopped with TERM is not followed by a start" \
+  "$(CREATE_RC=143 bash "$terminal_script" 2>&1)" "$(printf 'docker %s create --no-build\nrc=143' "$base")"
 check_exact "captured output: no create" \
   "$(MODE=plain bash "$terminal_script" 2>&1)" "$(printf 'watched: docker %s up -d --no-build\ndocker %s up -d --no-build\nrc=0' "$plain" "$plain")"
+
+echo "== Ctrl-C during a start =="
+# On a real terminal, with a `docker` that handles the signal itself and exits 130, as Compose does: the shell then
+# goes on, unless the installer looks at the status.
+int="$TMP_ROOT/interrupt"; mkdir -p "$int/bin"
+cat >"$int/bin/docker" <<'FAKE'
+#!/usr/bin/env python3
+import os, signal, sys, time
+verb = next(a for a in sys.argv[1:] if a in ("create", "up"))
+with open(os.environ["CALLS"], "a") as calls:
+    calls.write(verb + "\n")
+if verb == os.environ["STOP_AT"]:
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+    print("WORKING", flush=True)
+    time.sleep(60)
+FAKE
+chmod +x "$int/bin/docker"
+{ printf 'set -euo pipefail\n'
+  for f in compose_up compose_up_with_mongo_heal stop_if_interrupted with_store_watch watch_stores stop_watch; do fn_text "$f"; done
+  printf '%s\n' 'mark_started() { :; }; report_waiting_stores() { :; }; compose_logs_tail() { :; }' \
+    'warn() { echo "! $*"; }; error() { echo "x $*"; }; success() { :; }' \
+    'apply_mongo_rseq_tunable() { echo REPAIR; return 1; }; repair_redis_aof() { echo REPAIR; return 1; }' \
+    "SCRIPT_DIR=$int; _PROGRESS=(--progress tty); _UP_ARGS=(); COMPOSE_FILES=(-f c.yml); PROJECT_NAME=p; ENV_FILE=e" \
+    'compose_up_with_mongo_heal up || true; echo "WENT-ON"'
+} >"$int/run.sh"
+ctrl_c() { # args: the step it is pressed in
+  : >"$int/calls"
+  PATH="$int/bin:$PATH" CALLS="$int/calls" STOP_AT="$1" python3 -I - "$int/run.sh" <<'PTY'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1]])
+seen, sent, deadline = b"", False, time.time() + 30
+while time.time() < deadline:
+    if select.select([fd], [], [], 1)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        seen += data
+    if not sent and b"WORKING" in seen:
+        os.write(fd, b"\x03")
+        sent = True
+else:
+    os.killpg(pid, signal.SIGKILL)
+status = os.waitpid(pid, 0)[1]
+print(seen.decode(errors="replace").replace("\r", ""))
+print("status=%d" % (os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)))
+PTY
+}
+for step in create up; do
+  got="$(ctrl_c "$step")"
+  check "Ctrl-C in ${step} ends the run with its status" "$got" "status=130"
+  check_exact "and nothing is started after it (${step})" "$(tr '\n' ' ' <"$int/calls")" "$([[ $step == create ]] && echo 'create ' || echo 'create up ')"
+  refute "no repair is tried (${step})" "$got" "REPAIR"
+  refute "and the run does not go on (${step})" "$got" "WENT-ON"
+done
+
+echo "== A MongoDB conversion is compared before PipesHub starts, however many runs that takes =="
+conv="$TMP_ROOT/convert"; mkdir -p "$conv"
+{ printf 'set -euo pipefail\n'
+  for f in migrate_mongo_to_replset verify_mongo_conversion mongo_volume_created mongo_counts_js; do fn_text "$f"; done
+  printf '%s\n' "ENV_FILE=$conv/.env; PROJECT_NAME=p; COMPOSE_FILE=c.yml; COMPOSE_FILES=(-f c.yml); COMPOSE_FILES_SHOWN='-f c.yml'; FLAG_YES=true" \
+    "MONGO_BACKUP_DIR=$conv/backups; BOLD=''; RESET=''" \
+    'info() { echo "> $*"; }; success() { echo "+ $*"; }; warn() { echo "! $*"; }; error() { echo "x $*"; }; die() { error "$*"; exit 1; }' \
+    'external_store_override() { return 1; }; volume_exists() { return 0; }; project_has_mongodb() { return 0; }' \
+    'mongo_probe_name() { echo probe; }; start_mongo_probe() { return 0; }; stop_mongo_probe() { :; }; with_store_watch() { "$@"; }' \
+    'mongo_container_ids() { echo c1; }; mark_started() { echo "MARKED" >>"$CALLS"; }' \
+    'docker() { case "$*" in' \
+    '  *"volume inspect"*) echo "${CREATED:-t1}" ;;' \
+    '  "inspect "*) echo "mongod ${CMD:-}" ;;' \
+    '  *replset.countDocuments*) echo 0 ;;' \
+    '  *mongodump*) echo dump ;;' \
+    '  "exec probe mongosh"*) printf "db.a 3\ndb.b 5\n" ;;' \
+    '  *"config --images"*) echo mongo:8 ;;' \
+    '  *" up -d --wait mongodb") echo "UP" >>"$CALLS"; return "${UP_RC:-0}" ;;' \
+    '  *"exec -T mongodb"*) printf "db.a 3\ndb.b %s\n" "${B_AFTER:-5}" ;;' \
+    '  *" stop "*) a="$*"; echo "STOP ${a##* stop }" >>"$CALLS" ;;' \
+    '  esac; }' \
+    'migrate_mongo_to_replset'
+} >"$conv/run.sh"
+record="$conv/.pipeshub-mongo-convert-p"
+converting() { : >"$conv/calls"; rc=0; out="$(env "$@" CALLS="$conv/calls" bash "$conv/run.sh" 2>&1)" || rc=$?; calls="$(tr '\n' ' ' <"$conv/calls")"; }
+converting UP_RC=1
+check_exact "MongoDB not ready in time: the run fails, marked as started before the start" "$rc $calls" "1 STOP pipeshub-ai mongodb MARKED UP "
+check "and says the comparison is still to come" "$out" "compared before PipesHub is started"
+check_exact "the counts are kept" "$(sed -n '1p;3,$p' "$record" 2>/dev/null | tr '\n' ' ')" "t1 db.a 3 db.b 5 "
+converting CMD=--replSet B_AFTER=4
+check_exact "the next run compares, with PipesHub stopped, and refuses a difference" "$rc $calls" "1 STOP pipeshub-ai MARKED UP "
+check "naming the collection" "$out" "db.b 5"
+check_exact "and keeps the record" "$([[ -f "$record" ]] && echo kept)" kept
+converting CMD=--replSet
+check_exact "once they match, the run goes on" "$rc $calls" "0 STOP pipeshub-ai MARKED UP "
+check_exact "and the record is gone" "$([[ -f "$record" ]] || echo gone)" gone
+converting CMD=--replSet
+check_exact "after that a replica set is left alone" "$rc $calls" "0 "
+printf 't0\n\ndb.a 99\n' >"$record"
+converting CMD=--replSet
+check_exact "a record of an earlier volume of that name is dropped" "$rc $calls $([[ -f "$record" ]] || echo gone)" "0  gone"
 
 echo "== The report after a Redis log repair =="
 repaired_report() { # args: service cut backup -> what the report says, the store running and not ready

@@ -613,6 +613,7 @@ check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/nul
 check "a repair records what it cut and where the copy is" "$(redis_aof_case "$damaged" false "")" "cut=1528 backup=$TMP_ROOT/redis-backups/redis-aof-pipeshub-ai-"
 check "a declined one records nothing" "$(redis_aof_case "$damaged" false "n")" "cut= backup="
 
+eval "$(extract_fn stop_if_interrupted "$INNER_INSTALLER")"
 eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
 (
   # MongoDB's tunable is applied and the stack still fails: Redis's repair is offered before giving up.

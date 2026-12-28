@@ -162,7 +162,11 @@ def _weakened(root: Path = REPO) -> list[str]:
         for name, service in _services(path).items():
             if name not in stores:
                 continue
-            if "healthcheck" in service and (wrong := _weakens(service["healthcheck"])):
+            if "healthcheck" in service:
+                wrong = _weakens(service["healthcheck"])
+            else:
+                wrong = "replaces the service without a health check" if isinstance(service, _Replaced) else None
+            if wrong:
                 found.append(f"{path.relative_to(root)}: {name} {wrong}")
     return found
 
@@ -257,6 +261,16 @@ def test_an_overlay_that_weakens_a_check_is_reported(tmp_path: Path, check: str)
     )
     overlay = tmp_path / "bench.yml"
     overlay.write_text(f"services:\n  qdrant:\n    cpus: 4\n    healthcheck: {check}\n", encoding="utf-8")
+    assert [problem.split(":")[0] for problem in _weakened(tmp_path)] == ["bench.yml"]
+
+
+def test_an_overlay_that_replaces_a_store_without_a_check_is_reported(tmp_path: Path) -> None:
+    (tmp_path / "stack.yml").write_text(
+        "services:\n  app:\n    image: a\n    depends_on:\n      qdrant: {condition: service_healthy}\n"
+        "  qdrant:\n    image: q\n    healthcheck: {test: x, retries: 5, start_period: 240s}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "bench.yml").write_text("services:\n  qdrant: !override {image: q}\n", encoding="utf-8")
     assert [problem.split(":")[0] for problem in _weakened(tmp_path)] == ["bench.yml"]
 
 

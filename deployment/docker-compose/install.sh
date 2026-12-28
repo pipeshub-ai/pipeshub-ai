@@ -171,17 +171,17 @@ FLAG_REMOVE_CA_CERTS FLAG_ROTATE_SIGNING_SECRETS FLAG_SKIP_GVISOR FLAG_STATUS FL
 FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES FREE_GB FREE_KB GVISOR_RUNSC_REGISTERED HEARTBEAT_EVERY HOST_REACHABLE \
 INSTALL_SEPARATE IS_LINUX IS_MACOS IS_WINDOWS IS_WSL MAX_PORT MONGO_HEAL_GRACE_SECS MONGO_PROBE_WAIT_SECS \
 MONGO_RSEQ_HEAL_TRIED MONGO_RSEQ_PROBE_SECS QDRANT_PROBE_REQUEST_SECS QDRANT_STEP_DEADLINE READY \
-REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
+REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS STORE_START_SECONDS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
 _APP_MEMORY_FLOOR_MB _APP_SWAP_HEADROOM_MB _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS \
 _KEEP_VERSION _RAM_MIN_MB _SIBLING_MEMORY_RESERVE_MB _STOP_ONLY _USE_BUILD _app_mem_mb _app_memswap_mb \
 _bind_kept _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has _engines_app_ok \
 _engines_app_running _engines_broker_registry_differs _engines_broker_release_differs _engines_broker_started \
 _engines_migrated _engines_plane_changed _engines_plane_down _engines_proxy_has_token _ep _ep_max _ep_port \
 _has_arango _has_neo4j _heal_wait _healed_deadline _is_tty _keep_pg _le_export _llm_mem_mb _mem_bytes \
-_mongo_restarts _neo4j_heap_init _neo4j_heap_max _spin _val _vm_mb at available_mb bad base base_count bytes \
-count cp cpus derived distinct do_backup docker_ok elapsed floor_mb found free from from_minor guessed have hex \
-hops how i key label left length limit_mb line llm llm_mb lo mark marked_here mb mongo_tuned n need ok poll rc \
-reply rerank restarts rocksdb skip st started status target target_minor text timeout total wait waited x y"
+_mongo_restarts _neo4j_heap_init _neo4j_heap_max _spin _val _vm_mb at available_mb bad base base_count began bytes \
+count cp cpus derived distinct do_backup docker_ok elapsed every floor_mb found free from from_minor guessed have hex \
+hops how i key label left length limit_mb line llm llm_mb lo mark marked_here mb mongo_tuned n need next ok poll rc \
+reply rerank restarts rocksdb since skip st started status target target_minor text timeout took total wait waited x y"
 
 # Exports the file's values. A line that cannot be taken stops the run, naming the line and the key and never the value;
 # "lenient" (for stopping and removing, which only need Compose to read the project) leaves such a line to Compose, and
@@ -767,6 +767,8 @@ DEFAULT_APP_PORT=3000
 # on smaller hosts can edge past 5 min; default generously and allow overriding.
 # The start_period of every store a Compose file here waits for; a test compares them.
 STORE_START_SECONDS=240
+# What a start removed to free a port, said again if the start then fails or is stopped.
+RELEASED_NOTE=""
 HEALTH_WAIT_SECS="${HEALTH_WAIT_SECS:-420}"
 # APP_PORT and HEALTH_URL are resolved later (after port selection in the wizard)
 
@@ -7306,7 +7308,10 @@ mongo_counts_js() {
     const target = db.getSiblingDB(info.name);
     for (const coll of target.getCollectionInfos({type: "collection"})) {
       if (coll.name.startsWith("system.") && coll.name !== "system.users") continue;
-      lines.push(info.name + "." + coll.name + " " + target.getCollection(coll.name).countDocuments({}));
+      const found = target.getCollection(coll.name);
+      // One that expires documents loses some between two looks: only its presence is compared.
+      const expires = found.getIndexes().some((index) => index.expireAfterSeconds !== undefined);
+      lines.push(info.name + "." + coll.name + " " + (expires ? "expiring" : found.countDocuments({})));
     }
   }
   print(lines.sort().join("\n"));
@@ -7385,16 +7390,59 @@ ensure_mongo_root_user() {
   give_mongo_app_login "${FLAG_STORE_USERS:-false}"
 }
 
+# Tells one MongoDB volume from a later one of the same name.
+mongo_volume_created() { docker volume inspect -f '{{.CreatedAt}}' "$1" 2>/dev/null; }
+
+# A conversion is done when every collection is there with its documents. The record of them (volume, backup, counts)
+# stays until they match, and every run comes back here before anything starts PipesHub.
+verify_mongo_conversion() { # args: record
+  local backup before after missing
+  local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
+  backup="$(sed -n 2p "$1")"
+  before="$(sed -n '3,$p' "$1")"
+  # From here the new files stay: putting the old ones back would not undo what follows.
+  mark_started
+  info "Starting MongoDB as replica set rs0..."
+  if ! with_store_watch "${compose_cmd[@]}" --progress plain up -d --wait mongodb; then
+    "${compose_cmd[@]}" logs --tail 40 mongodb 2>&1 || true
+    error "MongoDB did not become a writable replica-set primary in time. Its data is unchanged apart from the replica-set config; the backup (if taken) is ${backup}."
+    die "PipesHub is left stopped. When \`docker compose -p ${PROJECT_NAME} ps mongodb\` shows healthy, run the same command again: the collections are compared before PipesHub is started."
+  fi
+  after="$("${compose_cmd[@]}" exec -T mongodb mongosh --quiet --eval "$(mongo_counts_js)")" \
+    || die "Could not count MongoDB documents after converting. PipesHub is left stopped; run the same command again."
+  missing="$(printf '%s\n' "$before" | grep -Fxv -f <(printf '%s\n' "$after") || true)"
+  if [[ -n "$missing" ]]; then
+    error "These collections differ after the conversion (db.collection count before):"
+    printf '%s\n' "$missing" >&2
+    error "Stop here and restore ${backup:-from your own backup} before using PipesHub. Every run compares again."
+    die "If you have checked the data and want to go on, delete ${1}."
+  fi
+  rm -f "$1"
+  success "MongoDB converted to replica set rs0; $(printf '%s\n' "$before" | grep -c . || true) collections verified."
+}
+
 # Converts this project's standalone MongoDB volume to replica set rs0 in place.
 # No-op for a fresh install (no volume) and for a volume that is already a
 # replica-set member, so re-running the installer is safe.
 migrate_mongo_to_replset() {
-  local volume="${PROJECT_NAME}_mongodb_data" id image probe before after missing
+  local volume="${PROJECT_NAME}_mongodb_data" id image probe before created record
   local backup="" do_backup=true reply
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
   ! external_store_override mongodb || return 0
   volume_exists "$volume" || return 0
   project_has_mongodb || return 0
+
+  record="$(dirname "$ENV_FILE")/.pipeshub-mongo-convert-${PROJECT_NAME}"
+  if [[ -f "$record" ]]; then
+    created="$(mongo_volume_created "$volume")" || die "Could not inspect the MongoDB volume ${volume}. Nothing was changed."
+    if [[ "$(sed -n 1p "$record")" == "$created" ]]; then
+      info "MongoDB's conversion has not been checked yet; comparing the collections before PipesHub is started."
+      "${compose_cmd[@]}" stop pipeshub-ai >/dev/null 2>&1 || true
+      verify_mongo_conversion "$record"
+      return 0
+    fi
+    rm -f "$record"  # it was another volume's
+  fi
 
   id="$(mongo_container_ids | sed -n 1p)"
   if [[ -n "$id" ]]; then
@@ -7450,20 +7498,11 @@ migrate_mongo_to_replset() {
   }
   stop_mongo_probe
 
-  info "Starting MongoDB as replica set rs0..."
-  if ! with_store_watch "${compose_cmd[@]}" --progress plain up -d --wait mongodb; then
-    "${compose_cmd[@]}" logs --tail 40 mongodb 2>&1 || true
-    die "MongoDB did not become a writable replica-set primary. The data volume is unchanged apart from the replica-set config; the backup (if taken) is ${backup}."
+  created="$(mongo_volume_created "$volume")" || die "Could not inspect the MongoDB volume ${volume}. Nothing was changed."
+  if ! { (umask 077; printf '%s\n%s\n%s\n' "$created" "$backup" "$before" >"${record}.tmp") && mv -f "${record}.tmp" "$record"; }; then
+    die "Could not record MongoDB's document counts in ${record}. Nothing was converted."
   fi
-  after="$("${compose_cmd[@]}" exec -T mongodb mongosh --quiet --eval "$(mongo_counts_js)")" \
-    || die "Could not count MongoDB documents after converting."
-  missing="$(printf '%s\n' "$before" | grep -Fxv -f <(printf '%s\n' "$after") || true)"
-  if [[ -n "$missing" ]]; then
-    error "These collections differ after the conversion (db.collection count before):"
-    printf '%s\n' "$missing" >&2
-    die "Stop here and restore ${backup:-from your own backup} before using PipesHub."
-  fi
-  success "MongoDB converted to replica set rs0; $(printf '%s\n' "$before" | grep -c . || true) collections verified."
+  verify_mongo_conversion "$record"
 }
 
 # Qdrant converts its storage one minor release at a time and cannot open storage a newer release wrote: 1.17
@@ -8162,10 +8201,16 @@ compose_up() {
   local progress=("${_PROGRESS[@]}")
   # On a terminal Compose redraws its display, and nothing can be said beside it. So the images and containers come
   # first, with that display, and the start itself, which is what waits, prints line by line. A `create` that fails
-  # leaves `up` as it was, to report the failure itself.
-  if [[ "${_PROGRESS[*]}" == *tty* ]] \
-      && docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" create ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"; then
-    progress=(--progress plain)
+  # leaves `up` as it was, to report the failure itself. Compose handles Ctrl-C itself and exits 130, so the shell goes
+  # on: that status ends the start here.
+  if [[ "${_PROGRESS[*]}" == *tty* ]]; then
+    local rc=0
+    docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" create ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@" || rc=$?
+    case $rc in
+      0) progress=(--progress plain) ;;
+      130 | 143) return "$rc" ;;
+      *) warn "Creating the containers failed (above). Trying once more as part of the start, which says what is wrong." ;;
+    esac
   fi
   with_store_watch docker compose "${progress[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
 }
@@ -8311,12 +8356,13 @@ store_states() {
 # After a failed start: which stores are why. One that is running and has not restarted may only need longer, and a
 # second run then succeeds; one that exited or restarts has failed, and waiting will not help it.
 report_unready_stores() {
-  local svc state health restarts code how compose
+  local svc state health restarts code how compose slow="" other=""
   compose="$(compose_shown)"
   while read -r svc state health restarts code; do
     # A paused container keeps the health it had, so it is asked about first.
     if [[ "$state" == paused ]]; then
       warn "${svc} is paused. Resume it, then run the same command again: ${compose} unpause ${svc}"
+      other=1
       continue
     fi
     [[ "$health" != healthy ]] || continue
@@ -8328,18 +8374,23 @@ report_unready_stores() {
       how="exit code ${code}"
     fi
     if [[ -n "$how" ]]; then
+      other=1
       error "${svc} keeps stopping (${how}): it is failing, not only slow. Fix what its log shows, then run again:"
       error "  ${compose} logs ${svc}"
     elif [[ "$state" == created ]]; then
       warn "${svc} was created but never started: something it waits for was not ready, or Docker could not start it"
       warn "(the messages above say which). Fix that, then run the same command again."
     elif [[ "$state" == running && "$health" != none ]]; then
+      # One still "starting" has not failed `up`: something else did.
+      [[ "$health" != unhealthy ]] || slow=1
       warn "${svc} is not ready yet. It has not stopped; a large store, or a slow disk, can need more than the $(( STORE_START_SECONDS / 60 )) minutes it gets."
       [[ "$svc" == redis && -n "${_REDIS_AOF_BACKUP:-}" ]] || warn "Nothing was deleted: its data is where it was."
       warn "When \`docker compose -p ${PROJECT_NAME} ps ${svc}\` shows healthy, run the same command again: it carries on from here."
       warn "Its progress (look there for errors too): ${compose} logs -f ${svc}"
     fi
   done < <(store_states)
+  _ONLY_SLOW_STORES=""
+  [[ -z "$slow" || -n "$other" ]] || _ONLY_SLOW_STORES=1
   # The one thing a start here changes in a store's data, and only when asked to: said again, after everything else.
   if [[ -n "${_REDIS_AOF_CUT:-}" ]]; then
     warn "This run repaired Redis's append-only log: the last ${_REDIS_AOF_CUT} bytes of it were cut."
@@ -8404,6 +8455,21 @@ watch_stores() {
   done
 }
 
+# Ends the watch and whatever it is running: a Docker that does not answer would otherwise go on holding the output of
+# whoever called the installer. Only the watch and what descends from it: each is stopped, which runs no trap, before its
+# children are looked for, so none can start another unseen. KILL for all: a job that has only just started still has
+# this script's traps, and any other signal would run them.
+stop_watch() { # args: pid
+  local tree="$1" found="$1" pid
+  while [[ -n "${found// /}" ]]; do
+    for pid in $found; do kill -STOP "$pid" 2>/dev/null || true; done
+    found="$(ps -A -o pid= -o ppid= 2>/dev/null \
+      | awk -v tree=" $tree " 'index(tree, " " $2 " ") && !index(tree, " " $1 " ") { print $1 }' | tr '\n' ' ')" || found=""
+    tree="$tree $found"
+  done
+  for pid in $tree; do kill -KILL "$pid" 2>/dev/null || true; done
+}
+
 # Runs a command that waits for the stores, with the watch beside it. The command's status and output are untouched;
 # the watch writes to stderr. Only with plain progress: a display Compose redraws would wipe the lines or be torn by
 # them.
@@ -8415,11 +8481,18 @@ with_store_watch() { # args: command...
   fi
   "$@" || rc=$?
   if [[ -n "$watch" ]]; then
-    # KILL: a job that has only just started still has this script's traps, and any other signal would run them.
-    kill -KILL "$watch" 2>/dev/null || true
+    stop_watch "$watch"
     wait "$watch" 2>/dev/null || true
   fi
   return "$rc"
+}
+# The last line of a failed start.
+start_failed_advice() {
+  if [[ -n "${_ONLY_SLOW_STORES:-}" ]]; then
+    echo "Run the same command again once they show healthy."
+  else
+    echo "Fix the error above and re-run install.sh."
+  fi
 }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
@@ -8433,15 +8506,28 @@ compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --
 # come up too, with the caller's flags: a retry without --build would start the
 # cached image after a failed build and report success. Callers `die` on a non-zero return; every failure
 # message is emitted here so the prebuilt and build paths cannot drift apart.
+# A start that was stopped (Ctrl-C, or TERM) has not failed: nothing is repaired and nothing is started again.
+stop_if_interrupted() { # args: status of a start
+  case $1 in
+    130 | 143)
+      [[ -z "${RELEASED_NOTE:-}" ]] || warn "$RELEASED_NOTE"
+      warn "Stopped. Run the same command again to carry on."
+      exit "$1" ;;
+  esac
+}
+
 compose_up_with_mongo_heal() {
   local label="$1"; shift
-  if compose_up "$@"; then return 0; fi
+  compose_up "$@" && return 0
+  stop_if_interrupted $?
 
   local mongo_tuned=false
   if apply_mongo_rseq_tunable; then
     if compose_up "$@"; then
       success "Startup recovered after applying the MongoDB rseq tunable."
       return 0
+    else
+      stop_if_interrupted $?
     fi
     # A damaged Redis log may be what still stops it, so that repair is offered before giving up.
     mongo_tuned=true
@@ -8451,6 +8537,8 @@ compose_up_with_mongo_heal() {
     if compose_up "$@"; then
       success "Startup recovered after repairing Redis's append-only log."
       return 0
+    else
+      stop_if_interrupted $?
     fi
     error "docker compose up failed again after repairing Redis's append-only log."
     compose_logs_tail
@@ -8921,7 +9009,7 @@ if $_USE_BUILD; then
   if ! compose_up_with_mongo_heal "up --build" --build; then
     [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     report_unready_stores
-    die "Fix the error above and re-run install.sh."
+    die "$(start_failed_advice)"
   fi
 else
   _app_pin_before="$(env_unquoted PIPESHUB_APP_PINNED)"
@@ -9011,7 +9099,7 @@ else
     [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     update_helper --remove-if-off
     report_unready_stores
-    die "Fix the error above and re-run install.sh."
+    die "$(start_failed_advice)"
   fi
 fi
 remove_metrics_exporters_if_off

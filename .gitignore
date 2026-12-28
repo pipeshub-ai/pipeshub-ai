@@ -157,6 +157,8 @@ deployment/docker-compose/.pipeshub-updater.env
 # A replacement of the files that is under way, and the mark that the new version started
 deployment/docker-compose/.pipeshub-swap*
 deployment/docker-compose/.pipeshub-started.*
+# A MongoDB conversion whose documents are still to be compared
+deployment/docker-compose/.pipeshub-mongo-convert-*
 # Support bundles, written to wherever the command was run
 pipeshub-support-*.tar.gz
 deployment/docker-compose/pgbackrest.env
