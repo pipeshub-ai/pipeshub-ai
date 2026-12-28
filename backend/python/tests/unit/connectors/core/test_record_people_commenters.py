@@ -183,7 +183,9 @@ async def test_a_store_that_refuses_the_new_type_leaves_the_count_unknown_never_
     await link_record_people(_ticket([Commenter(source_id="src-ann")], assignee_email="bob@acme.com"), store,
                              logging.getLogger("t"))
     # The retry drops the commenter edge; the count still says one commenter was read, so a missing edge stays unknown.
-    assert _commenter_edges(store) == []
+    refused, retried = store.replace_record_entity_relations.await_args_list
+    assert [e["edgeType"] for e in refused.args[-1]] == ["ASSIGNED_TO", COMMENTED_BY]
+    assert [e["edgeType"] for e in retried.args[-1]] == ["ASSIGNED_TO"]
     assert _count(store) == 1
 
 
