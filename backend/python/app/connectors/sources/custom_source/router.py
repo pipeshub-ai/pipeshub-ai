@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse
 from starlette.routing import Match
 
 from app.api.middlewares.auth import deny_service_tokens
-from app.api.middlewares.ingest_scope import accepts_ingest_token
+from app.api.middlewares.ingest_scope import SWITCH_IN_SCOPE, accepts_ingest_token
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.connectors.core.sync.progress_view import indexing_groups
 from app.connectors.sources.custom_source import attributes as schemas
@@ -83,7 +83,7 @@ COUNTS_KEPT = 10_000
 # Bodies of pushes that add content, decoded at once per process.
 _CONNECTOR_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _PUSH_PATH = re.compile(r"^/api/v1/connectors/[^/]+/ingest(?:/.*)?$")
-_FLAG = "custom_sources_enabled"
+_FLAG = SWITCH_IN_SCOPE
 _ENTITIES = ("item", "container", "group")
 
 _RETRY_AFTER = {"access_applying": 10, "entity_deleting": 10, "too_many_uploads": 60}
@@ -112,7 +112,12 @@ class _FlagMiddleware:
                 return
             try:
                 config = scope["app"].container.config_service()
-                scope[_FLAG] = await is_custom_sources_enabled(config) is True
+                # Settings kept per organization cannot be read before sign-in, which weighs the switch for the
+                # token's organization (``weigh_push_switch``).
+                if getattr(config, "settings_per_organization", False) is True:
+                    scope[_FLAG] = False
+                else:
+                    scope[_FLAG] = await is_custom_sources_enabled(config) is True
             except Exception as e:
                 logger.warning("custom_source.flag_unreadable error_type=%s", type(e).__name__)
                 scope[_FLAG] = False

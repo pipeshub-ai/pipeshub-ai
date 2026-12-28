@@ -232,24 +232,33 @@ export function createCredentialRouter(deps: CredentialDeps): Router {
     );
   };
 
-  // With the feature off no credential is made; the ones there are can be listed and revoked.
+  const whenOn: RequestHandler = (_req, _res, next) => {
+    void passes(deps.enabled).then((on) => {
+      next(
+        on
+          ? undefined
+          : new NotFoundError('No such route.', { reasonCode: 'not_found' }),
+      );
+    }, next);
+  };
+
+  // With the feature off no credential is made; the ones there are can be listed and revoked. The flag is the
+  // caller's workspace's, so it is asked once the caller is known.
   const route = (
     handler: Handler,
     { makes = false } = {},
   ): RequestHandler[] => [
     (req: Request, res: Response, next: NextFunction): void => {
       res.setHeader('Cache-Control', 'no-store');
-      void (makes ? passes(deps.enabled) : Promise.resolve(true)).then((on) => {
-        if (on && CONNECTOR_ID.test(req.params.connectorId ?? '')) {
-          next();
-          return;
-        }
-        next(new NotFoundError('No such route.', { reasonCode: 'not_found' }));
-      }, next);
+      next(
+        CONNECTOR_ID.test(req.params.connectorId ?? '')
+          ? undefined
+          : new NotFoundError('No such route.', { reasonCode: 'not_found' }),
+      );
     },
     (req, res, next) => deps.authenticate(req, res, next),
     signedIn,
-    ...(makes ? [refuseWhereNotOffered] : []),
+    ...(makes ? [whenOn, refuseWhereNotOffered] : []),
     // Takes no body; a `connectorId` of another shape never gets here.
     ValidationMiddleware.validate(sourceParams),
     (req: AuthenticatedUserRequest, res, next) => {

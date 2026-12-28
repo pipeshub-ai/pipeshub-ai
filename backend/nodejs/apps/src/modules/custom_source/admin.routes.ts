@@ -63,20 +63,26 @@ export function createAdminRouter(deps: AdminDeps): Router {
   const router = Router();
   const places = new Places(READING_CAPS, PLACE_WAIT_MS);
 
-  // With the feature off, what exists can still be read and revoked, but not changed.
-  const offered =
-    (changes: boolean): RequestHandler =>
-    (req, res, next) => {
-      res.setHeader('Cache-Control', 'no-store');
-      const on = changes ? passes(deps.enabled) : Promise.resolve(true);
-      void on.then((open) => {
-        if (open && CONNECTOR_ID.test(req.params.connectorId ?? '')) {
-          next();
-          return;
-        }
-        next(new NotFoundError('No such route.', { reasonCode: 'not_found' }));
-      }, next);
-    };
+  const noSuchRoute = (): NotFoundError =>
+    new NotFoundError('No such route.', { reasonCode: 'not_found' });
+
+  const shaped: RequestHandler = (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next(
+      CONNECTOR_ID.test(req.params.connectorId ?? '')
+        ? undefined
+        : noSuchRoute(),
+    );
+  };
+
+  // With the feature off, what exists can still be read and revoked, but not changed. The flag is the caller's
+  // workspace's, so it is asked once the caller is known.
+  const whenOn: RequestHandler = (_req, _res, next) => {
+    void passes(deps.enabled).then(
+      (on) => next(on ? undefined : noSuchRoute()),
+      next,
+    );
+  };
 
   const signedIn: RequestHandler = (
     req: AuthenticatedUserRequest,
@@ -148,10 +154,12 @@ export function createAdminRouter(deps: AdminDeps): Router {
     router[method](
       `/:connectorId/ingest-admin${sub}`,
       ...(deps.guards ?? []),
-      offered(CHANGES.has(`${method} ${sub}`)),
+      shaped,
       (req, res, next) => deps.authenticate(req, res, next),
       signedIn,
-      ...(CHANGES.has(`${method} ${sub}`) ? [refuseWhereNotOffered] : []),
+      ...(CHANGES.has(`${method} ${sub}`)
+        ? [whenOn, refuseWhereNotOffered]
+        : []),
       ...(sub === '/explain' ? [limitExplain] : []),
       ValidationMiddleware.validate(sourceParams),
       (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {

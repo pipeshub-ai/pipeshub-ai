@@ -11,6 +11,8 @@ import {
   forOrg,
   getCurrentOrgId,
   inAccountOrg,
+  makeOrgContext,
+  runWithOrgContext,
 } from '../../../libs/context/orgContext';
 import { docStore } from '../../../libs/repositories/store-select';
 import {
@@ -88,6 +90,23 @@ const isMalformedToken = (error: unknown): boolean =>
 
 /** What the personal-token views show; callers that need more pass their own. */
 const DEFAULT_TOKEN_LIST_LIMIT = 100;
+
+/** Runs the route's question under the organisation of the verified token, whose settings answer it. */
+const asOrgOfToken = (
+  orgId: string | undefined,
+  ask: IngestAllowance,
+): Promise<boolean> =>
+  orgId
+    ? runWithOrgContext(
+        makeOrgContext({
+          orgId,
+          userId: null,
+          kind: 'user',
+          source: 'oauth',
+        }),
+        ask,
+      )
+    : ask();
 
 @injectable()
 export class OAuthTokenService {
@@ -525,7 +544,7 @@ export class OAuthTokenService {
 
       if (
         carriesIngestScope(payload.scope) &&
-        !(acceptsIngest && (await acceptsIngest()))
+        !(acceptsIngest && (await asOrgOfToken(payload.orgId, acceptsIngest)))
       ) {
         throw new InvalidTokenError(INGEST_SCOPE_REFUSAL_MESSAGE);
       }

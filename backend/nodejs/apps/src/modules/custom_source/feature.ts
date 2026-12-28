@@ -32,15 +32,39 @@ export const refuseWhereNotOffered: RequestHandler = (_req, _res, next) => {
 export const passes = (enabled: () => Promise<boolean>): Promise<boolean> =>
   customSourcesOffered() ? enabled() : Promise.resolve(true);
 
-/** The ENABLE_CUSTOM_SOURCES flag. Off unless it can be read as on, and wherever custom sources are not offered. */
+/**
+ * Where the flag is read from; null while no store can be read yet. A build that keeps settings per workspace supplies
+ * its own at boot, so each workspace's Labs switch decides for that workspace.
+ */
+export type CustomSourcesSettingsSource = () => {
+  store: () => Promise<Pick<KeyValueStoreService, 'get'>>;
+} | null;
+
+const readSettingsDocument: CustomSourcesSettingsSource = () => {
+  const store = KeyValueStoreService.getInstance(
+    loadConfigurationManagerConfig(),
+  );
+  return store.isConnected() ? { store: () => Promise.resolve(store) } : null;
+};
+
+let resolveSource: CustomSourcesSettingsSource = readSettingsDocument;
+
+/** Replaces where the flag is read from; no argument restores the default. */
+export function setCustomSourcesSettingsSource(
+  fn: CustomSourcesSettingsSource = readSettingsDocument,
+): void {
+  resolveSource = fn;
+}
+
+/** The ENABLE_CUSTOM_SOURCES flag. Ask it once the caller's token is verified. Off unless it can be read as on, and wherever custom sources are not offered. */
 export async function isCustomSourcesEnabled(): Promise<boolean> {
   if (!customSourcesOffered()) return false;
   try {
-    const store = KeyValueStoreService.getInstance(
-      loadConfigurationManagerConfig(),
+    const source = resolveSource();
+    if (!source) return false;
+    const { featureFlags } = await getPlatformSettingsFromStore(
+      await source.store(),
     );
-    if (!store.isConnected()) return false;
-    const { featureFlags } = await getPlatformSettingsFromStore(store);
     return featureFlags.ENABLE_CUSTOM_SOURCES === true;
   } catch (error) {
     logger.warn('Could not read the custom sources flag; leaving it off', {
