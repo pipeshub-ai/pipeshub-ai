@@ -1371,7 +1371,10 @@ class GoogleDriveWorkspacePermissionsMixin:
         await self._change_owed_checks(owed={entry})
 
     async def _change_owed_checks(self, *, owed: set[str] | None = None, answered: set[str] | None = None) -> None:
-        """Every write of the list, on what it holds now: a check that came to be owed meanwhile stays on it."""
+        """Every write of the list, on what it holds now: a check that came to be owed meanwhile stays on it. None
+        leaves it while no access is written: what was answered, or read, is then not in the stored grants."""
+        if answered and await self._copies_no_source_access():
+            answered = None
         async with self._holder_recheck_lock:
             stored = await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}
             items = [str(x) for x in stored.get("items") or []]
@@ -2224,8 +2227,6 @@ class GoogleDriveWorkspacePermissionsMixin:
                     # Before its new place is stored: a run that stops between the two then finds it moved again, and
                     # never the grants of the place it left on an item that looks settled in the new one.
                     await self.data_entities_processor.replace_record_grants(existing_record, new_permissions)
-                    if await self._copies_no_source_access():  # not written: the new place alone would settle it
-                        await self._park_holder_recheck(file_id, None, changed_drive=True)
                 if existing_record:
                     is_updated = True
 

@@ -889,17 +889,69 @@ async def test_a_list_whose_grants_are_not_written_settles_no_check(drives: Work
     assert skips and _owed(ws)
 
 
+@pytest.mark.parametrize("stops", [True, False], ids=["grants stop being written", "grants are written"])
 @pytest.mark.parametrize("later", ["nobody can read the list", "somebody can"])
-async def test_a_move_whose_list_is_not_written_is_settled_later(
-    drives: Workspace, monkeypatch: pytest.MonkeyPatch, later: str,
+@pytest.mark.parametrize("at", [
+    "the list of a moved item", "the answers about a moved item", "a moved item not read yet",
+    "the list of an item with a check owed", "the answers of a check owed",
+])
+async def test_a_move_is_settled_only_by_what_is_written(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, at: str, later: str, stops: bool,
 ) -> None:
-    """Grants stop being written right before the first write of the new list."""
+    ws = drives  # noqa: F811
+    lists = "the list" in at
+    if "owed" in at:
+        await _moved_with_a_check_owed(ws, [reader(PARTNER)])
+        ws.http.clear_faults()
+    else:
+        ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+        await ws.sync()
+        ws.world.files["f"].perms[:] = [reader(PARTNER)]  # before the move, so Carol's own feed says nothing of it
+        _to(ws, "f", "sd-2", "sd-2")
+    ws.world.drives["sd-2"]["members"][ALICE] = "organizer" if lists else "reader"
+    skips: list[bool] = []
+    connector = type(ws.connector)
+    folder_is_unknown = connector._folder_is_unknown
+
+    async def skipped(*_: object, **__: object) -> None:
+        skips.append(True)
+
+    async def stops_before_it_is_read(self: object, metadata: dict, *args: object) -> bool:
+        if metadata["id"] == "f":
+            skips.append(True)
+        return await folder_is_unknown(self, metadata, *args)
+
+    if stops:
+        with monkeypatch.context() as unlicensed:
+            unlicensed.setattr(ws.records, "skips_permission_writes", AsyncMock(side_effect=lambda _connector: bool(skips)))
+            if at == "a moved item not read yet":
+                unlicensed.setattr(connector, "_folder_is_unknown", stops_before_it_is_read)
+            for name in ("replace_record_grants", "on_updated_record_permissions"):
+                unlicensed.setattr(ws.records, name, skipped)
+            await ws.sync()
+            owed = _owed(ws)
+            assert skips and ws.records.records["f"].external_record_group_id == "sd-2" and owed
+            for run in ("sync", "full sync", "sync"):  # none of them settles it: they read no access
+                await _run(ws, run)
+                assert _owed(ws) == owed and CAROL in _people(ws, "f")
+    else:
+        await ws.sync()
+        assert not _owed(ws) and CAROL not in _people(ws, "f") and (PARTNER in _people(ws, "f")) == lists
+    ws.world.drives["sd-2"]["members"][ALICE] = "organizer" if later == "somebody can" else "reader"
+    await ws.sync()
+    await _full_sync(ws)
+    assert CAROL not in _people(ws, "f") and not _owed(ws)
+    assert (PARTNER in _people(ws, "f")) == (later == "somebody can" or (lists and not stops))
+
+
+async def test_a_check_without_a_move_whose_answers_are_not_written_stays_owed(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     ws = drives  # noqa: F811
     ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
     await ws.sync()
-    ws.world.drives["sd-2"]["members"][ALICE] = "organizer"
-    ws.world.files["f"].perms[:] = [reader(PARTNER)]  # before the move, so Carol's own feed says nothing of it
-    _to(ws, "f", "sd-2", "sd-2")
+    await ws.connector._park_holder_recheck("f", None)
+    ws.world.files["f"].perms[:] = []
     skips: list[bool] = []
 
     async def skipped(*_: object, **__: object) -> None:
@@ -907,15 +959,11 @@ async def test_a_move_whose_list_is_not_written_is_settled_later(
 
     with monkeypatch.context() as unlicensed:
         unlicensed.setattr(ws.records, "skips_permission_writes", AsyncMock(side_effect=lambda _connector: bool(skips)))
-        for name in ("replace_record_grants", "on_updated_record_permissions"):
-            unlicensed.setattr(ws.records, name, skipped)
-        await ws.sync()
-        assert skips and ws.records.records["f"].external_record_group_id == "sd-2" and _owed(ws)
-    if later == "nobody can read the list":
-        ws.world.drives["sd-2"]["members"][ALICE] = "reader"
-    await _full_sync(ws)
+        unlicensed.setattr(ws.records, "delete_permission_from_record", skipped)
+        await ws.connector._recheck_parked_holders()
+        assert skips and _owed(ws) == ["f:"] and CAROL in _people(ws, "f")
+    await ws.connector._recheck_parked_holders()
     assert CAROL not in _people(ws, "f") and not _owed(ws)
-    assert (PARTNER in _people(ws, "f")) == (later == "somebody can")
 
 
 async def test_the_people_of_a_run_are_synced_one_after_another(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:

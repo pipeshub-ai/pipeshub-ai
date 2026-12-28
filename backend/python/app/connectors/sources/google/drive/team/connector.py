@@ -643,6 +643,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._holder_recheck_lock = asyncio.Lock()
         # The checks owed for items that changed drives, as stored; None until the list is read in this run.
         self._owed_after_move: set[str] | None = None
+        # Whether access was written when this run, or re-index, began: it can stop being written in the middle.
+        self._licensed_at_start = False
         # Whose listings this run read to their end: a user's address for their My Drive, a shared drive's id.
         self._listed_to_end: set[str] = set()
         # Record id -> what asking its holders said this run (`_still_open_by_asking`).
@@ -976,6 +978,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._sharing_read = set()
         self._sharing_not_stored = {}
         self._owed_after_move = None
+        self._licensed_at_start = not await self._copies_no_source_access()
         self._asked_in = {}
         self._holder_sources = {}
         self._listed_to_end = set()
@@ -4713,6 +4716,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 file_id, metadata, file_record, existing_record, user_email, drive_data_source, owner_emails,
                 folder_unknown=folder_unknown,
             )
+            if (
+                existing_record is not None and self._licensed_at_start and await self._copies_no_source_access()
+                and (joins_its_drive or await self._moved_between_drives(metadata, existing_record))
+            ):
+                # Its new place is stored, its new access may not be: the place alone would make the move look settled.
+                await self._park_holder_recheck(file_id, None, changed_drive=True)
             is_updated = is_updated or access_updated
             metadata_changed = metadata_changed or access_metadata_changed
 
@@ -7650,6 +7659,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             # Folder sharing may have changed since an earlier call cached it.
             self._parent_grant_cache = {}
             self._owed_after_move = None
+            self._licensed_at_start = not await self._copies_no_source_access()
             self._grant_emails_this_run = {}
             if not records:
                 self.logger.debug("No records to reindex")
