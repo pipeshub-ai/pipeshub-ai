@@ -56,7 +56,7 @@ const answer = (over: Record<string, unknown> = {}): ReaderRow & Record<string, 
 /** The answers a test's page was read from, and their versions as the store gives them. */
 let stored: ReaderRow[] = []
 const listLabelledAnswers = async () =>
-  stored.flatMap((r) => (r.messageType === 'bot_response' ? [{ seq: r.seq as number, labelVer: r.labelVer as string }] : []))
+  stored.flatMap((r) => (r.messageType === 'bot_response' || r.messageType === 'error' ? [{ seq: r.seq as number, labelVer: r.labelVer as string }] : []))
 
 /** What the page gives `userId` of the answer: that it is shown, or why not. */
 const seenBy = async (userId: string, said: { open?: string[]; published?: string[]; publishedUnread?: string[]; agents?: boolean }, row = answer(), before: ReaderRow[] = [], asked: object = question) => {

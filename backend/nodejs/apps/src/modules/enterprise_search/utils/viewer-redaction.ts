@@ -2279,11 +2279,11 @@ const namedByLabelsOf = async <M extends ViewerMessage>(
           // None on both sides is a match: a row from before there were versions, not written again since.
           const inHand = (m as { labelVer?: string | null }).labelVer;
           const own = labels.find((label) => label.seq === seq);
-          if (own?.labelVer === (inHand ?? undefined)) {
+          if (own !== undefined && own.labelVer === (inHand ?? undefined)) {
             out.set(m, { seq, labels });
             continue;
           }
-          // Written again between the two reads: the label is of other words than those in hand. The next read has both.
+          // Written again or removed between the two reads: there is no label of the words in hand. The next read has both.
           known.storeUnread = true;
           read.delete(sessionId);
           out.set(m, null);

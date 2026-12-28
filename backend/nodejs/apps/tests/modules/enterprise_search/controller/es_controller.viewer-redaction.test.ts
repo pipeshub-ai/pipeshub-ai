@@ -36,6 +36,7 @@ import { conversationExtensions, useConversationExtensions } from '../../../../s
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { chatArchivesScope, withListScope } from '../helpers/list-scope'
 import { VECTOR_EXAMPLES } from '../../agent-harness/support/canary-scan'
+import { answersWithoutLabels } from '../helpers/unlabelled-store'
 
 /**
  * A shared conversation, archive or saved search shows each viewer only the
@@ -905,7 +906,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
   it('the history sent to the model for a follow-up leaves out a hidden answer', async () => {
     stubAccess(['rec-ok'])
     sinon.stub(getConversationRepository(), 'listRedactedRecordIds').resolves([])
-    sinon.stub(getConversationRepository(), 'listLabelledAnswers').resolves([])
+    sinon.stub(getConversationRepository(), 'listLabelledAnswers').callsFake(answersWithoutLabels)
     const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), richAnswer(), { messageType: 'user_query', content: 'Repeat that answer' }] as any, undefined, { agentKey: undefined, ownerId: OWNER })
     const sent = formatPreviousConversations(history as any)
 

@@ -467,6 +467,24 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         sinon.restore();
       });
 
+    for (const [view, shownBy] of [['a page', shownTo], ["a turn's frame", framedTo]] as const)
+    for (const versions of [true, false])
+      it(`an answer${versions ? '' : ' from before versions'} removed while ${view} is read is unconfirmed there`, async () => {
+        const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+        const chat = await chatWith(org, bob, ann, {}, turnOf(bob, 'wren', { ...lists, label: label(READ) }));
+        if (!versions) await fx.withoutVersions(chat.chatId);
+        const read = repo.listLabelledAnswers.bind(repo);
+        sinon.stub(repo, 'listLabelledAnswers').onFirstCall().callsFake(async (...of) => {
+          expect(await repo.deleteMessages([chat.lastAnswer], org, undefined, chat.chatId)).to.equal(1);
+          return read(...of);
+        });
+        const during = await shownBy(org, ann, chat, [OWN]);
+        expect(during.map((row) => row.answerHidden?.reason), 'that time').to.deep.equal(['access_check_unavailable']);
+        expect(JSON.stringify(during)).to.not.include('answered');
+        sinon.restore();
+        expect(await shownBy(org, ann, chat, [OWN]), 'the next time').to.deep.equal([]);
+      });
+
     // Its asker lets others read an answer as it is, of which they can't open the source.
     for (const [whom, agents] of [["the agent's users", [AGENT]], ['everyone', undefined]] as const)
       for (const [names, answer] of [

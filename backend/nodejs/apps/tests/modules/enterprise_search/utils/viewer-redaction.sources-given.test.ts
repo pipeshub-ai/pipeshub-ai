@@ -17,6 +17,7 @@ import { readNothingOf, sourcesReadOfRun } from '../../../../src/modules/agent-h
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
+import { answersWithoutLabels } from '../helpers/unlabelled-store'
 
 /**
  * An answer is judged on every read by its own sources and by those of every earlier answer its run was given. What
@@ -61,7 +62,7 @@ const step = (toolName: string) => ({ type: 'tool_call', toolCallId: 't1', toolN
 
 describe('an answer is judged by the sources of the answers it was given', () => {
   beforeEach(() => {
-    setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), listMessages: sinon.stub().resolves([]), listLabelledAnswers: sinon.stub().resolves([]) } as never)
+    setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), listMessages: sinon.stub().resolves([]), listLabelledAnswers: answersWithoutLabels } as never)
     // No memory reached a run here; without this the journal another file left in place would be asked.
     configureHeldSources(undefined, async () => false)
   })
@@ -784,6 +785,15 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       }
     })
 
+    it('one removed since its words were read is unconfirmed, with a version or without', async () => {
+      for (const version of [{}, { labelVer: 'v1' }]) {
+        const read = [ask(1), answer(2, { ...LISTS, ...version })]
+        store([ask(1)])
+        expect(await page(CAROL, settled('rec-1'), read)).to.deep.equal([UNCONFIRMED])
+        expect(await page(DANA, settled(), read)).to.deep.equal([undefined])
+      }
+    })
+
     it('only what an answer in hand counts is asked: not what the ones before a whole label name', async () => {
       const S = { sourcesRead: { recordIds: ['rec-2'], complete: true, callsCounted: true, memories: false }, sourcesGiven: { ...NONE, memories: false } }
       const rows = [ask(1), answer(2, { ...LISTS, label: label('rec-1') }), ask(3), answer(4, { ...S, label: label('rec-2') }), ask(5), answer(6, LISTS)]
@@ -1018,7 +1028,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
 
     it('a record removed everywhere is no access lost once its answer was emptied: the answers after it keep theirs', async () => {
-      setConversationRepository({ listLabelledAnswers: async () => [], listRedactedRecordIds: sinon.stub().resolves(['rec-1']) } as never)
+      setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: sinon.stub().resolves(['rec-1']) } as never)
       const after = answer(4, { sourcesRead: NONE, sourcesGiven: NONE, parts: steps })
       const [, emptied, , kept] = await told(
         settled(), ask(1), answer(2, { content: '', parts: [], sourceRemoved: true, sourcesRead: FROM_1, sourcesGiven: NONE }), ask(3), after,
@@ -1427,7 +1437,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
 
     it('a citation whose row is gone leaves it unknown', async () => {
-      setConversationRepository({ listLabelledAnswers: async () => [], listRedactedRecordIds: sinon.stub().resolves([]), getCitations: sinon.stub().resolves([]), sourcesReadOf: async () => new Map() } as never)
+      setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: sinon.stub().resolves([]), getCitations: sinon.stub().resolves([]), sourcesReadOf: async () => new Map() } as never)
       const kept = await given(old(1, { citations: [{ citationId: 'gone' }] }))
       expect(kept).to.include({ complete: false }).and.not.have.property('olderText')
       expect(await alone(kept)).to.deep.equal(UNNAMED)

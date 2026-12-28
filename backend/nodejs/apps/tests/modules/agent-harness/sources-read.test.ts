@@ -36,6 +36,7 @@ import { inMemoryBackend } from './support/in-memory-backend';
 import { testCipher } from './support/data-protection';
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
+import { answersWithoutLabels } from '../enterprise_search/helpers/unlabelled-store';
 
 const PRIVATE = 'rec-private-plan';
 const recorded = (runId: string, data: Record<string, unknown>) =>
@@ -729,7 +730,7 @@ describe('sourcesRead: what a durable run read', () => {
 
     /** Which answers `opens` lets the reader see, once every turn of the chat is written. */
     const shown = async (turns: readonly Turn[], opens: readonly string[], asAgent: boolean): Promise<boolean[]> => {
-      setConversationRepository({ listLabelledAnswers: async () => [], listRedactedRecordIds: () => Promise.resolve([]) } as never);
+      setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: () => Promise.resolve([]) } as never);
       const clock = contractClock();
       const backend = inMemoryBackend(clock);
       const h = createContractHarness(backend, clock);

@@ -154,7 +154,7 @@ describe('a turn kept to the users of an agent (agentUsersOnly)', () => {
   // As a store gives them: no answer here keeps what a label names beside its lists.
   beforeEach(() => {
     sinon.stub(getConversationRepository(), 'listLabelledAnswers').callsFake(async () =>
-      stored.flatMap(({ messageType, seq, labelVer }) => (messageType === 'bot_response' ? [{ seq: seq as number, labelVer: labelVer as string }] : [])))
+      stored.flatMap(({ messageType, seq, labelVer }) => (messageType === 'bot_response' || messageType === 'error' ? [{ seq: seq as number, labelVer: labelVer as string }] : [])))
   })
   afterEach(() => {
     sinon.restore()

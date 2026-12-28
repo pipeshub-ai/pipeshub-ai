@@ -33,6 +33,7 @@ import type { EpochSource } from '../../../../../../src/modules/enterprise_searc
 import { newReadable, type Readable } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { setConversationRepository } from '../../../../../../src/libs/repositories/conversation'
 import { settlesAt } from '../../../../../helpers/settles-at'
+import { answersWithoutLabels } from '../../../helpers/unlabelled-store'
 
 const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const ROOM = 'bbbbbbbbbbbbbbbbbbbbbbbb'
@@ -206,7 +207,7 @@ const verdictsFor = async (who: string, rows: ReaderRow[], w: World, extra: Reco
 describe('the reader check: who may see an answer', () => {
   beforeEach(() => {
     // No answer here keeps a label of what its run read, which the per-record view asks for.
-    setConversationRepository({ listLabelledAnswers: async () => [], listMessageLabels: async () => new Map(), listRedactedRecordIds: async () => [] } as never)
+    setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listMessageLabels: async () => new Map(), listRedactedRecordIds: async () => [] } as never)
   })
   afterEach(() => {
     setConversationRepository()
@@ -4317,11 +4318,11 @@ describe("a service agent's answer its label decides, read by another member: wh
 
   it('the same where the question is on an earlier page', async () => {
     const listMessages = async () => [{ dto: named }]
-    setConversationRepository({ listMessages, listLabelledAnswers: async () => [], listRedactedRecordIds: async () => [] } as never)
+    setConversationRepository({ listMessages, listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: async () => [] } as never)
     expect(await seen([sa()], 'closed')).to.equal('hidden')
     expect(await seen([sa()], 'open')).to.equal('visible')
     expect(await seen([sa()], 'closed', true)).to.equal('visible')
-    setConversationRepository({ listMessages: async () => Promise.reject(new Error('down')), listLabelledAnswers: async () => [], listRedactedRecordIds: async () => [] } as never)
+    setConversationRepository({ listMessages: async () => Promise.reject(new Error('down')), listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: async () => [] } as never)
     expect(await seen([sa()], 'closed')).to.equal('unchecked')
   })
 
@@ -4337,7 +4338,7 @@ describe("a service agent's answer its label decides, read by another member: wh
       OPENS[BOB] = []
     }
     // One its asker did not bring is the agent's alone.
-    setConversationRepository({ listMessages: async () => [], listLabelledAnswers: async () => [], listRedactedRecordIds: async () => [] } as never)
+    setConversationRepository({ listMessages: async () => [], listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: async () => [] } as never)
     expect(await seen([plain, sa({}, upload)], 'closed')).to.equal('hidden')
   })
 
@@ -4348,7 +4349,7 @@ describe("a service agent's answer its label decides, read by another member: wh
       sa({ sourcesRead: both, citations: [{ citationData: { metadata: { recordId: CITED } } }], ...over }, { saVrids: [CITED, D] })
     /** How the last of `rows` stands for a reader who opens nothing; the agent opens what it cites, and D as said. */
     const standing = async (who: string, rows: Array<ReaderRow & Record<string, unknown>>, d: 'open' | 'closed' | 'deleted') => {
-      setConversationRepository({ listMessages: async () => [], listLabelledAnswers: async () => [], listRedactedRecordIds: async () => [] } as never)
+      setConversationRepository({ listMessages: async () => [], listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: async () => [] } as never)
       const w = world(rows, { agents: { svc: [DANA, BOB] }, service: ['svc'] })
       const [known, asAgent] = [newReadable(), newReadable()]
       for (const one of [known, asAgent]) {
