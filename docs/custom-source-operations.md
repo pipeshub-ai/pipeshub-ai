@@ -49,8 +49,8 @@ asking: check that the client ID on the page is the one your program uses.
 ### An item is not indexed
 
 **Means:** an item of some source has waited more than 24 hours. **Find it:** the `custom_source.backlog` lines with a large
-`oldest_s`. **Do:** check that the indexing service runs and that its queue moves; `GET /status` of the source shows the items.
-**Pause:** turn the source off if it floods the queue. **Over when:** the alert clears, or `not_indexed` for the source reaches 0.
+`oldest_s`. **Do:** check that the indexing service runs and that its queue moves; the source's page shows how many items are
+waiting. **Pause:** turn the source off if it floods the queue. **Over when:** the alert clears, or `not_indexed` for the source reaches 0.
 
 ### Expired rows are not removed
 
@@ -65,7 +65,8 @@ health and the janitor task's state. Pausing the source does not help: the rows 
 stay there, and the product keeps no list of them. **Find it:** the warning `custom_source.files_left`, with the source, the
 number of files and their upload ids. **Do:** keep those lines, and delete the files on the old storage, under
 `<organization id>/PipesHub/ingest/<source id>/`. For a source that was not removed, delete only the files of the upload ids
-named. **Over when:** they are gone.
+named, each in the folder of its id. A name of the form `tmp_<upload id>_<number>` stands for the file as it was sent: delete
+only `<upload id>/pending`, because the checked copy beside it can still be in use. **Over when:** they are gone.
 
 ### A source is closed without a reason
 
@@ -76,8 +77,9 @@ itself failed too, it may still be open to readers. **Find it:** the error lines
 the last 15 minutes, the second about sources that are closed now. The `restore mark` command raises no alert: see
 "After a restore from a backup". **Do:** repair what refuses the write (the graph store's log says so; after an upgrade
 it is usually a schema that was not brought up to date). After a restore, run
-`python -m app.connectors.sources.custom_source.restore mark` again, before clients send anything: it stores the reason. Then let
-the clients send every entry again and run `python -m app.connectors.sources.custom_source.restore open --org <id> --source <id>`.
+`python -m app.connectors.sources.custom_source.restore mark` again, before clients send anything: it stores the reason. Every
+run of `mark` closes every custom source again and removes its credential, so then do steps 5 to 7 of "After a restore from a
+backup" for each of them.
 If a source still has no reason after the second run of `mark`, that run took its limit for one from before the restore, and `open`
 would never lift it. When the first run named the source as not finished, set `closedForResync` to true on its document in `apps`
 (this opens nothing), and run `mark` a third time. Do not lift the limit by hand in the database: access that was taken away
@@ -114,8 +116,10 @@ A restore brings back access that was taken away since the backup. Do these step
    after step 2. If the note cannot be read, the Node API does not start. A note left while it runs is found within the hour; restart
    it to be sure.
 5. A source holds no push credential after step 2, and the old one is refused. On the page of each source, an
-   administrator creates a new credential and sets each client up with it.
-6. Each client sends every entry again.
+   administrator creates a new credential and sets each client up with it. Every run of `mark` removes the credentials again,
+   also those created since the run before.
+6. Each client sends every entry again, and repeats its deletions with their versions. A source with an entry that was
+   neither sent nor deleted again does not open.
 7. Run `python -m app.connectors.sources.custom_source.restore open --org <organisation> --source <source>` for each source.
 
 ## Switching custom sources off
