@@ -689,8 +689,8 @@ async def test_a_record_projected_while_its_connector_was_away_is_read_from_the_
             assert rows == await _walk_rows(p, org, user, ids, monkeypatch), (tag, user)
             assert set(rows) == (may | {"drv"} if opens else set()), (tag, user)
             for (app, kg), got in shows.items():
-                want = may if app == "drv" and opens else set()
-                assert got == want or (got is None and not listed and app == "drv"), (tag, user, app, kg, got)
+                want = set() if app == "drv0" else None if not listed else may if opens else set()
+                assert got == want, (tag, user, app, kg, got)
     await answers("before", opens=True, listed=True)
 
     await delete_node(p, org, "apps", "drv")
@@ -711,4 +711,4 @@ async def test_a_record_projected_while_its_connector_was_away_is_read_from_the_
 
     assert await bootstrap.bring_to_enforce(pg_db, org, due) == 1
     assert (await held(p, org))["records"]["r1"][1] == "drv" and await serves(pg_db, org, "drv")
-    await answers("copied again", opens=opens, listed=opens)
+    await answers("copied again", opens=opens, listed=True)
