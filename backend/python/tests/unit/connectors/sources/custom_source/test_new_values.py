@@ -1,11 +1,6 @@
-"""The values the custom source type adds are accepted by the strict schemas and by the licence gate, and nothing else
-in those schemas changed."""
+"""The values the custom source type adds are accepted by the strict schemas and by the licence gate."""
 
 from __future__ import annotations
-
-import copy
-import hashlib
-import json
 
 import jsonschema
 import pytest
@@ -22,9 +17,6 @@ from app.models.entities import (
     RecordGroupType,
 )
 from app.schema.arango.documents import (
-    APP_SCHEMA_GENERATION,
-    RECORD_GROUP_SCHEMA_GENERATION,
-    RECORD_SCHEMA_GENERATION,
     app_role_schema,
     app_schema,
     record_group_schema,
@@ -32,11 +24,6 @@ from app.schema.arango.documents import (
     user_group_schema,
 )
 from app.services.graph_db.common.utils import ROOT_SCOPED_CONNECTOR_TYPES
-from tests.unit.schema.test_record_schema_generation import (
-    APPS_PINNED,
-    PINNED,
-    RECORD_GROUPS_PINNED,
-)
 
 SOURCE_FIELDS = {
     "ingestSeq": 7,
@@ -97,10 +84,6 @@ def test_new_values_validate() -> None:
 def test_unknown_values_are_still_refused(schema: dict, document: dict) -> None:
     with pytest.raises(jsonschema.ValidationError):
         _valid(schema, document)
-
-
-def _hash(rule: dict) -> str:
-    return hashlib.sha256(json.dumps({k: v for k, v in rule.items() if k != "$comment"}, sort_keys=True).encode()).hexdigest()
 
 
 def test_gated_is_false_for_an_app_of_type_Custom_Source() -> None:
