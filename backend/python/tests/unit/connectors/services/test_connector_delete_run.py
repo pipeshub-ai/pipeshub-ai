@@ -19,6 +19,7 @@ from app.connectors.services import (
     paid_results_cleanup,
     storage_release,
 )
+from app.connectors.services.storage_release import record_pending_storage_release
 from app.connectors.sources.local_repo import store
 from app.connectors.sources.local_repo.cleanup import remove_mirror
 from app.connectors.sources.localKB.handlers.delete_lease import lease_key
@@ -99,10 +100,17 @@ class TestTheEventIsAcknowledgedAtOnce:
     async def test_an_event_sent_before_the_delete_does_not_start_work_beside_it(self, world: World, action: str) -> None:
         """The delete held the queue before, so such an event was handled when the connector was gone."""
         assert await world.ask()
-        waiting = asyncio.Event()
-        world.graph.delete_connector_instance = AsyncMock(side_effect=lambda **_: waiting.wait())
+        deleting = asyncio.Event()
+
+        async def never_ends(**_: object) -> dict[str, object]:
+            deleting.set()
+            await asyncio.Event().wait()
+            return {}
+
+        world.graph.delete_connector_instance = never_ends
         service = _service(world)
         await _handle(service)
+        await asyncio.wait_for(deleting.wait(), 5)
         with patch.object(service, "_ensure_connector", new_callable=AsyncMock) as built, \
                 patch.object(service, "_build_init_connector", new_callable=AsyncMock) as built_by_init:
             assert await _handle(service, action, recordId="r1") is True
@@ -268,7 +276,9 @@ class TestTheCacheMark:
 
 
 class TestWhatIsRecordedFirst:
-    async def test_every_cleanup_is_owed_before_a_row_goes(self, world: World) -> None:
+    @pytest.mark.parametrize("begun_by_an_earlier_version", [False, True])
+    async def test_every_cleanup_is_owed_before_a_row_goes(self, world: World, begun_by_an_earlier_version: bool) -> None:
+        """Also when an earlier version recorded only what storage owes, without a state, and stopped there."""
         owed: list[bool] = []
         delete = world.graph.delete_connector_instance
 
@@ -277,8 +287,14 @@ class TestWhatIsRecordedFirst:
             return await delete(**kwargs)
 
         world.graph.delete_connector_instance = watched
-        await world.delete()
-        assert owed == [True]
+        if begun_by_an_earlier_version:
+            world.app["status"] = "DELETING"
+            await record_pending_storage_release(world.settings, org_id=ORG, connector_id=CONNECTOR, now_ms=world.now)
+            await _handle(_service(world))
+            await runs_end()
+        else:
+            await world.delete()
+        assert owed == [True] and world.gone()
         # Late links carry a record group and no connector, and the groups go with the delete.
         [late] = _notes(world, LATE_NOTE)
         assert late["recordGroupIds"] == ["g1"]

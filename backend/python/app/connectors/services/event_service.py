@@ -2303,7 +2303,8 @@ class EventService:
 
         # Recorded before the graph rows go: a lost deleteConnectorEntities is then still reconciled by the indexing
         # service, and what indexing writes after the delete by this service. Each raises when it cannot be recorded.
-        if intent.get("state") == ASKED and not run.recorded:
+        # An intent without a state is an earlier version's, which may have stopped before it recorded them.
+        if intent.get("state") in (None, ASKED) and not run.recorded:
             await record_pending_entity_cleanup(
                 config_service, org_id=org_id, connector_id=connector_id, connector_name=_stored_type(run.app) or run.connector_name,
             )

@@ -550,7 +550,8 @@ export class MongoDocumentRepository implements DocumentRepository {
     try {
       await built;
     } catch (error) {
-      uploadKeyIndexes.delete(this);
+      // Only the one that failed: another caller may have started the next build already.
+      if (uploadKeyIndexes.get(this) === built) uploadKeyIndexes.delete(this);
       throw mapMongoError(error);
     }
   }

@@ -108,8 +108,14 @@ export class Etcd3DistributedKeyValueStore<T> implements DistributedKeyValueStor
     const logger = Logger.getInstance();
     logger.warn('kv.etcd.watch_ended', { error_class: classifyError(ended) });
     try {
-      await this.watchKey(key, callback);
-      callback(await this.getKey(key));
+      let newerSeen = false;
+      await this.watchKey(key, (value) => {
+        newerSeen = true;
+        callback(value);
+      });
+      const now = await this.getKey(key);
+      // A change the new watch reported meanwhile is newer than what was read, or the same.
+      if (!newerSeen) callback(now);
     } catch (error) {
       logger.error('kv.etcd.watch_lost', { error_class: classifyError(error) });
     }

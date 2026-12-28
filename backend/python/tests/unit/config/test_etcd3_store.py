@@ -1,11 +1,11 @@
 """Tests for Etcd3DistributedKeyValueStore."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import threading
-import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1064,16 +1064,24 @@ class TestLoggingInAgain:
         first, second = _LoggedInClient(rejects=_RejectedToken()), _LoggedInClient()
         store, factory = make_store(first, second)
         both_refused, refuse, status = threading.Barrier(2), first.get, second.status
+        asked_for_the_lock = threading.Semaphore(0)
 
         def get(key: str) -> tuple:
             both_refused.wait(5)
             return refuse(key)
 
-        def log_in_slowly() -> str:
-            time.sleep(0.2)  # the other loop asks for the lock meanwhile
+        @contextlib.asynccontextmanager
+        async def counted(lock: threading.Lock) -> AsyncIterator[None]:
+            asked_for_the_lock.release()
+            async with held(lock):
+                yield
+
+        def log_in_once_both_have_asked() -> str:
+            both = [asked_for_the_lock.acquire(timeout=5) for _ in range(2)]
+            assert both == [True, True], "the other loop never asked for the lock while this one held it"
             return status()
 
-        first.get, second.status = get, log_in_slowly
+        first.get, second.status = get, log_in_once_both_have_asked
         results: dict[str, object] = {}
 
         def in_own_loop(name: str) -> None:
@@ -1082,7 +1090,7 @@ class TestLoggingInAgain:
             except BaseException as error:  # the failure is the assertion below
                 results[name] = error
 
-        with factory:
+        with factory, patch("app.config.providers.etcd.etcd3_store.held", counted):
             threads = [threading.Thread(target=in_own_loop, args=(name,)) for name in ("main", "worker")]
             for thread in threads:
                 thread.start()
