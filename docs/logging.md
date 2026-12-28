@@ -407,7 +407,7 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 | `sync_run.start_failed` | the failure's level | the `log_failure` fields |
 | `sync_step.failed` | ERROR, WARNING for an optional step | `step` (`status_write`, `idle_write`, `drain`, `unlink`, …), the `log_failure` fields |
 
-`outcome` on `sync_run.end`: `success`; `partial` (a run, full or incremental, that went past a part of the source it could not read, counted in `parts_unread`; or a full sync that
+`outcome` on `sync_run.end`: `success`; `partial` (a run, full or incremental, that went past a part of the source it could not read, or a change it gave up on, counted in `parts_unread`; or a full sync that
 finished but did not unlink what it did not see: the connector skipped part of the source, or the group-member write or the unlink failed);
 `skipped` with `reason=<code>` (the connector declined, e.g. `DESKTOP_OFFLINE`); `failure` with `error_class=cancelled` and
 `reason` = `requested`, `shutdown`, `cancelled` or `lease_lost` for a stop; `failure` with the exception's class otherwise. A
