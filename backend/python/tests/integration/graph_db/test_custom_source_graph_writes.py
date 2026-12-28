@@ -28,6 +28,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     OPEN_CONNECTOR_TYPES,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.registry.connector_registry import _org_app_edge
 from app.connectors.sources.custom_source import graph_writes as gw
 from app.connectors.sources.custom_source.model import AccessWrite, Grant
 from app.core.org_context import for_org
@@ -104,6 +105,9 @@ class World:
             [{"_key": c, "id": c, "orgId": self.org, "name": c, "type": Connectors.WEB.value, "appGroup": "Web", "scope": "team",
               "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now} for c in (self.conn, self.other_conn)],
             C.APPS.value)
+        # A search may read only the connectors the organization owns.
+        await self.provider.batch_create_edges(
+            [_org_app_edge(self.org, c, now) for c in (self.conn, self.other_conn)], C.ORG_APP_RELATION.value)
         await self.provider.batch_upsert_nodes(
             [{"_key": k, "id": k, "userId": u, "orgId": self.org, "email": f"{n}@x.io", "isActive": True,
               "createdAtTimestamp": now, "updatedAtTimestamp": now} for n, (k, u) in self.people.items()], C.USERS.value)
@@ -224,6 +228,12 @@ async def w(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
 
 def ids(w: World, *names: str) -> list[str]:
     return [f"{name}-{w.conn}" for name in names]
+
+
+async def test_a_source_of_this_world_belongs_to_its_organization(w: World) -> None:
+    """As one that is made does. Without it a search may find nothing for anybody, and "nobody finds it" proves nothing."""
+    for source in (w.conn, w.other_conn):
+        assert await w.provider.get_edge(w.org, C.ORGS.value, source, C.APPS.value, C.ORG_APP_RELATION.value), source
 
 
 async def test_item_that_inherits_from_the_container_is_also_on_its_page(w: World) -> None:

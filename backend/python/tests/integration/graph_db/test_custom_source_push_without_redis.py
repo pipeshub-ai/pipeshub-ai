@@ -25,6 +25,7 @@ from app.connectors.sources.custom_source import writer
 from app.connectors.sources.custom_source.contract import LIMITS
 from app.services.cache import invalidation_hooks as hooks
 from app.services.cache.accessible_records_cache import AccessibleRecordsCache
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.utils import MessagingUtils
 from app.services.permissions.epochs import create_epoch_counters
@@ -218,9 +219,17 @@ async def test_a_removal_is_gone_from_the_lists_on_a_redis_of_their_own_while_th
     await pushed.boxes({"id": "shelf", "version": 1, "access": access(1, "ann")})
     await pushed.item(2, container="shelf", access=access(2, "ann"))
     assert await wired.reads() == {"search": True, "link": True, "listing": True}
-    lists = [key async for key in wired.redis.scan_iter("*:cusr:*")]
-    if type(pushed.provider).__name__.startswith("Neo4j"):
-        assert lists, "the search was to save its list"
+    saved = [key async for key in wired.redis.scan_iter("*:cusr:*")]
+    # Only this class answers a search from saved lists: a class that builds on it, and the other stores, read it live.
+    assert bool(saved) == (type(pushed.provider) is Neo4jProvider), saved
+
+    async def of_another_search() -> dict[str, str]:
+        return {"v-doc": pushed.id("doc")}
+
+    # One that is there whatever the store: it has to go as well.
+    await pushed.provider.accessible_records_cache.get_or_compute_user_connector(
+        pushed.world.org, pushed.world.conn, "another", of_another_search)
+    assert [key async for key in wired.redis.scan_iter("*:cusr:*")]
     await wired.line.leave("silent")
     started = time.monotonic()
 

@@ -99,15 +99,23 @@ class Pushed:
         }], C.RECORDS.value)
 
     async def sees(self, external_id: str = "doc") -> set[str]:
-        """Who gets the stored text of the item: from a search, or by opening it."""
-        key, found = self.id(external_id), set()
+        """Who gets the stored text of the item, by a search and by opening it: the same people."""
+        ways = await self.ways(external_id)
+        assert ways["search"] == ways["opening"], ways
+        return ways["search"]
+
+    async def ways(self, external_id: str = "doc") -> dict[str, set[str]]:
+        """Who gets it by each way. They are read one after the other: beside a write the two may differ."""
+        key, ways = self.id(external_id), {"search": set(), "opening": set()}
         for name, (user_key, user_id) in self.world.people.items():
             searched = await self.provider.get_accessible_virtual_record_ids(user_id, self.world.org)
             may_open = key in (await self.provider.check_access(user_key, self.world.org, node_ids=[key])).node_ids
             # The text is looked at last: access that is there already meets whatever text is still readable.
-            if key in searched.values() or (may_open and is_readable_record(await self.record(external_id))):
-                found.add(name)
-        return found
+            if key in searched.values():
+                ways["search"].add(name)
+            if may_open and is_readable_record(await self.record(external_id)):
+                ways["opening"].add(name)
+        return ways
 
 
 @pytest.fixture
@@ -390,7 +398,7 @@ async def test_a_text_and_a_change_above_it_saved_at_once(p: Pushed, first: str 
     async def look(done: asyncio.Event) -> None:
         while not done.is_set():
             first = (await p.record()).get("externalRevisionId")
-            now = await p.sees()
+            now = set().union(*(await p.ways()).values())
             if first != old and "bob" in now:
                 seen.append(now)
 
@@ -491,7 +499,7 @@ async def test_an_item_replaced_with_new_readers_while_its_run_works(p: Pushed, 
 
     async def look() -> None:
         while not over.is_set():
-            if "bob" in await p.sees():
+            if "bob" in set().union(*(await p.ways()).values()):
                 wrong.append(await p.record())
 
     async def save() -> None:
