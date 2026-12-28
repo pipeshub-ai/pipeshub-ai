@@ -441,6 +441,22 @@ class TestSourceRemoval:
         assert recorded.index("record_source_removal") < recorded.index("record_pending_storage_release"), recorded
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("stored", "named", "skipped"), [
+        ("Google Drive", "customsource", False), ("Custom Source", "googledrive", True), (None, "customsource", True),
+    ], ids=["the-stored-type-decides", "pushed-whatever-the-event-says", "nothing-read"])
+    async def test_a_sync_is_skipped_by_the_stored_type(self, stored: str | None, named: str, skipped: bool) -> None:
+        svc = _service({"success": True})
+        doc = None if stored is None else {"id": "c1", "orgId": "o1", "type": stored, "isActive": False}
+        svc._connector_for_org = AsyncMock(return_value=(doc, True))
+        svc._drop_queued_intent = AsyncMock()
+
+        await svc._start_sync_with_lease(named, {"orgId": "o1", "connectorId": "c1"}, MagicMock(), MagicMock())
+
+        said = " ".join(str(c.args[0]) for c in [*svc.logger.info.call_args_list, *svc.logger.warning.call_args_list])
+        assert ("content is pushed into it" in said) is skipped, said
+        assert ("connector is disabled" in said) is not skipped, said
+
+    @pytest.mark.asyncio
     async def test_the_removal_of_a_source_is_recorded_before_its_graph_is_deleted(self) -> None:
         svc = _service({"success": True})
         source = {"id": "c1", "orgId": "o1", "status": "DELETING", "type": "Custom Source"}
