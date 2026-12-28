@@ -327,7 +327,7 @@ async def test_rows_get_values_claims_and_coverage(writing: None) -> None:
     await connector._write_row_values(records)
     write = connector.data_entities_processor.data_store_provider.write_claim_chunk
     reads = write.await_args.args[3]
-    assert [r.record_id for r in reads] == [r.id for r in records[:4]]
+    assert [(r.record_id, r.clears) for r in reads] == [(r.id, False) for r in records[:4]] + [(records[4].id, True)]
     await connector._record_property_coverage()
     coverage = await CoverageStore(config).load_stored("org-1", CONNECTOR_ID)
     # Rows come from the search walk, which Notion says is no inventory: a clean walk never proves values complete.
