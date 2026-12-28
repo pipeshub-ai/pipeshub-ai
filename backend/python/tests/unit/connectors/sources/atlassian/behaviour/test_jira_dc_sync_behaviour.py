@@ -858,6 +858,30 @@ class TestAccessControlSafety:
         assert [(p.entity_type, p.external_id) for p in db.record_group_permissions["10000"]] == [
             (EntityType.GROUP, "devs")]
 
+    @pytest.mark.parametrize("role_first", [True, False])
+    async def test_a_grant_that_names_the_configuring_user_is_kept_while_application_roles_are_forbidden(
+        self, jira, db, store, search, role_first
+    ) -> None:
+        """Their username is their address, as the stand-in grant for a refused role list is noted."""
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/user/list", json_response({"values": [
+            user("alice-key", "alice", "alice@example.com"), user("bob-key", "bob@example.com", "bob@example.com")],
+            "isLast": True}))
+        connector, _ = await make_connector(db, store)
+        await connector.run_sync()
+        db.record_group_permissions["10000"] = [
+            Permission(entity_type=EntityType.GROUP, external_id="jira-software-users", type=PermissionType.READ)]
+        connector.creator_email = "bob@example.com"
+        holders = [{"type": "applicationRole", "parameter": "jira-software"}, {"type": "user", "parameter": "bob@example.com"}]
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": h} for h in (holders if role_first else holders[::-1])]})
+
+        await connector.run_sync()
+
+        assert {(p.entity_type, p.email or p.external_id) for p in db.record_group_permissions["10000"]} == {
+            (EntityType.USER, "bob@example.com"), (EntityType.GROUP, "jira-software-users")}
+
     @pytest.mark.parametrize("unread", ["user list", "handover"])
     async def test_forbidden_application_roles_with_something_else_unread_change_no_grant(
         self, jira, db, store, search, monkeypatch, unread

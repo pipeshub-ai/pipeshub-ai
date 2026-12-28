@@ -422,9 +422,10 @@ class JiraDataCenterPermissionsMixin:
                             role_key, project_key,
                         )
                         user_key = f"user:{(self.creator_email or '').lower()}"
-                        if self._app_roles_forbidden and self.creator_email and user_key not in seen_holders:
-                            # For a project with nothing stored: only the configuring user, never ORG.
-                            seen_holders.add(user_key)
+                        if self._app_roles_forbidden and self.creator_email and not seen_holders & {user_key, "fallback"}:
+                            # For a project with nothing stored: only the configuring user, never ORG. Not noted as
+                            # their own holder, which would skip a real grant that names them further down.
+                            seen_holders.add("fallback")
                             fallback = Permission(
                                 entity_type=EntityType.USER,
                                 email=self.creator_email,
