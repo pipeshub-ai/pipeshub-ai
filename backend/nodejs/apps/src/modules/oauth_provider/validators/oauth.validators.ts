@@ -77,7 +77,9 @@ export const authorizeQuerySchema = z.object({
     ),
     client_id: z.string().min(1),
     redirect_uri: z.string().check(urlCheck()),
-    scope: z.string().min(1),
+    // RFC 6749 §3.3: a client may leave scope out; the controller then uses the scopes the app is allowed. MCP clients that
+    // do not read scopes_supported (MCP authorization spec: "omit the scope parameter") register and authorize this way.
+    scope: z.string().optional(),
     state: z.string().min(1),
     // RFC 7636: code_challenge must be base64url encoded (no padding)
     code_challenge: z

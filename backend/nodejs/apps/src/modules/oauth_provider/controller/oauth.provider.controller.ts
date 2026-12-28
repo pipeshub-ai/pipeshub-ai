@@ -188,10 +188,13 @@ export class OAuthProviderController {
     try {
       this.oauthTokenService.audienceFor(query.resource);
 
-      // Parse and validate scopes
-      const requestedScopes = this.scopeValidatorService.parseScopes(
-        query.scope,
-      );
+      // Parse and validate scopes. With none asked for, the consent page offers every scope the app may hold (for a
+      // dynamically registered client, what it was given at registration), and the POST carries the ones left ticked.
+      const scope = (query.scope ?? '').trim();
+      const requestedScopes =
+        scope !== ''
+          ? this.scopeValidatorService.parseScopes(scope)
+          : [...app.allowedScopes];
       const { granted, notGranted } =
         this.scopeValidatorService.resolveGrantedScopes(
           requestedScopes,

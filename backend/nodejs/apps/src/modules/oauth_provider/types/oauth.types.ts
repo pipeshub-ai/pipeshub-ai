@@ -118,7 +118,8 @@ export interface AuthorizeRequest {
   response_type: 'code';
   client_id: string;
   redirect_uri: string;
-  scope: string;
+  /** Left out: the app's allowed scopes (RFC 6749 §3.3, "a pre-defined default value"). */
+  scope?: string;
   state: string;
   code_challenge?: string;
   code_challenge_method?: 'S256';
