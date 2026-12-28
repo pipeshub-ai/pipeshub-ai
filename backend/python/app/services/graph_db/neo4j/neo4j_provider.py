@@ -34043,6 +34043,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         *,
         include_service_accounts: bool = False,
         raise_on_error: bool = False,
+        match_email: bool = True,
     ) -> tuple[list[dict], int]:
         """
         Get users in an organization with pagination and search.
@@ -34055,8 +34056,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
             # Build search filter (case-insensitive)
             search_where = ""
-            if search:
+            if search and match_email:
                 search_where = "AND (toLower(u.fullName) CONTAINS toLower($search) OR toLower(u.email) CONTAINS toLower($search))"
+            elif search:
+                search_where = "AND (toLower(u.fullName) CONTAINS toLower($search) AND NOT u.fullName CONTAINS '@')"
 
             # The row carries `userId`, which is the id an agent stores when
             # it is bound to a service account, so this listing decides who
