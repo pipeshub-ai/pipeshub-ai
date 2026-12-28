@@ -220,6 +220,8 @@ def _holds_email(token: str) -> bool:
 def _mask_addresses(token: str) -> str:
     """The name of an address may hold an encoded slash, so what stands before one is masked with it; a slash after the
     address ends it."""
+    if not _AT_SIGN.search(token):
+        return token
     pieces = _ENCODED_SLASH.split(token)  # text at even places, the slashes between
     shown: list[str] = []
     start = 0
