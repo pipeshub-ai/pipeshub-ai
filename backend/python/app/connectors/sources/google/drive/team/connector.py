@@ -605,6 +605,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # Content manager or Contributor group could not be listed, so who can read sharing is unknown.
         self._drive_acls: dict[str, list[Permission]] = {}
         self._drive_sharers_unread: set[str] = set()
+        # Shared drives whose record group could not be written this run, so it holds the members of an earlier one.
+        self._stale_drives: set[str] = set()
         # Per shared drive, this run: its restrictions, and the people and groups that are members.
         self._drive_restrictions: dict[str, dict[str, bool]] = {}
         self._assumed_restrictions: set[str] = set()
@@ -2398,12 +2400,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self.logger.info(f"Processing {len(all_drives)} shared drives after DRIVE_IDS filter")
 
             # Process each shared drive
+            self._stale_drives = set()
             for drive in all_drives:
                 try:
                     await self._reconcile_drive_restrictions(drive)
                     await self._create_and_sync_shared_drive_record_group(drive)
                 except Exception as e:
                     self._sync_ledger.note_incomplete()
+                    self._stale_drives.add(str(drive.get("id")))
                     log_skipped_part(
                         self.logger, e, f"Failed to sync shared drive '{drive.get('name', 'unknown')}': {e}"
                     )
@@ -2456,6 +2460,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         for drive_id in sorted(known - self._listed_shared_drive_ids):
             if not await self._shared_drive_is_gone(drive_id):
                 not_removed.append(drive_id)
+                self._stale_drives.add(drive_id)      # left out of the listing, so its members were not read
                 continue
             self.logger.debug(f"Shared drive {drive_id} is no longer in Workspace; removing its records")
             if not await delete_shared_drive_records(
@@ -2474,7 +2479,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             SYNCED_SHARED_DRIVES_SYNC_POINT_KEY,
             # Known drives still listed stay remembered even when the drive filter now
             # excludes them, so their record group is still removed if they are deleted later.
-            {"driveIds": sorted(set(synced_drive_ids) | set(not_removed) | (known & self._listed_shared_drive_ids))},
+            # A full sync remembers them too, or a drive its listing leaves out would look like one never synced.
+            {
+                "keepOnFullSync": True,
+                "driveIds": sorted(set(synced_drive_ids) | set(not_removed) | (known & self._listed_shared_drive_ids)),
+            },
         )
 
     async def _note_kept_shared_drive(self, drive_id: str) -> None:
@@ -4534,6 +4543,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     bypass_folder_filter=bypass_folder_filter, force_shared_with_me=force_shared_with_me,
                     raise_on_failure=raise_on_failure,
                 )
+            if in_connector_trash(existing_record) and metadata.get("driveId") in self._stale_drives:
+                # It inherits the drive, whose stored members may be out by now. Failed, it is read again by id.
+                raise _ItemReadFailed(f"it waits in the trash until the members of shared drive {metadata['driveId']} can be read")
 
             told_its_folder = bool(metadata.get("parents"))
             if parents := await self._parents_as_drive_manager(metadata, user_email, existing_record):
@@ -6304,6 +6316,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     dropped.add(drive_id)
                 elif seen_by_admin is None:
                     unknown.add(drive_id)
+                    self._stale_drives.add(drive_id)
             for drive_id, name in reached.items():
                 if drive_id not in drives:
                     drives[drive_id] = await self._foreign_drive_in_graph(drive_id, name)
@@ -6371,10 +6384,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     # Not written now, whatever an earlier write this run did: no leaver's grants go, and the next
                     # reconcile writes it again.
                     self._foreign_drives_written.discard(drive_id)
+                    self._stale_drives.add(drive_id)
                     self._sync_ledger.note_incomplete()
                     self.logger.error(f"Foreign shared drive {drive_id} not updated: {e}", exc_info=True)
                     continue
                 self._foreign_drives_written.add(drive_id)
+                self._stale_drives.discard(drive_id)
             # A leaver's own grants on the drive's files go once the revocation is written (this run), and are
             # retried each run until they are; a drive whose standing is unknown this run is left as stored.
             changed = False

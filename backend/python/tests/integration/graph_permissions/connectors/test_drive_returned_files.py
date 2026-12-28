@@ -918,6 +918,36 @@ async def test_an_older_entry_of_a_change_feed_brings_no_removed_file_back(sim: 
         assert not any([await sim.opens(p, "f0") for p in PEOPLE]), step
 
 
+@pytest.mark.parametrize("unread", ["they cannot be read", "the drive is left out of the listing"])
+@pytest.mark.parametrize("then", ["sync", "full_resync"])
+async def test_a_removed_file_waits_while_the_members_of_its_drive_are_not_known(sim: Sim, then: str, unread: str) -> None:
+    """It would be open to the members stored earlier, and Bob is none any more."""
+    world = sim.world
+    own(sim, {ALICE: "organizer", BOB: "reader"})
+    await sim.sync()
+    world.trash("f0")
+    await sim.sync()
+    assert not await sim.opens(BOB, "f0") and await sim.opens(BOB, "f1")
+    world.drives[OWN]["members"].pop(BOB)
+    if unread == "they cannot be read":
+        sim.http.fail("GET", f"/drive/v3/files/{OWN}/permissions", 503, "backendError")
+    else:
+        def without_it(request: fakes.ApiRequest) -> object:
+            answer = world._drives_list(request)
+            if request.identity == ADMIN and isinstance(answer, dict):
+                answer["drives"] = [d for d in answer["drives"] if d["id"] != OWN]
+            return answer
+
+        sim.http.route("GET", "/drive/v3/drives", without_it)
+    world._mutate("f0", lambda: world._bump("f0", trashed=False))
+    await run(sim, then)
+    assert sim.incomplete and not await sim.opens(BOB, "f0") and not await sim.opens(ALICE, "f0")
+    sim.http.clear_faults()
+    sim.http.route("GET", "/drive/v3/drives", world._drives_list)
+    await sim.sync()
+    assert await sim.opens(ALICE, "f0") and not await sim.opens(BOB, "f0")
+
+
 async def _named_by_a_row_from_before(sim: Sim, asked: str) -> None:
     """A listing still has the file our trash holds; Drive is asked for it by id."""
     world = sim.world
