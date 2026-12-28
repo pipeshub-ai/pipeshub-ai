@@ -1198,14 +1198,19 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
     async def _read_unheld(self, synced_team_ids: set[str], *, just_read: set[str]) -> None:
         """Read the issues, attachments and documents the last pass found Linear to have and PipesHub not to hold.
-        They come back with the access their team gives now. One that fails is found again by the next pass."""
+        They come back with the access their team gives now. One that fails is found again by the next pass; the
+        sub-issues of one that came back are not, so they are owed until they were read."""
         teams = synced_team_ids - just_read
         unread = self._reconciler.unheld_issues = [
             n for n in self._reconciler.unheld_issues
             if (n.get("team") or {}).get("id") in teams and self._listed_in_date_scope(n)]
         unheld = {n["id"] for n in unread}
+        owed = await self._reconciler.sub_issues_owed()
+        for start in range(0, len(owed), ISSUE_REFRESH_BATCH):
+            await self._read_part(self._rehang_sub_issues(owed[start:start + ISSUE_REFRESH_BATCH], unheld, synced_team_ids))
         while unread:
             batch = [n["id"] for n in unread[:ISSUE_REFRESH_BATCH]]
+            await self._reconciler.sub_issues_owed(add=batch)
             await self._read_part(self._refresh_issues(batch, synced_team_ids))
             await self._read_part(self._rehang_sub_issues(batch, unheld, synced_team_ids))
             del unread[:ISSUE_REFRESH_BATCH]  # not before: a spent allowance leaves the rest to the next sync
@@ -1244,6 +1249,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             "issueIds", ["issues"], {"filter": {"parent": {"id": {"in": parent_ids}}}, "includeArchived": True},
             page_size=ID_PAGE)
         await self._refresh_issues(sorted({n["id"] for n in nodes if not n.get("trashed")} - unheld), scope, only_if_changed=True)
+        await self._reconciler.sub_issues_owed(drop=parent_ids)
 
     async def _withdraw_absent_app_users(self, listed: list[AppUser]) -> None:
         """Take the connector away from stored users the complete user read no longer lists as

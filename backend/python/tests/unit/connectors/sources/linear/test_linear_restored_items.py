@@ -285,6 +285,41 @@ async def test_an_archived_sub_issue_that_never_left(world: LinearWorld) -> None
     assert world.trash.inherits_from(child.id) == {parent.id}
 
 
+@pytest.mark.parametrize("cut_off_by", ["a failed read", "a spent allowance", "a failed read, then a restart"])
+async def test_a_sub_issue_not_read_with_its_parent_hangs_under_it_with_the_next_sync(
+    world: LinearWorld, monkeypatch: pytest.MonkeyPatch, cut_off_by: str,
+) -> None:
+    """The parent is stored by then, so no pass finds it to be missing again."""
+    parent = world.ws.issue(world.team, "Epic")
+    child = world.ws.issue(world.team, "Part", parent=parent)
+    child.archived_at = world.ws.now
+    await world.sync()
+    world.ws.trash(parent)
+    await world.sync()
+    world.ws.restore(parent)
+
+    async def spent(*_: object) -> None:
+        raise LinearRateLimited("spent")
+
+    if cut_off_by == "a spent allowance":
+        with monkeypatch.context() as m:
+            m.setattr(world.connector, "_rehang_sub_issues", spent)
+            with pytest.raises(LinearRateLimited):
+                await world.sync()
+    else:
+        world.ws.failing["issueids"] = lambda variables: "parent" in str(variables)
+        await world.sync()
+        del world.ws.failing["issueids"]
+    assert world.trash.where(parent.id) == LIVE and world.trash.inherits_from(child.id) == {world.team.id}
+
+    if cut_off_by.endswith("a restart"):
+        world.restart()
+    await world.sync()
+    assert world.trash.inherits_from(child.id) == {parent.id}
+    await world.sync()
+    assert READS.isdisjoint(world.ws.operations), "it is done once"
+
+
 @pytest.mark.parametrize("parent_first", [True, False])
 async def test_a_sub_issue_read_before_or_after_its_parent(
     world: LinearWorld, monkeypatch: pytest.MonkeyPatch, *, parent_first: bool,

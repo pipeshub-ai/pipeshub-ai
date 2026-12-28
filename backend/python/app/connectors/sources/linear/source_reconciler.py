@@ -47,6 +47,7 @@ CHEAP_PASS_CALLS = 200
 EXPENSIVE_PASS_INTERVAL_MS = 24 * 3600 * 1000
 SYNC_POINT_KEY = "reconciliation"
 DISCUSSION_SYNC_POINT_KEY = "discussion_reconciliation"
+SUB_ISSUES_SYNC_POINT_KEY = "sub_issues_of_restored"
 NOTHING_SAID = discussion.stamp(())
 
 
@@ -272,6 +273,16 @@ class SourceReconciler:
                   if i in self.incomplete and now - at < EXPENSIVE_PASS_INTERVAL_MS}
         self.incomplete = {i: r for i, r in self.incomplete.items() if i not in lately}
         self._read_for_children = {**lately, **dict.fromkeys(self.incomplete, now)}
+
+    async def sub_issues_owed(self, *, add: Iterable[str] = (), drop: Iterable[str] = ()) -> list[str]:
+        """The restored issues whose live sub-issues are still to be hung under them. Kept in the store: once such an
+        issue is stored itself, no pass finds it to be missing."""
+        state = await self._sync_point.read_sync_point(SUB_ISSUES_SYNC_POINT_KEY) or {}
+        kept = state.get("parents") or []
+        owed = sorted({*kept, *add} - {*drop})
+        if owed != kept:
+            await self._sync_point.update_sync_point(SUB_ISSUES_SYNC_POINT_KEY, {"parents": owed})
+        return owed
 
     async def _reconcile_attachments(self, scope: list[str], records: list[Record], parents: dict[str, Record]) -> int:
         """Issue attachments only: a project's external links are compared when the

@@ -68,11 +68,16 @@ class LinearWorld:
         monkeypatch.setattr(datasource_module, "httpx", shim)
         monkeypatch.setattr(connector_module, "get_epoch_timestamp_in_ms", lambda: ws.now)
 
-        config = {"auth": {"authType": "API_TOKEN", "apiToken": ws.token}, "credentials": {},
-                  "filters": {"sync": {"values": self.filters}, "indexing": {"values": {}}}}
+        self._config = _Config(connector_id, {
+            "auth": {"authType": "API_TOKEN", "apiToken": ws.token}, "credentials": {},
+            "filters": {"sync": {"values": self.filters}, "indexing": {"values": {}}}})
+        self.restart()
+
+    def restart(self) -> None:
+        """The connector as a new process has it: what is stored is there, what the last one kept in memory is not."""
         self.connector = LinearConnector(
             logging.getLogger("linear-world"), self.trash.processor, self.trash.provider,
-            _Config(connector_id, config), connector_id, "team", "it-admin")
+            self._config, self.trash.connector_id, "team", "it-admin")
         self.connector.notify = AsyncMock()
         self.connector._sleep = AsyncMock()
 
