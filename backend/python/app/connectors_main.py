@@ -1,6 +1,7 @@
 import asyncio
 import functools
 import gc
+import itertools
 import json
 import logging
 import os
@@ -1680,8 +1681,30 @@ async def refresh_connector_metrics(graph_provider, logger, interval_s: int = 60
         await asyncio.sleep(interval_s)
 
 
+#: Seconds between attempts to build the writer; the last one repeats.
+_WRITER_PAUSES = (2, 5, 15, 30, 60)
+
+
 async def start_custom_source_writer(app: FastAPI, data_store: GraphDataStore, config_service: object, logger: logging.Logger) -> None:
-    """Build the process's one writer of custom sources. Without it their write routes answer 503."""
+    """Build the process's one writer of custom sources. Without it their write routes answer 503, so a build that fails
+    is tried again until it works or the service stops."""
+    if await _build_custom_source_writer(app, data_store, config_service, logger):
+        return
+
+    async def again() -> None:
+        for attempt in itertools.count():
+            await asyncio.sleep(_WRITER_PAUSES[min(attempt, len(_WRITER_PAUSES) - 1)])
+            if await _build_custom_source_writer(app, data_store, config_service, logger):
+                logger.info("Custom sources take pushes: the writer was built")
+                return
+
+    app.state.custom_source_writer_retry = asyncio.create_task(again())
+
+
+async def _build_custom_source_writer(
+    app: FastAPI, data_store: GraphDataStore, config_service: object, logger: logging.Logger,
+) -> bool:
+    processor = None
     try:
         from app.connectors.sources.custom_source.content import Content
         from app.connectors.sources.custom_source.doors import open_soon
@@ -1696,7 +1719,6 @@ async def start_custom_source_writer(app: FastAPI, data_store: GraphDataStore, c
         # One processor for all orgs: every write names its own.
         processor = get_data_entities_processor_cls()(logger, data_store, config_service)
         await processor.initialize(org_agnostic=True)
-        app.state.custom_source_processor = processor
         rows = ingest_rows_for(data_store.graph_provider)
         # ArangoDB makes the row collections here; elsewhere the graph store's schema has them.
         if ensure_schema := getattr(rows, "ensure_schema", None):
@@ -1709,14 +1731,25 @@ async def start_custom_source_writer(app: FastAPI, data_store: GraphDataStore, c
         app.state.custom_source_writer = Writer(
             processor, content, drop_access, asker(config_service), open_people=functools.partial(open_soon, data_store, config_service),
         )
+        app.state.custom_source_processor = processor
     except Exception as e:
         logger.error(f"Custom sources take no pushes: the writer could not be built: {error_text(e)}")
+        await _close_custom_source_producer(processor, logger)
+        return False
+    return True
 
 
 async def stop_custom_source_writer(app: FastAPI, logger: logging.Logger) -> None:
+    if retry := getattr(app.state, "custom_source_writer_retry", None):
+        retry.cancel()
+        await asyncio.gather(retry, return_exceptions=True)
+        app.state.custom_source_writer_retry = None
     app.state.custom_source_writer = None
-    processor = getattr(app.state, "custom_source_processor", None)
-    if processor is None:
+    await _close_custom_source_producer(getattr(app.state, "custom_source_processor", None), logger)
+
+
+async def _close_custom_source_producer(processor: object, logger: logging.Logger) -> None:
+    if getattr(processor, "messaging_producer", None) is None:
         return
     try:
         await processor.messaging_producer.cleanup()

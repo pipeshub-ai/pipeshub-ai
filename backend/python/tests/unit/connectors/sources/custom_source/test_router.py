@@ -1224,6 +1224,40 @@ async def test_a_writer_that_cannot_be_built_does_not_stop_the_service(starting:
 
     assert getattr(starting.app.state, "custom_source_writer", None) is None
     logger.error.assert_called_once()
+    await connectors_main.stop_custom_source_writer(starting.app, logger)
+
+
+async def test_a_writer_is_built_once_what_it_needs_answers_again(
+    starting: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(connectors_main, "_WRITER_PAUSES", (0,))
+    closed: list[Processor] = []
+
+    class Counted(Processor):
+        def __init__(self, *args: object) -> None:
+            super().__init__(*args)
+            closed.append(self)
+
+    monkeypatch.setattr(connectors_main, "get_data_entities_processor_cls", lambda: Counted)
+    starting.rows.ensure_schema.side_effect = [RuntimeError("no collection"), RuntimeError("no collection"), None]
+
+    await connectors_main.start_custom_source_writer(starting.app, starting.store, MagicMock(), MagicMock())
+    await asyncio.wait_for(starting.app.state.custom_source_writer_retry, 5)
+
+    assert starting.app.state.custom_source_writer is not None
+    assert starting.app.state.custom_source_processor is closed[-1]
+    assert [p.messaging_producer.cleanup.await_count for p in closed] == [1, 1, 0], "a failed build is closed"
+    await connectors_main.stop_custom_source_writer(starting.app, MagicMock())
+
+
+async def test_stopping_ends_the_attempts_to_build_the_writer(starting: SimpleNamespace) -> None:
+    starting.rows.ensure_schema.side_effect = RuntimeError("no collection")
+    await connectors_main.start_custom_source_writer(starting.app, starting.store, MagicMock(), MagicMock())
+    retry = starting.app.state.custom_source_writer_retry
+
+    await connectors_main.stop_custom_source_writer(starting.app, MagicMock())
+
+    assert retry.cancelled() and starting.app.state.custom_source_writer_retry is None
 
 
 # ---------------------------------------------------------------- sessions and typed attributes
