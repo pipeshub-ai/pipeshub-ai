@@ -335,12 +335,38 @@ def note_named(
     where the agent harness journals them with the call's citations, so its run's label names them as this one does."""
     records, nodes = list(records), list(nodes)
     note_shown(records=records, nodes=nodes)
+    remember_named(state, [*records, *nodes])
+
+
+def remember_named(state: dict[str, Any] | None, ids: Iterable[str]) -> None:
+    """Keep ``ids`` among what the run's tools read (``sourcesRead``): a result shows something taken from them."""
     if state is None:
         return
     named = state.get(NAMED_STATE_KEY)
     if not isinstance(named, set):
         named = state[NAMED_STATE_KEY] = set()
-    named.update(i for i in (*records, *nodes) if i)
+    named.update(i for i in ids if i)
+
+
+#: The request state's ids a result only counted (``remember_counted``).
+COUNTED_STATE_KEY = "counted_record_ids"
+
+
+def remember_counted(state: dict[str, Any] | None, ids: Iterable[str]) -> None:
+    """``remember_named`` for records a result only counts: nothing in them was shown, so the answer keeps its text once
+    one of them is deleted. A record whose name, title or text was shown too is named as well."""
+    if state is not None:
+        state[COUNTED_STATE_KEY] = {*(state.get(COUNTED_STATE_KEY) or ()), *(i for i in ids if i)}
+
+
+#: The request state's mark that a tool showed something no id can name (``note_unnamed``).
+UNNAMED_STATE_KEY = "sources_read_unnamed"
+
+
+def note_unnamed(state: dict[str, Any] | None) -> None:
+    """A tool showed something whose source it cannot name: the answer's ``sourcesRead`` is then incomplete."""
+    if state is not None:
+        state[UNNAMED_STATE_KEY] = True
 
 
 def note_personal() -> None:

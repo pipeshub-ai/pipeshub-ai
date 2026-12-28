@@ -6,7 +6,7 @@ import { createHash } from 'crypto';
  * time; a closure gathers it once, when the version is written, from its label and its parents' closures.
  *
  * A closure is a fold of the labels it covers. Who asked each of them matters (an asker reads past her own missing
- * label, her own deleted sources and projects, and her own marks), so record ids, projects, marks and labels that cannot
+ * label, her own deleted projects, and her own marks), so record ids, projects, marks and labels that cannot
  * be relied on are kept apart by asker. Everything else is one union: personal results, agents and chat uploads.
  *
  * What can change after the version was written is not folded in but kept as a reference the read judges:
@@ -428,8 +428,12 @@ export const closureKey = (id: string, ver: string): string => `${id}@${ver}`;
 
 // ---- stored closures ------------------------------------------------------------------------------------------
 
-/** Bumped whenever what a closure holds, or how it is read, changes: a closure of another rev is made again. */
-export const CLOSURE_REV = 10;
+/**
+ * Bumped whenever what a closure holds, or how it is read, changes: a closure of another rev is made again. 17 holds
+ * both what an answer's own steps and list keep back (12) and whose a row of a failed run is (16). 19 counts a call that
+ * failed as one no list names.
+ */
+export const CLOSURE_REV = 19;
 
 /** Closures a stored one is built on, at most, before one is stored whole. */
 export const CHAIN_MAX = 32;

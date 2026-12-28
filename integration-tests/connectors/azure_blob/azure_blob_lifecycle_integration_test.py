@@ -210,7 +210,7 @@ class TestAzureBlobLifecycle:
             assert await graph_provider.count_records(connector_id) == first_count, "the second instance has a different record count"
             for k in keys:
                 assert await graph_provider.get_record_by_external_id(connector_id, f"{RESOURCE_NAME}/{k}") is not None, k
-            assert await graph_provider.count_records(first["connector_id"]) == 0
+            assert await graph_provider.count_records(first["connector_id"], include_trashed=True) == 0
         finally:
             if second.get("connector_id"):
                 delete_quietly(pipeshub_client, second["connector_id"])

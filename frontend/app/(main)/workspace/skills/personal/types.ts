@@ -75,6 +75,8 @@ export interface SkillFinding {
 /** The server's rules for a skill's name: lowercase kebab-case, at most 64 characters. */
 export const SKILL_NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const MAX_SKILL_NAME_LENGTH = 64;
+/** The skills service refuses a longer description (validator MAX_DESCRIPTION_LENGTH). */
+export const MAX_SKILL_DESCRIPTION_LENGTH = 1024;
 
 /** Why an imported skill the content scanner flags is held back from agents until its content changes. */
 export const CONTENT_FLAGGED = 'skill_content_flagged';

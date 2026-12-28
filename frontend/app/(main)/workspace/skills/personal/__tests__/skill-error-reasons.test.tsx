@@ -78,6 +78,11 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+/** Save is offered only once the form changed: change the description first. */
+function editDescription() {
+  fireEvent.change(screen.getByDisplayValue('Reads PDFs'), { target: { value: 'Reads PDFs, edited' } });
+}
+
 async function openEditorAndSave(putReply: { status: number; data: unknown }) {
   const reloaded = { ...SKILL, version: '1.0.3', updatedAt: CONFLICT_FIELDS.currentUpdatedAt };
   const api = fakeApi({
@@ -88,6 +93,7 @@ async function openEditorAndSave(putReply: { status: number; data: unknown }) {
   renderInTheme(<SkillEditorPanel />);
   act(() => useSkillsStore.getState().openEditEditor(NAME));
   await screen.findByDisplayValue('Reads PDFs');
+  editDescription();
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(api.count(`PUT ${BASE}/${NAME}`)).toBe(1));
   await waitFor(() => expect(shown()).toHaveLength(1));
@@ -116,6 +122,8 @@ describe('skill editor › save that lost a race', () => {
 
       act(() => useToastStore.getState().toasts[0].action!.onClick!());
       await waitFor(() => expect(api.count(`GET ${BASE}/${NAME}`)).toBe(2));
+      // The reload replaced the form: the edit is made again before saving.
+      editDescription();
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       await waitFor(() => expect(api.count(`PUT ${BASE}/${NAME}`)).toBe(2));
       const puts = api.sent.filter((r) => r.method === 'PUT');
@@ -135,6 +143,7 @@ describe('skill editor › save that lost a race', () => {
     renderInTheme(<SkillEditorPanel />);
     act(() => useSkillsStore.getState().openEditEditor(NAME));
     await screen.findByDisplayValue('Reads PDFs');
+    editDescription();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(shown().map((t) => t.action)).toEqual(['Reload']));
     const reload = useToastStore.getState().toasts[0].action!.onClick!;
@@ -169,6 +178,7 @@ describe('skill editor › save that lost a race', () => {
     renderInTheme(<SkillEditorPanel />);
     act(() => useSkillsStore.getState().openEditEditor(NAME));
     await screen.findByDisplayValue('Reads PDFs');
+    editDescription();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(shown().map((t) => t.action)).toEqual(['Reload']));
     act(() => useToastStore.getState().toasts[0].action!.onClick!());

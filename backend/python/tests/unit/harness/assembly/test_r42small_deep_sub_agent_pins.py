@@ -8,7 +8,8 @@ time, on its own critical path and while the coordinator's runner session was st
 did not answer, every call of the server's tool in the sub-agent was ``tool.recovery choice=not_available`` and the
 server was never called. A run that listed at the claim now carries that listing to its children as their pin, as a
 run that listed at first use does: the sub-agent builds the tools from the stored catalog the coordinator's listing
-wrote, so its first use asks the server nothing.
+wrote, and asks the server nothing. It builds them at its claim: a sub-agent has no search, so a tool that waits for its
+first use never reaches its model.
 """
 
 from __future__ import annotations
@@ -114,8 +115,7 @@ async def test_fu13_2_the_sub_agent_calls_the_tool_it_was_handed_with_no_second_
         services, _spec(sub_agent={"role": "researcher", "toolNames": pool}, pins={"list_prs": carried["list_prs"]})
     )
     try:
-        assert child.prepare_calls is not None, "a sub-agent lists at first use"
-        await child.prepare_calls([TOOL])
+        assert child.prepare_calls is None, "a sub-agent has no search to list a server with, so its tools are there at once"
         assert listings == [w.MCP], "the sub-agent built its parent's listing: the server was asked nothing more"
         built = child.tools.describe(TOOL)
         assert built is not None and built.tool_id == f"mcp@{w.MCP}/list_prs"

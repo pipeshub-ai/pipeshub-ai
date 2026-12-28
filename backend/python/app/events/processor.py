@@ -65,7 +65,8 @@ from app.modules.code_graph.block_projection import (
     drop_code_file_blocks,
     write_code_file_blocks_to_graph,
 )
-from app.modules.indexing import keep_old_copy
+from app.modules.indexing import keep_old_copy, run_copy
+from app.modules.indexing.connector_off_events import indexed_checksum_fields
 from app.modules.indexing.embed_resume import chain_end_fields
 from app.modules.indexing.parse_now_marker import (
     run_settings,
@@ -87,7 +88,7 @@ from app.modules.parsers.csv.csv_parser import (
     cap_tables,
     delimited_text,
 )
-from app.modules.parsers.email.msg_to_html import msg_to_html
+from app.modules.parsers.email.msg_parser import MAIL_TO_HTML
 from app.modules.parsers.epub.epub_reader import read_epub
 from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.lightweight_group_parsers import lightweight_group_parsers
@@ -117,6 +118,7 @@ from app.modules.parsers.text.source_text import (
     packs_source_lines,
 )
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.parsers.unaddressed_images import unaddressed_images_note
 from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows, indexing_mode
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
@@ -163,7 +165,16 @@ from app.utils.libreoffice_convert import (
     LibreOfficeCouldNotReadFileError,
     convert_with_libreoffice,
 )
-from app.utils.llm import get_embedding_model_config, get_llm, get_llm_for_role
+from app.utils.llm import (
+    LLMUnavailableError,
+    ModelNotAllowedError,
+    get_embedding_model_config,
+    get_llm,
+    get_llm_for_role,
+    load_ai_models,
+    require_placement,
+    vision_model_config,
+)
 from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -385,8 +396,39 @@ class Processor:
         await self._pipeline().apply(ctx)
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
 
-    async def process_image(self, record_id, content, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process image content, yielding phase completion events."""
+    async def _any_model_reads_images(self, record_id: str) -> bool:
+        """Whether a configured model can read images, by the rule image descriptions and VLM OCR follow.
+
+        One a placement rule refuses reads none: counted, the image would be indexed with nothing to read it instead
+        of waiting for a model that can.
+        """
+        try:
+            ai_models = await load_ai_models(self.config_service, raise_on_error=True)
+        except Exception as e:
+            raise AISettingsUnavailableError(
+                "Could not read the workspace's AI settings", record_id=record_id,
+            ) from e
+        found = vision_model_config(ai_models)
+        if found is None:
+            return False
+        model_type, config = found
+        try:
+            await require_placement(self.config_service, config.get("provider", ""), config, model_type=model_type)
+        except ModelNotAllowedError as e:
+            log_failure(
+                self.logger, "image.reader_not_allowed", e, level=logging.WARNING, include_error_text=False,
+                record_id=record_id,
+            )
+            return False
+        return True
+
+    async def process_image(self, record_id, content, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, image_type: str | None = None) -> AsyncGenerator[Dict[str, Any], None]:
+        """Process image content, yielding phase completion events.
+
+        *image_type* is the type the dispatch read off the record's extension or mime. It picks the parser before the
+        stored mime does: a source that stored a generic mime (``application/octet-stream``) for a ``.bmp`` reaches
+        here by its extension, and its mime names no parser.
+        """
         try:
             # Initialize image parser
             self.logger.debug("Processing image content")
@@ -399,10 +441,20 @@ class Processor:
             if record is None:
                 raise RecordDeletedError(record_id)
 
-            _ , config = await self._get_llm_for_role(
-                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
-            is_multimodal_llm = config.get("isMultimodal")
+            try:
+                _, config = await self._get_llm_for_role(
+                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
+            except (IndexingError, LLMUnavailableError):
+                raise  # an outage, no model at all, or a placement refusal keeps its own answer
+            except Exception as e:
+                # An indexing model that cannot be built reads no images; a configured model that does may still.
+                log_failure(
+                    self.logger, "image.indexing_model_unbuilt", e, level=logging.WARNING, include_error_text=False,
+                    record_id=record_id,
+                )
+                config = {}
+            is_multimodal_llm = bool(config.get("isMultimodal")) or await self._any_model_reads_images(record_id)
 
             embedding_config = await get_embedding_model_config(self.config_service)
             is_multimodal_embedding = embedding_config.get("isMultimodal") if embedding_config else False
@@ -441,15 +493,19 @@ class Processor:
                     ) from e
 
             mime_type = record.get("mimeType")
-            if mime_type is None:
-                raise Exception("No mime type present in the record from graph db")
-            extension = get_extension_from_mimetype(mime_type)
+            if image_type in self.parsers:
+                extension = image_type
+            else:
+                if mime_type is None:
+                    raise Exception("No mime type present in the record from graph db")
+                extension = get_extension_from_mimetype(mime_type)
 
             parser = self.parsers.get(extension)
             if not parser:
                 raise Exception(f"Unsupported extension: {extension}")
 
-            block_containers = parser.parse_image(content, extension)
+            # Decoding a picture or drawing an SVG is CPU work: off the event loop.
+            block_containers = await asyncio.to_thread(parser.parse_image, content, extension)
             record = self._convert_record(record)
             record.block_containers = block_containers
             record.virtual_record_id = virtual_record_id
@@ -579,7 +635,9 @@ class Processor:
             source = spool_handle if spool_handle is not None else pdf_binary
             # Pages drawn as outlines have no text layer: they are read with OCR, replacing their regions.
             # Indexing runs the generic OCR route on every PDF in a Private mode before this parse (events.py).
-            parsed = await processor.parse_document_with_page_ocr(record_name, source, private_ocr_done=True)
+            parsed = await processor.parse_document_with_page_ocr(
+                record_name, source, private_ocr_done=True, table_model=True, record_id=recordId,
+            )
             parsed_data = parsed.pages
             pdf_binary = source = spool_handle = None
             # Said on the record before indexing starts, so a run that fails later still leaves it true of this parse.
@@ -666,9 +724,9 @@ class Processor:
 
             self.logger.debug(f"PDF processing completed for record: {recordId}, using external Docling service")
             return
-        except (IndexingError, NonRetryableError):
-            # A deliberate stop (a table model call refused for good) is not a Docling failure: reported as one after
-            # PARSING_COMPLETE, it became a retryable error and the classifier never saw the stop.
+        except (IndexingError, NonRetryableError, LLMUnavailableError):
+            # A deliberate stop (a table model call refused for good, or one the record waits to repeat) is not a Docling
+            # failure: reported as one after PARSING_COMPLETE, it became a counted error and the classifier never saw the stop.
             raise
         except Exception as e:
             # Swallowed (the PdfPlumber path runs next), so logged here once; docling's text can quote the file name.
@@ -1706,7 +1764,6 @@ class Processor:
             if llm is None:
                 blocks_containers = await document_parser.create_blocks_plain(private=private)
             else:
-                # Only a Private mode asks for the row cap's note: the cloud call stays as it was.
                 blocks_containers = await document_parser.create_blocks(llm, **({"private_mode": True} if private else {}))
             document_parser = None
 
@@ -1790,8 +1847,7 @@ class Processor:
             else:
                 parser = cast(CSVParser, self.parsers[extension])
 
-            # A Private AI mode reads a long table only up to the row cap, and reads a comma file written with
-            # another separator; the cloud reads it as before.
+            # A Private AI mode reads a long table only up to the row cap; the cloud reads all of it.
             private = (await indexing_mode()).private
             # A workbook or PDF named .csv decodes to no rows and would read as an empty file: refused here.
             text = delimited_text(file_binary, extension or ExtensionTypes.CSV.value, private=private)
@@ -1808,12 +1864,12 @@ class Processor:
             # process: both steps hold the GIL, so a thread would not free the loop.
             in_worker = parse_pool.should_offload(len(file_binary))
             if in_worker:
-                tables = await parser.read_tables_in_worker(text, recordName, **({"sniff": True} if private else {}))
+                tables = await parser.read_tables_in_worker(text, recordName)
                 has_rows = tables is not None
             else:
                 try:
                     all_rows = await offload_if_large(
-                        parser.read_raw_rows, io.StringIO(text), *((True,) if private else ()), sized_arg=file_binary
+                        parser.read_raw_rows, io.StringIO(text), sized_arg=file_binary
                     )
                     self.logger.debug(f"Successfully parsed delimited file. Rows: {len(all_rows)}")
                 except Exception as e:
@@ -1927,6 +1983,7 @@ class Processor:
         }
         if indexing_status == ProgressStatus.EMPTY:
             status_update["reason"] = ""
+            status_update.update(indexed_checksum_fields(record_id))
         elif reason is not None:
             status_update["reason"] = reason
         if indexing_status == ProgressStatus.FAILED:
@@ -1954,11 +2011,14 @@ class Processor:
                     virtual_record_id=prev_virtual_record_id,
                     event_type=event_type,
                 )
-            success = await self.graph_provider.update_node(
-                record_id,
-                CollectionNames.RECORDS.value,
-                shape_status_write(status_update),
-            )
+            if indexing_status == ProgressStatus.EMPTY:
+                success = await run_copy.write_while_held(self.graph_provider, record_id, shape_status_write(status_update))
+            else:
+                success = await self.graph_provider.update_node(
+                    record_id,
+                    CollectionNames.RECORDS.value,
+                    shape_status_write(status_update),
+                )
         if not success:
             self.logger.warning(
                 "Failed to update indexing status for record %s - record may not exist",
@@ -2017,6 +2077,7 @@ class Processor:
 
                 # Extract image URLs and convert to base64 (mirrors the Markdown flow)
                 caption_map: Dict[str, str] = {}
+                images_note: str | None = None
                 modified_html, images = await offload_if_large(
                     html_parser.extract_and_replace_images, html_content
                 )
@@ -2031,6 +2092,9 @@ class Processor:
                     for i, image in enumerate(images):
                         if base64_urls[i]:
                             caption_map[image["new_alt_text"]] = base64_urls[i]
+                    # Where remote images are not fetched at all, a full address would not have helped.
+                    if allow_remote_fetch:
+                        images_note = unaddressed_images_note(images, base64_urls)
 
                     self.logger.debug(
                         f"Extracted {len(images)} images from HTML, "
@@ -2059,6 +2123,9 @@ class Processor:
                 ):
                     yield event
                 return
+
+            if images_note:
+                await self._note_unreadable_pages(recordId, [], note=images_note)
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2094,23 +2161,24 @@ class Processor:
     async def process_msg_document(
         self, recordName: str, recordId: str, version: int, source: str, orgId: str, msg_binary: bytes | str,
         virtual_record_id: str, event_type: str | None = None, prev_virtual_record_id: str | None = None,
+        extension: str = "msg",
     ) -> AsyncGenerator[PipelineEvent, None]:
-        """An Outlook .msg file, read as the HTML page of its headers, body and attachment list."""
+        """A mail file (.msg or .eml), read as the HTML page of its headers, body and attachment list."""
         content = msg_binary.encode("utf-8") if isinstance(msg_binary, str) else bytes(msg_binary)
-        note_parse("msg")
+        note_parse(extension)
         try:
             # A damaged file raises UnreadableFileError, which comes back from the worker intact.
             html = await asyncio.to_thread(
-                parse_pool.run_blocking, msg_to_html, content,
+                parse_pool.run_blocking, MAIL_TO_HTML[extension], content,
                 label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
             )
         except UnreadableFileError as unreadable:
-            # Not a real .msg: indexed as the text it is when it decodes as text, else the file's own reason stands.
-            text = await read_text(content, recordName)
+            # Not a real mail: indexed as the text it is when it decodes as text, else the file's own reason stands.
+            text = await read_text(content, recordName) if is_content_rejection(unreadable) else None
             if text is None:
                 raise
             async for event in self._read_as_text(
-                recordName, recordId, text, virtual_record_id, "msg", event_type, prev_virtual_record_id, unreadable,
+                recordName, recordId, text, virtual_record_id, extension, event_type, prev_virtual_record_id, unreadable,
             ):
                 yield event
             return
@@ -2234,7 +2302,7 @@ class Processor:
 
         # Convert MDX to MD using our parser
         parser = self.parsers[ExtensionTypes.MDX.value]
-        md_content = parser.convert_mdx_to_md(mdx_content)
+        md_content = await asyncio.to_thread(parser.convert_mdx_to_md, mdx_content)
 
         # Process the converted markdown content
         async for event in self.process_md_document(
@@ -2297,6 +2365,7 @@ class Processor:
 
             # Collect all image URLs
             urls_to_convert = [image["url"] for image in images]
+            base64_urls: list[str | None] = []
 
             # Convert URLs to base64 if there are any images
             if urls_to_convert:
@@ -2314,8 +2383,13 @@ class Processor:
                 caption_map=caption_map or None,
                 name=recordName,
             )
+            images_note = await offload_if_large(
+                unaddressed_images_note, images, base64_urls, modified_markdown, sized_arg=modified_markdown,
+            )
             # Otherwise held through the whole sink, with every image in the document.
-            del md_content, markdown, modified_markdown, images, caption_map
+            del md_content, markdown, modified_markdown, images, caption_map, base64_urls
+            if images_note:
+                await self._note_unreadable_pages(recordId, [], note=images_note)
 
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
@@ -2391,9 +2465,7 @@ class Processor:
         async with fenced as write:
             if write:
                 await write.renew()      # before the write that matters, and before each long step: a body past its lease would be recovered while it runs
-            detached = await self.graph_provider.update_node(
-                record_id, CollectionNames.RECORDS.value, {"virtualRecordId": None}
-            )
+            detached = await run_copy.write_while_held(self.graph_provider, record_id, {"virtualRecordId": None})
             if not detached:
                 raise DocumentProcessingError(
                     "Failed to detach the virtual record of a skipped file", doc_id=record_id
@@ -2463,7 +2535,10 @@ class Processor:
                 block_containers = await self.parsers[
                     ExtensionTypes.CODE.value
                 ].parse_to_blocks_off_loop(content, record_name, file_path, language)
-            if block_containers is None:
+            if block_containers is None or (block_containers.blocks and not any(
+                b.code_metadata for b in (*block_containers.blocks, *block_containers.block_groups)
+            )):
+                await self._drop_code_blocks(record_id)  # its code reader gave up on it: no symbols, or plain lines
                 return
 
             await write_code_file_blocks_to_graph(
@@ -2577,14 +2652,19 @@ class Processor:
                 self.logger.debug(
                     f"No code grammar for {recordId}; falling back to text parsing"
                 )
-                async for event in self.process_md_document(
+                # Source is plain text: as Markdown, a picture its text mentions would be downloaded.
+                text_events = self.process_md_document(
                     recordName=recordName,
                     recordId=recordId,
                     md_binary=decode_text(code_binary),
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
-                ):
+                ) if is_document_name(recordName) else self.process_plain_text_document(
+                    recordName, recordId, decode_text(code_binary), virtual_record_id,
+                    event_type, prev_virtual_record_id, source_lines=packs_source_lines(recordName),
+                )
+                async for event in text_events:
                     yield event
                 return
 
@@ -2607,19 +2687,15 @@ class Processor:
                 return
 
             if block_containers is None:
-                # Too many definitions for the code graph (or no grammar build):
-                # still searchable, just not as graph nodes.
+                # Too many definitions for the code graph, syntax its grammar cannot get through in time, or no
+                # grammar build: still searchable, just not as graph nodes.
                 self.logger.debug(
-                    f"{recordId} has too many definitions for the code graph; indexing it as text"
+                    f"{recordId} cannot be read as code for the code graph; indexing it as text"
                 )
                 await self._drop_code_blocks(recordId)
-                async for event in self.process_md_document(
-                    recordName=recordName,
-                    recordId=recordId,
-                    md_binary=decode_text(code_binary),
-                    virtual_record_id=virtual_record_id,
-                    event_type=event_type,
-                    prev_virtual_record_id=prev_virtual_record_id,
+                async for event in self.process_plain_text_document(
+                    recordName, recordId, decode_text(code_binary), virtual_record_id,
+                    event_type, prev_virtual_record_id, source_lines=True,
                 ):
                     yield event
                 return

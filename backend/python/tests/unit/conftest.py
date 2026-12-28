@@ -33,13 +33,6 @@ def _no_table_model(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _paid_cache_writes_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The paid-result cache stores nothing unless ``PAID_CACHE_WRITE`` is on (its default for the release that
-    first ships it is off). The cache's own tests run with writes on; the off behaviour deletes the variable."""
-    monkeypatch.setenv("PAID_CACHE_WRITE", "true")
-
-
-@pytest.fixture(autouse=True)
 def _record_and_org_deletes_do_not_reach_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     """The delete handlers purge a record's (or org's) stored model outputs through the storage service; a unit
     test of them must not open a connection. Tests of the purge itself bind their own cache over the same name."""
@@ -47,6 +40,27 @@ def _record_and_org_deletes_do_not_reach_storage(monkeypatch: pytest.MonkeyPatch
     from app.services.paid_cache.cache import NullPaidResultCache
 
     monkeypatch.setattr(access, "paid_cache_for", lambda *_a, **_k: NullPaidResultCache())
+
+
+@pytest.fixture(autouse=True)
+def _shared_rate_budget_does_not_reach_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connector call takes a token from the process's shared rate budget, which lives in Redis. A unit test gets one
+    that always grants, as the real one does while Redis is down, without dialing it. The real one's outage window is
+    process state: whichever later test came after it closed paid the reconnect, and one that bounds a call at 5 s
+    failed when that took 7 s (test_outlook_sync_behaviour.py, the open attachment). A Redis on the host would also
+    pace the tests. Tests of the budget set their own."""
+    from app.services.rate_budget import budget
+
+    class AlwaysGrants(budget.IRateBudget):
+        async def take(
+            self, account: budget.RateAccount, limits: budget.BudgetLimits, priority: budget.RatePriority
+        ) -> float:
+            return 0.0
+
+        async def pause(self, account: budget.RateAccount, seconds: float) -> None:
+            return None
+
+    monkeypatch.setattr(budget._Process, "budget", AlwaysGrants())
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +79,14 @@ def _fresh_connector_name_cache() -> None:
     if chat_helpers is not None:
         chat_helpers._connector_name_cache.clear()
         chat_helpers._connector_name_misses.clear()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_model_queries() -> None:
+    """The search route keeps a model's versions of a query per process; a test must not search with another's."""
+    search = sys.modules.get("app.api.routes.search")
+    if search is not None:
+        search._model_queries.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -116,6 +138,10 @@ def _toolset_registry_as_found() -> Iterator[None]:
     registry = module.ToolsetRegistry._instance if module is not None else None
     toolsets = dict(registry._toolsets) if registry is not None else None
     yield
+    # What labels kept from the registry of this test is asked again.
+    labels = sys.modules.get("app.harness.labels")
+    if labels is not None:
+        labels.derived_output.cache_clear()
     module = sys.modules.get("app.agents.registry.toolset_registry")
     if module is None:
         return
@@ -307,7 +333,9 @@ _bind_unit_test_fixtures()
 @pytest.fixture(autouse=True)
 def _fresh_waiting_backfill_state() -> None:
     """The sweep keeps the waiting-marker backfill's progress per organisation in the module: a test starts with none."""
-    import app.indexing_main as im
-
-    im._BACKFILL_STATES.clear()
-    im._BACKFILL_CLEAN_CYCLES.clear()
+    # Only when a test imported it: importing the service loads its plug-ins, which would leave their listeners on the
+    # event bus for every later test. Not imported, it holds no progress.
+    im = sys.modules.get("app.indexing_main")
+    if im is not None:
+        im._BACKFILL_STATES.clear()
+        im._BACKFILL_CLEAN_CYCLES.clear()

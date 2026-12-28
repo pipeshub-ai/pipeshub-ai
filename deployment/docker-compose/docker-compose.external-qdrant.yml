@@ -1,0 +1,72 @@
+# Your own Qdrant (or Qdrant Cloud) instead of the bundled one, which then does not start. Set in .env
+#
+#   QDRANT_HOST=qdrant.example.com
+#   QDRANT_API_KEY=...
+#   # QDRANT_PORT=6333   QDRANT_GRPC_PORT=6334
+#   # QDRANT_TLS_ENABLED=false            TLS is on unless you say false; without it the API key is not encrypted
+#   # QDRANT_TLS_CA_PATH=/etc/pipeshub/store-ca/qdrant-ca.pem   a private CA: put the file in ./store-ca (STORE_CA_DIR)
+#
+# then either
+#
+#   PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-qdrant.yml ./install.sh      (with .env already holding the values)
+#   docker compose -f docker-compose.yml -f docker-compose.external-qdrant.yml -p pipeshub-ai up -d
+#
+# Run the Qdrant release docker-compose.yml names or a newer one. NO DATA IS COPIED: on an install that already runs the
+# bundled Qdrant, move the collections with snapshots or reindex (volume qdrant_storage).
+#
+# Needs Docker Compose v2.24.4 or later.
+
+services:
+  # Kept in the project under a profile nothing turns on, so other files that name it still render.
+  qdrant:
+    profiles: [bundled-qdrant]
+
+  # Stops the start when the image cannot do what .env asks for: releases up to 1.3.0 do not read QDRANT_TLS_* and
+  # would send the API key unencrypted without saying so.
+  qdrant-tls-check:
+    image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}
+    restart: "no"
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    network_mode: none
+    environment:
+      - QDRANT_TLS_ENABLED=${QDRANT_TLS_ENABLED:-true}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ "$$(printf %s "$$QDRANT_TLS_ENABLED" | tr '[:upper:]' '[:lower:]')" = false ]; then
+          echo "QDRANT_TLS_ENABLED=false: the Qdrant API key and data cross the network unencrypted." >&2; exit 0
+        fi
+        grep -rqs QDRANT_TLS_ENABLED /app/python/app/services/vector_db/qdrant && exit 0
+        echo "This image cannot use TLS to Qdrant. Upgrade to a release after 1.3.0, or set QDRANT_TLS_ENABLED=false in .env to send the API key unencrypted." >&2
+        exit 1
+    logging:
+      driver: ${LOG_DRIVER:-local}
+      options:
+        max-size: "${LOG_MAX_SIZE:-20m}"
+        max-file: "${LOG_MAX_FILE:-15}"
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          pids: 64
+
+  pipeshub-ai:
+    environment:
+      - QDRANT_API_KEY=${QDRANT_API_KEY:?Set QDRANT_API_KEY in .env to the API key of your Qdrant}
+      - QDRANT_HOST=${QDRANT_HOST:?Set QDRANT_HOST in .env to the address of your Qdrant}
+      - QDRANT_PORT=${QDRANT_PORT:-6333}
+      - QDRANT_GRPC_PORT=${QDRANT_GRPC_PORT:-6334}
+      - QDRANT_TLS_ENABLED=${QDRANT_TLS_ENABLED:-true}
+      - QDRANT_TLS_CA_PATH=${QDRANT_TLS_CA_PATH:-}
+    volumes:
+      - ${STORE_CA_DIR:-./store-ca}:/etc/pipeshub/store-ca:ro,z
+    depends_on:
+      qdrant-tls-check:
+        condition: service_completed_successfully
+      qdrant:
+        condition: service_healthy
+        required: false

@@ -1,3 +1,5 @@
 -r requirements.txt
 # The migration tests (tests/) run under pytest.
 pytest
+# db.lint runs Squawk on the migrations; its baselines (versions/portable-baseline.json) are for this version (lint.SQUAWK_VERSION).
+squawk-cli==2.76.0

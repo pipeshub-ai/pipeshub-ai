@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
 import { getProjectRepository } from '../../../../src/libs/repositories/project';
+import { MongoProjectRepository } from '../../../../src/libs/repositories/project/mongo';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { MongoConversationRepository } from '../../../../src/libs/repositories/conversation/mongo';
 import { matchesFilter } from '../../enterprise_search/controller/chat-test-harness';
@@ -29,15 +30,10 @@ async function expectRejection(
   ErrorType: new (...args: any[]) => Error,
   messagePattern?: RegExp,
 ): Promise<void> {
-  try {
-    await promise;
-    expect.fail('Expected promise to reject');
-  } catch (error: any) {
-    expect(error).to.be.instanceOf(ErrorType);
-    if (messagePattern) {
-      expect(error.message).to.match(messagePattern);
-    }
-  }
+  // Not `expect.fail` inside a try: its own error would then pass for the rejection.
+  const [error] = await promise.then(() => [], (reason: any) => [reason]);
+  expect(error, 'Expected promise to reject').to.be.instanceOf(ErrorType);
+  if (messagePattern) expect(error.message).to.match(messagePattern);
 }
 
 const ORG_ID = new mongoose.Types.ObjectId().toString();
@@ -74,6 +70,8 @@ function makeProjectDoc(overrides: Record<string, any> = {}): any {
     ...overrides,
   };
   doc.save = sinon.stub().resolvesThis();
+  doc.increment = sinon.stub().returnsThis();
+  doc.$inc = sinon.stub();
   return doc;
 }
 
@@ -182,6 +180,41 @@ describe('ProjectService', () => {
         ],
       });
       expect(ProjectService.computeRole(project, MEMBER_ID, ORG_ID, [teamId])).to.equal('editor');
+    });
+  });
+
+  describe('a save compared with what was read, when another save lands in between', () => {
+    /** What the store holds at each read; every save but the last of these meets a newer version. */
+    const stored = (...states: Array<Record<string, unknown>>) => {
+      const docs = states.map((state, i) => {
+        const doc = new Project({ orgId: ORG_ID, userId: OWNER_ID, name: 'P', ...state });
+        const save = sinon.stub(doc, 'save');
+        if (i < states.length - 1) save.rejects(new mongoose.Error.VersionError(doc, 0, ['tools']));
+        else save.resolves(doc);
+        return doc;
+      });
+      const find = sinon.stub(Project, 'findOne');
+      docs.forEach((doc, i) => find.onCall(i).resolves(doc as never));
+      return { docs, find };
+    };
+    const save = () => new MongoProjectRepository().update(OWNER_ID, { tools: ['b'] }, { tools: ['a'] });
+
+    it('is tried again when the other one changed something else', async () => {
+      const { find } = stored({ tools: ['a'] }, { tools: ['a'], knowledgeScope: { kb: ['kb-1'] } });
+
+      const saved = await save();
+
+      expect(find.callCount).to.equal(2);
+      expect(saved?.tools).to.deep.equal(['b']);
+      expect(saved?.knowledgeScope?.kb).to.deep.equal(['kb-1']);
+    });
+
+    it('is refused when the other one changed the same list', async () => {
+      const { docs } = stored({ tools: ['a'] }, { tools: ['theirs'] });
+
+      await expectRejection(save(), ConflictError, /changed while you were saving/);
+
+      expect((docs[1]!.save as sinon.SinonStub).called).to.equal(false);
     });
   });
 
@@ -599,12 +632,13 @@ describe('ProjectService', () => {
       const project = makeProjectDoc({ aclVersion: 2 });
       sinon.stub(Project, 'findOne').resolves(project);
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { visibility: 'private' });
-      expect(bumps.project.called).to.equal(false);
+      expect(project.$inc.called).to.equal(false);
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { visibility: 'org' });
-      expect(bumps.project.callCount).to.equal(1);
-      expect(bumps.project.firstCall.args).to.deep.equal(BUMP(project._id));
+      expect(project.$inc.args).to.deep.equal([['aclVersion']]);
+      expect(project.$inc.firstCall.calledBefore(project.save.secondCall), 'in the same save').to.equal(true);
       await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), { name: 'x' });
-      expect(bumps.project.callCount).to.equal(1);
+      expect(project.$inc.callCount).to.equal(1);
+      expect(bumps.project.called, 'no second write').to.equal(false);
     });
 
     it('throws BadRequestError when clearing the name to blank', async () => {
@@ -1259,6 +1293,28 @@ describe('ProjectService', () => {
       expect(updated.members[0]?.principalId).to.equal('a3e8fa11-0000-team');
     });
 
+    it('waits for the caller to note the change, and stores nothing when that fails or the caller may not write', async () => {
+      const project = makeProjectDoc();
+      sinon.stub(Project, 'findOne').resolves(project);
+      const save = (caller: string, note: () => Promise<void>) =>
+        ProjectService.upsertMembers(
+          ORG_ID, caller, project._id.toString(), [{ principalId: 'team-1', principalType: 'team', role: 'viewer' }], note,
+        );
+
+      const down = sinon.stub().rejects(new Error('store down'));
+      await expectRejection(save(OWNER_ID, down), Error, /store down/);
+      expect(project.members).to.deep.equal([]);
+      const noted = sinon.stub().callsFake(async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(project.members).to.deep.equal([]);
+      });
+      await expectRejection(save(new mongoose.Types.ObjectId().toString(), noted), NotFoundError);
+      expect(noted.called).to.equal(false);
+      await save(OWNER_ID, noted);
+      expect(noted.calledOnce).to.equal(true);
+      expect(project.members).to.have.length(1);
+    });
+
     it('refuses member changes while the project is archived', async () => {
       const project = makeProjectDoc({ isArchived: true });
       sinon.stub(Project, 'findOne').resolves(project);
@@ -1429,6 +1485,83 @@ describe('ProjectService', () => {
       }
       expect(beforeSave.calledOnce).to.equal(true);
       expect(project.save.called).to.equal(false);
+    });
+
+    describe('when another save of the project comes in between', () => {
+      const row = (principalId: string) => ({
+        principalType: 'user', principalId: new mongoose.Types.ObjectId(principalId), role: 'viewer',
+      });
+      const conflict = () => Object.assign(new Error('No matching document found'), { name: 'VersionError' });
+      /** Each read of the project in turn: once for the caller's access, once for the write. */
+      const reads = (...docs: any[]) => {
+        const find = sinon.stub(Project, 'findOne');
+        docs.forEach((doc, i) => find.onCall(i).resolves(doc));
+        return find;
+      };
+      const remove = (beforeSave?: () => Promise<void>) =>
+        ProjectService.removeMember(ORG_ID, OWNER_ID, PROJECT_ID, MEMBER_ID, 'user', [], beforeSave);
+      const PROJECT_ID = new mongoose.Types.ObjectId().toString();
+      let stale: any;
+
+      beforeEach(() => {
+        stale = makeProjectDoc({ members: [row(MEMBER_ID), row(OUTSIDER_ID)] });
+        stale.save.rejects(conflict());
+      });
+
+      it('removes the person from the project as it is then, and does not bring the other one back', async () => {
+        const now = makeProjectDoc({ members: [row(MEMBER_ID)] });
+        reads(stale, stale, now, now);
+        const beforeSave = sinon.stub().resolves();
+
+        const { project, removed } = await remove(beforeSave);
+
+        expect(removed).to.equal(true);
+        expect(project.members).to.have.lengthOf(0);
+        expect(stale.save.calledOnce).to.equal(true);
+        expect(beforeSave.callCount).to.equal(2);
+        expect(bumps.project.calledOnce).to.equal(true);
+      });
+
+      it('removes nobody when the person is gone by then', async () => {
+        const now = makeProjectDoc({ members: [row(OUTSIDER_ID)] });
+        reads(stale, stale, now, now);
+
+        expect((await remove()).removed).to.equal(false);
+        expect(now.save.called).to.equal(false);
+      });
+
+      it('refuses when the caller is not the owner any more', async () => {
+        const now = makeProjectDoc({
+          userId: new mongoose.Types.ObjectId(), members: [row(MEMBER_ID), row(OWNER_ID)],
+        });
+        reads(stale, stale, now, now);
+
+        await expectRejection(remove(), ForbiddenError);
+        expect(now.save.called).to.equal(false);
+      });
+
+      it('answers a conflict after the second try, also when members are added', async () => {
+        sinon.stub(Project, 'findOne').callsFake((async () => ({
+          ...stale, members: [row(MEMBER_ID), row(OUTSIDER_ID)],
+        })) as any);
+
+        await expectRejection(remove(), ConflictError);
+        expect(stale.save.callCount).to.equal(2);
+        await expectRejection(
+          ProjectService.upsertMembers(ORG_ID, OWNER_ID, PROJECT_ID, [{ principalId: MEMBER_ID, role: 'editor' }]),
+          ConflictError,
+        );
+        expect(stale.save.callCount).to.equal(4);
+        expect(bumps.project.called).to.equal(false);
+      });
+
+      it('does not repeat any other failure', async () => {
+        stale.save.rejects(new Error('store down'));
+        sinon.stub(Project, 'findOne').resolves(stale);
+
+        await expectRejection(remove(), Error, /^store down$/);
+        expect(stale.save.calledOnce).to.equal(true);
+      });
     });
 
     it('skips beforeSave when nobody matched', async () => {

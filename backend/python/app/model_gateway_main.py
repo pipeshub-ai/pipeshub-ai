@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, cast
 
 import app.utils.runtime_threads  # noqa: F401 - must precede all ML library imports
 from app.control_plane.runtime.live_layer import ReloadingLiveLayerCache
+from app.core.envelope import configure_from_config as configure_envelope
 from app.edition import check_runtime_settings
 from app.harness.access.budget import NodeBudgetLedger
 from app.harness.access.configured import ConfiguredModelAccess
@@ -243,7 +244,26 @@ async def create_gateway(
         # G-48 (WP-100, HARNESS_MODEL_FALLBACK): an engine's call moves to the run's pinned alternate as the loop's kernel moves.
         fallback=model_fallback_enabled(),
         usage=usage,
+        # Each call's system prompt opens with a line keyed to the run's org and person: the gateway's transports
+        # serve every run of a model, so none carries a salt of its own that fits.
+        cache_scope_line=provider_cache_scope_line,
     )
+
+
+def provider_cache_scope_line(org_id: str, principal_id: str) -> str:
+    """``cache_scope_line`` for the gateway's calls; without a usable deployment secret, a line keyed to nothing, so a
+    provider that caches prefixes on its own shares this call's prefix with no one (as the query service does)."""
+    from app.ai_mode.cache_params import (
+        SaltSecretMissing,
+        cache_scope_line,
+        random_cache_scope_line,
+    )
+    from harness_core.security.derived_keys import SecretKeyRingError
+
+    try:
+        return cache_scope_line(org_id, principal_id)
+    except (SaltSecretMissing, SecretKeyRingError):
+        return random_cache_scope_line()
 
 
 async def run_gateway(port: int | None = None) -> None:
@@ -251,6 +271,9 @@ async def run_gateway(port: int | None = None) -> None:
 
     services = HarnessServices()
     config_service = services.config_service()
+    # The control-plane changes it consumes are signed envelopes where signing is on, as the harness worker's are: without
+    # the key every one is rejected as no_key, and a policy switched off reaches a run only at the next poll.
+    await configure_envelope(config_service)
     # The provider gate's shared counters live in the main Redis: one that evicts any key would lose them (#6335).
     from app.modules.indexing.replay_set import check_main_redis_eviction_policy
 

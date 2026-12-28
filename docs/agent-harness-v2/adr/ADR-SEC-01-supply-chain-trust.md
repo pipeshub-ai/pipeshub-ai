@@ -45,7 +45,7 @@ The signature format and check are OWD-8's: `{alg: "Ed25519", keyId, sig}` over 
 
 | Kind | Enters | Verified at use |
 |---|---|---|
-| `skill` | import goes to review with a content scan (`scan_skill`); a signed bundle is trusted at import | admission leaves an untrusted skill out of the run (`LegacyCapabilityReader._skills`), and `PinnedSkills.files` (the one reader for the loop and every engine) refuses it with `SkillUntrusted`, so an approval revoked after admission still stops the mount |
+| `skill` | import goes to review with a content scan (`scan_skill`); a signed bundle is trusted at import | admission leaves an untrusted skill out of the run (`LegacyCapabilityReader._skills`; the run definition's `pin_skill_content`), the chat loop's store neither lists nor loads one (`GraphSkillStore(trust=)`), a /command of one is refused, and `PinnedSkills.files` (the one reader for the loop and every engine) refuses it with `SkillUntrusted`, so an approval revoked after admission still stops the mount |
 | `mcp_server` | admin manifest approval (unchanged, MX-03) | every listing and call (`admit_tools`, unchanged) |
 | `engine_image` | release allowlist | the sandbox broker before acquire (`_admit_image` → `ImageTrust.verify`), on the image's own digests |
 | `custom_image` | an edition's image check (D5) | the broker before acquire, through the same `ImageTrust.verify` |

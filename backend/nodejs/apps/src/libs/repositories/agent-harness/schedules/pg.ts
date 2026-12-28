@@ -1,3 +1,4 @@
+import { forEnumeratedOrg } from '../../../context/orgContext';
 import { HarnessScheduleRefusedError } from '../../../../modules/agent-harness/domain/errors';
 import {
   type AgentSchedule,
@@ -144,7 +145,7 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
       orgId === null
         ? await crossOrgUnit(REASON, { write: false }, read)
         : await this.org(orgId, false, read);
-    return found[0] === undefined ? null : toSchedule(this.inputs, found[0]);
+    return found[0] === undefined ? null : this.openOne(found[0]);
   }
 
   async list(
@@ -930,6 +931,13 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
   }
 
   private open(documents: ScheduleDocument[]): Promise<AgentSchedule[]> {
-    return Promise.all(documents.map((d) => toSchedule(this.inputs, d)));
+    return Promise.all(documents.map((d) => this.openOne(d)));
+  }
+
+  /** Bound to the schedule's own organisation: a deployment-wide scan runs with none, and reading its data key needs one. */
+  private openOne(document: ScheduleDocument): Promise<AgentSchedule> {
+    return forEnumeratedOrg(document.orgId, REASON, () =>
+      toSchedule(this.inputs, document),
+    );
   }
 }

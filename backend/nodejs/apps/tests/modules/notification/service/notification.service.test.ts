@@ -48,7 +48,7 @@ describe('NotificationService', () => {
       expect(refused).to.equal(expired)
       const lines = warn.getCalls().filter((call) => call.args[0] === 'socket.auth.rejected')
       expect(lines).to.have.length(1)
-      expect(lines[0]!.args[1]).to.include({ error_class: 'auth_expired', error: expired })
+      expect(lines[0]!.args[1]).to.include({ outcome: 'failure', error_class: 'auth_expired', error: expired })
     })
   })
 
@@ -109,6 +109,16 @@ describe('NotificationService', () => {
       expect(result).to.be.true
       expect(emitStub.calledOnce).to.be.true
       expect(emitStub.calledWith('test-event', { data: 'test' })).to.be.true
+    })
+
+    it('names a chat in a new notice by the title the chat is shown with, one held since before too', () => {
+      const emitStub = sinon.stub()
+      ;(service as any).io = { sockets: { adapter: { rooms: new Map([['user-1', new Set(['socket-1'])]]) } }, to: sinon.stub().returns({ emit: emitStub }) }
+      const title = 'Slack thread context: Bob: 40.'
+
+      service.sendToUser('user-1', 'newNotification', { type: 'chatShared', message: `You can now open "${title}".`, payload: { chatTitle: title } })
+
+      expect(emitStub.firstCall.args).to.deep.equal(['newNotification', { type: 'chatShared', message: 'You can now open "Untitled".', payload: { chatTitle: 'Untitled' } }])
     })
 
     describe('with Redis, a user with no socket here', () => {

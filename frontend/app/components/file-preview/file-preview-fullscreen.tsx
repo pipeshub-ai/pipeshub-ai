@@ -143,6 +143,7 @@ export function FilePreviewFullscreen({
 
   return (
     <Box
+      className="fullscreen-view"
       style={{
         position: 'fixed',
         inset: 0,

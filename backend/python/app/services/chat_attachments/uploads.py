@@ -41,6 +41,7 @@ __all__ = [
     "attachment_documents",
     "mark_sent",
     "recorded_uploader",
+    "uploads_connector_id",
     "uploads_tracked",
     "write_attachment_graph",
 ]
@@ -89,6 +90,12 @@ class Uploader:
         return fields
 
 
+def uploads_connector_id(org_id: str) -> str:
+    """The connector id of every chat upload of the org. A read that filters on it uses the connector's index; one by the connector's
+    name alone passes all of the org's records."""
+    return f"attachments_{org_id}"
+
+
 async def uploads_tracked(config_service: ConfigurationService | None) -> bool:
     """Whether a new upload's record names its uploader and awaits its message: only where the harness is on for
     the org."""
@@ -122,7 +129,7 @@ def attachment_record_doc(*, record_id: str, org_id: str, item: Any, external_re
         "externalRecordId": external_record_id,
         "recordType": "FILE",
         "origin": "UPLOAD",
-        "connectorId": f"attachments_{org_id}",
+        "connectorId": uploads_connector_id(org_id),
         "connectorName": Connectors.ATTACHMENTS.value,
         "createdAtTimestamp": now,
         "updatedAtTimestamp": now,
@@ -244,7 +251,7 @@ async def mark_sent(
     """
     marked: list[str] = []
     for record_id in dict.fromkeys(record_ids):
-        record = await graph_provider.get_document(record_id, CollectionNames.RECORDS.value)
+        record = await graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
         if not record or org_of(record) != org_id or record.get("connectorName") != Connectors.ATTACHMENTS.value:
             continue
         if AWAITING_SEND_FIELD not in record:

@@ -15,6 +15,7 @@ from app.agent_loop_lib.sandbox.coding.base import (
     CodeRequest,
     CodeResult,
     CodingSandboxBackend,
+    CodingSandboxBusy,
     ErrorCategory,
 )
 from app.agent_loop_lib.sandbox.manager import (
@@ -789,7 +790,7 @@ class CodingSandboxTool(Tool):
         try:
             # Raced against Stop: covers the slot wait and the run itself.
             result = await self._manager.unless_stopped(_run, tool=self.name)
-        except SandboxLimitExceeded as e:
+        except (SandboxLimitExceeded, CodingSandboxBusy) as e:
             _logger.warning("CodingSandboxTool.execute: no free slot: %s", error_text(e))
             await _drop_unused_sandbox(self._manager, resolved_id, is_fresh_sandbox)
             return ToolOutput(success=False, error=sandbox_limit_guidance(e, reuse_helps=False))
@@ -896,7 +897,7 @@ class InstallPackagesTool(Tool):
             ToolParameter(
                 name="packages", type=ParameterType.ARRAY, required=True,
                 items={"type": "string"},
-                description="npm or PyPI package names, optionally with a version (e.g. 'lodash@4.17.21', 'numpy==1.26.0').",
+                description="npm or PyPI package names, optionally with an exact version (e.g. 'lodash@4.17.21', 'numpy==1.26.0'); version ranges and tags are refused.",
             ),
             ToolParameter(
                 name="language", type=ParameterType.STRING, required=False, default="typescript",
@@ -961,7 +962,7 @@ class InstallPackagesTool(Tool):
 
         try:
             result = await self._manager.unless_stopped(_install, tool=self.name)
-        except SandboxLimitExceeded as e:
+        except (SandboxLimitExceeded, CodingSandboxBusy) as e:
             await _drop_unused_sandbox(self._manager, resolved_id, is_fresh_sandbox)
             return ToolOutput(success=False, error=sandbox_limit_guidance(e, reuse_helps=False))
         except SandboxCallStopped:

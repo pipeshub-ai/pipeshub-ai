@@ -13,6 +13,7 @@ export class OutageLevel {
   private since: number | undefined;
   private last = 0;
   private alerted = false;
+  private began = false;
   private readonly now: () => number;
   private readonly seesRecovery: boolean;
 
@@ -32,11 +33,17 @@ export class OutageLevel {
       at - this.last >= this.afterMs
     )
       this.recovered();
+    this.began = this.since === undefined;
     this.since ??= at;
     this.last = at;
     if (this.alerted || at - this.since < this.afterMs) return 'warn';
     this.alerted = true;
     return 'error';
+  }
+
+  /** Whether the last failure was the first of its outage. */
+  get justBegan(): boolean {
+    return this.began;
   }
 
   /** Milliseconds since the outage began, 0 when there is none. */
@@ -49,3 +56,22 @@ export class OutageLevel {
     this.alerted = false;
   }
 }
+
+/**
+ * An `error` listener that logs an outage when it begins and once more if it lasts, not at every reconnect attempt.
+ * A caller that sees the client's `ready` event calls `recovered()`, so an outage soon after is logged as a new one.
+ */
+export const oncePerOutage = (
+  log: (level: 'warn' | 'error', error: unknown) => void,
+): ((error: unknown) => void) & { recovered: () => void } => {
+  const outage = new OutageLevel();
+  const onError = (error: unknown): void => {
+    const level = outage.failed();
+    if (level === 'error' || outage.justBegan) log(level, error);
+  };
+  return Object.assign(onError, {
+    recovered: (): void => {
+      outage.recovered();
+    },
+  });
+};

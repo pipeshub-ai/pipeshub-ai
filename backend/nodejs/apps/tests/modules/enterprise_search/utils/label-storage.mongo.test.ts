@@ -91,7 +91,7 @@ describeIfMongo('answer labels on a real MongoDB', function () {
 
     const after = (await withLabel(first?._id)) as Row
     expect(after.labelVer).to.not.equal(before.labelVer)
-    expect(after.labelHistory).to.deep.equal([{ ver: before.labelVer, provenance: before.provenance }])
+    expect(after.labelHistory).to.deep.equal([{ ver: before.labelVer, provenance: before.provenance, steps: [] }])
     expect(labelStateOf(after)).to.equal('ok')
   })
 

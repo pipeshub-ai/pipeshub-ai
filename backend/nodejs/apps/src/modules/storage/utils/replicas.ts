@@ -35,7 +35,7 @@ export function localStorageIsShared(
 /**
  * The problem with local storage on several app replicas (null for one). On a volume every replica shares the files
  * are the same everywhere, but the lock that keeps a folder move or a purge from interleaving with another is held in
- * one process, so the text says that: it stays a warning, and `localStorageSaveRefusal` is what refuses.
+ * one container, so the text says that: it stays a warning, and `localStorageSaveRefusal` is what refuses.
  */
 export function localStorageReplicaProblem(
   env: NodeJS.ProcessEnv = process.env,
@@ -46,14 +46,14 @@ export function localStorageReplicaProblem(
     return (
       `Local storage is on a volume all ${replicas} app replicas share, so each sees the same files. ` +
       `Moving or deleting a folder is not coordinated across replicas, though: two replicas doing it at once ` +
-      `can leave records pointing at files that are no longer there. Use S3 or Azure Blob storage, ` +
+      `can leave records pointing at files that are no longer there. Use S3, Azure Blob or Google Cloud Storage, ` +
       `or run a single replica.`
     );
   }
   return (
     `Local storage keeps files on each server's own disk, and this deployment runs up to ` +
     `${replicas} app replicas: each would see different files, and files are lost when a ` +
-    `replica restarts. Use S3 or Azure Blob storage, or run a single replica.`
+    `replica restarts. Use S3, Azure Blob or Google Cloud Storage, or run a single replica.`
   );
 }
 

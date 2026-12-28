@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { SWRConfig } from 'swr';
 import '@/lib/__tests__/test-i18n';
 import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import { processError } from '@/lib/api/api-error';
@@ -13,6 +14,8 @@ vi.mock('@/config', async (importOriginal) => ({
 }));
 
 const reindexConnector = vi.fn();
+const getConnectorProgress = vi.fn();
+const getPermissionStatus = vi.fn();
 const getUserAccessRoster = vi.fn();
 vi.mock('../../../api', () => ({
   ConnectorsApi: {
@@ -34,7 +37,10 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 
 import { OverviewTab } from '../overview-tab';
 import { useConnectorsStore } from '../../../store';
+import { ConnectorsApi } from '../../../api';
 import type { ConnectorConfig, ConnectorStatsResponse } from '../../../types';
+import type { PermissionStatus } from '../../../types';
+import type { ConnectorProgress, SyncRun } from '../../../utils/connector-progress';
 import {
   installDomShims,
   renderInTheme,
@@ -44,6 +50,12 @@ import {
   signInAs,
   signOut,
 } from '../../../__tests__/fixtures';
+
+// The overview also reads the connector's progress and permission status.
+Object.assign(ConnectorsApi, {
+  getConnectorProgress: (...args: unknown[]) => getConnectorProgress(...args),
+  getPermissionStatus: (...args: unknown[]) => getPermissionStatus(...args),
+});
 
 
 function stats(indexingStatus: Record<string, number>, total?: number): ConnectorStatsResponse['data'] {
@@ -61,14 +73,44 @@ function stats(indexingStatus: Record<string, number>, total?: number): Connecto
 
 const toastTitles = () => toasts().map((t) => t.title);
 
-// Retries live inside the Data extraction with AI section, which starts collapsed.
-const openEnrichment = () => fireEvent.click(screen.getByRole('button', { name: /Data extraction with AI/ }));
+const section = (name: string) => within(screen.getByRole('region', { name }));
+const showDetails = () => fireEvent.click(section('Records').getByRole('button', { name: 'Show details' }));
+
+const finishedRun = (n: number): SyncRun => ({
+  runId: `r${n}`,
+  trigger: 'schedule',
+  full: false,
+  startedAt: Date.now() - n * 3_600_000,
+  finishedAt: Date.now() - n * 3_600_000 + 60_000,
+  outcome: 'succeeded',
+  phase: 'content',
+  counts: { found: n, new: 0, changed: 0, unchanged: n, removedCounted: 0, filtered: 0, containers: 0 },
+} as SyncRun);
+
+function idleProgress(over: Partial<ConnectorProgress> = {}): ConnectorProgress {
+  const runs = [1, 2, 3, 4, 5].map(finishedRun);
+  return {
+    connectorId: 'conn-1',
+    status: 'IDLE',
+    isActive: true,
+    run: null,
+    lastRun: runs[0],
+    recentRuns: runs,
+    lastError: null,
+    awaitingFirstSync: false,
+    hasSearchableContent: true,
+    indexing: { waiting: 0, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: false },
+    ...over,
+  } as ConnectorProgress;
+}
 
 beforeEach(() => {
   installDomShims();
   useConnectorsStore.getState().reset();
   clearToasts();
   reindexConnector.mockReset().mockResolvedValue({});
+  getConnectorProgress.mockReset().mockRejectedValue(new Error('not in this test'));
+  getPermissionStatus.mockReset().mockRejectedValue(new Error('not in this test'));
   getUserAccessRoster.mockReset().mockResolvedValue({ people: [], total: 0, counts: {}, membersUpdatedAt: null });
   fetchInstanceStats.mockReset().mockResolvedValue(undefined);
   runConnectorResync.mockReset().mockResolvedValue({ kind: 'backend' });
@@ -88,10 +130,85 @@ describe('OverviewTab: record status', () => {
         stats={stats({ COMPLETED: 40, FAILED: 3, QUEUED: 2 }, 45)}
       />
     );
-    expect(screen.getByText('Records status')).toBeTruthy();
-    expect(screen.getByText('45')).toBeTruthy();
-    expect(screen.getByText('40')).toBeTruthy();
-    expect(screen.getByText('Errors (API / permission issues)')).toBeTruthy();
+    const records = section('Records');
+    expect(records.getByText('Searchable')).toBeTruthy();
+    expect(records.getByText('40')).toBeTruthy();
+    expect(records.getByText('of 45 records')).toBeTruthy();
+    expect(records.getByText('Being indexed')).toBeTruthy();
+    expect(records.getByText('2')).toBeTruthy();
+    expect(records.getByText('3')).toBeTruthy();
+  });
+
+  it('splits every status between the four counts, and each opens the records it counts', () => {
+    const instance = makeInstance({ isActive: true });
+    renderInTheme(
+      <OverviewTab
+        instance={instance}
+        stats={stats({ COMPLETED: 10, NOT_STARTED: 1, QUEUED: 2, PAUSED: 4, IN_PROGRESS: 8, FAILED: 16, SKIPPED: 32, EMPTY: 64 }, 137)}
+      />
+    );
+    const records = section('Records');
+    const open = (label: string) => {
+      routerPush.mockClear();
+      fireEvent.click(records.getByText(label).closest('button')!);
+      return new URLSearchParams(String(routerPush.mock.calls[0][0]).split('?')[1]).get('indexingStatus');
+    };
+
+    expect(records.getByText('15')).toBeTruthy();
+    expect(records.getByText('96')).toBeTruthy();
+    expect(open('Being indexed')).toBe('NOT_STARTED,QUEUED,PAUSED,IN_PROGRESS');
+    expect(open('Not indexed')).toBe('EMPTY,FILE_TYPE_NOT_SUPPORTED,PASSWORD_PROTECTED,AUTO_INDEX_OFF,SKIPPED,ENABLE_MULTIMODAL_MODELS');
+  });
+
+  it('keeps the four counts on the stats once the progress answer counts differently', async () => {
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 50, inProgress: 7, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: false } })
+    );
+    renderInTheme(
+      <OverviewTab
+        instance={makeInstance({ isActive: true })}
+        stats={stats({ COMPLETED: 10, QUEUED: 2, IN_PROGRESS: 3, FAILED: 4, EMPTY: 1 }, 20)}
+      />
+    );
+    await screen.findByText('Recent syncs');
+    const records = section('Records');
+    const cell = (label: string) => records.getByText(label).closest('button')!;
+    const value = (label: string) => Number(within(cell(label)).getAllByText(/^[\d,]+$/)[0].textContent!.replace(/,/g, ''));
+    const opened = (label: string) => {
+      routerPush.mockClear();
+      fireEvent.click(cell(label));
+      return new URLSearchParams(String(routerPush.mock.calls[0][0]).split('?')[1]).get('expected');
+    };
+
+    expect(records.getByText('of 20 records')).toBeTruthy();
+    expect(['Searchable', 'Being indexed', "Couldn't be indexed", 'Not indexed'].map(value)).toEqual([10, 5, 4, 1]);
+    expect(opened('Being indexed')).toBe('5');
+    expect(opened("Couldn't be indexed")).toBe('4');
+    expect(screen.getByText(/Making searchable · 5 left/)).toBeTruthy();
+    expect(screen.queryByText(/57 left/)).toBeNull();
+    expect(screen.getByRole('button', { name: /Reindex failed \(4\)/ })).toBeTruthy();
+  });
+
+  it('gives the time for the backlog it shows, not for the one the progress answer counted', async () => {
+    // 600 left at 60 a minute is ten minutes; the cells count 120, which is two.
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 590, inProgress: 10, failed: 0, indexedRecently: 600, perMinute: 60, etaSeconds: 600, waitingInLine: false } })
+    );
+    const { unmount } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 10, QUEUED: 117, IN_PROGRESS: 3 })} />
+    );
+    expect(await screen.findByText('Making searchable · 120 left · about 2 min')).toBeTruthy();
+    expect(section('Records').getByText('about 2 min')).toBeTruthy();
+    expect(screen.queryByText(/about 10 min/)).toBeNull();
+    unmount();
+
+    // The answer saw nothing moving; the cells show a record in progress, so nothing is "waiting in line".
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 8, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: true } })
+    );
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ QUEUED: 7, IN_PROGRESS: 1 })} />);
+    expect(await screen.findByText('Making searchable · 8 left')).toBeTruthy();
+    expect(screen.queryByText(/None are being indexed right now/)).toBeNull();
   });
 
   it('shows placeholders instead of numbers while stats load', () => {
@@ -99,17 +216,126 @@ describe('OverviewTab: record status', () => {
       <OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 40 })} statsLoading />
     );
     expect(screen.queryByText('40')).toBeNull();
-    expect(screen.queryByText('Indexed and searchable')).toBeNull();
+    expect(screen.queryByText('Searchable')).toBeNull();
   });
 
-  it('shows sync progress while a sync runs', () => {
+  it('shows what a running sync has found so far', async () => {
+    const counts = { found: 40, new: 3, changed: 2, unchanged: 35, removedCounted: 4, filtered: 0, containers: 0 };
+    getConnectorProgress.mockResolvedValue({
+      connectorId: 'conn-1',
+      status: 'SYNCING',
+      isActive: true,
+      run: { runId: 'r1', trigger: 'manual', full: false, startedAt: Date.now(), phase: 'content', counts },
+      lastRun: null,
+      recentRuns: [],
+      lastError: null,
+      awaitingFirstSync: false,
+      indexing: { waiting: 0, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: false },
+    });
     renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, status: 'SYNCING', name: 'Drive' })} stats={null} />
+    );
+    expect(await screen.findByText('Reading from Drive · 40 found · 5 new or changed')).toBeTruthy();
+    expect(screen.getByText('New or changed')).toBeTruthy();
+    expect(screen.getByText('Removed').parentElement?.textContent).toContain('4');
+  });
+
+  it('shows what a sync removed, and nothing for a run recorded before that was counted', async () => {
+    const counted = finishedRun(1);
+    counted.counts = { ...counted.counts, removedCounted: 20 };
+    // An older row: its "removed" also took in folders and a table's columns, so it is not shown.
+    const older = finishedRun(2);
+    older.counts = { found: 2, new: 0, changed: 0, unchanged: 2, removed: 4, filtered: 0, containers: 0 } as SyncRun['counts'];
+    getConnectorProgress.mockResolvedValue(idleProgress({ lastRun: counted, recentRuns: [counted, older] }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5 })} />);
+
+    await screen.findByText('Recent syncs');
+    const history = section('Recent syncs');
+    expect(history.getByText(/1 found · 0 new or changed · 20 removed$/)).toBeTruthy();
+    expect(history.getByText(/2 found · 0 new or changed$/)).toBeTruthy();
+    expect(history.queryByText(/4 removed/)).toBeNull();
+  });
+
+  it('says once which source it reads and how many spaces, with separators in large numbers', async () => {
+    const counts = { found: 12345, new: 12345, changed: 0, unchanged: 0, removed: 0, filtered: 0, containers: 2 };
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({
+        status: 'SYNCING',
+        run: { runId: 'r1', trigger: 'manual', full: false, startedAt: Date.now(), phase: 'content', counts, unit: { kind: 'space', done: 0, total: 2 } },
+      })
+    );
+    renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, status: 'SYNCING', name: 'Wiki' })} stats={null} />
+    );
+    expect(await screen.findByText('Reading from Wiki · Spaces: 0 of 2 · 12,345 found')).toBeTruthy();
+    expect(screen.getAllByText(/Reading from Wiki/)).toHaveLength(1);
+    expect(screen.getByText('0 / 2')).toBeTruthy();
+    expect(screen.queryByText('Folders, drives and spaces')).toBeNull();
+  });
+
+  const running = (over: Partial<SyncRun>) =>
+    idleProgress({
+      status: 'SYNCING',
+      run: {
+        runId: 'r1', trigger: 'manual', full: false, startedAt: Date.now(), phase: 'content',
+        counts: { found: 0, new: 0, changed: 0, unchanged: 0, removed: 0, filtered: 0, containers: 0 },
+        ...over,
+      } as SyncRun,
+    });
+
+  it('shows no item counts for a sync too large to count each item once', async () => {
+    getConnectorProgress.mockResolvedValue(running({
+      approximate: true,
+      unit: { kind: 'site', done: 30, total: 90 },
+      counts: { found: 2100000, new: 2100000, changed: 0, unchanged: 0, removed: 0, filtered: 77, containers: 0 },
+    }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true, status: 'SYNCING' })} stats={null} />);
+    expect(await screen.findByText('30 / 90')).toBeTruthy();
+    expect(screen.getByText(/too large to count every item exactly/)).toBeTruthy();
+    expect(screen.queryByText(/2,100,000|77/)).toBeNull();
+  });
+
+  it('gives no zeros to read while the sync is still finding what to read', async () => {
+    getConnectorProgress.mockResolvedValue(running({
+      phase: 'containers',
+      counts: { found: 0, new: 0, changed: 0, unchanged: 0, removed: 0, filtered: 0, containers: 37 },
+    }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true, status: 'SYNCING', name: 'Drive' })} stats={null} />);
+    expect(await screen.findByText('Finding what to read in Drive · places so far: 37')).toBeTruthy();
+    expect(screen.queryByText('Found')).toBeNull();
+  });
+
+  it('says what a partial sync missed and that the next one tries it again', async () => {
+    const partial = { ...finishedRun(1), outcome: 'partial' } as SyncRun;
+    getConnectorProgress.mockResolvedValue(idleProgress({ lastRun: partial, recentRuns: [partial] }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true, name: 'Drive' })} stats={stats({ COMPLETED: 5 })} />);
+    expect(await screen.findByText("Part of Drive couldn't be read")).toBeTruthy();
+    expect(screen.getByText(/The next sync tries the missing part again/)).toBeTruthy();
+  });
+
+  it('offers no list or details before there is any record, and passes the total once there is', () => {
+    const { unmount } = renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 0 })} />);
+    expect(section('Records').queryByRole('button', { name: 'View all records' })).toBeNull();
+    expect(section('Records').queryByRole('button', { name: 'Show details' })).toBeNull();
+    unmount();
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 40, FAILED: 5 })} />);
+    fireEvent.click(section('Records').getByRole('button', { name: 'View all records' }));
+    expect(String(routerPush.mock.calls.at(-1)![0])).toContain('expected=45');
+  });
+
+  it('says why the last sync stopped and what it left out, and nothing for a sync without numbers', () => {
+    const { unmount } = renderInTheme(
       <OverviewTab
-        instance={makeInstance({ isActive: true, status: 'SYNCING', syncProgress: { percentage: 35 } })}
+        instance={makeInstance({ lastSyncSummary: { pagesSaved: 3, robotsSkipped: 1, stopReason: 'max_pages' } })}
         stats={null}
       />
     );
-    expect(screen.getByText('35% complete')).toBeTruthy();
+    expect(screen.getByText('Reached the maximum pages limit')).toBeTruthy();
+    expect(screen.getByText('1 skipped by robots.txt')).toBeTruthy();
+    unmount();
+
+    renderInTheme(<OverviewTab instance={makeInstance({ lastSyncSummary: null })} stats={null} />);
+    expect(screen.queryByText('Last sync')).toBeNull();
   });
 
   it('opens the failed records in the knowledge base', () => {
@@ -117,12 +343,34 @@ describe('OverviewTab: record status', () => {
     useConnectorsStore.setState({ isInstancePanelOpen: true, selectedInstance: instance });
     renderInTheme(<OverviewTab instance={instance} stats={stats({ COMPLETED: 5, FAILED: 3 })} />);
 
-    fireEvent.click(screen.getByText('Errors (API / permission issues)'));
+    fireEvent.click(section('Needs attention').getByRole('button', { name: 'View records' }));
 
     expect(routerPush).toHaveBeenCalledWith(
-      '/knowledge-base?view=all-records&connectorIds=conn-1&indexingStatus=FAILED'
+      '/knowledge-base?view=all-records&connectorIds=conn-1&indexingStatus=FAILED&expected=3'
     );
     expect(useConnectorsStore.getState().isInstancePanelOpen).toBe(false);
+  });
+
+  it('links a row to its records only when the status alone picks them out', () => {
+    const data = stats({ COMPLETED: 5, FAILED: 5, ENABLE_MULTIMODAL_MODELS: 1 });
+    data.byReason = [
+      { indexingStatus: 'FAILED', reason: 'Access denied', count: 3 },
+      { indexingStatus: 'FAILED', reason: 'Temporary problem', count: 2 },
+      { indexingStatus: 'ENABLE_MULTIMODAL_MODELS', reason: null, count: 1 },
+    ];
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
+
+    const links = section('Needs attention').getAllByRole('button', { name: 'View records' });
+    // One for the whole list, one for the only multimodal row; none for the two failure reasons.
+    expect(links).toHaveLength(2);
+    fireEvent.click(links[0]);
+    expect(routerPush).toHaveBeenLastCalledWith(
+      '/knowledge-base?view=all-records&connectorIds=conn-1&indexingStatus=FAILED%2CENABLE_MULTIMODAL_MODELS&expected=6'
+    );
+    fireEvent.click(links[1]);
+    expect(routerPush).toHaveBeenLastCalledWith(
+      '/knowledge-base?view=all-records&connectorIds=conn-1&indexingStatus=ENABLE_MULTIMODAL_MODELS&expected=1'
+    );
   });
 
   it('hides the sync actions while sync is off', () => {
@@ -131,6 +379,122 @@ describe('OverviewTab: record status', () => {
     );
     expect(screen.queryByRole('button', { name: /Sync now/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Reindex failed/ })).toBeNull();
+  });
+});
+
+describe('OverviewTab: one place for each thing', () => {
+  it('lists each failure by its reason, once, with the records behind it', () => {
+    const data = stats({ COMPLETED: 5, FAILED: 3 });
+    data.byReason = [
+      { indexingStatus: 'FAILED', reason: 'Access to this item was denied by Jira.', count: 2 },
+      { indexingStatus: 'FAILED', reason: 'PipesHub had a temporary problem while indexing this file.', count: 1 },
+      { indexingStatus: 'EMPTY', reason: null, count: 4 },
+    ];
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
+
+    const attention = section('Needs attention');
+    expect(attention.getByText('Access to this item was denied by Jira.')).toBeTruthy();
+    expect(attention.getByText('PipesHub had a temporary problem while indexing this file.')).toBeTruthy();
+    // The reason is the row; the status is not repeated above each one.
+    expect(attention.queryByText("Couldn't be indexed")).toBeNull();
+    expect(attention.queryByText('Empty')).toBeNull();
+    // The breakdown of what is not indexed is a detail, shown on request.
+    expect(section('Records').queryByText('Empty')).toBeNull();
+    fireEvent.click(section('Records').getByRole('button', { name: 'Show details' }));
+    expect(section('Records').getByText('Empty')).toBeTruthy();
+    expect(screen.getAllByText('Needs attention')).toHaveLength(1);
+  });
+
+  it('keeps AI enrichment failures out of Needs attention and the status line, with the retry under the details', async () => {
+    const data = stats({ COMPLETED: 9 });
+    data.stats.extractionStatus = { COMPLETED: 2, FAILED: 7 } as ConnectorStatsResponse['data']['stats']['extractionStatus'];
+    getConnectorProgress.mockResolvedValue(idleProgress());
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
+
+    expect(await screen.findByText(/^Up to date/)).toBeTruthy();
+    expect(screen.queryByText(/AI summary/)).toBeNull();
+    expect(screen.queryByText('Needs attention')).toBeNull();
+    showDetails();
+    expect(screen.getByRole('button', { name: /Retry failed classification \(7\)/ })).toBeTruthy();
+  });
+
+  it('starts with the three biggest problems and shows the rest on request', () => {
+    const data = stats({ COMPLETED: 5, FAILED: 10 });
+    data.byReason = [5, 4, 3, 2, 1].map((count) => ({ indexingStatus: 'FAILED', reason: `Reason ${count}`, count }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
+
+    const attention = section('Needs attention');
+    expect(attention.getByText('Reason 5')).toBeTruthy();
+    expect(attention.getByText('Reason 4')).toBeTruthy();
+    expect(attention.getByText('Reason 3')).toBeTruthy();
+    expect(attention.queryByText('Reason 2')).toBeNull();
+
+    fireEvent.click(attention.getByRole('button', { name: 'Show all 5' }));
+    expect(attention.getByText('Reason 2')).toBeTruthy();
+    expect(attention.getByText('Reason 1')).toBeTruthy();
+  });
+
+  it('shows no section to attend to when nothing needs it', () => {
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5 })} />);
+    expect(screen.queryByText('Needs attention')).toBeNull();
+  });
+
+  it('says how long indexing will take only while records are waiting', async () => {
+    getConnectorProgress.mockResolvedValue(idleProgress());
+    const { unmount } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5 })} />
+    );
+    await screen.findByText('Recent syncs');
+    expect(screen.queryByText('No estimate yet')).toBeNull();
+    unmount();
+
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 4, inProgress: 1, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: false } })
+    );
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 9, QUEUED: 5 })} />);
+    expect(await section('Records').findByText('No estimate yet')).toBeTruthy();
+    expect(section('Records').getByText('5')).toBeTruthy();
+  });
+
+  it('shows the last three syncs and the rest on request', async () => {
+    getConnectorProgress.mockResolvedValue(idleProgress());
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5 })} />);
+
+    await screen.findByText('Recent syncs');
+    const history = section('Recent syncs');
+    expect(history.getAllByText(/ found · /)).toHaveLength(3);
+
+    fireEvent.click(history.getByRole('button', { name: 'Show all 5' }));
+    expect(history.getAllByText(/ found · /)).toHaveLength(5);
+    fireEvent.click(history.getByRole('button', { name: 'Show fewer' }));
+    expect(history.getAllByText(/ found · /)).toHaveLength(3);
+  });
+
+  it('lists a permission problem once, in the permissions notice', async () => {
+    signInAs('admin');
+    const permission: PermissionStatus = {
+      asOf: '2026-11-11T12:00:00+00:00',
+      state: 'healthy',
+      reachWithinMinutes: 60,
+      serving: { current: true, served: true },
+      lastPermissionSync: { finishedAt: '2026-11-11T11:02:09+00:00', outcome: 'succeeded' },
+      pending: { roots: 0, unreadable: false, oldestChangesAgo: null },
+      coverage: { records: 120, stale: 3 },
+      attention: ['stale_points'],
+      warnings: [],
+    };
+    getPermissionStatus.mockResolvedValue(permission);
+    renderInTheme(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <OverviewTab instance={makeInstance({ isActive: true, scope: 'team' })} stats={stats({ COMPLETED: 5 })} />
+      </SWRConfig>
+    );
+
+    const problem = 'Some items could not be checked by the faster search and are found by the classic search instead.';
+    await screen.findByText(problem);
+    expect(within(screen.getByTestId('permission-freshness')).getByText(problem)).toBeTruthy();
+    expect(screen.getAllByText(problem)).toHaveLength(1);
+    signOut();
   });
 });
 
@@ -176,7 +540,7 @@ describe('OverviewTab: actions', () => {
       FAILED: 2,
     } as ConnectorStatsResponse['data']['stats']['extractionStatus'];
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedClassification} />);
-    openEnrichment();
+    showDetails();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed classification \(2\)/ }));
 
@@ -201,7 +565,7 @@ describe('OverviewTab: actions', () => {
 
     noFailedEntities.stats.entitiesStatus = { COMPLETED: 5, FAILED: 0 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={noFailedEntities} />);
-    openEnrichment();
+    showDetails();
 
     expect(screen.queryByRole('button', { name: /Retry failed entity extraction/ })).toBeNull();
   });
@@ -219,7 +583,7 @@ describe('OverviewTab: actions', () => {
 
     withFailedEntities.stats.entitiesStatus = { COMPLETED: 1, FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedEntities} />);
-    openEnrichment();
+    showDetails();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed entity extraction \(4\)/ }));
 
@@ -236,7 +600,7 @@ describe('OverviewTab: actions', () => {
 
     withFailedEntities.stats.entitiesStatus = { FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedEntities} />);
-    openEnrichment();
+    showDetails();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed entity extraction \(4\)/ }));
 
@@ -257,7 +621,7 @@ describe('OverviewTab: actions', () => {
       FAILED: 2,
     } as ConnectorStatsResponse['data']['stats']['extractionStatus'];
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedClassification} />);
-    openEnrichment();
+    showDetails();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed classification \(2\)/ }));
 
@@ -273,7 +637,7 @@ describe('OverviewTab: actions', () => {
 
     withFailedEntities.stats.entitiesStatus = { FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedEntities} />);
-    openEnrichment();
+    showDetails();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed entity extraction \(4\)/ }));
 
@@ -287,7 +651,7 @@ describe('OverviewTab: actions', () => {
     withFailures.stats.extractionStatus = { FAILED: 2 };
     withFailures.stats.entitiesStatus = { FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailures} />);
-    openEnrichment();
+    showDetails();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed entity extraction \(4\)/ }));
 

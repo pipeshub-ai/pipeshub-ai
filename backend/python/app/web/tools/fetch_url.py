@@ -259,6 +259,12 @@ def create_fetch_url_tool(
             # Addresses only: the bytes are read later, and only when an admin sends images.
             "images": [dataclasses.asdict(image) for image in page.images],
         }
+        if not page.landed:
+            payload["landing_unknown"] = True
+        if page.hosts:
+            payload["read_hosts"] = list(page.hosts)
+        if page.addresses:
+            payload["read_addresses"] = list(page.addresses)
         if total > MAX_PAGE_TEXT_CHARS:
             payload["truncated"] = truncation_note(total)
         return json.dumps(payload)

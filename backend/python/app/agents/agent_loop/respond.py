@@ -72,6 +72,7 @@ from app.agent_loop_lib.transport.opik_tracing import (
     maybe_start_named_span,
     record_named_span_output,
 )
+from app.agents.agent_loop.artifact_provenance import answer_sources_read
 from app.agents.agent_loop.error_classification import _USER_MESSAGES, classify_error, error_detail, model_failure_answer
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.hooks.ask_user_question import _ASK_USER_QUESTION_TOOL_NAMES
@@ -84,7 +85,6 @@ from app.agents.agent_loop.reasoning_persistence import (
 )
 from app.agents.agent_loop.tool_approvals import PENDING_MESSAGE, RESUMING
 from app.models.citation_source import count_live_citations
-from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.helpers import _tool_names_and_results_from_state
 from app.utils.email_domain import domain_from_email
 from app.utils.citations import normalize_citations_and_chunks
@@ -142,9 +142,9 @@ class AnswerFinalizer:
 
     def _sources_read(self) -> dict[str, Any]:
         """What the run's tools read, cited or not, for the answer to carry (`sourcesRead`): Node shows another person's
-        answer to a reader only when each record is readable to them. Nothing here reaches the model."""
-        read = sources_read_of_state(self._context.tool_state)
-        return {} if read is None else {"sourcesRead": read}
+        answer to a reader only when each record is readable to them. An empty list says that they read none; an answer
+        without the list is one nobody can say it of. Nothing here reaches the model."""
+        return {"sourcesRead": answer_sources_read(self._context.tool_state)}
 
     def _attach_parts(self, completion_data: dict[str, Any], *, final_text: str | None = None, append: bool = False) -> None:
         """Fills `completion_data["parts"]` from `context.transcript_
@@ -169,6 +169,9 @@ class AnswerFinalizer:
         parts = filter_reasoning_parts(collector.parts)
         if (sign_in := sign_in_part(self._context)) is not None:
             parts = [*parts, sign_in]
+        # A turn stopped before it showed anything stays empty: the chat drops that row.
+        if parts:
+            parts = [*parts, *self._context.mcp_unused_notices]
         completion_data["parts"] = parts
 
     async def run(
@@ -350,6 +353,25 @@ class AnswerFinalizer:
 
         return "\n\n".join(all_segments), citations
 
+    def _cite_parts(self, parts: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        """The citations of an ending that has no answer of its own: those of the texts written before it. They stay
+        in the saved message, and its citations decide who may still read them."""
+        # The final part holds our own words, and the file cards of the run: nothing here may rewrite it.
+        parts = [p for p in parts or [] if not p.get("isFinal")]
+        if not parts:
+            return []
+        from app.utils.streaming import strip_llm_authored_markers_in_parts
+
+        strip_llm_authored_markers_in_parts(parts)
+        ref_mapper = self._collector.citation_ref_mapper
+        removed = _keep_turn_citations_in_parts(parts, ref_mapper, self._context)
+        _, citations = self._normalize_all_parts_citations(
+            parts, self._collector.final_results, self._collector.tool_records,
+            ref_mapper.ref_to_url if ref_mapper is not None else None,
+            self._collector.virtual_records, self._collector.web_records, dropped_before=removed,
+        )
+        return citations
+
     async def _run_success_path(
         self,
         state: dict[str, Any],
@@ -381,14 +403,11 @@ class AnswerFinalizer:
 
                 # The files this run made come with its question; no later run collects them.
                 answer = _append_task_markers(answer, await await_and_collect_results(self._context.conversation_id))
-            waiting_response: dict[str, Any] = {
-                "answer": answer,
-                "citations": [],
-                "status": "waiting_input",
-            }
+            waiting_response: dict[str, Any] = {"answer": answer, "citations": [], "status": "waiting_input"}
             waiting_response.update(_tool_names_from_state(state))
             waiting_response.update(self._sources_read())
             self._attach_parts(waiting_response, final_text=answer)
+            waiting_response["citations"] = self._cite_parts(waiting_response.get("parts"))
             await self._emit_ask_user_question_fallback(state, event_sink)
             for evt in self._context.formatter.answer_final(
                 self._context, completion_data=waiting_response,
@@ -410,8 +429,9 @@ class AnswerFinalizer:
             fallback_response.update(_tool_names_from_state(state))
             fallback_response.update(self._sources_read())
             self._attach_parts(fallback_response, final_text=answer_text)
+            fallback_response["citations"] = self._cite_parts(fallback_response.get("parts"))
             for evt in self._context.formatter.answer_delta(
-                self._context, chunk=answer_text, accumulated=answer_text, citations=[],
+                self._context, chunk=answer_text, accumulated=answer_text, citations=fallback_response["citations"],
                 raw_length=len(answer_text),
             ):
                 await event_sink.write(evt)
@@ -519,8 +539,8 @@ class AnswerFinalizer:
         # failing the conversation instead of finishing the run.
         if not normalized.strip():
             log.warning("AnswerFinalizer: answer empty after normalization, using fallback")
+            # `citations` stay: what the earlier text parts cite, which decides who may still read them.
             normalized = _EMPTY_ANSWER_FALLBACK
-            citations = []
             confidence = "Low"
             completion_data["answerMatchType"] = "Fallback Response"
             self._attach_parts(completion_data, final_text=normalized)
@@ -719,10 +739,10 @@ class AnswerFinalizer:
             answer, citations = self._cut_off_answer(cut_off_text)
             numbered = self._context.transcript_collector is not None
             if not any(ch.isalnum() for ch in answer):
-                # Nothing readable was shown (a rule, a marker the clean-up removed): the turn is a timeout, and an
-                # empty answer would not be saved at all.
+                # Nothing readable was shown (a rule, a marker the clean-up removed): the turn is a timeout, or a failure
+                # with no text to keep, and an empty answer would not be saved at all.
                 error_code, answer = model_failure_answer(error_code=failure_code, cut_off_text="", cpu=cpu) or (
-                    error_code, _USER_MESSAGES["unknown"],
+                    "unknown", _USER_MESSAGES["unknown"],
                 )
                 # An answer replaced by an error sentence carries no citations, as a timeout that showed nothing does.
                 citations = []
@@ -740,6 +760,7 @@ class AnswerFinalizer:
         if detail:
             error_response["errorDetail"] = detail
         error_response.update(_tool_names_from_state(self._context.tool_state))
+        error_response.update(self._sources_read())
         self._attach_parts(error_response, final_text=answer)
         from app.utils.streaming import strip_llm_authored_markers_in_parts
 

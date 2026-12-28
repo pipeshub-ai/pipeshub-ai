@@ -28,6 +28,35 @@ describe('signup source', () => {
     expect(getSignupSource()).toEqual({ ref: 'newsletter' });
   });
 
+  // AI assistants tag their outbound links with their own domain and often send no referrer.
+  it.each([
+    ['utm_source=chatgpt.com', 'chatgpt.com'],
+    ['utm_source=Claude.ai', 'claude.ai'],
+    ['ref=perplexity.ai', 'perplexity.ai'],
+  ])('keeps a tag that is a domain as the referring domain: %s', (query, domain) => {
+    visit(`/?${query}`, '');
+    rememberSignupSource();
+    expect(getSignupSource()).toEqual({ referrerDomain: domain });
+  });
+
+  it('believes a domain tag over the page that carried it', () => {
+    visit('/?utm_source=chatgpt.com', 'https://www.example.com/pricing');
+    rememberSignupSource();
+    expect(getSignupSource()).toEqual({ referrerDomain: 'chatgpt.com' });
+  });
+
+  it('keeps a channel tag together with a domain tag', () => {
+    visit('/?ref=docs&utm_source=chatgpt.com', 'https://docs.example.com/');
+    rememberSignupSource();
+    expect(getSignupSource()).toEqual({ ref: 'docs', referrerDomain: 'chatgpt.com' });
+  });
+
+  it('drops a tag that is neither a channel nor a domain', () => {
+    visit('/?utm_source=https%3A%2F%2Fchatgpt.com%2Fc%2Fprivate', '');
+    rememberSignupSource();
+    expect(getSignupSource()).toEqual({});
+  });
+
   it('keeps the first page the tab saw', () => {
     visit('/?ref=claude-code-plugin', '');
     rememberSignupSource();

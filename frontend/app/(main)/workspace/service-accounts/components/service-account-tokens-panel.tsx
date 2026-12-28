@@ -15,6 +15,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { CheckedState } from '@radix-ui/react-checkbox';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { ConfirmationDialog, FormField, FormFieldTextField, WorkspaceRightPanel } from '../../components';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
@@ -319,7 +320,6 @@ export function ServiceAccountTokensPanel({
       closeBlockedReason={
         isMinting ? t('workspace.serviceAccounts.tokens.closeWhileMinting') : undefined
       }
-      trapFocus={isMinting}
     >
       <Flex direction="column" gap="4">
         {account && (
@@ -570,7 +570,7 @@ export function ServiceAccountTokensPanel({
             <Flex gap="2" justify="end">
               <Button
                 size="2"
-                variant="soft"
+                variant="outline" color="gray"
                 style={{ cursor: 'pointer' }}
                 onClick={() => setShowMintForm(false)}
               >
@@ -595,9 +595,7 @@ export function ServiceAccountTokensPanel({
           </Text>
 
           {isLoading && (
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.serviceAccounts.tokens.loading')}
-            </Text>
+            <ListSkeleton variant="two-line" count={2} statusLabel={t('workspace.serviceAccounts.tokens.loading')} />
           )}
 
           {!isLoading && tokens.length === 0 && (

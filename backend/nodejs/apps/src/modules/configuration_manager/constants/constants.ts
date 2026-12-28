@@ -3,6 +3,7 @@ export const storageTypes = {
   S3: 's3',
   GCP: 'gcp',
   AZURE_BLOB: 'azureBlob',
+  GCS: 'gcs',
 };
 
 export const authTypes = {
@@ -134,6 +135,11 @@ export interface PlatformFeatureFlagDef {
   requiresAgentHarness?: boolean;
   /** Labs marks it **Beta**: a feature still in beta, whether or not it is the agent harness's. */
   beta?: boolean;
+  /**
+   * Why the feature cannot be used when the documents live in PostgreSQL
+   * (`DOC_STORE=postgres`), as shown in Labs; the flag is then off and locked.
+   */
+  unavailableOnPostgres?: string;
 }
 
 export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
@@ -199,6 +205,8 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
       'Let users send one question to two configured models at once and choose the better answer. Disable to hide Compare models in chat and reject its requests.',
     defaultEnabled: false,
     beta: true,
+    unavailableOnPostgres:
+      'Not available yet when PipesHub stores its data in PostgreSQL.',
   },
   {
     key: 'ENABLE_PROMPT_LIBRARY',
@@ -264,6 +272,14 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     advanced: true,
   },
   {
+    key: 'ENABLE_SEARCH_RERANK',
+    label: 'Rerank Search Results',
+    description:
+      'Before search results reach a chat, an agent or a caller of the search API (which the MCP server uses), send the top passages (with the question) to the reranking service configured for this deployment (RERANKER_URL and RERANKER_MODEL) and use the order it returns. The passages leave PipesHub for that service. The number of results does not change, and if the service fails or is slow the usual order is kept. Where the deployment gives agent harness runs the earlier conversations of their person (HARNESS_MEMORY_PACKET), the recall_memories tool also sends the matching passages of those conversations, with the question. Does nothing when no reranking service is configured, and never applies in a Private AI mode.',
+    defaultEnabled: false,
+    advanced: true,
+  },
+  {
     key: 'ENABLE_ARTIFACT_WRITE',
     label: 'Store Content Revisions as Files',
     description:
@@ -325,6 +341,13 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     label: 'All Records Cache',
     description:
       'Store, for each connector, who can see which of its records and how they sort, refreshed after every sync, and build the All Records page from that instead of working out access on every request. The page shows the same records either way. The page is built the usual way for a connector that is syncing or cannot use the cache (permissions set on whole groups, items in several places), and for a search, a filter other than source or connector, or sorting by size or type. Neo4j only. Disable to always build the page on each request.',
+    defaultEnabled: false,
+  },
+  {
+    key: 'ENABLE_KH_EXACT_TOTALS',
+    label: 'Exact Totals in All Records',
+    description:
+      'Show the exact number of items in every All Records list, search and filter. The items appear first; the exact number of a very long list can follow a few seconds later. While off, a list with more than 10,000 items can show a lower number instead, such as "at least 10,000". The items listed are the same either way. PostgreSQL only.',
     defaultEnabled: false,
   },
   {

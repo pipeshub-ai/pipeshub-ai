@@ -8,6 +8,7 @@ never by message text: a message is the dependency's prose and may say anything.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import socket
 from typing import TYPE_CHECKING
@@ -101,6 +102,21 @@ def tool_error_code(exc: BaseException) -> ToolErrorCode:
     return "failed"
 
 
+# The codes only the person reads. ``unavailable`` pauses a tool and ``rate_limited`` calls it again, so a payload's
+# status never sets those.
+_PAYLOAD_CODES = frozenset({"auth", "not_found", "timeout"})
+
+
+def payload_error_code(payload: object) -> ToolErrorCode | None:
+    """The code of a connector tool's failed JSON payload that names the service's HTTP ``status_code``."""
+    try:
+        status = json.loads(payload).get("status_code") if isinstance(payload, str) else None
+    except (ValueError, AttributeError):
+        return None
+    code = _STATUS_CODES.get(status) if isinstance(status, int) else None
+    return code if code in _PAYLOAD_CODES else None
+
+
 def _seconds(value: object) -> float | None:
     if isinstance(value, bool):
         return None
@@ -144,4 +160,4 @@ def known_code(value: object) -> ToolErrorCode | None:
     return value if isinstance(value, str) and value in TOOL_ERROR_CODES else None  # pyright: ignore[reportReturnType]
 
 
-__all__ = ["ToolFailure", "known_code", "retry_after_s", "tool_error_code"]
+__all__ = ["ToolFailure", "known_code", "payload_error_code", "retry_after_s", "tool_error_code"]

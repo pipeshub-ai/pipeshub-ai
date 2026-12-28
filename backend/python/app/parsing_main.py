@@ -32,7 +32,7 @@ from app.modules.parsers.blocks.blocks_parser import BlocksParser
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
 from app.modules.parsers.csv.csv_parser import CSVParser
 from app.modules.parsers.docx.docparser import DocParser
-from app.modules.parsers.email.msg_parser import MsgParser
+from app.modules.parsers.email.msg_parser import EmlParser, MsgParser
 from app.modules.parsers.epub.epub_parser import EPUBParser
 from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.excel.xls_parser import XLSParser
@@ -66,6 +66,7 @@ from app.modules.parsers.pdf.pdf_rasterizer import (
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
 )
+from app.modules.parsers.pdf.table_hybrid_flow import shutdown_shadow
 from app.modules.parsers.pptx.ppt_parser import PPTParser
 from app.modules.parsers.sql.sql_table_parser import SQLTableParser
 from app.modules.parsers.sql.sql_view_parser import SQLViewParser
@@ -76,6 +77,9 @@ from app.services.llm_gateway.fleet_redis import bind_fleet_redis, bind_service_
 from app.services.llm_gateway.gateway import get_llm_gateway
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging.config import messaging_env
+from app.services.paid_calls.paths import path_stats
+from app.services.paid_calls.pod_mode import pod_mode
+from app.services.paid_calls.tripwire import in_process_paid_calls, install_for_pod_mode
 from app.services.parsing.drain import (
     CANCEL_CLEANUP_WAIT_S,
     UNWIND_JOIN_SECONDS,
@@ -274,11 +278,13 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     registry.register("html", ParserProvider.DOCLING, docling_html_parser)
 
     # ----------------------------------------------------------------
-    # Outlook mail; logs and configuration files (plain text, never Markdown)
+    # Mail files; logs and configuration files (plain text, never Markdown)
     # ----------------------------------------------------------------
     msg_parser = MsgParser(SelectolaxHtmlParser(allow_remote_fetch=False))
     registry.register("msg", ParserProvider.DEFAULT, msg_parser)
     registry.register("msg", ParserProvider.DOCLING, MsgParser(DoclingHtmlParser(allow_remote_fetch=False)))
+    registry.register("eml", ParserProvider.DEFAULT, EmlParser(SelectolaxHtmlParser(allow_remote_fetch=False)))
+    registry.register("eml", ParserProvider.DOCLING, EmlParser(DoclingHtmlParser(allow_remote_fetch=False)))
     plain_text_parser = PlainTextParser()
     registry.register("log", ParserProvider.DEFAULT, plain_text_parser)
     registry.register("cfg", ParserProvider.DEFAULT, plain_text_parser)
@@ -298,7 +304,7 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     # ----------------------------------------------------------------
     # Images
     # ----------------------------------------------------------------
-    for fmt in ("png", "jpg", "jpeg", "webp", "svg", "heic", "heif"):
+    for fmt in ("png", "jpg", "jpeg", "webp", "svg", "gif", "bmp", "tiff", "tif", "heic", "heif"):
         registry.register(fmt, ParserProvider.DEFAULT, image_parser)
 
     # ----------------------------------------------------------------
@@ -330,6 +336,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Table summaries made while parsing follow the org's AI mode.
     install_indexing_gate(config_service)
+
+    app_logger.info("Paid-call pod mode: %s", pod_mode().value)   # an unknown podMode stops the start, here
 
     enable_recycled_conversions(recycled_local_docling())
     app.state.parser_registry = _build_registry(config_service, app_logger)
@@ -391,6 +399,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         os.getenv("PARSING_UVICORN_WORKERS", "1"),
     )
 
+    # Last, after everything that sets the gateway and the fleet breaker up: in a remotePaidCore pod the paid entry points
+    # now raise unless a record fell back to this process's own route (``paid_calls.tripwire``).
+    install_for_pod_mode()
+
     yield
 
     app_logger.info("Parsing Service shutting down")
@@ -403,6 +415,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Cleared first, or the next submit in this process starts a new pool.
     set_parse_pool_governor(None)
     shutdown_parse_pool()
+    await shutdown_shadow()
     shutdown_docling_pool()
     governor.stop()
     governor_task.cancel()
@@ -480,7 +493,9 @@ def _start_health_section(name: str, fn: Callable[..., Any], *args: object) -> a
 
 
 def _gateway_stats() -> dict:
-    return {"llm_gateway": get_llm_gateway().stats(), "llm_wire_hooks": wire_hook_status()}
+    # A read of counters, not a paid call: the tripwire of a remotePaidCore pod is lifted for it.
+    with in_process_paid_calls():
+        return {"llm_gateway": get_llm_gateway().stats(), "llm_wire_hooks": wire_hook_status()}
 
 
 async def _gather_health_sections(jobs: dict[str, asyncio.Future | None]) -> dict[str, tuple[bool, Any]]:
@@ -567,6 +582,7 @@ async def health_check() -> JSONResponse:
             governor_value if not governor_ok else parse_value, level=logging.WARNING, include_error_text=False,
         )
         content["admission"] = {"error": "unavailable"}
+    content["paid_calls"] = {"pod_mode": pod_mode().value, "records_by_path": path_stats()}
     # Table summaries, image descriptions and VLM OCR call models through this process's gateway.
     ok, value = results["gateway"]
     if ok:

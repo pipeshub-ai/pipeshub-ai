@@ -36,6 +36,7 @@ _GLOB_SPECIAL = re.compile(r"([\\*?\[\]])")
 # Redis' default of 10 made every directory listing one round trip per 10 keys in it, which
 # took seconds on a shared Redis.
 _SCAN_COUNT = 1000
+_CLOSE_ELSEWHERE_TIMEOUT_S = 5.0  # for a client that another thread's event loop has to close
 
 # Compare-and-set in one round trip. ARGV[3] = "1" means "only if the key is absent". KEEPTTL: a swap
 # must not make an expiring key permanent. With a guard (KEYS[2], its bytes in ARGV[4]) the write also needs the
@@ -147,7 +148,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         self._provider: "IRedisConnectionProvider" = get_redis_provider(
             RedisConnectionConfig.from_host_port(host=host, port=port, password=password, db=db)
         )
-        # REDIS_KEY_NAMESPACE (R9): applied inside this explicit key builder,
+        # REDIS_KEY_NAMESPACE: applied inside this explicit key builder,
         # never as a client-level prefix -- that would silently miss `SCAN`
         # patterns and the pub/sub channel name below.
         namespace = self._provider.key_namespace
@@ -211,7 +212,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         return self._get_client()
 
     def _build_key(self, key: str) -> str:
-        """Build the full Redis key: namespace (R9) + configured prefix + key."""
+        """Build the full Redis key: namespace + configured prefix + key."""
         return f"{self._key_namespace_prefix}{self.key_prefix}{key}"
 
     def _strip_prefix(self, key: str) -> str:
@@ -375,6 +376,27 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         except Exception as e:
             raise ConnectionError(f"Failed to get key: {e}") from e
 
+    async def get_keys(self, keys: list[str]) -> "dict[str, Optional[T]]":
+        """All of ``keys`` in one round trip: a pipeline of GETs, not MGET, which a cluster refuses across slots (CROSSSLOT)."""
+        wanted = list(dict.fromkeys(keys))
+        if not wanted:
+            return {}
+        try:
+            async with self._get_client().pipeline(transaction=False) as pipe:
+                for key in wanted:
+                    pipe.get(self._build_key(key))
+                values = await pipe.execute()
+        except Exception as e:
+            raise ConnectionError(f"Failed to get keys: {e}") from e
+        found: dict[str, Optional[T]] = {}
+        for key, value_bytes in zip(wanted, values):
+            try:
+                found[key] = None if value_bytes is None else self.deserializer(value_bytes)
+            except json.JSONDecodeError:
+                logger.error("Failed to deserialize value")
+                found[key] = None
+        return found
+
     async def get_raw(self, key: str) -> Optional[bytes]:
         try:
             return await self._get_client().get(self._build_key(key))
@@ -457,7 +479,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         logger.debug("Getting all keys from Redis")
 
         try:
-            pattern = f"{self._key_namespace_prefix}{self.key_prefix}*"
+            pattern = _GLOB_SPECIAL.sub(r"\\\1", f"{self._key_namespace_prefix}{self.key_prefix}") + "*"
             keys = []
 
             async for key in self._get_client().scan_iter(match=pattern, count=_SCAN_COUNT):
@@ -579,13 +601,47 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         with self._clients_lock:
             clients_to_close = list(self._clients.items())
             self._clients.clear()
-        for thread_id, (client, _loop) in clients_to_close:
-            try:
-                await client.close()
-                logger.debug("Closed Redis client for thread %s", thread_id)
-            except Exception as e:
-                logger.warning("Error closing Redis client for thread %s: %s", thread_id, error_text(e))
+        for thread_id, (client, owner) in clients_to_close:
+            await self._close_client(thread_id, client, owner)
         logger.debug("Redis store closed successfully")
+
+    async def _close_client(
+        self, thread_id: int, client: "RedisClient", owner: Optional[asyncio.AbstractEventLoop],
+    ) -> None:
+        """Close one client on the event loop that opened its connections; from any other loop the close fails
+        ("attached to a different loop") and the connections stay open. Never raises.
+
+        A loop that has stopped can run no close, and its connections cannot be used again: the client is only dropped.
+        """
+        elsewhere = owner is not None and owner is not asyncio.get_running_loop()
+        if elsewhere and not owner.is_running():
+            logger.debug("Dropped the Redis client of thread %s: its event loop has stopped", thread_id)
+            return
+        try:
+            if elsewhere:
+                closing = client.close()
+                try:
+                    handed = asyncio.run_coroutine_threadsafe(closing, owner)
+                except RuntimeError:  # the loop closed since the check
+                    closing.close()
+                    return
+                closed = asyncio.wrap_future(handed)
+                try:
+                    # Bounded: a loop that is busy, or stops before it runs the close, must not hold up the shutdown.
+                    # ``wait`` raises only the caller's own cancellation, never one by the other loop (it is shutting down).
+                    done, _ = await asyncio.wait({closed}, timeout=_CLOSE_ELSEWHERE_TIMEOUT_S)
+                finally:
+                    handed.cancel()  # does nothing once it is done
+                if not done:
+                    raise TimeoutError("its event loop did not run the close in time")
+                if closed.cancelled():
+                    raise RuntimeError("its event loop cancelled the close")
+                closed.result()
+            else:
+                await client.close()
+            logger.debug("Closed Redis client for thread %s", thread_id)
+        except Exception as e:
+            logger.warning("Error closing Redis client for thread %s: %s", thread_id, error_text(e))
 
     # -------------------------------------------------------------------------
     # Pub/Sub methods for cache invalidation across processes
@@ -594,7 +650,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
     CACHE_INVALIDATION_CHANNEL = "pipeshub:cache:invalidate"
 
     def _invalidation_channel(self) -> str:
-        """Namespaced channel name (R9): two deployments sharing one Redis
+        """Namespaced channel name: two deployments sharing one Redis
         (or MemoryDB) endpoint must not invalidate each other's caches."""
         return f"{self._key_namespace_prefix}{self.CACHE_INVALIDATION_CHANNEL}"
 

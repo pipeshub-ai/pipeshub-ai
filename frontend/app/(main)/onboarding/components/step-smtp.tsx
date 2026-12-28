@@ -9,6 +9,7 @@ import { useOnboardingStore } from '../store';
 import { getSmtpConfig, saveSmtpConfig } from '../api';
 import type { SmtpFormData, OnboardingStepId } from '../types';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
+import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 
 interface StepSmtpProps {
   onSuccess: (nextStep: OnboardingStepId | null) => void;
@@ -85,13 +86,10 @@ export function StepSmtp({
           borderRadius: 'var(--radius-3)',
           padding: '24px',
           width: 'min(576px, 100%)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
           minHeight: '200px',
         }}
       >
-        <Spinner size="3" />
+        <FormFieldsSkeleton fields={3} />
       </Box>
     );
   }
@@ -218,14 +216,8 @@ export function StepSmtp({
         <Button
           onClick={handleSubmit}
           disabled={submitting || !isFormValid}
-          style={{
-            width: '100%',
-            backgroundColor: submitting || !isFormValid ? 'var(--gray-4)' : 'var(--accent-9)',
-            color: submitting || !isFormValid ? 'var(--gray-11)' : 'white',
-            cursor: submitting || !isFormValid ? 'not-allowed' : 'pointer',
-            height: '40px',
-            opacity: 1,
-          }}
+          size="3"
+          style={{ width: '100%' }}
         >
           {submitting ? (
             <Flex align="center" gap="2">

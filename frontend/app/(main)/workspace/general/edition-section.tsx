@@ -1,7 +1,7 @@
 'use client';
 
 import { useTranslation } from 'react-i18next';
-import { Box, Button } from '@radix-ui/themes';
+import { Box, Button, Flex } from '@radix-ui/themes';
 import { Link } from '@/lib/navigation';
 import { useEnterprisePrompt } from '@/lib/hooks/use-enterprise-prompt';
 import { ENTERPRISE_OVERVIEW_ROUTE } from '@/lib/constants/enterprise';
@@ -27,9 +27,11 @@ export function WorkspaceEditionSection() {
               : t('workspace.general.edition.description')
           }
         >
-          <Button asChild size="2" variant="soft" className="touch-hit">
-            <Link href={`${ENTERPRISE_OVERVIEW_ROUTE}/`}>{t('workspace.enterprise.seePlans')}</Link>
-          </Button>
+          <Flex justify="end">
+            <Button asChild size="2" variant="soft" className="touch-hit">
+              <Link href={`${ENTERPRISE_OVERVIEW_ROUTE}/`}>{t('workspace.enterprise.seePlans')}</Link>
+            </Button>
+          </Flex>
         </SettingsRow>
       </SettingsSection>
     </Box>

@@ -116,6 +116,11 @@ export interface ProjectorContext {
   frames?: FrameVersion;
   /** The clock a held ask's grace is read on (WP115-FU-2); absent: the system's. */
   now?: () => number;
+  /**
+   * Whether the reader may see the run's measurement frames (an org admin or a service account, by the stored
+   * record), decided for whoever reads the stream, not only for whoever admitted the run. Absent: never.
+   */
+  measurementFrames?: () => boolean;
 }
 
 export interface ProjectorObserver {
@@ -182,7 +187,7 @@ const CAPABILITY_WAIT: YieldReason = 'capability_wait';
 export const ENGINE_PROGRESS = 'x.pipeshub.engine.progress';
 const ENGINE_PROGRESS_FRAME = AGUI_CUSTOM.ENGINE_PROGRESS;
 /** `retrieval_context` and `run_usage`, journaled by the worker; owner only (`audiences.ts` admits neither). */
-const TELEMETRY_RECORDED = 'x.pipeshub.telemetry.recorded';
+export const TELEMETRY_RECORDED = 'x.pipeshub.telemetry.recorded';
 
 export const APPROVAL_REQUESTED_FRAME = AGUI_CUSTOM.APPROVAL_REQUESTED;
 export const APPROVAL_RESOLVED_FRAME = AGUI_CUSTOM.APPROVAL_RESOLVED;
@@ -302,13 +307,14 @@ export function callResultFrames(call: CallView, runId: string): AguiFrame[] {
 }
 
 export class RunProjector {
-  private readonly timeline: TimelineBuilder;
+  private timeline: TimelineBuilder;
   private position: StreamPosition = { seq: 0, k: 0, n: 0, m: 0 };
   /** The message streaming when the current journal event began (journal frame ids). */
   private before: OpenAt | null = null;
   private open: OpenMessage | null = null;
   private journalFence = 0;
   private started = false;
+  private goal: string;
   private startedAt = '';
   private toolTurns = 0;
   private llmSnapshotAt = -1;
@@ -359,7 +365,19 @@ export class RunProjector {
     private readonly observer: ProjectorObserver = silentObserver,
   ) {
     this.timeline = new TimelineBuilder(context.runId);
+    this.goal = context.goal;
     this.heldAsks = new HeldAsks(context.now);
+  }
+
+  /**
+   * What the final frames are made from, folded again from `events`: the run up to here as its reader may still be shown
+   * it. The frames already sent stay as they were. A child's goal was written by the run that asked it, from what that
+   * one read, so it goes too; a question the person asked themselves stays.
+   */
+  refold(events: readonly JournalEvent[]): void {
+    if (this.context.parentRunId !== undefined) this.goal = '';
+    this.timeline = new TimelineBuilder(this.context.runId);
+    for (const event of events) this.timeline.apply(event);
   }
 
   /** When a held ask's card is next due (`releaseHeld`); null when none is held. */
@@ -796,6 +814,7 @@ export class RunProjector {
       case TELEMETRY_RECORDED:
         // A run admitted with `includeRetrievalContext` (SYNC2-F1): today's loop's measurement frames, as journaled.
         this.timeline.apply(event);
+        if (this.context.measurementFrames?.() !== true) return index;
         this.start(event.ts, out);
         this.emit(out, 'j', {
           type: AGUI.CUSTOM,
@@ -2014,7 +2033,7 @@ export class RunProjector {
         current_tool: currentTool,
         current_child_run_id: this.currentChild,
         hil_request_id: null,
-        goal_description: this.timeline.timeline.goal ?? this.context.goal,
+        goal_description: this.timeline.timeline.goal ?? this.goal,
         started_at: this.startedAt || ts,
         updated_at: ts,
       },

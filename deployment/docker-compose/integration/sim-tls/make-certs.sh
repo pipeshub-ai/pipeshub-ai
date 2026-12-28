@@ -27,6 +27,7 @@ hosts=(
   pipeshubsim.zendesk.com pipeshubsim.zdusercontent.com p1.zdusercontent.com
   auth.atlassian.com api.atlassian.com
   gitlab-sim.internal
+  pipeshub-it.my.salesforce.com
 )
 mkdir -p "$out"
 work=$(mktemp -d)

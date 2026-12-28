@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
+import { emulateTouchScreen, touchBox } from '../helpers/touch.helper';
 import { MODEL_INFO, json } from './durable-conversation.mock';
 
 const SHOTS = process.env.UI_CASE_SHOTS ?? '';
@@ -175,12 +176,16 @@ async function axeViolations(page: Page, include: string): Promise<unknown[]> {
   }, include);
 }
 
+/** The controls a finger has under 44px to hit: their box, or the larger tap area `.touch-hit` lays over it as `::after`. */
 async function smallTargets(root: Locator): Promise<string[]> {
   return root.evaluate((scope) =>
     Array.from(scope.querySelectorAll<HTMLElement>('button, a[href], [role="tab"]'))
       .filter((el) => {
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && (r.width + 0.5 < 44 || r.height + 0.5 < 44);
+        const after = getComputedStyle(el, '::after');
+        const overlay = after.content !== 'none' && after.position === 'absolute' && after.pointerEvents !== 'none';
+        const reach = (side: number, over: string) => Math.max(side, overlay ? parseFloat(over) || 0 : 0) + 0.5;
+        return r.width > 0 && r.height > 0 && (reach(r.width, after.width) < 44 || reach(r.height, after.height) < 44);
       })
       .map((el) => el.getAttribute('aria-label') || el.textContent?.trim() || el.tagName),
   );
@@ -202,6 +207,7 @@ const LOOKS = [
 
 async function look(page: Page, l: (typeof LOOKS)[number]): Promise<void> {
   await page.setViewportSize(l.viewport);
+  if (l.phone) await emulateTouchScreen(page);
   await page.emulateMedia({ colorScheme: l.dark ? 'dark' : 'light' });
   await page.addInitScript((d) => localStorage.setItem('pipeshub-theme-preference', d ? 'dark' : 'light'), l.dark);
 }
@@ -218,11 +224,9 @@ const rowMark = (page: Page, id: string) =>
     if (live) return { state: 'working', words: live.getAttribute('aria-label') ?? '' };
     return null;
   });
-/** The main sidebar keeps Recents folded until asked. */
-async function openRecents(page: Page): Promise<void> {
-  const row = page.locator('a[href*="conversationId=conv-ask"]').first();
-  if (!(await row.isVisible())) await page.getByText('Recents', { exact: true }).click();
-  await expect(row).toBeVisible({ timeout: 30_000 });
+/** The main sidebar lists the chats once they have loaded. */
+async function chatsListed(page: Page): Promise<void> {
+  await expect(page.locator('a[href*="conversationId=conv-ask"]').first()).toBeVisible({ timeout: 30_000 });
 }
 
 test.describe('Classic jobs — the Jobs page, Needs you and the sidebar (CJ-4, needs the e2e stack)', () => {
@@ -239,7 +243,7 @@ test.describe('Classic jobs — the Jobs page, Needs you and the sidebar (CJ-4, 
       }
       await expect(page.getByTestId('needs-you-badge')).toHaveAccessibleName('3 things need you', { timeout: 30_000 });
       await expect(page.getByRole('link', { name: /^Tasks/ })).toBeVisible();
-      await openRecents(page);
+      await chatsListed(page);
       await expect.poll(async () => (await rowMark(page, 'conv-ask'))?.state).toBe('needsYou');
       await expect.poll(async () => (await rowMark(page, 'conv-ask'))?.words ?? '').toContain('Needs you');
       await expect.poll(async () => (await rowMark(page, 'conv-work'))?.state).toBe('working');
@@ -285,7 +289,7 @@ test.describe('Classic jobs — the Jobs page, Needs you and the sidebar (CJ-4, 
       expect(await axeViolations(page, '[data-testid="jobs-page"]')).toEqual([]);
       if (l.phone) {
         const row = page.locator('[data-testid="job-row"][data-run-id="job-work"]');
-        expect((await row.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+        expect((await touchBox(row)).height).toBeGreaterThanOrEqual(44);
         expect(await smallTargets(page.getByTestId('jobs-page'))).toEqual([]);
       }
       await shoot(page, `04-jobs-${l.name}`);
@@ -311,10 +315,27 @@ test.describe('Classic jobs — the Jobs page, Needs you and the sidebar (CJ-4, 
   test('opening a chat sends one seen mark, and its finished mark is gone', async ({ page }) => {
     const w = world();
     await mockHarness(page, w);
+    // The chat's own read says its turns run on the harness (`durable`); a chat that does not has no mark to send.
+    await page.route(
+      (url) => url.pathname.replace(/\/$/, '') === '/api/v1/conversations/conv-done',
+      (route) =>
+        json(route, {
+          conversation: {
+            ...CONVERSATIONS.find((c) => c._id === 'conv-done'),
+            id: 'conv-done',
+            durable: true,
+            messages: [],
+            access: { isOwner: true, accessLevel: 'OWNER' },
+            pagination: { ...PAGE, totalCount: 0 },
+          },
+          filters: {},
+          meta: {},
+        }),
+    );
     await page.setViewportSize({ width: 1440, height: 960 });
     await page.goto('/chat/?conversationId=conv-done');
     await expect.poll(() => w.seen, { timeout: 30_000 }).toBe(1);
-    await openRecents(page);
+    await chatsListed(page);
     await expect.poll(async () => await rowMark(page, 'conv-done'), { timeout: 30_000 }).toBeNull();
     await expect.poll(async () => (await rowMark(page, 'conv-ask'))?.state).toBe('needsYou');
     expect(w.seen).toBe(1);

@@ -194,6 +194,20 @@ export const OAuthScopes: Record<string, ScopeDefinition> = {
     requiresUserConsent: true,
   },
 
+  // Notifications
+  'notification:read': {
+    name: 'notification:read',
+    description: 'Read your notifications',
+    category: 'Notifications',
+    requiresUserConsent: true,
+  },
+  'notification:write': {
+    name: 'notification:write',
+    description: 'Mark your notifications as read, archive and remove them',
+    category: 'Notifications',
+    requiresUserConsent: true,
+  },
+
   // MCP Servers
   'mcp:read': {
     name: 'mcp:read',
@@ -552,6 +566,7 @@ export const ScopeCategories = [
   'Toolsets',
   'Projects',
   'Prompt Library',
+  'Notifications',
   'Connectors',
   'Code',
   'Configuration',

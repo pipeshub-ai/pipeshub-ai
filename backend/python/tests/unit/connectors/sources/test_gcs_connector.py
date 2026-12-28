@@ -34,6 +34,8 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
 )
 from app.models.entities import FileRecord, RecordGroupType, User
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 
 
 # ---------------------------------------------------------------------------
@@ -1278,6 +1280,32 @@ class TestSyncBucket95:
         connector._process_records_with_retry.assert_awaited()
 
     @pytest.mark.asyncio
+    async def test_sync_bucket_logs_one_summary(self, connector, caplog) -> None:
+        connector.logger = logging.getLogger("test.gcs.bucket_summary")
+        caplog.set_level(logging.DEBUG, logger="test.gcs.bucket_summary")
+        objects_data = {
+            "Contents": [
+                {"Key": "a.txt", "LastModified": "2025-06-01T00:00:00Z", "Size": 100},
+                {"Key": "b.txt", "LastModified": "2025-06-01T00:00:00Z", "Size": 200},
+            ],
+            "IsTruncated": False,
+        }
+        connector.data_source = MagicMock()
+        connector.data_source.list_blobs = AsyncMock(return_value=_make_response(True, objects_data))
+        connector.record_sync_point = MagicMock()
+        connector.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        connector.record_sync_point.update_sync_point = AsyncMock()
+        connector._process_gcs_object = AsyncMock(return_value=(MagicMock(), []))
+        connector._ensure_parent_folders_exist = AsyncMock()
+        connector._process_records_with_retry = AsyncMock()
+
+        await connector._sync_bucket("bucket")
+
+        logged_line(caplog.records, logging.DEBUG, "Processing 2 objects from bucket bucket")
+        fields = log_record_fields(logged_line(caplog.records, logging.INFO, "Listed the bucket"))
+        assert (fields["bucket"], fields["records_listed"], fields["complete"]) == ("bucket", 2, True)
+
+    @pytest.mark.asyncio
     async def test_sync_bucket_with_extension_filter(self, connector):
         ext_filter = MagicMock()
         ext_filter.is_empty.return_value = False
@@ -1703,6 +1731,8 @@ class TestGetSignedUrl95:
                            external_record_id="bucket/file.txt", record_name="file.txt")
         result = await connector.get_signed_url(record)
         assert result == "https://signed.url"
+        # A file link works for at most one hour.
+        assert connector.data_source.generate_signed_url.await_args.kwargs["expiration"] == 3600
 
     @pytest.mark.asyncio
     async def test_access_denied(self, connector):

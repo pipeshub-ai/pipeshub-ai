@@ -8,8 +8,8 @@ import type {
   LicenseStatusView,
   Plan,
   PlansView,
+  SeatChange,
   SubscriptionAnswer,
-  SubscriptionView,
 } from './types';
 
 const LICENSE_URL = '/api/v1/license';
@@ -103,11 +103,11 @@ export const LicenseApi = {
     return data;
   },
 
-  /** POST /api/v1/license/subscription/seats — changes the seats and installs the new key. */
-  async changeSeats(seats: number): Promise<InstallResult & { subscription: SubscriptionView }> {
-    const { data } = await apiClient.post<InstallResult & { subscription: SubscriptionView }>(
+  /** POST /api/v1/license/subscription/seats — changes the seats and installs the new key. `paidSeats` is the count shown. */
+  async changeSeats(seats: number, paidSeats: number): Promise<SeatChange> {
+    const { data } = await apiClient.post<SeatChange>(
       `${LICENSE_URL}/subscription/seats`,
-      { seats },
+      { seats, paidSeats },
       { suppressErrorToast: true },
     );
     return data;

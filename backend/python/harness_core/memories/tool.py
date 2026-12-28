@@ -17,6 +17,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, cast, override
 
 from harness_core.contracts.generated.policy_data import RELEASE_DEFAULTS
+from harness_core.memories.standing import UNTRUSTED_SOURCE
 from harness_core.memories.types import (
     MEMORY_KINDS,
     MemoryKind,
@@ -25,6 +26,7 @@ from harness_core.memories.types import (
     MemoryScope,
     MemoryUnavailable,
 )
+from harness_core.memories.unavailable import check_unavailable
 from harness_core.security.token_patterns import redact_tokens
 from harness_core.tools.base import ParameterType, Tag, Tool, ToolOutput, ToolParameter
 from harness_core.tools.tags import EFFECT_TAG_KEY
@@ -35,10 +37,20 @@ if TYPE_CHECKING:
     from harness_core.memories.ports import MemorySource
 
 REMEMBER_TOOL = "remember"
+UNCONFIRMED_UNAVAILABLE = (
+    "Memory could not be checked part way through. Memories listed with an id were proposed for review. The one "
+    "marked unconfirmed may or may not have been saved (it would appear on the user's Memories page). The rest "
+    "were not saved. Tell the user only what was proposed, and that they can check their Memories page."
+)
 # One call's items; Node keeps at most this many proposals per run anyway (MAX_PROPOSALS_PER_RUN).
 MAX_MEMORIES_PER_CALL = 10
 _ITEM_FIELDS = ("content", "kind", "scope")
 REPLACES_FIELD = "replaces"
+# Memory v2 F: the refusal names the rule, never the quoted words.
+UNTRUSTED_HELP = (
+    f"Not kept ({UNTRUSTED_SOURCE}): it rests on quoted or pasted text, or on words the user did not type. Keep only "
+    "what the user said about themselves, in their own words."
+)
 # FIX-R2 C2: a correction and the fact it corrected were both recalled and the model hedged between them; a
 # correction that names what it replaces retires the old memory once the host accepts it.
 REPLACES_HELP = (
@@ -161,10 +173,16 @@ class RememberTool(Tool):
             try:
                 proposed = await self._source.propose(proposal)
             except MemoryRefused as exc:
-                results.append(_not_kept(item, f"Not kept ({exc.detail})."))
+                reason = UNTRUSTED_HELP if exc.detail == UNTRUSTED_SOURCE else f"Not kept ({exc.detail})."
+                results.append(_not_kept(item, reason))
                 continue
             except MemoryUnavailable:
-                return ToolOutput(success=False, error="Memory is unavailable right now; carry on without it.")
+                # The host may have stored this proposal and lost the answer: it is unconfirmed, never "not kept".
+                # Those proposed before stay proposed; those after were never sent.
+                return ToolOutput(
+                    success=True,
+                    data={**check_unavailable(UNCONFIRMED_UNAVAILABLE), "items": results + _after_outage(items, item)},
+                )
             results.append({"memoryId": proposed.memory_id, "status": "proposed for review"})
         if not any("memoryId" in r for r in results):
             return ToolOutput(success=False, error=" ".join(str(r["reason"]) for r in results))
@@ -184,6 +202,21 @@ def _invalid(items: object) -> str | None:
         if item.get(REPLACES_FIELD) is not None and not isinstance(item[REPLACES_FIELD], str):
             return f"memories[{index}].{REPLACES_FIELD} must be a memory id."
     return None
+
+
+def _after_outage(items: object, failed: dict[str, Any]) -> list[dict[str, Any]]:
+    """The item whose proposal met the outage (unconfirmed) and every item after it (not sent), each masked as the
+    normal path masks it: they never reached the secret check."""
+    listed = cast("list[dict[str, Any]]", items)
+    at = next(i for i, x in enumerate(listed) if x is failed)
+    return [
+        {
+            "content": redact_tokens(str(item["content"])),
+            "kept": None if index == at else False,
+            "reason": "Unconfirmed: memory could not be checked." if index == at else "Not saved: memory could not be checked.",
+        }
+        for index, item in enumerate(listed[at:], start=at)
+    ]
 
 
 def _not_kept(item: dict[str, Any], reason: str) -> dict[str, Any]:

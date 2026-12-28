@@ -27,6 +27,7 @@ from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
 )
+from app.utils.error_class import log_skipped_part
 
 if TYPE_CHECKING:
     from app.connectors.core.base.connector.connector_service import BaseConnector
@@ -76,7 +77,7 @@ async def withdraw_unconfirmed_accounts(
     try:
         stored = await processor.get_app_user_links(connector.connector_id)
     except Exception as e:
-        log.error(f"Could not read the stored users; no user loses access this run: {e}")
+        log_skipped_part(log, e, f"Could not read the stored users; no user loses access this run: {e}")
         if health is not None:
             health.skipped("stored users", e)
         return False
@@ -122,13 +123,13 @@ async def withdraw_unconfirmed_accounts(
                 health.note(e)
             if not isinstance(e, (ODataError, EmptyGraphAnswer)):
                 # Not an answer from Microsoft (no client, a transport failure): kept, and not counted.
-                log.error(f"Could not read user {sid}; keeping the access: {e}")
+                log_skipped_part(log, e, f"Could not read user {sid}; keeping the access: {e}")
                 continue
             streaks[sid] = streaks.get(sid, 0) + 1
             if state is not None and streaks[sid] >= UNCONFIRMED_SYNCS_BEFORE_CLOSE:
                 closed.append(u)
             else:
-                log.error(f"Could not confirm user {sid} is gone; keeping the access ({streaks[sid]} of "
+                log_skipped_part(log, e, f"Could not confirm user {sid} is gone; keeping the access ({streaks[sid]} of "
                           f"{UNCONFIRMED_SYNCS_BEFORE_CLOSE} syncs): {e}")
             continue
         confirmed.add(sid)
@@ -171,8 +172,7 @@ async def withdraw_unconfirmed_accounts(
             # leave it linked and the owner told it lost access. A close keeps its count, so the next refused read
             # closes it again. A failed write says nothing of the listing, so a trusted one stays trusted (there is no
             # close then: a close comes only from a failed read).
-            log.error(f"Withdrawing {len(lost)} gone or disabled account(s) failed; tried again next sync: {e}",
-                      exc_info=True)
+            log_skipped_part(log, e, f"Withdrawing {len(lost)} gone or disabled account(s) failed; tried again next sync: {e}")
             if health is not None:
                 health.skipped("withdrawal of deleted or disabled accounts", e)
             if state is not None:

@@ -3,8 +3,9 @@
 A record delete removes its text from the org's conversations and agent journal as it happens: ``deleteRecord``
 inline, and a connector or knowledge base delete through the intent it records before its graph cascade
 (``app.connectors.services.conversation_redaction_intents``). Each batch first settles a page of the intents a delete
-could not settle itself, which name their records whatever the graph holds now, in key order from where the last
-page ended; it then sweeps a page too, so intents that stay due while their delete runs never hold the sweep back.
+could not settle itself (their records' text, or their stored model results), which name their records whatever the graph
+holds now, in key order from where the last page ended; it then sweeps a page too, so intents that stay due while their
+delete runs never hold the sweep back.
 
 Then it sweeps for what no delete named: records deleted before this existed, a record delete whose redaction ran out
 of retries, a fork that copied a citation while its record's redaction ran, and a run that wrote a record's text into
@@ -20,10 +21,18 @@ retries, with nothing redacted. In the sweep, an org whose graph holds no record
 a graph not filled yet (a store being moved or restored), except the records a redaction was already asked for (Node
 keeps them: the org's last records were deleted, and a run still going wrote their text after, cited or only read). A
 delete's own records are never left to this guard: its intent names them.
+
+A cited record no delete ever asked to redact was deleted before deletes did so. Emptying those answers cannot be undone,
+so the sweep only counts them (``skipped``) until an admin sets this task's ``dryRun`` switch to false (or
+``JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN=false``) or runs the operator command. Until then every read hides an answer
+that cites a record the graph does not hold. The other walks leave such a record too, since redacting it empties the answers
+that cite it; they stay live for every other record: no read hides an answer from its asker for a record it read without
+citing it.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
@@ -32,6 +41,7 @@ from app.connectors.services.conversation_redaction_intents import (
     due_entries,
     settle_entry,
 )
+from app.connectors.services.paid_results_cleanup import PURGE_SECONDS
 from app.core.org_context import for_org
 from app.modules.indexing.conversation_redaction import (
     gone_record_ids,
@@ -90,9 +100,11 @@ class ConversationRecordRedactionTask:
 
     def __init__(
         self, transport: NodeTransport | None = None, *, page: int = PAGE, read_page: int = READ_PAGE,
-        only_org: str | None = None,
+        only_org: str | None = None, redact_unasked: bool = False,
     ) -> None:
         self._transport = transport
+        # The operator command's: a person asked for the whole sweep, the cited records no delete asked for included.
+        self._redact_unasked = redact_unasked
         self._pages = {
             "citations": page, "readers": read_page, "journalIndex": page, "journal": page, "unfinished": UNFINISHED_PAGE,
         }
@@ -119,12 +131,17 @@ class ConversationRecordRedactionTask:
                 ctx.raw_config_service, now_ms=ctx.now_ms, limit=INTENTS_PER_BATCH, org_id=self._only_org,
                 after=intents_after if isinstance(intents_after, str) else None,
             )
+            clock = asyncio.get_running_loop().time
+            stop, settled = clock() + PURGE_SECONDS, 0
             for key, entry in due:
                 result.deleted += await settle_entry(
                     ctx.raw_config_service, graph, key, entry, self._transport, dry_run=ctx.dry_run,
                 )
-            if len(due) >= INTENTS_PER_BATCH:
-                more_intents = due[-1][0]
+                settled += 1
+                if clock() >= stop:
+                    break      # a slow storage purge: the rest go in the next batch, inside the runner's limit for one
+            if settled < len(due) or settled >= INTENTS_PER_BATCH:
+                more_intents = due[settled - 1][0]
         # A cursor already in the discovery walk, from a release without the unfinished walk, is past it.
         unfinished = cursor.pop("unfinished", True if "org" in cursor else None)
         if swept:
@@ -183,12 +200,18 @@ class ConversationRecordRedactionTask:
                 # An org whose graph holds no record: only the records a redaction was already requested for (its last
                 # records' delete) are redacted again, text journaled after it; any other may only be missing from a
                 # graph that is being filled.
-                gone = await self._already_redacted(ctx, org, [r for r in record_ids if isinstance(r, str) and r])
+                gone, _ = await self._known_to_node(ctx, org, ids)
                 if len(gone) < len(record_ids):
                     result.skipped += len(record_ids) - len(gone)
                     ctx.logger.warning(
                         "janitor.conversation_redaction.empty_graph", extra={"records": len(record_ids) - len(gone)},
                     )
+            if gone and phase != "unfinished" and not ctx.dry_run and self._holds_unasked(ctx):
+                asked, cited = await self._known_to_node(ctx, org, gone)
+                if held := set(cited) - set(asked):
+                    result.skipped += len(held)
+                    ctx.logger.warning("janitor.conversation_redaction.held", extra={"records": len(held)})
+                    gone = [r for r in gone if r not in held]
             if gone and ctx.dry_run:
                 result.deleted += len(gone)
             elif gone:
@@ -198,9 +221,15 @@ class ConversationRecordRedactionTask:
 
         return advance(orgs, phases, org, phase, nxt, page_full=nxt is not None) or None
 
-    async def _already_redacted(self, ctx: JanitorContext, org: str, record_ids: list[str]) -> list[str]:
-        """The ids a redaction of the org was already asked for, as Node keeps them. Raises when Node cannot answer."""
-        found: list[str] = []
+    def _holds_unasked(self, ctx: JanitorContext) -> bool:
+        """Whether nobody chose that this task also redacts the cited records no delete asked for."""
+        return not self._redact_unasked and ctx.settings.task(NAME, default_enabled=True, default_dry_run=True).dry_run
+
+    async def _known_to_node(self, ctx: JanitorContext, org: str, record_ids: list[str]) -> tuple[list[str], list[str]]:
+        """The ids a redaction of the org was already asked for, as Node keeps them, and those a citation not yet redacted
+        names. Raises when Node cannot answer both."""
+        asked: list[str] = []
+        cited: list[str] = []
         for i in range(0, len(record_ids), REDACTED_PAGE):
             try:
                 answer: Any = await post_to_node(
@@ -209,11 +238,12 @@ class ConversationRecordRedactionTask:
                 )
             except Exception as exc:
                 raise SweepFailedError("Node could not say which records it redacted") from exc
-            redacted = answer.get("redacted") if isinstance(answer, dict) else None
-            if not isinstance(redacted, list):
-                raise SweepFailedError("Node answered no list of redacted records")
-            found.extend(r for r in redacted if isinstance(r, str))
-        return found
+            for key, found in (("redacted", asked), ("cited", cited)):
+                named = answer.get(key) if isinstance(answer, dict) else None
+                if not isinstance(named, list):
+                    raise SweepFailedError(f"Node answered no list of {key} records")
+                found.extend(r for r in named if isinstance(r, str))
+        return asked, cited
 
 
 async def _gone(graph: IGraphDBProvider, org: str, record_ids: list[str]) -> list[str] | None:

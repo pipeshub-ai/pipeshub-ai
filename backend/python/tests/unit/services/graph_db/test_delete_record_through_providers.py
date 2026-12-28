@@ -227,7 +227,7 @@ class _Neo4jDriver(_Driver):
                 "indexingStatus": record.get("indexingStatus"), "isInternal": False,
             }]}]
         if "RETURN allAccess" in query:
-            paths = graph.paths(params["user_apps_ids"])
+            paths = graph.paths(params["kh_lists"]["user_apps_ids"])
             return [{"allAccess": paths}] if paths else []
         if "AS metadata" in query:
             return [{"metadata": {"departments": [], "categories": [], "topics": [], "languages": []}}]
@@ -324,6 +324,15 @@ class _ArangoDriver(_Driver):
     async def has_collection(self, name: str, **_: object) -> bool:
         return True
 
+    async def collection_exists(self, name: str, **_: object) -> bool:
+        return True
+
+    async def ensure_persistent_index(self, collection: str, fields: list[str], **_: object) -> bool:
+        return True
+
+    async def ensure_ttl_index(self, collection_name: str, field: str, expire_after_s: int, **_: object) -> None:
+        return None
+
     async def get_graph(self, graph_name: str) -> dict | None:
         # GET /_api/gharial/{graph} as ArangoDB answers it (and None for 404, as the client maps it).
         if graph_name != GraphNames.KNOWLEDGE_GRAPH.value:
@@ -419,6 +428,26 @@ async def test_access_result_carries_the_stored_origin_and_connector_name(backen
     assert returned.get("connectorName") == record.get("connectorName")
     assert returned.get("orgId") == ORG_A
     assert returned.get("id") == RECORD_ID
+
+
+@pytest.mark.asyncio
+async def test_neo4j_access_paths_statement_has_one_plan_for_any_number_of_apps() -> None:
+    """Neo4j keys a cached plan on the text and on the size class of each top-level string and list. The statement
+    takes seconds to plan, so users with one app and with several must share its plan."""
+    plan_keys, apps = [], []
+    for access in (DIRECT_ACCESS, DIRECT_ACCESS + KB_ACCESS):
+        provider, driver = _neo4j(DRIVE_FILE, access, None, None)
+        result = await provider.check_record_access_with_details("user-a", ORG_A, RECORD_ID)
+        assert result is not None
+        assert result["permissions"][0]["accessType"] == "DIRECT"
+        [(query, params)] = [(q, p) for q, p in driver.statements if "RETURN allAccess" in q]
+        assert query.count("$kh_lists.user_apps_ids") == 2, "both tests of the record's connector read the user's apps"
+        assert "$user_apps_ids" not in query
+        plan_keys.append((query, {name: Neo4jProvider._kh_size_class(value) for name, value in params.items()}))
+        apps.append(sorted(params["kh_lists"]["user_apps_ids"]))
+
+    assert apps == [["conn-1"], ["conn-1", "kb-1"]]
+    assert plan_keys[0] == plan_keys[1]
 
 
 @pytest.mark.asyncio
@@ -808,9 +837,9 @@ async def test_connector_mail_delete_that_fails_part_way_rolls_back_and_publishe
     with pytest.raises(Exception, match="Deletion failed"):
         await processor.delete_record_by_external_id("conn-1", "ext-1", "user-a")
 
-    # The lookup's transaction commits; the delete's is the one that aborts.
+    # The lookup's transaction and the look for what is in the trash commit; the delete's is the one that aborts.
     assert driver.transactions == [
-        ("begin", "txn-1"), ("commit", "txn-1"), ("begin", "txn-1"), ("abort", "txn-1"),
+        ("begin", "txn-1"), ("commit", "txn-1"), ("begin", "txn-1"), ("commit", "txn-1"), ("begin", "txn-1"), ("abort", "txn-1"),
     ]
     assert driver.deleted == set()
     processor.messaging_producer.send_message.assert_not_awaited()

@@ -232,6 +232,16 @@ class NodeSchemaValidator:
         """Initialize the validator."""
         pass
 
+    # Where the node schemas come from: a subclass with a registry of its own replaces these three.
+    def _node_schema(self, collection: str) -> dict | None:
+        return get_node_schema(collection)
+
+    def _full(self, collection: str) -> Validator | None:
+        return _full_validator(collection)
+
+    def _partial(self, collection: str) -> Validator | None:
+        return _partial_validator(collection)
+
     def validate_node(self, collection: str, node: dict[str, Any]) -> None:
         """
         Validate a node against its schema (full validation).
@@ -243,7 +253,7 @@ class NodeSchemaValidator:
             SchemaValidationError: If validation fails
         """
         if _enforced():
-            _check(_full_validator(collection), collection, _clean(collection, node, _NODE_STRIP))
+            _check(self._full(collection), collection, _clean(collection, node, _NODE_STRIP))
 
     def validate_node_update(self, collection: str, updates: dict[str, Any]) -> None:
         """
@@ -257,7 +267,7 @@ class NodeSchemaValidator:
             SchemaValidationError: If validation fails
         """
         if _enforced():
-            _check(_partial_validator(collection), collection, _clean(collection, updates, _NODE_STRIP))
+            _check(self._partial(collection), collection, _clean(collection, updates, _NODE_STRIP))
 
     def validate_node_upsert(self, collection: str, node: dict[str, Any]) -> list[str]:
         """
@@ -273,8 +283,8 @@ class NodeSchemaValidator:
         if not _enforced():
             return []
         payload = _clean(collection, node, _NODE_STRIP)
-        _check(_partial_validator(collection), collection, payload)
-        schema = get_node_schema(collection)
+        _check(self._partial(collection), collection, payload)
+        schema = self._node_schema(collection)
         if schema is None:
             return []
         return [name for name in (schema.get("required") or ()) if name not in payload]

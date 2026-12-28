@@ -90,10 +90,10 @@ describe('toast lifetimes', () => {
   it('pausing keeps the time left, and resuming spends only that', () => {
     const id = toast.success('Saved');
     vi.advanceTimersByTime(2000);
-    useToastStore.getState().setHovered(true);
+    useToastStore.getState().hold('pointer', id);
     vi.advanceTimersByTime(10_000);
     expect(find(id)?.isExiting).toBeFalsy();
-    useToastStore.getState().setHovered(false);
+    useToastStore.getState().hold('pointer', null);
     vi.advanceTimersByTime(1999);
     expect(find(id)?.isExiting).toBeFalsy();
     vi.advanceTimersByTime(1);
@@ -102,7 +102,7 @@ describe('toast lifetimes', () => {
 
   it('ends the pause when the last toast leaves from under the pointer', () => {
     const id = toast.success('Saved');
-    useToastStore.getState().setHovered(true);
+    useToastStore.getState().hold('pointer', id);
     toast.dismiss(id);
     vi.advanceTimersByTime(300);
     expect(useToastStore.getState().isHovered).toBe(false);
@@ -240,21 +240,22 @@ describe('an Undo toast is never replaced', () => {
   it('toasts raised while it shows wait, then come up in order, one at a time', () => {
     toast.success('Chat archived', { action: undo });
     toast.info('Copied link');
-    toast.error('Could not load chats');
+    toast.warning('Sync is slow');
     expect(visible()).toEqual(['Chat archived']);
 
     vi.advanceTimersByTime(4000);
     expect(visible()).toEqual(['Copied link']);
     vi.advanceTimersByTime(4000);
-    expect(visible()).toEqual(['Could not load chats']);
-    vi.advanceTimersByTime(6000 + 300);
+    expect(visible()).toEqual(['Sync is slow']);
+    vi.advanceTimersByTime(4000 + 300);
     expect(useToastStore.getState().toasts).toHaveLength(0);
   });
 
-  it('an error raised meanwhile waits too, and the Undo still works', () => {
+  it('an error raised meanwhile shows beside it, and the Undo still works', () => {
     const onClick = vi.fn();
     const id = toast.success('Chat archived', { action: { label: 'Undo', onClick } });
     toast.error('Could not load chats');
+    expect(visible()).toEqual(['Could not load chats', 'Chat archived']);
     expect(find(id)?.isExiting).toBeFalsy();
     find(id)?.action?.onClick?.();
     expect(onClick).toHaveBeenCalled();
@@ -286,6 +287,143 @@ describe('an Undo toast is never replaced', () => {
   });
 });
 
+describe('news of something elsewhere, which its link opens', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useToastStore.getState().clearAll();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const visible = () => useToastStore.getState().toasts.filter((t) => !t.isExiting && !t.isWaiting).map((t) => t.title);
+  const undo = { label: 'Undo', onClick: () => {} };
+  const news = (title: string) => toast.info(title, { duration: 8000, action: { label: 'Open chat', href: '/chat/?conversationId=c1' } });
+
+  it.each([
+    ['a confirmation with Undo', () => toast.success('Mine', { action: undo })],
+    ['a plain confirmation', () => toast.success('Mine')],
+  ])('makes way for %s at once, and comes up again after it, in its order', (_name, raise) => {
+    news('Answer 1 ready');
+    news('Answer 2 ready');
+    vi.advanceTimersByTime(1000);
+    raise();
+    expect(visible()).toEqual(['Mine']);
+
+    vi.advanceTimersByTime(4000);
+    expect(visible()).toEqual(['Answer 1 ready']);
+    vi.advanceTimersByTime(8000 - 1);
+    expect(visible()).toEqual(['Answer 1 ready']);
+    vi.advanceTimersByTime(1);
+    expect(visible()).toEqual(['Answer 2 ready']);
+  });
+
+  it.each([
+    ['an error', () => toast.error('Mine')],
+    ['a notice that stays until its button is pressed', () => toast.warning('Mine', { duration: null, action: undo })],
+  ])('stays beside %s, which has a card of its own', (_name, raise) => {
+    news('Answer ready');
+    raise();
+    expect(visible()).toEqual(['Mine', 'Answer ready']);
+  });
+
+  it('lets the reader\'s next toast go before it, also while it waits behind an Undo', () => {
+    toast.success('Chat archived', { action: undo });
+    news('Answer ready');
+    toast.info('Copied link');
+    vi.advanceTimersByTime(4000);
+    expect(visible()).toEqual(['Copied link']);
+    vi.advanceTimersByTime(4000);
+    expect(visible()).toEqual(['Answer ready']);
+  });
+
+  it('is not used up while two of the reader\'s own toasts follow each other', () => {
+    news('Answer ready');
+    toast.success('Saved');
+    toast.info('Copied link');
+    expect(visible()).toEqual(['Copied link']);
+    vi.advanceTimersByTime(4000);
+    expect(visible()).toEqual(['Answer ready']);
+  });
+
+  it('stays while the reader points at it, so their press does not land on another card', () => {
+    useToastStore.getState().hold('pointer', news('Answer ready'));
+    toast.success('Chat archived', { action: undo });
+    expect(visible()).toEqual(['Answer ready']);
+    useToastStore.getState().hold('pointer', null);
+    vi.advanceTimersByTime(8000);
+    expect(visible()).toEqual(['Chat archived']);
+  });
+
+  it('does not replace other news, nor an Undo', () => {
+    toast.success('Chat archived', { action: undo });
+    news('Answer 1 ready');
+    news('Answer 2 ready');
+    expect(visible()).toEqual(['Chat archived']);
+    vi.advanceTimersByTime(4000);
+    expect(visible()).toEqual(['Answer 1 ready']);
+    vi.advanceTimersByTime(8000);
+    expect(visible()).toEqual(['Answer 2 ready']);
+  });
+});
+
+describe('toasts on one topic', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useToastStore.getState().clearAll();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const showing = () => useToastStore.getState().toasts.filter((t) => !t.isExiting && !t.isWaiting);
+  const archived = (name: string, onClick = () => {}, topic: string | undefined = 'archived') =>
+    toast.success(`${name} archived`, { topic, action: { label: 'Undo', onClick } });
+
+  it('the next one takes the place of the one before, so Undo takes back the last press', () => {
+    const [first, second] = [vi.fn(), vi.fn()];
+    archived('One', first);
+    vi.advanceTimersByTime(1000);
+    archived('Two', second);
+    expect(showing().map((t) => t.title)).toEqual(['Two archived']);
+    showing()[0].action?.onClick?.();
+    expect([first.mock.calls.length, second.mock.calls.length]).toEqual([0, 1]);
+    // The first does not come back.
+    vi.advanceTimersByTime(4000);
+    expect(showing()).toEqual([]);
+  });
+
+  it('it takes the place of one that still waits for its turn too', () => {
+    toast.success('Role updated', { action: { label: 'Undo', onClick: () => {} } });
+    archived('One');
+    archived('Two');
+    vi.advanceTimersByTime(4000);
+    expect(showing().map((t) => t.title)).toEqual(['Two archived']);
+    vi.advanceTimersByTime(4000);
+    expect(showing()).toEqual([]);
+  });
+
+  it('what waited behind the one before waits behind the next', () => {
+    archived('One');
+    toast.info('Copied link');
+    archived('Two');
+    expect(showing().map((t) => t.title)).toEqual(['Two archived']);
+    vi.advanceTimersByTime(4000);
+    expect(showing().map((t) => t.title)).toEqual(['Copied link']);
+  });
+
+  it.each([
+    ['another topic', 'shared'],
+    ['no topic', undefined],
+  ])('a toast on %s waits, as behind any Undo', (_name, topic) => {
+    archived('One');
+    toast.success('Shared', { topic, action: { label: 'Undo', onClick: () => {} } });
+    expect(showing().map((t) => t.title)).toEqual(['One archived']);
+    vi.advanceTimersByTime(4000);
+    expect(showing().map((t) => t.title)).toEqual(['Shared']);
+  });
+});
+
 describe('Undo toast timing with a toast waiting behind it', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -299,7 +437,7 @@ describe('Undo toast timing with a toast waiting behind it', () => {
 
   it.each([
     ['success', 4000],
-    ['error', 6000],
+    ['warning', 4000],
   ] as const)('Undo stays for its full 4000ms, then the %s shows for its own %ims', (variant, ms) => {
     const onClick = vi.fn();
     toast.success('Chat archived', { action: { label: 'Undo', onClick } });
@@ -318,12 +456,12 @@ describe('Undo toast timing with a toast waiting behind it', () => {
   });
 
   it('pausing the Undo toast holds the queue too', () => {
-    toast.success('Chat archived', { action: { label: 'Undo', onClick: () => {} } });
+    const archived = toast.success('Chat archived', { action: { label: 'Undo', onClick: () => {} } });
     toast.info('Next');
-    useToastStore.getState().setHovered(true);
+    useToastStore.getState().hold('pointer', archived);
     vi.advanceTimersByTime(10_000);
     expect(showing()?.title).toBe('Chat archived');
-    useToastStore.getState().setHovered(false);
+    useToastStore.getState().hold('pointer', null);
     vi.advanceTimersByTime(4000);
     expect(showing()?.title).toBe('Next');
   });
@@ -427,26 +565,21 @@ describe("a bare error toast right after the API client's error toast", () => {
     ['a success', () => toast.success('Saved')],
     ['an info', () => toast.info('Heads up')],
     ['a loading toast', () => toast.loading('Retrying…')],
-  ])('%s still replaces it', (_name, raise) => {
+  ])('%s shows beside it and leaves it', (_name, raise) => {
     const apiId = apiToast();
     const id = raise();
     expect(id).not.toBe(apiId);
-    expect(showing().map((t) => t.id)).toEqual([id]);
+    expect(showing().map((t) => t.id)).toEqual([id, apiId]);
   });
 
-  it('replaces it once the failure is no longer being handled (a later task, even within 2 s)', () => {
+  it.each([
+    ['once the failure is no longer being handled (a later task, even within 2 s)', 1],
+    ['once the moment has passed (an unrelated failure later on)', 2001],
+  ])('a bare error %s is its own notice, without the reason', (_name, later) => {
     apiToast();
-    vi.advanceTimersByTime(1);
+    vi.advanceTimersByTime(later);
     toast.error('Name is required');
-    expect(showing().map((t) => t.title)).toEqual(['Name is required']);
-    expect(showing()[0].description).toBeUndefined();
-  });
-
-  it('replaces it once the moment has passed (an unrelated failure later on)', () => {
-    apiToast();
-    vi.advanceTimersByTime(2001);
-    toast.error('Name is required');
-    expect(showing().map((t) => t.title)).toEqual(['Name is required']);
+    expect(showing().map((t) => t.title)).toEqual(['Name is required', 'Action required']);
     expect(showing()[0].description).toBeUndefined();
   });
 
@@ -458,7 +591,7 @@ describe("a bare error toast right after the API client's error toast", () => {
     const id = toast.error('Failed to rename project');
 
     expect(id).not.toBe(second);
-    expect(showing()).toHaveLength(1);
+    expect(showing()).toHaveLength(3);
     expect(showing()[0]).toMatchObject({ id, title: 'Failed to rename project' });
     expect(showing()[0].description).toBeUndefined();
   });
@@ -487,7 +620,7 @@ describe("a bare error toast right after the API client's error toast", () => {
     const apiId = apiToast();
     fail(new Error('boom'));
     await expect(work).rejects.toThrow('boom');
-    expect(showing()).toHaveLength(1);
+    expect(showing()).toHaveLength(2);
     expect(showing()[0].id).not.toBe(apiId);
     expect(showing()[0]).toMatchObject({ variant: 'error', title: 'Failed to rename project' });
     expect(showing()[0].description).toBeUndefined();

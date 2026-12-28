@@ -56,6 +56,7 @@ def bound(pg_db: object, org: str | None = None) -> OrgBound:
 NAMES = [n for n, f in vars(RecordsMixin).items() if not n.startswith("__") and callable(f)]
 CALLS = {
     "get_record_by_external_id": ("c1", "e"), "get_record_by_id": ("r",), "get_records_by_virtual_record_id": ("v",), "get_records_by_parent": ("c1", "p"),
+    "get_records_by_connector_external_ids": ("c1", ["e"]),
     "get_record_by_external_revision_id": ("c1", "rev"), "get_existing_record_keys": (["r"],), "get_records_by_record_ids": (["r"], "o"),
     "get_typed_records_batch": (["r"],), "get_virtual_record_ids_for_record_ids": (["r"],), "get_virtual_record_ids_in_use": (["v"],),
     "get_virtual_record_holders": (["v"], "o"),
@@ -63,7 +64,8 @@ CALLS = {
     "write_attempt_start": ("r", {"indexingStatus": "IN_PROGRESS"}),
     "compare_and_set_indexing_status": (["r"], "QUEUED", "COMPLETED"), "update_indexing_status_for_record_ids": (["r"], "QUEUED"),
     "update_record_fields_for_ids": (["r"], {"refreshIntentId": "i"}), "get_records_with_refresh_intent": ("org",),
-    "has_records_indexed_since": ("c1", 0), "get_sync_point": ("k", "syncPoints"), "upsert_sync_point": ("k", {}, "syncPoints"),
+    "has_records_indexed_since": ("c1", 0), "count_records_indexed_since": ("c1", 0),
+    "count_connector_records_by_status": ("c1", ["QUEUED"]), "get_sync_point": ("k", "syncPoints"), "upsert_sync_point": ("k", {}, "syncPoints"),
     "list_sync_points": ("o", "syncPoints"),
     "remove_sync_point": ("k", "syncPoints"), "_delete_records_with_their_types": (["r"],),
     "page_record_ids_by_type": ("o", ["FILE"]),

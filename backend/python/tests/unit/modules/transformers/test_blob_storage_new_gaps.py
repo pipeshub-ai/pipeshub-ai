@@ -4,7 +4,6 @@
 """
 
 import json
-import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -120,49 +119,6 @@ class TestSaveRecordToStorageCompression:
 
 
 # ============================================================================
-# batch_lookup: PIPESHUB_VRID_FIELD_LOOKUP env var branch (lines 1304-1308)
-# ============================================================================
-
-
-class TestBatchLookupVridFieldFallback:
-    @pytest.mark.asyncio
-    async def test_field_lookup_exception_logged_and_continues(self):
-        graph = AsyncMock()
-        graph.get_nodes_by_field_in = AsyncMock(
-            side_effect=[
-                [{"id": "vr-1", "record_doc_id": "d1"}],
-                RuntimeError("field lookup failed"),
-            ]
-        )
-        graph.get_document = AsyncMock(return_value={"record_doc_id": "d2"})
-        bs = _make_blob_storage(graph_provider=graph)
-
-        with patch.dict(os.environ, {"PIPESHUB_VRID_FIELD_LOOKUP": "true"}):
-            result = await bs.get_document_ids_by_virtual_record_ids(["vr-1", "vr-2"])
-
-        assert "vr-1" in result
-        bs.logger.warning.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_field_lookup_success_resolves_nodes(self):
-        graph = AsyncMock()
-        graph.get_nodes_by_field_in = AsyncMock(
-            side_effect=[
-                [],
-                [{"virtualRecordId": "vr-1", "record_doc_id": "d1"}],
-            ]
-        )
-        graph.get_document = AsyncMock(return_value=None)
-        bs = _make_blob_storage(graph_provider=graph)
-
-        with patch.dict(os.environ, {"PIPESHUB_VRID_FIELD_LOOKUP": "1"}):
-            result = await bs.get_document_ids_by_virtual_record_ids(["vr-1"])
-
-        assert "vr-1" in result
-        assert result["vr-1"]["record_doc_id"] == "d1"
-
-
-# ============================================================================
 # get_record_from_storage: cached signed URL fails (lines 1376-1383)
 # ============================================================================
 
@@ -264,7 +220,23 @@ class TestSaveVersionedArtifactToStorage:
             )
 
         # No user-facing storage link: the registry links via the record stream.
-        assert result == {"documentId": "art-doc-1", "fileName": "artifact.html"}
+        # The upload answered without a version history, so no index is reported.
+        assert result == {"documentId": "art-doc-1", "fileName": "artifact.html", "storageVersion": None}
+
+    @pytest.mark.asyncio
+    async def test_local_storage_reports_the_index_the_first_version_is_kept_under(self) -> None:
+        bs = _make_blob_storage()
+        bs._get_auth_and_config = AsyncMock(
+            return_value=({"Authorization": "Bearer tok"}, "http://node:3000", "local")
+        )
+        mock_session = _session(post_resp=_resp(200, {"_id": "art-doc-1", "versionHistory": [{"version": 0}]}))
+
+        with patch(f"{MODULE}.aiohttp.ClientSession", return_value=mock_session):
+            result = await bs.save_versioned_artifact_to_storage(
+                "org-1", "conv-1", "artifact.html", b"<h1>Hello</h1>", "text/html"
+            )
+
+        assert result["storageVersion"] == 0
 
     @pytest.mark.asyncio
     async def test_local_storage_upload_fails(self):
@@ -517,6 +489,14 @@ class TestGetRecordStreamUrl:
         url = await bs.get_record_stream_url("rec-1", version=2)
 
         assert url == "http://pub:3000/api/v1/knowledgeBase/stream/record/rec-1?version=2"
+
+    @pytest.mark.asyncio
+    async def test_page_link_is_the_app_page_not_the_bearer_only_stream(self) -> None:
+        """A person clicks it, and a click sends no bearer header, which the stream route requires."""
+        bs = _make_blob_storage()
+        bs._get_public_download_base_url = AsyncMock(return_value="http://pub:3000")
+
+        assert await bs.get_record_page_url("rec-1") == "http://pub:3000/record/rec-1"
 
 
 # ============================================================================

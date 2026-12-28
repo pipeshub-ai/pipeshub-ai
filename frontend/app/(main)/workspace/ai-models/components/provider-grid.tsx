@@ -2,13 +2,16 @@
 
 import React, { useCallback, useMemo } from 'react';
 import type { TFunction } from 'i18next';
-import { Box, Button, Flex, Grid, Heading, IconButton, Text, TextField } from '@radix-ui/themes';
+import { Box, Button, Flex, Grid, Heading, IconButton, Tabs, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ModelRowsSkeleton } from './model-rows-skeleton';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 import { EXTERNAL_LINKS } from '@/lib/constants/external-links';
 import { useBrand } from '@/lib/branding';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import type { AIModelProvider, ConfiguredModel } from '../types';
 import type { CapabilitySection } from '../types';
 import { CAPABILITY_SECTION_ORDER, modelTypesForSection } from '../types';
@@ -36,6 +39,8 @@ interface ProviderGridProps {
   onRotate?: (model: ConfiguredModel) => void;
   onIdentityForwarding?: (model: ConfiguredModel) => void;
   isLoading?: boolean;
+  /** The list of the open tab could not be read. */
+  loadFailed?: boolean;
   onRefresh: () => void;
   /** Full workspace page vs compact onboarding-style panel. */
   layout?: ProviderGridLayout;
@@ -89,6 +94,7 @@ export function ProviderGrid({
   onRotate,
   onIdentityForwarding,
   isLoading = false,
+  loadFailed = false,
   onRefresh,
   layout = 'page',
   showPageHeader: showPageHeaderProp,
@@ -180,6 +186,57 @@ export function ProviderGrid({
   const rootLayoutStyle: React.CSSProperties = isEmbedded
     ? { height: '100%', overflowY: 'auto' }
     : { minHeight: '100%', overflowY: 'visible' };
+
+  const body = loadFailed && !isLoading ? (
+    <LoadFailed onRetry={onRefresh} />
+  ) : mainSection === 'providers' ? (
+    isLoading ? (
+      <ModelRowsSkeleton
+        variant="provider"
+        count={8}
+        label={t('workspace.aiModels.loadingProviders')}
+        hideCapabilityBadges={hideCapabilityBadges}
+      />
+    ) : searchFilteredProviders.length === 0 ? (
+      <Flex
+        direction="column"
+        align="center"
+        justify="center"
+        gap="2"
+        style={{ width: '100%', paddingTop: 80 }}
+      >
+        <MaterialIcon name="smart_toy" size={48} color="var(--gray-11)" />
+        <Text size="2" style={{ color: 'var(--gray-11)' }}>
+          {t('workspace.aiModels.emptyProviders')}
+        </Text>
+      </Flex>
+    ) : (
+      <Grid columns={{ initial: '1', md: '2' }} gap="4" style={{ width: '100%' }}>
+        {searchFilteredProviders.map((provider) => (
+          <ProviderRow
+            key={provider.providerId}
+            provider={provider}
+            onConfigure={() => onAdd(provider, capabilitySection)}
+            hideCapabilityBadges={hideCapabilityBadges}
+          />
+        ))}
+      </Grid>
+    )
+  ) : (
+    <ConfiguredModelsGrid
+      providers={providers}
+      configuredModels={configuredModels}
+      capabilitySection={capabilitySection}
+      searchQuery={searchQuery}
+      onEdit={onEdit}
+      onSetDefault={onSetDefault}
+      onDelete={onDelete}
+      onRotate={onRotate}
+      onIdentityForwarding={onIdentityForwarding}
+      isLoading={isLoading}
+      showEmbeddingBuiltinPlaceholder={showEmbeddingBuiltinPlaceholder}
+    />
+  );
 
   return (
     <Flex
@@ -304,97 +361,27 @@ export function ProviderGrid({
       </Flex>
 
       {capabilityTabs === 'all' ? (
-        <Box
-          style={{
-            width: '100%',
-            minWidth: 0,
-            flexShrink: 0,
-            overflowX: 'auto',
-            overflowY: 'hidden',
-            WebkitOverflowScrolling: 'touch',
-            borderBottom: '1px solid var(--olive-3)',
-          }}
+        <Tabs.Root
+          value={capabilitySection}
+          onValueChange={(v) => onCapabilitySectionChange(v as CapabilitySection)}
+          style={{ width: '100%', minWidth: 0 }}
         >
-          <Flex gap="1" wrap="nowrap" style={{ width: 'max-content' }}>
-            {CAPABILITY_SECTION_ORDER.map((tabId) => {
-              const active = capabilitySection === tabId;
-              return (
-                <button
-                  key={tabId}
-                  type="button"
-                  onClick={() => onCapabilitySectionChange(tabId)}
-                  style={{
-                    appearance: 'none',
-                    margin: 0,
-                    font: 'inherit',
-                    cursor: 'pointer',
-                    padding: '10px 16px',
-                    border: 'none',
-                    background: 'transparent',
-                    color: active ? 'var(--gray-12)' : 'var(--gray-11)',
-                    fontWeight: active ? 600 : 500,
-                    fontSize: 14,
-                    borderBottom: active ? '2px solid var(--accent-9)' : '2px solid transparent',
-                    marginBottom: -1,
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                  }}
-                >
-                  {aiModelsCapabilitySectionTab(t, tabId)}
-                </button>
-              );
-            })}
-          </Flex>
-        </Box>
-      ) : null}
-
-      {/* Body */}
-      {mainSection === 'providers' ? (
-        isLoading ? (
-          <Flex align="center" justify="center" style={{ width: '100%', paddingTop: 80 }}>
-            <Text size="2" style={{ color: 'var(--gray-11)' }}>
-              {t('workspace.aiModels.loadingProviders')}
-            </Text>
-          </Flex>
-        ) : searchFilteredProviders.length === 0 ? (
-          <Flex
-            direction="column"
-            align="center"
-            justify="center"
-            gap="2"
-            style={{ width: '100%', paddingTop: 80 }}
-          >
-            <MaterialIcon name="smart_toy" size={48} color="var(--gray-11)" />
-            <Text size="2" style={{ color: 'var(--gray-11)' }}>
-              {t('workspace.aiModels.emptyProviders')}
-            </Text>
-          </Flex>
-        ) : (
-          <Grid columns={{ initial: '1', md: '2' }} gap="4" style={{ width: '100%' }}>
-            {searchFilteredProviders.map((provider) => (
-              <ProviderRow
-                key={provider.providerId}
-                provider={provider}
-                onConfigure={() => onAdd(provider, capabilitySection)}
-                hideCapabilityBadges={hideCapabilityBadges}
-              />
+          <AnimatedTabsList size="2">
+            {CAPABILITY_SECTION_ORDER.map((tabId) => (
+              <Tabs.Trigger key={tabId} value={tabId}>
+                {aiModelsCapabilitySectionTab(t, tabId)}
+              </Tabs.Trigger>
             ))}
-          </Grid>
-        )
+          </AnimatedTabsList>
+          <Tabs.Content value={capabilitySection} style={{ paddingTop: 'var(--space-5)' }}>
+            {/* Keyed so each switch plays the entrance again; not on Tabs.Content, which cancels its own mount animation */}
+            <Box key={`${mainSection}-${capabilitySection}`} className="tab-panel-in">
+              {body}
+            </Box>
+          </Tabs.Content>
+        </Tabs.Root>
       ) : (
-        <ConfiguredModelsGrid
-          providers={providers}
-          configuredModels={configuredModels}
-          capabilitySection={capabilitySection}
-          searchQuery={searchQuery}
-          onEdit={onEdit}
-          onSetDefault={onSetDefault}
-          onDelete={onDelete}
-          onRotate={onRotate}
-          onIdentityForwarding={onIdentityForwarding}
-          isLoading={isLoading}
-          showEmbeddingBuiltinPlaceholder={showEmbeddingBuiltinPlaceholder}
-        />
+        body
       )}
     </Flex>
   );

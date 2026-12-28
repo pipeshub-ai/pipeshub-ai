@@ -15,6 +15,7 @@ from app.connectors.sources.web.connector import (
     IMAGE_MIME_TYPES,
     MAX_RETRIES,
     RETRYABLE_STATUS_CODES,
+    WEB_FILE_TYPES,
     CrawlFetchResult,
     RecordUpdate,
     RetryUrl,
@@ -564,6 +565,53 @@ class TestWebConnectorMimeType:
         mime, ext = connector._determine_mime_type("https://example.com/data", "text/csv")
         assert mime == MimeTypes.CSV
 
+    @pytest.mark.parametrize(
+        ("content_type", "mime", "ext"),
+        [("image/bmp", MimeTypes.BMP, "bmp"), ("image/tiff", MimeTypes.TIFF, "tiff"), ("image/gif", MimeTypes.GIF, "gif")],
+    )
+    def test_a_raster_image_is_typed_by_its_content_type(self, content_type: str, mime: MimeTypes, ext: str) -> None:
+        """An image the indexer reads, served at a URL with no extension, is not taken for an HTML page."""
+        connector = _make_connector()
+        assert connector._determine_mime_type("https://example.com/scan", content_type) == (mime, ext)
+
+    @pytest.mark.parametrize(
+        ("url", "mime", "ext"),
+        [("https://example.com/a.bmp", MimeTypes.BMP, "bmp"), ("https://example.com/a.tif", MimeTypes.TIFF, "tif"),
+         ("https://example.com/a.tiff", MimeTypes.TIFF, "tiff")],
+    )
+    def test_a_raster_image_is_typed_by_its_extension(self, url: str, mime: MimeTypes, ext: str) -> None:
+        connector = _make_connector()
+        assert connector._determine_mime_type(url, "") == (mime, ext)
+
+    @pytest.mark.parametrize(
+        ("url", "content_type", "mime", "ext"),
+        [("https://example.com/scan.tif", "image/tiff", MimeTypes.TIFF, "tif"),
+         ("https://example.com/scan.TIF?v=2", "image/tiff", MimeTypes.TIFF, "tif"),
+         ("https://example.com/photo.jpg", "image/jpeg", MimeTypes.JPEG, "jpg"),
+         ("https://example.com/scan", "image/tiff", MimeTypes.TIFF, "tiff"),
+         ("https://example.com/scan.tif", "image/png", MimeTypes.PNG, "png")],
+    )
+    def test_a_url_suffix_the_served_type_is_known_by_is_the_extension(
+        self, url: str, content_type: str, mime: MimeTypes, ext: str,
+    ) -> None:
+        """The file-type filter matches extensions exactly and offers .tif and .jpg beside .tiff and .jpeg, so a
+        /scan.tif served as image/tiff keeps tif; a suffix that names another type than the one served does not."""
+        assert _make_connector()._determine_mime_type(url, content_type) == (mime, ext)
+
+    @pytest.mark.parametrize(
+        ("url", "content_type", "mime", "ext"),
+        [("https://example.com/page.htm", "text/html", MimeTypes.HTML, "html"),
+         ("https://example.com/page.htm", "", MimeTypes.HTML, "html"),
+         ("https://example.com/notes.markdown", "text/markdown", MimeTypes.MARKDOWN, "md")],
+    )
+    def test_an_alias_the_file_type_filter_does_not_offer_keeps_the_canonical_extension(
+        self, url: str, content_type: str, mime: MimeTypes, ext: str,
+    ) -> None:
+        """Web pages filters on html and offers no htm, so /page.htm must stay html or the crawl drops the page."""
+        connector = _make_connector()
+        assert connector._determine_mime_type(url, content_type) == (mime, ext)
+        assert ext in {t.value for t in WEB_FILE_TYPES}
+
     def test_determine_mime_type_docx_from_url(self):
         connector = _make_connector()
         mime, ext = connector._determine_mime_type("https://example.com/file.docx", "")
@@ -682,6 +730,24 @@ class TestWebConnectorCheckIndexFilter:
         record.indexing_status = "QUEUED"
         record.mime_type = MimeTypes.PNG.value
         assert connector._check_index_filter(record) is True
+
+    @pytest.mark.parametrize("mime", [MimeTypes.BMP, MimeTypes.TIFF, MimeTypes.GIF, MimeTypes.WEBP])
+    def test_every_image_type_the_indexer_reads_follows_the_images_switch(self, mime: str) -> None:
+        from app.connectors.core.registry.filters import IndexingFilterKey
+
+        connector = _make_connector()
+        connector.indexing_filters = MagicMock()
+        connector.indexing_filters.is_enabled = MagicMock(side_effect=lambda key, default=True: key != IndexingFilterKey.IMAGES)
+        record = MagicMock()
+        record.indexing_status = "QUEUED"
+        record.mime_type = mime.value
+        assert connector._check_index_filter(record) is True
+
+    def test_the_file_type_filter_offers_every_image_type_a_crawl_can_store(self) -> None:
+        from app.connectors.sources.web.connector import WEB_FILE_TYPES
+
+        offered = {e.value for e in WEB_FILE_TYPES}
+        assert {"gif", "bmp", "tiff", "tif"} <= offered
 
 
 # ===================================================================

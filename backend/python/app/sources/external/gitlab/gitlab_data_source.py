@@ -28,10 +28,17 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import quote
 
 import httpx
+import requests
 from gitlab import Gitlab
 from gitlab.exceptions import GitlabError
+from gitlab.v4.objects import CurrentUserManager
 
-from app.sources.client.gitlab.gitlab import GitLabResponse, read_rate_limit_headers
+from app.config.constants.http_status_code import HttpStatusCode
+from app.sources.client.gitlab.gitlab import (
+    GitLabReadTimeout,
+    GitLabResponse,
+    read_rate_limit_headers,
+)
 from app.sources.client.http.address_guard import guarded_async_client
 
 if TYPE_CHECKING:
@@ -54,6 +61,10 @@ MR_DIFF_MAX_NAME_BYTES = 1024 * 1024
 # The peak assumes GitLab's default 200 KB patch limit per file; a self-managed admin can raise it (to 500 KB), and the
 # peak grows with it. A page of patches with emoji or CJK in them is held at 4 or 2 bytes per character as Python str.
 MR_DIFF_PAGE_SIZE = 20
+
+# No answer in time: from the direct httpx calls, and from python-gitlab's session (whose read timeout is its own
+# type, deliberately not a ``requests`` ``Timeout``).
+_CLIENT_TIMEOUTS = (httpx.TimeoutException, requests.exceptions.Timeout, GitLabReadTimeout)
 
 
 def _cap_diffs(
@@ -134,17 +145,21 @@ def _declared_size(headers: httpx.Headers) -> int | None:
 
 
 def _status_of(exc: BaseException) -> int | None:
-    """The source's HTTP status behind a failure, when it reported one.
+    """The source's HTTP status behind a failure, when it reported one; 504 when it did not answer in time.
 
     python-gitlab hangs it off ``GitlabError.response_code``; the direct httpx
     calls in this module raise ``HTTPStatusError`` instead. Without it every
-    failure reaches the streaming layer as an opaque 500.
+    failure reaches the streaming layer as an opaque 500. A client timeout has
+    no answer to read a status from, so it gets the one the runtime gives a call
+    that outlasts its own budget.
     """
     code = getattr(exc, "response_code", None)
     if isinstance(code, int):
         return code
     status = getattr(getattr(exc, "response", None), "status_code", None)
-    return status if isinstance(status, int) else None
+    if isinstance(status, int):
+        return status
+    return HttpStatusCode.GATEWAY_TIMEOUT.value if isinstance(exc, _CLIENT_TIMEOUTS) else None
 
 
 WorkItemKind = Literal["issues", "merge_requests"]
@@ -379,20 +394,24 @@ class GitLabDataSource:
     #   gitlab/connector.py  - GitLabConnector.init (resolve current user)
     #   gitlab/connector.py  - GitLabConnector.test_connection_and_access
     #   gitlab/users.py      - UsersSync._resolve_creator_identity
-    def get_user(self, user_id: int | str | None = None) -> GitLabResponse:
+    def get_user(self, user_id: int | str | None = None, *, max_retries: int | None = None) -> GitLabResponse:
         """Return the authenticated user (no args) or any user by numeric/string ID.
 
         ``data`` is a python-gitlab ``CurrentUser`` (no args) or ``User`` object.
         GitLab OMITS ``is_admin`` and ``is_auditor`` from the response when the
         caller does not have those flags — read them with ``getattr(user, 'is_admin', False)``.
+        ``max_retries``: fewer attempts at the authenticated user than python-gitlab's ten (102 s of waits), for a
+        caller somebody is waiting on.
         """
         try:
+            if user_id is None and max_retries is not None:
+                return GitLabResponse(success=True, data=CurrentUserManager(self._sdk).get(max_retries=max_retries))
             if user_id is None:
                 self._sdk.auth()
                 return GitLabResponse(success=True, data=self._sdk.user)
             return GitLabResponse(success=True, data=self._sdk.users.get(user_id))
         except Exception as e:
-            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e), cause=e)
 
     # ------------------------------------------------------------------
     # Projects

@@ -7,6 +7,7 @@ extend-exclude = [
     "harness_core/contracts/generated",
     "app/harness/contracts/generated",
     "app/control_plane/contracts/generated",
+    "app/modules/dashboards/generated",
     # frozen copies of earlier releases, pinned by the digest of their syntax tree (tests/support/ast_pin.py): a lint pass must not touch them
     "tests/support/old_release",
     "tests/support/release_before_versioned_rows",
@@ -246,7 +247,7 @@ dependencies = [
     # offline smoke on the new version.
     "playwright==1.64.1",
     "patchright==1.64.2",
-    "curl-cffi==0.16.3",
+    "curl-cffi==0.17.1",
     # "databricks-sdk>=0.85.0",
     "dependency-injector==4.49.1",
     # REDIS_MODE=postgres|inprocess: the in-process caches of a deployment without a Redis server
@@ -256,6 +257,8 @@ dependencies = [
     "discord.py==2.7.1",
     "docker>=7.0.0",
     "docling==2.142.1",
+    # The step cap sets a private attribute of its decode loop; the table-structure endpoint and its tests are built against this version.
+    "docling-ibm-models==4.0.4",
     "einops>=0.8.0",
     "dropbox==12.2.4",
     "docx2python==3.7.1",
@@ -285,6 +288,8 @@ dependencies = [
     "python-gitlab==8.6.0",
     "google-api-python-client==2.201.0",
     "google-auth-oauthlib==1.5.0",
+    # httplib2 (the Google API client) can use a forward proxy only with it.
+    "pysocks==1.7.1",
     "google-cloud-storage==3.17.1",
     # Upper bounds: the model-call wire hooks (app/services/llm_gateway/wire.py) reach into these SDKs'
     # private clients (google-genai's _api_client, anthropic's _client); a new major must be checked first.
@@ -354,6 +359,10 @@ dependencies = [
     # litellm arrives through opik; 1.82.7, 1.82.8 and 1.107.0 shipped credential stealers, so none of them resolves.
     # The != releases are the other lines GHSA-7hp6-4w63-5g45 affects (each was fixed by its next patch release).
     "litellm>=1.100.4,<1.107,!=1.101.0,!=1.101.1,!=1.101.2,!=1.102.0,!=1.102.1,!=1.103.0,!=1.104.0rc1",
+    # Floor only, not used directly: filelock < 4.3.0 carries the GHSA advisories Dependabot raised. litellm 1.104.x and
+    # 1.105.x declare filelock<4.0; [tool.uv] override-dependencies below replaces that cap, so the locks keep litellm
+    # 1.105.7 with filelock 4.3.0. This line stays so anything installing from this manifest asks for the fixed release.
+    "filelock>=4.3.0",
     "opik==2.2.119",
     # WP-66: the budget counts OpenAI-family input with the model's own BPE (MIT; cp312 wheels for Linux x86_64 and
     # aarch64, macOS x86_64 and arm64, Windows amd64). It was already here through litellm; its BPE files are read
@@ -477,6 +486,13 @@ exclude = ["modules", "build*", "dist*", "*.egg-info*", "venv*", ".venv*"]
 # uv reads this from the working directory, so install from backend/python.
 [tool.uv]
 exclude-dependencies = ["cchardet", "unclecode-litellm"]
+# The one override: litellm 1.104 to 1.105.x declare filelock<4.0, and every filelock advisory is fixed only in 4.3.0.
+# An override replaces every filelock requirement in the resolve (litellm's cap included) with this one. litellm calls
+# filelock only in its `litellm[cli]` commands (FileLock(path, timeout=10, mode=0o600) as a context manager, and
+# Timeout), which 4.x keeps. Drop the override once a litellm release in range allows filelock 4;
+# scripts/test_supply_chain.py keeps this the only one.
+# integration-tests/pyproject.toml carries the same override (uv applies only the root project's).
+override-dependencies = ["filelock>=4.3.0"]
 # The platforms requirements/*.lock is resolved for (scripts/supply_chain.py TARGET_ENVIRONMENTS): CPython 3.12,
 # as every Dockerfile, CI job and CONTRIBUTING.md uses, on Linux x86_64 and aarch64 (images, CI, servers) and
 # Apple-silicon macOS (laptops; torch publishes no Intel macOS wheels).
@@ -498,7 +514,7 @@ extraction-service = "app.extraction_main:app"
 [project.optional-dependencies]
 # One extra per plug-in, named after the last part of its module path (app.plugins.telemetry -> telemetry).
 telemetry = ["prometheus-client==0.26.0"]
-dev = ["ruff==0.17.2", "pyright", "pytest", "pytest-xdist", "pytest-timeout", "pytest-cov", "pytest-asyncio", "fakeredis[lua]>=2.37", "hypothesis", "hypothesis-jsonschema", "pymysql", "import-linter", "mutmut", "datamodel-code-generator==0.83.0", "python-pptx==1.0.2", "graphql-core==3.3.1"]
+dev = ["ruff==0.17.2", "pyright", "pytest", "pytest-xdist", "pytest-timeout", "pytest-cov", "pytest-asyncio", "fakeredis[lua]>=2.37", "hypothesis", "hypothesis-jsonschema", "pymysql", "import-linter", "mutmut", "datamodel-code-generator==0.83.0", "python-pptx==1.0.2", "graphql-core==3.3.1", "shfmt-py==4.3.0"]
 
 [tool.importlinter]
 root_packages = ["harness_core", "harness_engines", "app"]

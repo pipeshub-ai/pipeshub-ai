@@ -12,7 +12,8 @@ does.
                      ends authenticated and its first sync equals the account [A]
   TC-ZMSIM-AUTH-002  A wrong client secret: the code exchange is refused, the connector is not authenticated and
                      cannot be turned on [A]
-  TC-ZMSIM-AUTH-003  An access token Zoom revoked: the run fails and changes nothing; a new token recovers it [A]
+  TC-ZMSIM-AUTH-003  An access token Zoom revoked: the run renews it and reads everything. The whole sign-in revoked,
+                     the refresh token too: the run fails and changes nothing; signing in again recovers it [A]
   TC-ZMSIM-AUTH-004  A token that lives 60 seconds: the platform refreshes it at once (Zoom replaces the refresh token
                      each time), and the sync still works; with rotation off the same [A]
   TC-ZMSIM-AUTH-005  Zoom refuses the refresh (401 invalid_request, as Zoom answers a replaced, revoked or removed-app
@@ -111,15 +112,23 @@ class TestZoomSimAuth:
     async def test_tc_zmsim_auth_003_revoked_access_token(self, zoom_world: ZoomWorld) -> None:
         w = zoom_world
         assert succeeded(await w.start(small()))
+        renewals = w.sim.stats()["tokens_by_flow"].get("refresh_token", 0)
+        w.ops({"op": "revoke_tokens"})
+        assert succeeded(await w.sync()), "the run did not renew the access token Zoom revoked"
+        assert w.sim.stats()["tokens_by_flow"].get("refresh_token", 0) > renewals, "no token was renewed: nothing was revoked"
+        await w.assert_matches_source("after the run renewed its token")
+
         before = await w.holdings()
         w.ops({"op": "new_meeting_ended", "meeting": "review",
-               "instance": {"key": "r9", "days_ago": 1, "participants": [{"user": "cara"}]}},
-              {"op": "revoke_tokens"})
+               "instance": {"key": "r9", "days_ago": 1, "participants": [{"user": "cara"}]}})
+        w.sim.call("POST", "/_sim/zoom/refresh/revoke")  # every access token and every refresh token
         assert not succeeded(await w.sync()), "a run whose every read was refused (401) reported success"
-        await w.assert_holdings_kept(before, "after the access token was revoked")
-        await w.sign_in()
+        await w.assert_holdings_kept(before, "after the sign-in was revoked")
+        # No refresh token is left to exchange: only a person signing in again gives the connector a new one.
+        answer = authorize_through_the_app(w)
+        assert "oauth_error" not in str(answer), answer
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after a new token")
+        await w.assert_matches_source("after signing in again")
 
     @pytest.mark.parametrize("rotation", [True, False])
     async def test_tc_zmsim_auth_004_token_refreshed_by_the_platform(self, zoom_world: ZoomWorld, rotation: bool) -> None:

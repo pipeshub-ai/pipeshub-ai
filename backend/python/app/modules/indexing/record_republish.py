@@ -138,7 +138,9 @@ def is_parked_duplicate(record: Mapping[str, object], *, restored_upload: bool =
 def republish_eligible(record: Mapping[str, object], status: str) -> tuple[bool, bool]:
     """``(eligible, restored_upload)`` for a record found waiting in ``status``.
 
-    A connector's record is always eligible. An upload is left alone, since a new one waits on
+    A connector's record is eligible unless it is internal (a folder that only holds the tree
+    together): a save publishes no event for one, so it has none to lose, and a re-send would
+    fetch and index an address that is not content. An upload is left alone, since a new one waits on
     its file reaching storage, except a restored one (its content is stored and the restore was
     the only thing that queued it) and a pushed one: a push writes the row only after its
     content is stored, so a row still waiting means the publish after the commit was lost. So is
@@ -163,5 +165,6 @@ def republish_eligible(record: Mapping[str, object], status: str) -> tuple[bool,
         and status == ProgressStatus.QUEUED.value
         and isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 0
     )
-    eligible = record.get("origin") == OriginTypes.CONNECTOR.value or restored_upload or pushed or requeued_upload
+    from_connector = record.get("origin") == OriginTypes.CONNECTOR.value and not record.get("isInternal")
+    eligible = from_connector or restored_upload or pushed or requeued_upload
     return eligible, restored_upload

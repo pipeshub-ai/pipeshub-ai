@@ -4,10 +4,11 @@ import deDE from '@/lib/i18n/locales/de-DE.json';
 import { ErrorType, type ProcessedError } from '../api-error';
 
 const errorToast = vi.fn(() => 'toast-1');
+const renewToast = vi.fn();
 const openToasts: Array<{ id: string; isExiting: boolean }> = [];
 
 vi.mock('@/lib/store/toast-store', () => ({
-  toast: { error: (...args: unknown[]) => errorToast(...args) },
+  toast: { error: (...args: unknown[]) => errorToast(...args), renew: (...args: unknown[]) => renewToast(...args) },
   useToastStore: { getState: () => ({ toasts: openToasts }) },
   isToastActive: (id: string) => openToasts.some((t) => t.id === id && !t.isExiting),
 }));
@@ -78,6 +79,20 @@ describe('the toast title', () => {
     showErrorToast(serverError());
 
     expect(errorToast.mock.calls[0][0]).toBe('Server error');
+  });
+
+  it.each([
+    'unreachable', 'timeout', 'refused', 'error', 'auth_expired', 'dcr_failed', 'sign_in_address_invalid', 'pkce_unsupported',
+  ])('names the connected service for a 400 whose reason is %s', (reasonCode) => {
+    showErrorToast(serverError({ type: ErrorType.VALIDATION_ERROR, statusCode: 400, requestId: 'ref-5', reasonCode }));
+
+    expect(errorToast.mock.calls[0][0]).toBe('Problem with a connected service');
+  });
+
+  it.each([undefined, 'NAME_TAKEN'])('calls any other 400 an invalid request (reason %s)', (reasonCode) => {
+    showErrorToast(serverError({ type: ErrorType.VALIDATION_ERROR, statusCode: 400, reasonCode }));
+
+    expect(errorToast.mock.calls[0][0]).toBe('Invalid request');
   });
 
   it('asks for a retry when the server is busy', () => {
@@ -160,6 +175,7 @@ describe('an error toast that is already open', () => {
     showErrorToast(smtpFailure('ref-d'));
 
     expect(errorToast).toHaveBeenCalledTimes(1);
+    expect(renewToast).toHaveBeenCalledWith('smtp-1', { description: expect.stringContaining('ref-d') });
   });
 });
 

@@ -606,7 +606,8 @@ class TestRecordCleanupStage:
         logger.info("Deleted record %s, waiting for graph cleanup", record_id)
 
         async def check_removed():
-            rec = await graph_provider.get_record_by_name(connector_id, record_name)
+            # A collection delete is permanent, so the trash must not hold it either.
+            rec = await graph_provider.get_record_by_name(connector_id, record_name, include_trashed=True)
             return rec is None
 
         await async_poll_until(
@@ -693,7 +694,7 @@ class TestRecordFullPipeline:
                 logger.info("Stage 5 (API): record returns HTTP %d", resp.status_code)
 
             async def check_graph_removed():
-                rec = await graph_provider.get_record_by_name(connector_id, record_name)
+                rec = await graph_provider.get_record_by_name(connector_id, record_name, include_trashed=True)
                 return rec is None
 
             try:

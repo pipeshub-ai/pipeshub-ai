@@ -8,17 +8,23 @@ the send, a 502 or 504) to the running tool call. Reads keep kiota's retries.
 
 It also carries the vendor rate budget (G-31): a syncing connector's ``ResiliencePolicy`` takes a token per attempt
 (``ResilienceHandler``), and a throttle any caller meets (429, or 503 with Retry-After) pauses the account it spends.
+Except a 429 on a call marked ``ONE_MAILBOX``: Outlook limits each mailbox by itself, so the others go on.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast, override
 
+import httpx  # type: ignore
 from kiota_authentication_azure.azure_identity_authentication_provider import (  # type: ignore
     AzureIdentityAuthenticationProvider,
 )
 from kiota_http.httpx_request_adapter import HttpxRequestAdapter  # type: ignore
-from kiota_http.kiota_client_factory import KiotaClientFactory  # type: ignore
+from kiota_http.kiota_client_factory import (  # type: ignore
+    DEFAULT_CONNECTION_TIMEOUT,
+    DEFAULT_REQUEST_TIMEOUT,
+    KiotaClientFactory,
+)
 from kiota_http.middleware import BaseMiddleware, RetryHandler  # type: ignore
 
 from app.services.rate_budget import is_throttle, note_throttled
@@ -29,12 +35,14 @@ from app.sources.client.http.send_ambiguity import (
     note_status,
     resend_permitted,
 )
-from app.sources.client.resilience import parse_retry_after
+from app.sources.client.resilience import parse_retry_after, report_source_answered
 
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
+# In a request's ``extensions``: it reads one mailbox, for a client that caps its calls to each mailbox. So few calls
+# wait out that mailbox's 429 (in the retry handler, holding their places) that nothing else has to stop for it.
+ONE_MAILBOX = "pipeshub_one_mailbox"
 
 if TYPE_CHECKING:
-    import httpx  # type: ignore
     from azure.core.credentials_async import AsyncTokenCredential  # type: ignore
     from kiota_abstractions.authentication import AuthenticationProvider  # type: ignore
     from kiota_http.middleware.options import RetryHandlerOption  # type: ignore
@@ -51,6 +59,12 @@ class SendSafeRetryHandler(RetryHandler):
         return cast("bool", super().should_retry(request, options, response))  # pyright: ignore[reportUnknownMemberType]
 
 
+def _throttles_the_account(request: httpx.Request, status: int, retry_after: float | None) -> bool:
+    if status == httpx.codes.TOO_MANY_REQUESTS and request.extensions.get(ONE_MAILBOX):
+        return False
+    return is_throttle(status, retry_after)
+
+
 class ResilienceHandler(BaseMiddleware):
     """Below the retry handler, so every attempt is paced, as ``ResilientHTTPTransport`` paces an httpx client."""
 
@@ -63,7 +77,7 @@ class ResilienceHandler(BaseMiddleware):
         await self._policy.acquire()
         response = cast("httpx.Response", await super().send(request, transport))  # pyright: ignore[reportUnknownMemberType]
         retry_after = parse_retry_after(response.headers)
-        if is_throttle(response.status_code, retry_after):
+        if _throttles_the_account(request, response.status_code, retry_after):
             # The retry handler above waits this attempt out; the gate holds the connector's other callers back.
             self._policy.pause(self._policy.base_delay if retry_after is None else retry_after)
         return response
@@ -80,11 +94,23 @@ class SendReportHandler(BaseMiddleware):
             note_httpx_failure(request.method, exc)
             raise
         note_status(request.method, response.status_code)
+        report_source_answered(response.status_code)
         retry_after = parse_retry_after(response.headers)
-        if is_throttle(response.status_code, retry_after):
+        if _throttles_the_account(request, response.status_code, retry_after):
             # The account this call spends, a sync's or an agent tool call's, backs off as a whole (G-31).
             await note_throttled(retry_after)
         return response
+
+
+def http1_client() -> httpx.AsyncClient:
+    """kiota's default client, on HTTP/1.1: one connection for each open request.
+
+    kiota asks for HTTP/2. Microsoft closes such a connection after 20 to 30 s and would still answer what is open on it,
+    but httpcore drops all of that, so requests sent in parallel fail. As many idle connections are kept as may be open:
+    with httpx's default of 20, more than 20 requests at once would connect anew nearly every time.
+    """
+    timeout = httpx.Timeout(DEFAULT_REQUEST_TIMEOUT, connect=DEFAULT_CONNECTION_TIMEOUT)
+    return httpx.AsyncClient(timeout=timeout, limits=httpx.Limits(max_connections=100, max_keepalive_connections=100))
 
 
 def send_safe_graph_adapter(
@@ -98,7 +124,7 @@ def send_safe_graph_adapter(
     ]
     if resilience is not None:
         middleware.append(ResilienceHandler(resilience))
-    client = KiotaClientFactory.create_with_custom_middleware([*middleware, SendReportHandler()])
+    client = KiotaClientFactory.create_with_custom_middleware([*middleware, SendReportHandler()], http1_client())
     return HttpxRequestAdapter(authentication_provider=authentication_provider, http_client=client)
 
 
@@ -113,9 +139,11 @@ def credential_graph_adapter(
 
 __all__ = [
     "GRAPH_DEFAULT_SCOPE",
+    "ONE_MAILBOX",
     "ResilienceHandler",
     "SendReportHandler",
     "SendSafeRetryHandler",
     "credential_graph_adapter",
+    "http1_client",
     "send_safe_graph_adapter",
 ]

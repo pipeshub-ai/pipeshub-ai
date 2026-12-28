@@ -42,6 +42,7 @@ from app.connectors.sources.google.drive.utils.drive_shortcuts import (
 )
 from app.connectors.sources.google.drive.utils.drive_pagination import DrivePageWalk
 from app.models.entities import Record
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 
 # Resolved per call rather than held, so the personal connector can refresh its OAuth
@@ -436,9 +437,9 @@ async def has_entered_scope(
     """
     Checks whether an item that already passed `pass_folder_filter` just
     moved from outside the tracked folder scope to inside it (or is brand
-    new inside scope). Such items need their descendants pulled in
-    recursively, since changes_list only reports the item itself, not its
-    children.
+    new inside scope, or back from Drive's trash). Such items need their
+    descendants pulled in recursively, since changes_list only reports the
+    item itself, not its children.
 
     Only meaningful when `tracked_folder_ids` is set; callers should not
     invoke this otherwise.
@@ -447,7 +448,7 @@ async def has_entered_scope(
         data_entities_processor, connector_id, file_id, tracked_folder_ids
     )
 
-    if existing_record is None:
+    if existing_record is None or in_connector_trash(existing_record):
         return True
 
     return not parent_in_scope

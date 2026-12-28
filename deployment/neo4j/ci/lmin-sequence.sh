@@ -70,7 +70,7 @@ for step in $STEPS; do
   gct="$(docker exec -u neo4j "$NAME" sh -c "jstat -gcutil $pid | tail -1 | awk '{print \$NF}'" 2>/dev/null)"
   up="$(docker exec -u neo4j "$NAME" sh -c "jcmd $pid VM.uptime | tail -1 | awk '{print \$1}'" 2>/dev/null)"
   amax="$(cat "$HIST/anon.$step" 2>/dev/null || echo 0)"
-  docker exec -u neo4j "$NAME" sh -c "jcmd $pid GC.class_histogram | head -40" > "$HIST/hist-$step.txt" 2>&1
+  docker exec -u neo4j "$NAME" sh -c "jcmd $pid GC.class_histogram | sed -n 1,40p" > "$HIST/hist-$step.txt" 2>&1
   docker exec -u neo4j "$NAME" sh -c "jcmd $pid GC.heap_info" > "$HIST/heap-$step.txt" 2>&1
   # Both readings must be numbers: a failed jstat or jcmd (an empty value read as 0) would make the GC share 0 and the gate pass without a measurement.
   num='^[0-9]+([.][0-9]+)?$'
@@ -92,7 +92,7 @@ for step in $STEPS; do
   # Informational: what is live on this store after a full collection. It holds what the suites sent themselves, test-only Cypher included
   # (154 MiB of ANTLR, 80 % of the 690 MiB), so it is not what the floor has to hold and it is not gated here (heap_rule.py, MEASURE).
   docker exec -u neo4j "$NAME" sh -c "jcmd $pid GC.run >/dev/null; jcmd $pid GC.heap_info" > "$HIST/heap-after-gc-$step.txt" 2>&1
-  live_k="$(sed -n 's/.*garbage-first heap *total [0-9]*K, used \([0-9]*\)K.*/\1/p' "$HIST/heap-after-gc-$step.txt" | head -1)"
+  live_k="$(sed -n 's/.*garbage-first heap *total [0-9]*K, used \([0-9]*\)K.*/\1/p' "$HIST/heap-after-gc-$step.txt" | sed -n 1p)"
   echo "     live set after GC on the suite-aged store: ${live_k:-?}K (informational: includes the suites' own test-only texts)"
 done
 docker rm -f -v "$NAME" >/dev/null 2>&1

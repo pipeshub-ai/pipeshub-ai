@@ -95,6 +95,10 @@ _ARTIFACT_RECEIPTS = frozenset(
 # closed), as MCP tools rightly do.
 _LOOP_MACHINERY_PATH = "/toolsets/builtin/"
 _LOOP_MACHINERY_TAG_KEYS = frozenset({"spawn", "planning", "lifecycle"})
+# The coding sub-agent (an ``AgentTool``, the only tool with this path) sends nothing itself either: each of its calls
+# passes this guard with the same request's context. Not loop machinery: its answer can carry what it read, so it is
+# noted. The other sub-agents stay held.
+_CODING_AGENT_PATH = "/toolsets/agents/coding_agent"
 
 
 def is_loop_machinery(tool_path: str, tags: Iterable[Tag]) -> bool:
@@ -109,10 +113,12 @@ def _unresolved(ctx: ToolCallContext) -> bool:
 
 def _history(context: Any) -> Sensitivity:  # noqa: ANN401 - the request's AgentContext
     """What the conversation's history read, by the label Node joined over its messages; none sent, or one that
-    cannot be read, is unknown (today's loop gets its history from the client and cannot vouch for it)."""
-    if not getattr(context, "previous_conversations", None):
+    cannot be read, is unknown (today's loop gets its history from the client and cannot vouch for it). A label counts
+    with no history sent too: the question can carry what earlier turns said."""
+    wire = getattr(context, "history_label", None)
+    if wire is None and not getattr(context, "previous_conversations", None):
         return "public"
-    label = label_from_wire(getattr(context, "history_label", None))
+    label = label_from_wire(wire)
     if label is None or not label.complete:
         return "unknown"
     return "private" if label.sources else "public"
@@ -190,7 +196,8 @@ def legacy_flow_guard(context: Any, rules: tuple[FlowRule, ...]) -> Middleware[T
             logger.info("effects.web_address_refused_legacy toolId=%s sensitivity=%s", effect.tool_id, sensitivity)
             ctx.deny(LEGACY_ADDRESS_REFUSAL, code=WEB_ADDRESS_RULE)
             return
-        if flow_holds(effect) and not is_loop_machinery(ctx.tool_path, ctx.tags):
+        sends_nothing_itself = is_loop_machinery(ctx.tool_path, ctx.tags) or ctx.tool_path == _CODING_AGENT_PATH
+        if flow_holds(effect) and not sends_nothing_itself:
             refusing = next((rule for rule in rules if rule.decide(sensitivity, effect) != "allow"), None)
             if refusing is not None:
                 logger.info(

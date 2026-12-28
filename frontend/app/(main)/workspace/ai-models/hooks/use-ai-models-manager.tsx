@@ -239,6 +239,11 @@ export function useAiModelsManager({
     loadingModels: models.isLoading,
     modelsLoaded: models.data !== undefined || models.error !== undefined,
     isLoading: registry.isLoading || models.isLoading,
+    /** The list on screen could not be read; stored settings that cannot be read have their own note. */
+    loadFailed:
+      mainSection === 'providers'
+        ? Boolean(registry.error) && !registry.data
+        : Boolean(models.error) && !models.data && !settingsError,
     searchQuery,
     setSearchQuery,
     mainSection,

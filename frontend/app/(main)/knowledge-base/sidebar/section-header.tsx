@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { SECTION_HEADER_PADDING, ELEMENT_HEIGHT, HOVER_BACKGROUND } from '@/app/components/sidebar';
 import type { ConnectorType } from '../types';
@@ -35,7 +36,7 @@ export function KBSectionHeader({ title, icon, connectorType, isExpanded, onTogg
         borderRadius: 'var(--radius-2)',
         backgroundColor: isHovered ? HOVER_BACKGROUND : 'transparent',
       }}
-      onClick={onToggle}
+      {...pressable(onToggle)} aria-expanded={isExpanded}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
     >

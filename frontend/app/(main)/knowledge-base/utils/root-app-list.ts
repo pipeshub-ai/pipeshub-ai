@@ -116,15 +116,30 @@ export async function loadRootAppListFirstPage(): Promise<boolean> {
       response = await fetchRootAppPage(null);
     } catch (error) {
       if (!isCurrent()) return false;
+      useKnowledgeBaseStore.getState().setAppRootListFailed(true);
       throw error;
     }
     if (!isCurrent()) return false;
 
-    const { setAppNodes, setAppRootListPagination } = useKnowledgeBaseStore.getState();
+    const { setAppNodes, setAppRootListPagination, setAppRootListFailed } = useKnowledgeBaseStore.getState();
+    setAppRootListFailed(false);
     setAppNodes(collectionsFirst(response.items.filter((n) => n.nodeType === 'app')));
     setAppRootListPagination(rootListPaginationAfter(response.pagination));
     return true;
   });
+}
+
+/** "Try again" after the first page failed. The client toasts the reason of another failure, and the error stays. */
+export async function retryRootAppList(): Promise<void> {
+  const { setLoadingFlatCollections } = useKnowledgeBaseStore.getState();
+  setLoadingFlatCollections(true);
+  try {
+    await loadRootAppListFirstPage();
+  } catch (error) {
+    console.error('Error reloading the collections list:', error);
+  } finally {
+    setLoadingFlatCollections(false);
+  }
 }
 
 /** Puts the cached children of every open folder back into the sidebar tree, at any depth. */

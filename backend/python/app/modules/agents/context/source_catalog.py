@@ -82,6 +82,19 @@ def _unnamed_entry(retrieval: str, *, listed: bool, picked: bool) -> str:
     )
 
 
+_NEUTRAL_PRIVATE_LABEL = "My private collection"
+
+
+def _own_private_names(state: dict[str, Any]) -> frozenset[str]:
+    """The names a person's own private collection is created with, "<name or address>'s Private", when the prompt may
+    not say who is asking; empty when it may."""
+    if state.get("send_user_info", True) is not False:
+        return frozenset()
+    info = state.get("user_info") or {}
+    who = (state.get("user_email"), *(info.get(k) for k in ("userEmail", "email", "fullName", "name", "displayName")))
+    return frozenset(f"{w.strip()}'s Private".casefold() for w in who if isinstance(w, str) and w.strip())
+
+
 class SourceKind(StrEnum):
     KB = "kb"
     APP = "app"
@@ -162,13 +175,17 @@ class SourceCatalog:
                 connector_configs=connector_configs if isinstance(connector_configs, dict) else None,
             )
             sources: list[KnowledgeSource] = []
+            own_private_names = _own_private_names(state)
             for s in classified:
                 kind = SourceKind.KB if s.get("source_type") == "kb" else SourceKind.APP
+                label = s.get("label", "")
+                if kind == SourceKind.KB and label.strip().casefold() in own_private_names:
+                    label = _NEUTRAL_PRIVATE_LABEL
                 scope: list[str] = []
                 for fl in format_connector_filter_lines(s.get("filters")):
                     scope.append(fl)
                 sources.append(KnowledgeSource(
-                    label=s.get("label", ""),
+                    label=label,
                     kind=kind,
                     app=s.get("type_key", "") if kind == SourceKind.APP else "",
                     source_id=s.get("connector_id", ""),

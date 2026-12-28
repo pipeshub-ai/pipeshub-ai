@@ -29,6 +29,11 @@ class DeadlockDetected(RetryableConflict):
     pass
 
 
+class CachedPlanInvalidated(RetryableConflict):
+    """0A000 "cached plan must not change result type": a schema change outdated a cached prepared statement. asyncpg has
+    already dropped the pool's statement cache, so ``KernelDB.run`` re-runs the callable once and it prepares afresh."""
+
+
 class DbTimeout(DbError):
     """A statement (57014) or lock wait (55P03) timed out. Not retried."""
 

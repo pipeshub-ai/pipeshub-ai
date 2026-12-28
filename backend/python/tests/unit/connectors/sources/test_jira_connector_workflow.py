@@ -5,6 +5,7 @@ project sync, issue sync, deletion handling, permission schemes, ADF parsing,
 and error handling. Each test covers many code paths to maximize statement coverage.
 """
 
+import contextlib
 import logging
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -59,6 +60,7 @@ def _make_mock_deps():
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-jira-1"
     data_entities_processor.on_new_app_users = AsyncMock()
+    data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
     data_entities_processor.withdraw_team_app_edge = AsyncMock()
     data_entities_processor.unlink_authenticator = AsyncMock()
     data_entities_processor.on_new_user_groups = AsyncMock()
@@ -394,6 +396,7 @@ class TestPermissionScheme:
     @pytest.mark.asyncio
     async def test_fetch_permission_scheme_all_types(self):
         connector, *_ = _make_connector()
+        connector.data_entities_processor.source_accounts.return_value.before_grants = AsyncMock(return_value=True)  # checked in its own tests
         connector._user_read_unfinished = True  # no user map: the grant's own email is only used after a cut-short user read
         connector._licensed_account_ids = {"a1"}  # a licensed account the cut-short read did not show
         connector.data_source = MagicMock()
@@ -744,9 +747,15 @@ class TestJiraFullSync:
             connector._update_issues_sync_checkpoint = AsyncMock()
             connector._handle_issue_deletions = AsyncMock()
             connector.notify = AsyncMock()
-            await connector.run_sync()
+            # Product access read without the account: the sync stops after the unlink, before any content.
+            stops = licensed is not None and "a1" not in licensed
+            with pytest.raises(ReconnectRequiredError) if stops else contextlib.nullcontext():
+                await connector.run_sync()
         assert len(_links(dep)) == (1 if linked else 0)
         assert dep.unlink_authenticator.await_args_list == ([] if linked else [call("conn-jira-1")])
+        if stops:
+            connector._sync_user_groups.assert_not_awaited()
+            connector._fetch_projects.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_an_account_this_process_never_read_keeps_the_link(self) -> None:
@@ -944,7 +953,8 @@ class TestJiraFullSync:
         with patch("app.connectors.sources.atlassian.jira_cloud.connector.load_connector_filters",
                    new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection())), \
                 patch("app.connectors.sources.atlassian.jira_cloud.connector.absent_accounts_due",
-                      new_callable=AsyncMock, return_value=(False, False)):
+                      new_callable=AsyncMock, return_value=(False, False)), \
+                (pytest.raises(ReconnectRequiredError) if decision == "unlink" else contextlib.nullcontext()):
             await connector.run_sync()
         assert len(_links(dep)) == (1 if decision == "link" else 0)
         assert dep.unlink_authenticator.await_count == (1 if decision == "unlink" else 0)

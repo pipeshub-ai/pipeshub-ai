@@ -31,8 +31,8 @@ class LinkingRecordsDb(FakeRecordsDb):
         super().__init__()
         self.parent_of: dict[str, str] = {}
 
-    def _store(self, record: Record) -> None:
-        super()._store(record)
+    def _store(self, record: Record, **kw: object) -> None:
+        super()._store(record, **kw)
         # A write links a record to the parent its reference names, and to no other.
         self.parent_of.pop(record.id, None)
         parent = self.records.get(record.parent_external_record_id or "")
@@ -58,8 +58,8 @@ class FullSyncRecordsDb(LinkingRecordsDb):
         super().__init__()
         self.written: set[str] = set()
 
-    def _store(self, record: Record) -> None:
-        super()._store(record)
+    def _store(self, record: Record, **kw: object) -> None:
+        super()._store(record, **kw)
         self.written.add(record.id)
 
     async def on_updated_record_permissions(self, record: Record, permissions: list) -> None:

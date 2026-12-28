@@ -2,7 +2,7 @@ export { MoveFolderSidebar } from './move-folder-sidebar';
 export type { MoveFolderSidebarProps } from './move-folder-sidebar';
 export { CreateFolderDialog } from './create-folder-dialog';
 export type { CreateFolderDialogProps } from './create-folder-dialog';
-export { UploadDataSidebar } from './upload-data-sidebar';
+export { UploadDataSidebar, readDroppedItems } from './upload-data-sidebar';
 export type { UploadDataSidebarProps, UploadFileItem } from './upload-data-sidebar';
 export { ReplaceFileDialog } from './replace-file-dialog';
 export { DeleteConfirmationDialog } from './delete-confirmation-dialog';

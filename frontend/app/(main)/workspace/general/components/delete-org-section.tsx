@@ -19,9 +19,9 @@ export interface DeleteOrgSectionProps {
 }
 
 /**
- * General › Delete organization: the typed-name delete. The organization and
- * its data are deleted at once and everyone is signed out; nothing can bring
- * it back, so the dialog says so before the name is typed.
+ * General › Delete organization: the typed-name delete. Everyone is signed out
+ * at once and nothing can bring it back; the stored data goes later, if the
+ * server erases at all. The dialog says so before the name is typed.
  */
 export function DeleteOrgSection({ orgName, confirmName }: DeleteOrgSectionProps) {
   const { t } = useTranslation();

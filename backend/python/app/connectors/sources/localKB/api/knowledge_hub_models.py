@@ -1,5 +1,6 @@
 """Knowledge Hub Unified Browse API Request and Response Models"""
 
+from collections.abc import Callable
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
@@ -7,6 +8,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
 )
@@ -46,6 +48,7 @@ class IncludeOption(str, Enum):
     COUNTS = "counts"
     AVAILABLE_FILTERS = "availableFilters"
     PERMISSIONS = "permissions"
+    EXACT_TOTAL = "exactTotal"
 
 # Request Models
 class DateRangeFilter(BaseModel):
@@ -146,6 +149,7 @@ class PaginationInfo(BaseModel):
     limit: int = Field(..., description="Items per page")
     totalItems: int = Field(..., description="Total number of items; may not be exact when `totalCapped` is true")
     totalCapped: bool = Field(False, description="True when `totalItems` may not be exact (usually lower); page with `hasNext` and `nextCursor`, not the total")
+    exactTotalAvailable: bool = Field(False, description="True when `totalItems` is a quick lower bound and the same request with `include=exactTotal` counts every item, which can take a few seconds")
     hasNext: bool = Field(..., description="Whether there is a next page")
     hasPrev: bool = Field(..., description="Whether there is a previous page")
     startIndex: Optional[int] = Field(None, description="1-based index of the first item on this page")
@@ -256,6 +260,22 @@ class KnowledgeHubNodesResponse(BaseModel):
     typed_records: Optional[Dict[str, Any]] = Field(None, description="Typed Record instances keyed by record ID (only when include_typed_records is requested)")
 
     model_config = ConfigDict(extra="allow")
+
+    # Not part of the API: see ``cursor_after``.
+    _cursor_after: Optional[Callable[[int], str]] = PrivateAttr(default=None)
+
+    def offer_cursors(self, cursor_after: Optional[Callable[[int], str]]) -> None:
+        self._cursor_after = cursor_after
+
+    def cursor_after(self, item_id: str) -> Optional[str]:
+        """The cursor that goes on after ``item_id``, for a caller that shows the items up to it and no more;
+        None where cursors are not handed out."""
+        if self._cursor_after is None:
+            return None
+        for count, item in enumerate(self.items, 1):
+            if item.id == item_id:
+                return self._cursor_after(count)
+        return None
 
 class KnowledgeHubErrorResponse(BaseModel):
     """Response model for errors"""

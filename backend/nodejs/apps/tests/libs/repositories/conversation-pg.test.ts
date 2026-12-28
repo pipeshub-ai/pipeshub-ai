@@ -117,9 +117,9 @@ describe('PostgreSQL session list statements', () => {
 
   it('keeps the document store’s order: missing first when ascending, last when descending, the id breaks ties in the sort direction', () => {
     const text = (pageStatement(base({ sort: { title: 1 } }), true) as { text: string }).text
-    expect(text).to.include('title ASC NULLS FIRST, d.id ASC')
+    expect(text).to.include("THEN 'Untitled' ELSE d.title END ASC NULLS FIRST, d.id ASC")
     const down = (pageStatement(base({ sort: { title: -1 } }), true) as { text: string }).text
-    expect(down).to.include('title DESC NULLS LAST, d.id DESC')
+    expect(down).to.include('ELSE d.title END DESC NULLS LAST, d.id DESC')
   })
 })
 
@@ -195,8 +195,9 @@ describe('PostgreSQL conversation row shapes', () => {
     expect(f.source).to.equal('user')
     expect(f.categories).to.deep.equal([])
     expect(f.timestamp).to.be.a('number')
-    const meta = storedCitationMetadata({ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId: O, recordId: 'r', bounding_box: [{ x: 1, y: 2 }] } as never })
+    const meta = storedCitationMetadata({ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId: O, recordId: 'r', slideNumber: 5, bounding_box: [{ x: 1, y: 2 }] } as never })
     expect(meta.recordVersion).to.equal(0)
+    expect(meta.slideNumber).to.equal(5)
     expect(meta.previewRenderable).to.equal(true)
     expect((meta.bounding_box as Array<{ _id: string }>)[0]?._id).to.match(/^[0-9a-f]{24}$/)
   })

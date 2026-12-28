@@ -34,6 +34,7 @@ from connectors.github_teams.sim_world import (
     GithubWorld,
     drop,
     fault,
+    indexed,
     succeeded,
     throttle,
 )
@@ -58,7 +59,7 @@ EXPECTED_ROUTES = {
     "GET /repos/acme/widgets", "GET /repositories/{n}", "GET /repos/acme/widgets/collaborators",
     "GET /repos/acme/widgets/branches/main", "GET /repos/acme/widgets/contents/.gitattributes",
     "GET /repos/acme/widgets/issues", "GET /repos/acme/widgets/issues/{n}", "GET /repos/acme/widgets/issues/{n}/comments",
-    "GET /repos/acme/widgets/issues/{n}/dependencies/blocking",
+    "GET /repos/acme/widgets/issues/{n}/dependencies/blocking", "GET /repos/acme/widgets/milestones",
     "GET /repos/acme/widgets/pulls", "GET /repos/acme/widgets/pulls/{n}", "GET /repos/acme/widgets/pulls/{n}/comments",
     "GET /repos/acme/widgets/pulls/{n}/commits", "GET /repos/acme/widgets/pulls/{n}/files",
     "GET /repos/acme/widgets/pulls/{n}/reviews",
@@ -69,6 +70,7 @@ EXPECTED_ROUTES = {
 # next run read the endpoints, is the run allowed to report success while a rule fires).
 ONE_SHOT = [r"^/rate_limit$", r"^/user$", r"^/orgs/acme/members$", r"^/orgs/acme/outside_collaborators$", r"^/repos/acme/widgets$",
             r"/collaborators$", r"/issues$", r"/issues/1$", r"/issues/1/comments$", r"/issues/5/dependencies/blocking$",
+            r"/milestones$",
             r"/pulls$", r"/pulls/6/(files|reviews)$", r"/pulls/6/comments$", r"/pulls/6/commits$",
             r"/git/trees/", r"/git/blobs/"]
 
@@ -77,7 +79,7 @@ GROUPS: dict[str, tuple[list[dict], list[dict]]] = {
                [{"op": "add_issue", "repo": "widgets", "title": "People change"}]),
     "repository": ([fault(r"^/repos/acme/widgets$"), fault(r"^/repositories/\d+$"), fault(r"/branches/main$")],
                    [{"op": "add_issue", "repo": "widgets", "title": "Repository change"}]),
-    "issues": ([fault(r"/issues$"), fault(r"/issues/\d+/comments$")],
+    "issues": ([fault(r"/issues$"), fault(r"/issues/\d+/comments$"), fault(r"/milestones$")],
                [{"op": "add_issue", "repo": "widgets", "title": "Issue change", "key": "chg",
                  "comments": [{"user": "bob", "body": "late"}]},
                 {"op": "add_issue", "repo": "widgets", "title": "Blocks chg", "blocking": ["chg"]}]),
@@ -115,6 +117,7 @@ class TestGithubSimFailure:
     async def test_tc_ghsim_fail_001_the_routes_a_sync_calls(self, github_world: GithubWorld) -> None:
         w = github_world
         assert succeeded(await w.start(acme(), ops=rich()))
+        await indexed(w)  # a file's blob and an issue's comments are read when they are indexed, not by the sync
         # a pull request's commits, files, reviews and comments are read when it is streamed, not by the sync
         await w.stream(f"{w.repo_id()}/pull/6")
         called = normalised(w.sim.routes())

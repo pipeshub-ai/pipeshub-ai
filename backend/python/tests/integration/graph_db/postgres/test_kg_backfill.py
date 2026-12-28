@@ -26,6 +26,7 @@ from app.services.graph_db.postgres.kg.verify import (
 )
 from app.services.graph_db.postgres.kg.writers import RECORD_COLS, KgWriter
 
+from .kg_fresh import difference_lines, verify_as_read
 from .pg_support import new_org
 from .test_kg_derivation import ctx, edge, prov
 from .test_kg_projection import add_edge, delete_edge
@@ -538,16 +539,19 @@ async def test_the_verify_names_a_grant_no_node_explains_and_a_closure_row_no_us
     assert not res.ok and any(m.startswith(f"c|{ghost_user}|{user}|0") for m in res.extra), res.extra
 
 
-async def test_a_row_of_the_log_that_cannot_be_read_makes_the_connector_not_current_even_when_nothing_else_does(pg_db) -> None:
-    """The row is logged under a connector that is known and links nothing, so the poison check is the only thing that can refuse."""
+async def test_a_row_of_the_log_that_cannot_be_read_keeps_the_connector_it_waits_on_off_and_no_other(pg_db) -> None:
+    """No drain takes the row, so its connector is not current until an operator drops it; another connector that nothing links to it stays current."""
     p, org = await fresh_world(pg_db)
     assert (await bf.backfill(pg_db, org, "app1", page=4)).flipped and (await bf.backfill(pg_db, org, "app2", page=4)).flipped
 
     log_row = "INSERT INTO kg.graph_changes (org_id, app_id, ends) VALUES ($1, 'app2', ARRAY[$2])"
     await _admin(log_row, org, "3:x1")
-    assert await is_current(pg_db, org, "app1")                               # a readable change of another known connector that links nothing
     await _admin(log_row, org, "nope")
-    assert not await is_current(pg_db, org, "app1")
+    assert await is_current(pg_db, org, "app1") and not await is_current(pg_db, org, "app2")
+    await drain_org(pg_db, org)
+    assert await is_current(pg_db, org, "app1") and not await is_current(pg_db, org, "app2")
+    await drainer.purge_quarantined(pg_db, org)
+    assert await is_current(pg_db, org, "app2")
 
 
 # ---- F2: the reader's question ------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -584,6 +588,21 @@ async def test_kg_answers_for_a_connector_only_in_enforce_at_this_code_verified_
     with ctx(org):
         await p.batch_upsert_nodes([{"_key": "f1", "orgId": org, "recordName": "Renamed", "connectorId": "app1", "recordType": "FILE", "origin": "CONNECTOR"}], "records")
     assert not await serves(pg_db, org, "app1")                                 # a change waits
+
+
+async def test_what_the_fault_tests_print_of_a_row_that_differs_says_whether_readers_answered_from_it(pg_db) -> None:
+    p, org = await shadowed(pg_db)
+    assert (await bf.backfill(pg_db, org, "app2", page=4)).flipped      # the whole organisation is compared, so its other connector is copied too
+    await bf.promote(pg_db, org, "app1")
+    assert await verify_as_read(pg_db, org, "app1") == [] and await difference_lines(p, org) == []
+    sk = await sk_of(pg_db, org, ("records", "f2"))
+    await corrupt(pg_db, org, lambda tx, w: w.records_delete([sk]))
+    found = await verify_as_read(pg_db, org, "app1")
+    assert found[0].startswith("app1: a row can be read with a wrong value while its connector is ON the readers (mode enforce")
+    assert any("records/f2" in line for line in found[1:]), found
+    assert any("'f2'" in line or "records f2:" in line for line in await difference_lines(p, org))
+    await bf.demote(pg_db, org, "app1")
+    assert (await verify_as_read(pg_db, org, "app1"))[0].startswith("app1: kg differs from the graph while its connector is off the readers (mode legacy")
 
 
 # ---- F3: what the verify also names ----------------------------------------------------------------------------------------------------------------------------------------------

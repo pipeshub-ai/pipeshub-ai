@@ -19,6 +19,32 @@ globalThis.ResizeObserver ??= class {
 
 afterEach(() => cleanup());
 
+describe('EntityRowActionMenu on desktop', () => {
+  it('does not run an action again while it is still running', async () => {
+    let finish = () => {};
+    const onResend = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(
+      <Theme>
+        <EntityRowActionMenu actions={[{ icon: 'send', label: 'Resend invite', onClick: onResend }]} />
+      </Theme>,
+    );
+    const pick = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+      const item = await screen.findByRole('menuitem', { name: 'Resend invite' });
+      await act(async () => {
+        fireEvent.click(item);
+      });
+    };
+    await pick();
+    await pick();
+    expect(onResend).toHaveBeenCalledOnce();
+
+    await act(async () => finish());
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Resend invite' }));
+    expect(onResend).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('EntityRowActionMenu tooltip on desktop', () => {
   it('leaves Escape for the panel an item opened', async () => {
     const onTokens = vi.fn();

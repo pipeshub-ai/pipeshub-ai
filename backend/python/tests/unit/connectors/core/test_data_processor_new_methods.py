@@ -62,6 +62,7 @@ def _make_tx_store():
     tx.delete_user_group_by_id = AsyncMock()
     tx.batch_create_edges = AsyncMock()
     tx.get_app_creator_user = AsyncMock(return_value=None)
+    tx.get_existing_keys = AsyncMock(side_effect=lambda _collection, keys: set(keys))
     return tx
 
 
@@ -557,6 +558,34 @@ class TestMigrateGroupPermissionsToUser:
         result = await proc.migrate_group_permissions_to_user("group-1", "alice@x.com", "conn-1", tx)
         assert result is True
         tx.batch_create_edges.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_grant_whose_node_is_gone_is_left_out_and_the_others_move(self) -> None:
+        proc, tx = _make_processor()
+        tx.get_user_by_email.return_value = _make_user()
+        records, groups = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
+        tx.get_edges_from_node.return_value = [
+            {"_to": f"{records}/there", "role": "READER"}, {"_to": f"{records}/gone", "role": "READER"}, {"_to": f"{groups}/gone", "role": "WRITER"},
+            {"_to": f"{groups}/shared", "role": "READER"},
+        ]
+        # a key is looked up in its own collection only: `shared` is a record's, so the grant into the group of that key is left out
+        tx.get_existing_keys = AsyncMock(side_effect=lambda collection, _keys: {records: {"there", "shared"}, groups: {"there"}}[collection])
+
+        assert await proc.migrate_group_permissions_to_user("group-1", "alice@x.com", "conn-1", tx) is True
+        (edges,), _ = tx.batch_create_edges.await_args
+        assert [(e["to_collection"], e["to_id"]) for e in edges] == [(records, "there")]
+        proc.logger.info.assert_called_once_with("Permissions into missing nodes were not moved", extra={"group_id": "group-1", "skipped_count": 3})
+
+    @pytest.mark.asyncio
+    async def test_an_unread_node_list_moves_nothing(self) -> None:
+        proc, tx = _make_processor()
+        tx.get_user_by_email.return_value = _make_user()
+        tx.get_edges_from_node.return_value = [{"_to": f"{CollectionNames.RECORDS.value}/rec-1", "role": "READER"}]
+        tx.get_existing_keys = AsyncMock(side_effect=ConnectionError("graph read failed"))
+
+        with pytest.raises(ConnectionError):
+            await proc.migrate_group_permissions_to_user("group-1", "alice@x.com", "conn-1", tx)
+        tx.batch_create_edges.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_upgrades_existing_permission(self):

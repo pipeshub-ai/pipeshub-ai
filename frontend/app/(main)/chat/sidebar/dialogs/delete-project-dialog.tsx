@@ -61,7 +61,7 @@ export function DeleteProjectDialog({
           <Flex gap="2" justify="end">
             <LoadingButton
               type="button"
-              variant="soft"
+              variant="outline"
               color="gray"
               size="2"
               onClick={() => onOpenChange(false)}

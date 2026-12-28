@@ -3,7 +3,8 @@
 * docker-compose.yml and env.template leave INTERNAL_ROUTES_PUBLIC_ACCESS blank, which the app reads as deny on either
   profile. That is safe because each deployment's own callers reach Node over loopback (the tests below check how).
 * The Redis and MongoDB containers exit non-zero, naming the variable, when the profile is hardened and their
-  password is empty, unless STORE_AUTH_CHECK=warn. The compatibility profile is unchanged (they start and warn).
+  password is empty, unless STORE_AUTH_CHECK=warn. The compatibility profile, chosen, is unchanged (they start and
+  warn).
 
 The store commands are read from the shipped file and run with `sh`/`bash` against stub binaries: no Docker.
 """
@@ -158,7 +159,9 @@ def _mongo(tmp_path: Path, env: dict[str, str]) -> subprocess.CompletedProcess[s
 
 
 HARDENED = ["1", "true", "TRUE", "yes", "On", " true ", "\ttrue\t", "\non\n"]
-COMPAT = ["", "false", "0", "no", "off"]
+# A profile chosen as compatibility. Unset (no profile at all) starts open only over existing data:
+# test_sec_d_store_auth.py, test_an_open_store_starts_only_over_existing_data_or_by_choice.
+COMPAT = ["false", "0", "no", "off"]
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash is needed to run the compose entrypoint")

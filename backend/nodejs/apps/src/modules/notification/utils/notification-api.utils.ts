@@ -1,6 +1,11 @@
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { isValidId } from '../../../libs/repositories/ids';
-import type { NotificationScope } from '../../../libs/repositories/notification/types';
+import { shownNotice } from '../../../libs/utils/shown-notice';
+import type {
+  NotificationRow,
+  NotificationScope,
+} from '../../../libs/repositories/notification/types';
+import { hasKnowledgeLimit } from '../../oauth_provider/types/knowledge_limit';
 
 export const NOTIFICATION_RETENTION_DAYS = 30;
 export const DEFAULT_PAGE_SIZE = 20;
@@ -49,19 +54,75 @@ export function resolveNotificationAuthContext(
 }
 
 /**
- * Chat notices quote chat titles and messages, so a token without `conversation:read` never sees
- * or changes one. Browser sessions carry no scopes and see every notice.
+ * `chat.*` notices quote chat titles and messages, so a token without `conversation:read` never sees
+ * or changes one; other notices about a chat it sees through `rowForToken`. A token limited to certain
+ * knowledge never sees, counts or changes a notice of an agent run, a workflow or a file made in one
+ * (`RUN_NOTICE_TYPES`). Browser sessions carry no scopes and no limit, and see every notice.
  */
 export function buildTokenScopeFilter(
   user: Record<string, unknown> | undefined,
-): Pick<NotificationScope, 'hideChatNotices'> {
-  if (user?.isOAuth !== true) {
-    return {};
+): Pick<NotificationScope, 'hideChatNotices' | 'withoutRuns'> {
+  const scopes = Array.isArray(user?.oauthScopes) ? user.oauthScopes : [];
+  return {
+    ...(user?.isOAuth === true &&
+    !scopes.includes(OAuthScopeNames.CONVERSATION_READ)
+      ? { hideChatNotices: true }
+      : {}),
+    ...(hasKnowledgeLimit(user) ? { withoutRuns: true } : {}),
+  };
+}
+
+/** Kinds about a chat that keep its id only in their words and `dedupeKey`. */
+const ABOUT_A_CHAT = /^sharedChat\./;
+/** Kinds about a chat whose title is fixed words, not the chat's own title. */
+const FIXED_TITLE = /^(sharedChat\.|chatShared$|AGENT_SCHEDULE_)/;
+/** The payload fields that name neither the chat nor anything said in it. */
+const NOT_THE_CHAT = new Set([
+  'agentKey',
+  'costCapIgnored',
+  'cutShort',
+  'deadlineAt',
+  'finished',
+  'runner',
+  'scheduleId',
+  'scheduleName',
+  'sharedBy',
+  'sharerName',
+  'status',
+]);
+
+/**
+ * The row as a token without `conversation:read` may see it: a notice that leads to a chat keeps what happened and when,
+ * without the chat's title, id, link or text. Every other row, and every row for any other caller, is returned whole, as
+ * it is shown (`shownNotice`).
+ */
+export function rowForToken(
+  user: Record<string, unknown> | undefined,
+  stored: NotificationRow,
+): NotificationRow {
+  const row = shownNotice(stored);
+  if (buildTokenScopeFilter(user).hideChatNotices !== true) return row;
+  const fields = Object.keys(row.payload ?? {});
+  const aboutAChat =
+    ABOUT_A_CHAT.test(row.type) ||
+    fields.includes('conversationId') ||
+    fields.includes('sessionId') ||
+    fields.includes('chatTitle') ||
+    row.redirectLink?.includes('conversationId=') === true;
+  if (!aboutAChat) return row;
+  const shown = { ...row };
+  if (!FIXED_TITLE.test(row.type)) delete shown.title;
+  // it quotes the chat's title or its answer
+  delete shown.message;
+  delete shown.redirectLink;
+  // it holds the chat's id
+  delete shown.dedupeKey;
+  if (row.payload) {
+    shown.payload = Object.fromEntries(
+      Object.entries(row.payload).filter(([key]) => NOT_THE_CHAT.has(key)),
+    );
   }
-  const scopes = Array.isArray(user.oauthScopes) ? user.oauthScopes : [];
-  return scopes.includes(OAuthScopeNames.CONVERSATION_READ)
-    ? {}
-    : { hideChatNotices: true };
+  return shown;
 }
 
 export function clampPageSize(raw: unknown): number {
@@ -104,7 +165,10 @@ export function decodeCursor(raw: string): NotificationCursor {
 }
 
 export function toIdString(value: unknown): string | null {
-  if (value == null || typeof (value as { toString?: () => string }).toString !== 'function') {
+  if (
+    value == null ||
+    typeof (value as { toString?: () => string }).toString !== 'function'
+  ) {
     return null;
   }
   const asString = String(value);
@@ -131,8 +195,7 @@ export function paginateResults<T>(
   const hasMore = rows.length > limit;
   const notifications = hasMore ? rows.slice(0, limit) : rows;
   const last = notifications[notifications.length - 1] as
-    | { createdAt?: unknown; _id?: unknown }
-    | undefined;
+    { createdAt?: unknown; _id?: unknown } | undefined;
   const createdAt = last ? toDate(last.createdAt) : null;
   const objectId = last ? toIdString(last._id) : null;
   const cursor =

@@ -26,7 +26,10 @@ from app.core.org_context import (
     for_org,
     system,
 )
-from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.mode import (
+    graph_serves_scope_fields,
+    scope_fields_enabled,
+)
 from app.services.permissions.pending import (
     MAX_PENDING_ROOTS,
     PendingOverflow,
@@ -122,6 +125,10 @@ class ScopeGenerationError(RuntimeError):
     """The connector's structure generation could not be written: the stamps cannot be called current."""
 
 
+class ScopeConnectorGone(ScopeGenerationError):
+    """The connector whose generation should move has no document."""
+
+
 class ScopeGenerationConflict(ScopeGenerationError):
     """Another transaction wrote the connector's generation first (an ArangoDB write-write conflict). The store reports it as
     transient, so the whole block is run again, which rereads the generation."""
@@ -139,7 +146,7 @@ async def bump_generation_in(tx_store: Any, connector_id: str, roots: Collection
     the bump alone leaves the connector not current until a full pass."""
     graph = tx_store.graph_provider
     try:
-        new = await graph.increment_node_field(connector_id, CollectionNames.APPS.value, GENERATION_KEY, tx_store.txn)
+        new = await graph.increment_node_field(connector_id, CollectionNames.APPS.value, GENERATION_KEY, transaction=tx_store.txn)
         if new is not None and roots and not tx_store.explicit:
             await _add_roots(graph, connector_id, roots, new, tx_store.txn)
         elif new is not None and roots:
@@ -155,7 +162,7 @@ async def bump_generation_in(tx_store: Any, connector_id: str, roots: Collection
             raise ScopeGenerationConflict(f"another writer moved the structure generation of {connector_id} first") from exc
         raise
     if new is None:
-        raise ScopeGenerationError(f"could not bump the structure generation of {connector_id}: no such connector")
+        raise ScopeConnectorGone(f"could not bump the structure generation of {connector_id}: no such connector")
     return new
 
 
@@ -427,15 +434,25 @@ async def leaving_vrid(graph_provider: Any, record_key: str, vrid: str, logger: 
     A process that dies inside the window leaves the write opened with a lease (`open_write`); once the lease has run out the sweep registers the
     roots itself and closes the write (`recover_expired_writes`), which is what recovers it without an operator. Until then the connector is not
     current. A body with long steps calls ``renew()`` on the handle this yields before each of them and before the graph write."""
+    async with leaving_vrids(graph_provider, {record_key}, [vrid], logger) as opened:
+        yield opened
+
+
+@contextlib.asynccontextmanager
+async def leaving_vrids(
+    graph_provider: Any, record_keys: Collection[str], vrids: Collection[str], logger: logging.Logger | None = None,  # noqa: ANN401
+) -> AsyncIterator[OpenWrites | None]:
+    """`leaving_vrid` for one write that takes all of ``record_keys`` off ``vrids``: one open write per connector, not one per virtual record."""
     log = logger or logging.getLogger(__name__)
     by_connector: dict[str, list[str]] = {}
     try:
-        for doc in await graph_provider.get_nodes_by_field_in(CollectionNames.RECORDS.value, "virtualRecordId", [vrid], raise_on_error=True):
+        for doc in await graph_provider.get_nodes_by_field_in(CollectionNames.RECORDS.value, "virtualRecordId", list(vrids), raise_on_error=True):
             key = str(doc.get("_key") or doc.get("id") or "")
-            if key and key != record_key and doc.get("connectorId"):
+            if key and key not in record_keys and doc.get("connectorId"):
                 by_connector.setdefault(str(doc["connectorId"]), []).append(key)
     except Exception:
-        log.exception("could not read the records sharing virtual record %s: marking the organisation's connectors instead", vrid)
+        log.exception("could not read the records sharing %d virtual record(s) (%s): marking the organisation's connectors instead",
+                      len(vrids), ", ".join(list(vrids)[:3]))
         await _mark_organisation(graph_provider, log, before_write=True)
         try:
             yield None
@@ -544,7 +561,7 @@ async def note_structure_change(graph_provider: Any, connector_id: str | None, l
     """`mark_scope_dirty` for a caller that must not fail on it (its structural write is done): only while the scope fields are on, and a
     connector it cannot record is logged at error (`mark_scope_dirty` has already tried the unsafe mark). Returns False when the change
     could not be recorded, so a caller that must not finish without it (a migration) can stay pending."""
-    if not scope_fields_enabled():
+    if not scope_fields_enabled() or not graph_serves_scope_fields(graph_provider):
         return True
     try:
         await mark_scope_dirty(graph_provider, connector_id)
@@ -558,7 +575,7 @@ async def note_org_structure_change(graph_provider: Any, org_id: str | None, log
     """The same for a write that touched an unknown set of the organisation's connectors (a node purge, a migration): every connector of
     the organisation, or of every organisation when ``org_id`` is None. Returns False when the organisations or their connectors could not
     be listed, or a connector could not be recorded: the change is then not recorded everywhere (logged), and a migration stays pending."""
-    if not scope_fields_enabled():
+    if not scope_fields_enabled() or not graph_serves_scope_fields(graph_provider):
         return True
     log = logger or logging.getLogger(__name__)
     try:
