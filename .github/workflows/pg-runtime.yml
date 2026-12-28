@@ -483,7 +483,7 @@ jobs:
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
           args=(tests/integration/graph_db/postgres -m "integration and not stress" -p no:cacheprovider -p pg_runtime_shards --pg-shard ${{ matrix.shard }})
           # postgres/test_people_filter.py's generated worlds: 3 per pull request, 200 fresh ones each night.
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)) RECORD_ROWS_SEED="$GITHUB_RUN_ID"; fi
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-graph.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --durations=30 --junitxml="$RUNNER_TEMP/py-graph-junit.xml"
 
@@ -578,8 +578,10 @@ jobs:
           fi
           # The Knowledge Hub placement gap is a strict xfail that raises only PlacementMismatch: it ran, so it passes; a skip there still fails.
           # So is the hidden-volume time gap: only a time over the ratio is an expected failure, a wrong answer fails.
+          # So is the rows gap of a collection's records that were not uploaded: only the three records it names may be missing.
           python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}" --allow-xfail 'test_record_parent_twins_pg::' \
-            --allow-xfail 'test_record_rows_hidden_volume_pg::'
+            --allow-xfail 'test_record_rows_hidden_volume_pg::' \
+            --allow-xfail 'test_record_rows_pg::test_rows_of_a_collection_with_records_that_were_not_uploaded'
 
   # Every graph case runs in exactly one shard. It collects the folder and every shard (a few minutes), so it is a job of its own:
   # in a shard's job it ran after the tests and the job timeout cut it off (python (17, 4) was cancelled after all its tests passed).
