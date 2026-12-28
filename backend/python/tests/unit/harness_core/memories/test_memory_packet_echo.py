@@ -10,6 +10,8 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from harness_core.context.notes import RESOLVED_NOTES_FOLD_VERSION
 from harness_core.journal import LegacyImport
 from harness_core.journal.types import CompactAsk
@@ -21,16 +23,17 @@ from harness_core.memories.packet import (
     PACKET_SLOT,
     MemoryPacketStep,
     PacketCandidate,
-    PacketContextShaper,
     Passage,
     packet_note,
 )
 from harness_core.memories.passage_recall import PassageRecall
 from harness_core.memories.recall_tool import REPEATED_NOTE, RecallMemoriesTool
-from harness_core.testing.durable_ports import PassThroughTurnShaper
+from harness_core.testing import Reply, ToolCallSpec
+from harness_core.testing.model_types import Usage
 from harness_core.testing.run_spec import minimal_run_spec
 from tests.support.log_capture import logged_line
 from tests.unit.harness_core.context.kernel_support import answered, compiler, looked_up
+from tests.unit.harness_core.context.test_request_too_large import Window
 from tests.unit.harness_core.durable.support import ORG, SESSION, World, reply, scripted
 from tests.unit.harness_core.durable.test_slash2_c2_compact import WRITERS, Summaries
 from tests.unit.harness_core.memories import test_recall_passages as recall
@@ -48,10 +51,7 @@ from tests.unit.harness_core.memories.test_memory_packet import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    import pytest
-
     from harness_core.kernel.core.messages import Message
-    from harness_core.kernel.durable.ports import ModelCall
 
 
 def _step(gate: Gate, index: Index, run_id: str = "run-1") -> MemoryPacketStep:
@@ -269,33 +269,70 @@ def _recall(gate: recall.Gate, index: recall.Index, held: list[Message]) -> Reca
     return RecallMemoriesTool(None, [], passages=PassageRecall(gate, index, log=LOG), held=held)
 
 
-async def test_pe15_recall_leaves_out_what_the_current_request_holds_and_gives_back_a_turn_compacted_mid_run() -> None:
+async def _no_wait(seconds: float) -> None:
+    del seconds
+
+
+def _recalled(call_id: str) -> Reply:
+    return Reply(tool_calls=[ToolCallSpec(id=call_id, name="recall_memories", args={"query": "offsite"})],
+                 usage=Usage(input_tokens=300, output_tokens=10))
+
+
+async def _recall_mid_run(*, compiled: bool, observed: bool = True) -> tuple[list[str], Window]:
+    """Run-1 said VENUE; run-2 recalls "offsite", grows past the window so run-1's turn is compacted, recalls again."""
+    world = World(extension_writers=WRITERS)
+    world.tools.add("lookup", _lookup, tags=[("category", "read")])  # type: ignore[arg-type]
     held: list[Message] = []
-    shaper = PacketContextShaper(PassThroughTurnShaper(), None, log=LOG, held=held)
     # One tool across both requests, as a run holds it: its query cache and shown passages carry over.
     tool = _recall(recall.Gate([VENUE, DATE]), recall.Index([VENUE, DATE]), held)
-    state: Any = None  # the pass-through shaper reads no run state
-    first = _call([UserMessage(content=VENUE.text), _said("noted"), UserMessage(content="offsite?")])
-    await shaper.shape(first, 1, state)
-    text = str((await tool.execute(query="offsite")).data)
-    assert DATE.text in text and VENUE.text not in text
-    # The request after a compaction: the turn is a summary now, so its words are memory again. The same query is not
-    # "searched already" (the first answer left out what the request held); DATE was given by the first call.
-    summary = UserMessage(content=f"summary: {VENUE.text}", injected=True)
-    await shaper.shape(_call([summary, UserMessage(content="offsite?")]), 2, state)
-    text = str((await tool.execute(query="offsite")).data)
-    assert VENUE.text in text and DATE.text not in text
+    answers: list[str] = []
+
+    async def recall_memories(args: Any, _ctx: Any) -> Any:  # noqa: ANN401
+        from harness_core.kernel.durable import ToolExecution
+
+        answers.append(str((await tool.execute(query=args["query"])).data))
+        return ToolExecution(status="ok", content={"text": answers[-1]})
+
+    world.tools.add("recall_memories", recall_memories, tags=[("category", "read")])  # type: ignore[arg-type]
+    world.admit("run-1", text=VENUE.text, max_turns=4)
+    _, port = scripted(reply("noted"))
+    assert (await world.run(world.kernel(port, context=compiler() if compiled else None), "run-1")).status == "completed"
+    world.admit("run-2", text="and the date?", max_turns=12)
+    _, port = scripted(_recalled("call-r0"), *(looked_up(300, f"q{i}") for i in range(5)), _recalled("call-r1"),
+                       answered())
+    window = Window(port, limit=14_000)
+    context = {"context": compiler(strategy=Summaries())} if compiled else {
+        "compactor": compiler(strategy=Summaries()), "auto_compact": True}
+    observer = (lambda call: held.__setitem__(slice(None), call.messages)) if observed else None
+    kernel = world.kernel(window, request_observer=observer, sleep=_no_wait, **context)  # type: ignore[arg-type]
+    assert (await world.run(kernel, "run-2")).status == "completed"
+    assert window.refused >= 1 and world.events("context.compacted", run_id="run-2"), "run-1's turn was compacted"
+    return answers, window
+
+
+@pytest.mark.parametrize("compiled", [True, False], ids=["compiler_on", "compiler_off"])
+async def test_pe15_driver_recall_leaves_out_what_the_request_holds_and_gives_back_a_turn_compacted_mid_run(
+    compiled: bool,
+) -> None:
+    (first, second), window = await _recall_mid_run(compiled=compiled)
+    assert DATE.text in first and VENUE.text not in first, "run-1's turn is in the request: not memory"
+    last = window.sent[-1].messages
+    assert not any(isinstance(m, UserMessage) and not m.injected and m.content == VENUE.text for m in last)
+    # The turn is a summary now, so its words are memory again. The same query is not "searched already" (the first
+    # answer left out what the request held); DATE was given by the first call.
+    assert VENUE.text in second and DATE.text not in second and second != REPEATED_NOTE
+
+
+@pytest.mark.parametrize("compiled", [True, False], ids=["compiler_on", "compiler_off"])
+async def test_pe15b_driver_with_no_request_observer_the_held_turn_is_served(compiled: bool) -> None:
+    (first, _), _ = await _recall_mid_run(compiled=compiled, observed=False)
+    assert VENUE.text in first
 
 
 async def test_pe16_recall_with_no_request_seen_leaves_nothing_out() -> None:
     text = str((await _recall(recall.Gate([VENUE]), recall.Index([VENUE]), []).execute(query="offsite")).data)
     assert VENUE.text in text
 
-
-def _call(messages: list[Message]) -> ModelCall:
-    from harness_core.kernel.durable.ports import ModelCall
-
-    return ModelCall(messages, None, None, {}, len(messages) - 1)
 
 
 
