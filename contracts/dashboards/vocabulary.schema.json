@@ -128,7 +128,8 @@
         "recipient",
         "lead",
         "mentioned",
-        "involved"
+        "involved",
+        "commenter"
       ]
     },
     "RecordType": {
@@ -246,6 +247,7 @@
         "field:cycle:iteration",
         "field:iterations:iteration",
         "role:participant:involved",
+        "role:commented:commenter",
         "record_type:ISSUE:TICKET"
       ]
     },

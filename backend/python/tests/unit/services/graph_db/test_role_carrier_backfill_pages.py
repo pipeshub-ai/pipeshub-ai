@@ -222,3 +222,74 @@ class TestArango:
         # A cursor left by another version is not resumed, and "done" is read against this one.
         assert "OLD.roleCarriersScan == @version" in claim.args[0]
         assert "SPONSORED_BY" in page.args[1]["edges"]
+
+
+# ---------------------------------------------------------------- carried forward over an added edge type
+
+SUPERSEDED = utils.superseded_role_carriers_version()
+
+
+def test_the_superseded_version_is_the_one_connectors_were_completed_under_before_commenters() -> None:
+    # The version every connector completed under before COMMENTED_BY joined the set: a stored set exact for it is the
+    # one the carry-forward takes over.
+    assert SUPERSEDED == "ab4e1636e5961de0"
+    assert SUPERSEDED != VERSION
+    assert "COMMENTED_BY" in role_carrier_edge_types()
+    assert utils.ROLE_CARRIERS_ADDED_EDGE_TYPES == ("COMMENTED_BY",)
+
+
+class TestCarryForwardNeo4j:
+    async def test_a_set_exact_before_the_added_type_is_probed_and_carried_without_paging(self) -> None:
+        claimed = [{"done": False, "free": True, "after": None, "stored": SUPERSEDED}]
+        p = _neo4j(claimed, [{"carriers": ["TICKET:COMMENTED_BY"]}], [{"mine": True}])
+        assert await p.backfill_role_carriers("org", "app") is True
+        _, probe, write = p.client.execute_query.await_args_list
+        assert probe.kwargs["parameters"]["added"] == ["COMMENTED_BY"]
+        assert probe.kwargs["timeout"] == utils.ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS
+        params = write.kwargs["parameters"]
+        assert params["props"] == {"roleCarrier:TICKET:COMMENTED_BY": True}
+        assert (params["version"], params["superseded"]) == (VERSION, SUPERSEDED)
+        # Written only while the claim is ours and the stored set is still the superseded one.
+        assert "a.roleCarriersVersion = $superseded AND a.roleCarriersAfter IS NULL" in write.args[0]
+
+    async def test_a_probe_that_does_not_finish_in_time_leaves_the_connector_to_the_pages(self) -> None:
+        claimed = [{"done": False, "free": True, "after": None, "stored": SUPERSEDED}]
+        p = _neo4j(claimed, TimeoutError(), _page(0, None), [{"mine": True, "forward": True}])
+        assert await p.backfill_role_carriers("org", "app") is True
+        assert "LIMIT $limit" in p.client.execute_query.await_args_list[2].args[0]
+
+    async def test_a_carry_forward_that_lost_its_claim_pages_instead(self) -> None:
+        claimed = [{"done": False, "free": True, "after": None, "stored": SUPERSEDED}]
+        p = _neo4j(claimed, [{"carriers": []}], [{"mine": False}], _page(0, None), [{"mine": True, "forward": True}])
+        assert await p.backfill_role_carriers("org", "app") is True
+        assert p.client.execute_query.await_count == 5
+
+    @pytest.mark.parametrize("stored", [None, "0000000000000000"])
+    async def test_any_other_stored_version_is_paged_in_full(self, stored: str | None) -> None:
+        claimed = [{"done": False, "free": True, "after": None, "stored": stored}]
+        p = _neo4j(claimed, _page(0, None), [{"mine": True, "forward": True}])
+        assert await p.backfill_role_carriers("org", "app") is True
+        assert "LIMIT $limit" in p.client.execute_query.await_args_list[1].args[0]
+
+
+class TestCarryForwardArango:
+    async def test_a_set_exact_before_the_added_type_is_probed_and_carried_without_paging(self) -> None:
+        p = _arango([{"after": None, "stored": SUPERSEDED}], [{"mine": True}])
+        assert await p.backfill_role_carriers("org", "app") is True
+        _, carry = p.http_client.execute_aql.await_args_list
+        assert carry.args[1]["added"] == ["COMMENTED_BY"]
+        assert (carry.args[1]["version"], carry.args[1]["superseded"]) == (VERSION, SUPERSEDED)
+        assert carry.kwargs["max_runtime"] == utils.ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS
+        assert "a.roleCarriersVersion == @superseded AND a.roleCarriersAfter == null" in carry.args[0]
+        assert "UNION_DISTINCT(x.roleCarriers || [], carriers)" in carry.args[0]
+
+    async def test_a_probe_that_does_not_finish_in_time_leaves_the_connector_to_the_pages(self) -> None:
+        p = _arango([{"after": None, "stored": SUPERSEDED}], TimeoutError(),
+                    TestArango._page_row(done=True))
+        assert await p.backfill_role_carriers("org", "app") is True
+        assert "LIMIT @limit" in p.http_client.execute_aql.await_args_list[2].args[0]
+
+    async def test_a_resumed_scan_is_not_carried(self) -> None:
+        p = _arango([{"after": "r-0400", "stored": SUPERSEDED}], TestArango._page_row(done=True))
+        assert await p.backfill_role_carriers("org", "app") is True
+        assert p.http_client.execute_aql.await_count == 2

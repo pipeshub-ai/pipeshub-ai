@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import Final, Literal
 
 # Other names of a word, as `kind:other name:word`. Never accepted: a refusal names the word.
-Alias = Literal["field:issue_type:item_type", "field:label:labels", "field:components:component", "field:fix_version:release", "field:fix_versions:release", "field:releases:release", "field:sprint:iteration", "field:cycle:iteration", "field:iterations:iteration", "role:participant:involved", "record_type:ISSUE:TICKET"]
-ALIASES: Final[tuple[Alias, ...]] = ("field:issue_type:item_type", "field:label:labels", "field:components:component", "field:fix_version:release", "field:fix_versions:release", "field:releases:release", "field:sprint:iteration", "field:cycle:iteration", "field:iterations:iteration", "role:participant:involved", "record_type:ISSUE:TICKET")
+Alias = Literal["field:issue_type:item_type", "field:label:labels", "field:components:component", "field:fix_version:release", "field:fix_versions:release", "field:releases:release", "field:sprint:iteration", "field:cycle:iteration", "field:iterations:iteration", "role:participant:involved", "role:commented:commenter", "record_type:ISSUE:TICKET"]
+ALIASES: Final[tuple[Alias, ...]] = ("field:issue_type:item_type", "field:label:labels", "field:components:component", "field:fix_version:release", "field:fix_versions:release", "field:releases:release", "field:sprint:iteration", "field:cycle:iteration", "field:iterations:iteration", "role:participant:involved", "role:commented:commenter", "record_type:ISSUE:TICKET")
 
 # The date fields that hold a day of the calendar for most sources. A bound on one is a day too: `now` would be a day off for a person far from Greenwich.
 CalendarDateField = Literal["due", "start_date", "target_date", "close_date"]
@@ -57,8 +57,8 @@ PartName = Literal["schemaVersion", "title", "layout", "timezone", "weekStartsOn
 PART_NAMES: Final[tuple[PartName, ...]] = ("schemaVersion", "title", "layout", "timezone", "weekStartsOn", "refreshSeconds", "queries", "tiles", "where", "field", "in", "from", "to", "missing", "person", "role", "is", "ids", "container", "parent", "all_of", "any_of", "not", "id", "type", "width", "query", "measure", "op", "columns", "sort", "rows", "group_by", "person_role", "month", "text")
 
 # What a person is on a record.
-PersonRole = Literal["assignee", "reporter", "creator", "author", "owner", "editor", "shared_with", "reviewer", "recipient", "lead", "mentioned", "involved"]
-PERSON_ROLES: Final[tuple[PersonRole, ...]] = ("assignee", "reporter", "creator", "author", "owner", "editor", "shared_with", "reviewer", "recipient", "lead", "mentioned", "involved")
+PersonRole = Literal["assignee", "reporter", "creator", "author", "owner", "editor", "shared_with", "reviewer", "recipient", "lead", "mentioned", "involved", "commenter"]
+PERSON_ROLES: Final[tuple[PersonRole, ...]] = ("assignee", "reporter", "creator", "author", "owner", "editor", "shared_with", "reviewer", "recipient", "lead", "mentioned", "involved", "commenter")
 
 # The priority every source is mapped to.
 Priority = Literal["LOWEST", "LOW", "MEDIUM", "HIGH", "HIGHEST", "CRITICAL", "BLOCKER", "UNKNOWN"]

@@ -380,7 +380,7 @@ class Person(BaseModel):
         populate_by_name=True,
     )
     role: Annotated[
-        Literal['assignee', 'reporter', 'creator', 'author', 'owner', 'editor', 'shared_with', 'reviewer', 'recipient', 'lead', 'mentioned', 'involved'],
+        Literal['assignee', 'reporter', 'creator', 'author', 'owner', 'editor', 'shared_with', 'reviewer', 'recipient', 'lead', 'mentioned', 'involved', 'commenter'],
         Field(description='What a person is on a record.'),
     ]
     is_: Annotated[Literal['me'], Field(alias='is')]
@@ -400,7 +400,7 @@ class Person1(BaseModel):
         populate_by_name=True,
     )
     role: Annotated[
-        Literal['assignee', 'reporter', 'creator', 'author', 'owner', 'editor', 'shared_with', 'reviewer', 'recipient', 'lead', 'mentioned', 'involved'],
+        Literal['assignee', 'reporter', 'creator', 'author', 'owner', 'editor', 'shared_with', 'reviewer', 'recipient', 'lead', 'mentioned', 'involved', 'commenter'],
         Field(description='What a person is on a record.'),
     ]
     ids: Annotated[
@@ -427,7 +427,7 @@ class Person2(BaseModel):
         populate_by_name=True,
     )
     role: Annotated[
-        Literal['assignee', 'reporter', 'creator', 'author', 'owner', 'editor', 'shared_with', 'reviewer', 'recipient', 'lead', 'mentioned', 'involved'],
+        Literal['assignee', 'reporter', 'creator', 'author', 'owner', 'editor', 'shared_with', 'reviewer', 'recipient', 'lead', 'mentioned', 'involved', 'commenter'],
         Field(description='What a person is on a record.'),
     ]
     missing: StrictBool

@@ -14482,7 +14482,7 @@ components:
           items:
             title: PeopleFilterClauseRole
             type: string
-            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved, commenter]
         ids:
           type: array
           minItems: 1
@@ -14640,7 +14640,7 @@ components:
                 items:
                   title: AppliedFiltersRole
                   type: string
-                  enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+                  enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved, commenter]
               ids:
                 type: array
                 maxItems: 20
@@ -33420,7 +33420,7 @@ components:
             type: string
             minLength: 1
             maxLength: 32
-            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved, commenter]
           description: Roles to keep; every role when omitted.
         recordTypes:
           type: array
@@ -108590,7 +108590,7 @@ paths:
       description: |
         The records the connectors link to a person by role (assignee, reporter,
         creator, author, owner, editor, reviewer, recipient, lead, mentioned,
-        involved) that the caller can read, newest first. `person` is a full name, an
+        involved, commenter) that the caller can read, newest first. `person` is a full name, an
         email, or `me`; several people with one name are listed to pick from by email.
         Served in every deployment.
       operationId: listRecordsByPerson

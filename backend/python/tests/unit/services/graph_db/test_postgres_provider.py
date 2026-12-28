@@ -89,13 +89,14 @@ async def test_a_stubbed_method_raises_not_implemented_instead_of_returning_noth
         await p.execute_query("RETURN 1")
 
 
-# The record query and its role-carrier note are not served on PostgreSQL yet: a partial port would give wrong totals, so each
+# The record query, its role-carrier note and the commenter backfill stamps it reads are not served on PostgreSQL yet: a partial port would give wrong totals, so each
 # refuses, and ``serves`` tells the knowledge-graph policy, which then never offers find_records here.
 RECORD_QUERY_CALLS = {
     "get_record_query_candidates": (("org-1",), {"connector_ids": [], "pushdown": None}),
     "get_record_query_rows": (("org-1",), {"admitted": None, "pushdown": None}),
     "get_role_carriers": (("org-1", ["app-1"]), {}),
     "backfill_role_carriers": (("org-1", "app-1"), {}),
+    "get_commenter_backfill_stamps": (("org-1", ["app-1"]), {}),
 }
 RECORD_QUERY_METHODS = tuple(RECORD_QUERY_CALLS)
 

@@ -2,7 +2,7 @@
 /* eslint-disable */
 
 /** Other names of a word, as `kind:other name:word`. Never accepted: a refusal names the word. */
-export const ALIASES = Object.freeze(["field:issue_type:item_type", "field:label:labels", "field:components:component", "field:fix_version:release", "field:fix_versions:release", "field:releases:release", "field:sprint:iteration", "field:cycle:iteration", "field:iterations:iteration", "role:participant:involved", "record_type:ISSUE:TICKET"] as const);
+export const ALIASES = Object.freeze(["field:issue_type:item_type", "field:label:labels", "field:components:component", "field:fix_version:release", "field:fix_versions:release", "field:releases:release", "field:sprint:iteration", "field:cycle:iteration", "field:iterations:iteration", "role:participant:involved", "role:commented:commenter", "record_type:ISSUE:TICKET"] as const);
 export type Alias = (typeof ALIASES)[number];
 
 /** The date fields that hold a day of the calendar for most sources. A bound on one is a day too: `now` would be a day off for a person far from Greenwich. */
@@ -54,7 +54,7 @@ export const PART_NAMES = Object.freeze(["schemaVersion", "title", "layout", "ti
 export type PartName = (typeof PART_NAMES)[number];
 
 /** What a person is on a record. */
-export const PERSON_ROLES = Object.freeze(["assignee", "reporter", "creator", "author", "owner", "editor", "shared_with", "reviewer", "recipient", "lead", "mentioned", "involved"] as const);
+export const PERSON_ROLES = Object.freeze(["assignee", "reporter", "creator", "author", "owner", "editor", "shared_with", "reviewer", "recipient", "lead", "mentioned", "involved", "commenter"] as const);
 export type PersonRole = (typeof PERSON_ROLES)[number];
 
 /** The priority every source is mapped to. */
