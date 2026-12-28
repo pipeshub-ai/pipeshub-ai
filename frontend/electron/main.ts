@@ -289,6 +289,8 @@ app.whenReady().then(() => {
   localSyncManager = new LocalSyncManager({
     app,
     approveRoot: (request) => approvedRoots.allow(request),
+    isRootApproved: (request) => approvedRoots.has(request),
+    connectedServer: () => desktopCredentials?.apiBaseUrl,
     onStatusChange: (status: ConnectorStatus) => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       mainWindow.webContents.send('local-sync-status', status);

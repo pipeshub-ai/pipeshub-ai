@@ -5,6 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { ApprovedRoots, type RootRequest } from '../persistence/approved-roots';
 import { LocalSyncManager, normalizeSyncRootPath } from '../manager';
+import type { ServePullPage, ServePullRequest } from '../pull-responder-types';
 
 const SERVER = 'https://pipeshub.example.com/api';
 
@@ -24,13 +25,39 @@ function setup(answer: boolean) {
   return { userData, folder, asked, open };
 }
 
+/** Wired as the app wires it; `connectedServer` is the server the app is signed in to. */
+const managerOf = (userData: string, roots: ApprovedRoots, connectedServer: () => string | null = () => SERVER) =>
+  new LocalSyncManager({
+    app: { getPath: () => userData },
+    approveRoot: (r) => roots.allow(r),
+    isRootApproved: (r) => roots.has(r),
+    connectedServer,
+  });
+
 const start = (manager: LocalSyncManager, rootPath: string, connectorId = 'c-1') =>
   manager.start({ connectorId, connectorName: 'My files', rootPath, apiBaseUrl: SERVER });
+
+const pull = (overrides: Partial<ServePullRequest> = {}): ServePullRequest => ({
+  connectorId: 'c-1', runId: 'run-1', batchIndex: 0, mode: 'FULL', cursor: null, maxEvents: 50, ...overrides,
+});
+
+/** The whole answer is compared, so that nothing about the folder can be in it. */
+const refusal = (request: ServePullRequest) => ({
+  ok: false,
+  connectorId: request.connectorId,
+  runId: request.runId,
+  batchIndex: request.batchIndex,
+  error: {
+    code: 'CONFIG_MISMATCH',
+    message: `connector ${request.connectorId} has no sync folder configured on this machine`,
+    retryable: false,
+  },
+});
 
 test('a folder the server names is not mounted when the person says no, and nothing is remembered of it', async () => {
   const { userData, folder, asked, open } = setup(false);
   const roots = open();
-  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
+  const manager = managerOf(userData, roots);
   const home = folder('home');
 
   await assert.rejects(start(manager, home), /not approved on this computer/);
@@ -47,14 +74,14 @@ test('a folder chosen in the picker is mounted without a question, for that conn
   const docs = folder('docs');
   const roots = open();
   roots.pick(normalizeSyncRootPath(docs));
-  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
+  const manager = managerOf(userData, roots);
   try {
     await start(manager, docs);
     assert.equal(manager.getRootPath('c-1'), docs);
     await manager.shutdown();
 
     const after = open();
-    const again = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => after.allow(r) });
+    const again = managerOf(userData, after);
     assert.deepEqual(await again.bootstrapFromJournal(), [{ connectorId: 'c-1', ok: true }]);
     await again.shutdown();
     assert.equal(asked.length, 0);
@@ -70,7 +97,7 @@ test('a root changed on the server does not move a mounted connector without a y
   const docs = folder('docs');
   const roots = open();
   roots.pick(docs);
-  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
+  const manager = managerOf(userData, roots);
   try {
     await start(manager, docs);
     await assert.rejects(start(manager, folder('home')), /not approved/);
@@ -93,12 +120,14 @@ test('an install from before is asked once for its folder, two starts at a time 
 test('a folder synced before anybody was asked gives the server no files until the person says yes', async () => {
   const { userData, folder, open } = setup(false);
   const docs = folder('docs');
-  const earlier = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: async () => true });
+  const earlier = new LocalSyncManager({
+    app: { getPath: () => userData }, approveRoot: async () => true, isRootApproved: () => true, connectedServer: () => SERVER,
+  });
   await start(earlier, docs);
   await earlier.shutdown();
 
   const roots = open();
-  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
+  const manager = managerOf(userData, roots);
   const served = (server: string | null = SERVER) => manager.getServedRootPath('c-1', server, (r) => roots.has(r));
   try {
     assert.equal(manager.getRootPath('c-1'), docs, 'the journal still knows the folder');
@@ -115,12 +144,78 @@ test('a folder synced before anybody was asked gives the server no files until t
   }
 });
 
+test('a folder is listed only for the connected server it was approved for', async () => {
+  const { userData, folder, asked, open } = setup(false);
+  const docs = folder('docs');
+  fs.writeFileSync(path.join(docs, 'a.txt'), 'a');
+  const roots = open();
+  roots.pick(normalizeSyncRootPath(docs));
+  let server: string | null = SERVER;
+  const manager = managerOf(userData, roots, () => server);
+  try {
+    await start(manager, docs);
+    const listed = (await manager.servePull(pull())) as ServePullPage;
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    assert.equal(listed.rootPath, docs);
+    assert.deepEqual(listed.events.map((e) => e.path), ['a.txt']);
+
+    for (const other of ['https://other.example/api', null]) {
+      server = other;
+      for (const request of [
+        pull(), // the page saved for a repeated request
+        pull({ runId: 'run-2' }),
+        pull({ runId: 'run-3', mode: 'INCREMENTAL' }),
+        pull({ runId: 'run-4', mode: 'INCREMENTAL', cursor: listed.cursor }),
+        pull({ connectorId: 'never-seen' }),
+      ]) {
+        assert.deepEqual(await manager.servePull(request), refusal(request));
+      }
+    }
+    assert.ok(
+      manager.journal.listBatches('c-1').every((b) => b.status === 'pending'),
+      'a refused pull acknowledges nothing',
+    );
+
+    // Signed in to another server while the pull waits for its turn: it is still the first server's pull.
+    server = 'https://other.example/api';
+    const waiting = manager.servePull(pull({ runId: 'run-5' }));
+    server = SERVER;
+    assert.deepEqual(await waiting, refusal(pull({ runId: 'run-5' })));
+
+    assert.deepEqual(await manager.servePull(pull()), listed, 'refused pulls do not disturb the run of the approved server');
+    assert.equal(asked.length, 0, 'a pull from another server opens no dialog');
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test('a pull for a folder nobody approved yet is refused without mounting it or asking', async () => {
+  const { userData, folder, asked, open } = setup(true);
+  const docs = folder('docs');
+  const earlier = new LocalSyncManager({
+    app: { getPath: () => userData }, approveRoot: async () => true, isRootApproved: () => true, connectedServer: () => SERVER,
+  });
+  await start(earlier, docs);
+  await earlier.shutdown();
+
+  const manager = managerOf(userData, open());
+  try {
+    assert.deepEqual(await manager.servePull(pull()), refusal(pull()));
+    assert.equal((manager.getStatus('c-1') as { watcherState: string }).watcherState, 'stopped');
+    assert.equal(asked.length, 0);
+    await start(manager, docs);
+    assert.equal((await manager.servePull(pull())).ok, true, 'served after the yes');
+  } finally {
+    await manager.shutdown();
+  }
+});
+
 test('a mounted folder is asked about again when another server starts the same connector', async () => {
   const { userData, folder, asked, open } = setup(false);
   const docs = folder('docs');
   const roots = open();
   roots.pick(normalizeSyncRootPath(docs));
-  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
+  const manager = managerOf(userData, roots);
   try {
     await start(manager, docs);
     await assert.rejects(
@@ -138,7 +233,7 @@ test('a root another connector watches is refused before the question, and the m
   const docs = folder('docs');
   const taken = folder('taken');
   const roots = open();
-  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
+  const manager = managerOf(userData, roots);
   try {
     await start(manager, docs);
     await start(manager, taken, 'c-2');
@@ -158,6 +253,8 @@ test('a connector deleted while its question is open is not brought back by a ye
   const manager = new LocalSyncManager({
     app: { getPath: () => userData },
     approveRoot: () => answers.shift() ?? Promise.resolve(true),
+    isRootApproved: () => true,
+    connectedServer: () => SERVER,
   });
   try {
     await start(manager, docs);
@@ -180,6 +277,8 @@ test('a new connector deleted during its first question is not created by a late
   const manager = new LocalSyncManager({
     app: { getPath: () => userData },
     approveRoot: () => new Promise<boolean>((yes, fail) => { open.push({ yes, fail }); }),
+    isRootApproved: () => true,
+    connectedServer: () => SERVER,
   });
   try {
     const first = start(manager, docs);
@@ -216,6 +315,8 @@ test('a connector id that cannot name a journal file is refused before the folde
   const manager = new LocalSyncManager({
     app: { getPath: () => userData },
     approveRoot: async (r) => { asked.push(r.connectorId); return true; },
+    isRootApproved: () => true,
+    connectedServer: () => 'https://one.example',
   });
   const start = (connectorId: string) => manager.start({
     connectorId, connectorName: 'n', rootPath: root, apiBaseUrl: 'https://one.example',
