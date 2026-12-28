@@ -473,6 +473,36 @@ async def test_a_file_never_comes_without_the_sources_of_its_version(read: str) 
     assert given == "before" or answer_sources_read(state)["recordIds"] == ["rec-2"]
 
 
+class _MadeAgain(_Files):
+    """The skill is deleted and made again under its name right after its file is read."""
+
+    def __init__(self, store: GraphSkillStore, graph: FakeGraphProvider) -> None:
+        super().__init__(store)
+        self._graph = graph
+
+    async def _again(self) -> None:
+        await self._store.delete_skill(NAME)
+        await _run_store(self._graph, _state("rec-2")).create_skill(NAME, BY_A_RUN)
+
+    async def load_resource(self, name: str, path: str) -> str:
+        text = await super().load_resource(name, path)
+        await self._again()
+        return text
+
+    async def get_resources(self, name: str) -> dict[str, str]:
+        await self._again()
+        return {"a.md": "text"}
+
+
+@pytest.mark.parametrize("read", ["one", "all"])
+async def test_a_file_of_a_skill_made_again_names_the_sources_of_both(read: str) -> None:
+    state, graph = _state(), FakeGraphProvider()
+    await _run_store(graph, _state("rec-1")).create_skill(NAME, BY_A_RUN)
+    manager = RequestSkillManager(_MadeAgain(GraphSkillStore(graph, ORG, "u1"), graph), state, HELD)
+    _ = await (manager.load_resource(NAME, "a.md") if read == "one" else manager.get_resources(NAME))
+    assert sorted(answer_sources_read(state)["recordIds"]) == ["rec-1", "rec-2"]
+
+
 @pytest.mark.parametrize(("parts", "whole"), [
     (SOURCE_FREE_PARTS, True), ({"identity"}, True), (None, False), (set(), False),
     ({"identity", "project_instructions"}, False), ({"identity", "selected_nodes"}, False), ({given_part("identity")}, False),
