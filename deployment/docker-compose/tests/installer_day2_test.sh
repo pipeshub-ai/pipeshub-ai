@@ -46,10 +46,17 @@ q_step() { # args: step
 }
 # An install on etcd: ETCD_VOL, its volume exists; STORE_RECORD, a file that stands for stores.record, in the app's
 # container or (NO_APP=1) on the data volume alone; COPIES=1, the start copies etcd and records redis.
+if [[ -n "${CRASHER:-}" && "$*" == "ps -aq --filter label=com.docker.compose.project=pxh-day2-test" ]] && grep -q " up " "$DOCKER_LOG"; then
+  echo cid-crasher; exit 0
+fi
 case "$*" in
   "volume inspect "*_etcd_data) [[ -n "${ETCD_VOL:-}" ]]; exit ;;
   "volume inspect "*_pipeshub_data) [[ -n "${STORE_RECORD:-}" ]]; exit ;;
   *" ps -a -q "*) [[ "${STORE_PS_FAILS:-0}" != 1 ]] || exit 1; [[ ";${STORE_STATES:-}" != *";${!#}="* ]] || echo "cid-${!#}-full"; [[ -z "${STORE_STATES:-}" ]] || exit 0 ;;
+  # CRASHER: a MongoDB container that appears with the start and has restarted over and over.
+  "inspect cid-crasher "*RestartCount*StartedAt*) echo "7 t9"; exit 0 ;;
+  "inspect cid-crasher "*Name*) echo /pipeshub-ai-mongodb-1; exit 0 ;;
+  "inspect cid-crasher "*ExitCode*) echo 14; exit 0 ;;
   # BASE_STATES: "service=restarts running started-at" for the containers that existed before the run started anything.
   "ps -aq --filter label=com.docker.compose.project=pxh-day2-test")
     b=";${BASE_STATES:-}"; while [[ "$b" == *";"*"="* ]]; do b="${b#*;}"; echo "cid-${b%%=*}"; done; exit 0 ;;
@@ -228,6 +235,7 @@ make_release() { # args: dir [exit-status] [starts: 1 to mark containers started
   cp "$COMPOSE_DIR/docker-compose.yml" "$1/"; echo "# release 9.9.9" >>"$1/docker-compose.yml"
   cp "$COMPOSE_DIR/neo4j/memory-entrypoint.sh" "$1/neo4j/"; cp "$COMPOSE_DIR/seccomp/qdrant-io-uring.json" "$1/seccomp/"
   cp "$COMPOSE_DIR"/scripts/local-ai-model.sh "$COMPOSE_DIR"/scripts/pipeshub-updater.sh "$1/scripts/"
+  cp "$COMPOSE_DIR"/docker-compose.postgres-docstore.yml "$COMPOSE_DIR"/docker-compose.postgres-graph.yml "$1/"
   cp "$COMPOSE_DIR/rollback.sh" "$1/"; echo "# release 9.9.9" >>"$1/rollback.sh"
   {
     printf '#!/usr/bin/env bash\n# /scripts/local-ai-model.sh /scripts/pipeshub-updater.sh\n'
@@ -322,7 +330,7 @@ check_exact "a plain restart of a standalone install moves no file" "$(snapshot 
 refute "and downloads none" "$(cat "$CURL_LOG")" "raw.githubusercontent"
 
 fn_of() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
-for fn in compose_download_files installer_download_files; do
+for fn in compose_download_files installer_download_files store_override_files; do
   check_exact "$fn is the same in both installers" "$(fn_of "$fn" "$INSTALLER")" "$(fn_of "$fn" "$ROOT_INSTALLER")"
 done
 
@@ -391,6 +399,19 @@ check_exact "PIPESHUB_ALLOW_UNHEALTHY=1: status 0" "$rc" 0
 HEALTHY=0 PIPESHUB_ALLOW_UNHEALTHY=1 PIPESHUB_REQUIRE_HEALTHY=1 run_in "$work" --yes
 check_exact "rollback's and the helper's demand wins" "$rc" 1
 
+echo "== The closing text says that PipesHub did not become ready when a container keeps restarting =="
+work="$TMP_ROOT/crash-banner"; new_install "$work"
+CRASHER=1 HEALTHY=0 HEALTH_WAIT_SECS=1 run_in "$work" --yes
+check_exact "status 1" "$rc" 1
+check "says that it did not become ready" "$out" "PipesHub did not become ready"
+check "and which container, and how often it restarted" "$out" "pipeshub-ai-mongodb-1 restarted 7 times during this run"
+refute "not what it is doing now, which nothing looked at" "$out" "pipeshub-ai-mongodb-1 keeps restarting"
+check "with its log command" "$out" "docker logs --tail 50 pipeshub-ai-mongodb-1"
+refute "not that containers are running" "$out" "containers are running"
+refute "nor that waiting will help" "$out" "Open the URL below in a few minutes"
+HEALTHY=0 HEALTH_WAIT_SECS=1 run_in "$work" --yes
+check "with nothing restarting it is only not ready yet" "$out" "not confirmed ready yet"
+
 echo "== A store that is not ready when the start fails =="
 # STORE_STATES: "service=status health restarts exit-code" for each store that has a container.
 work="$TMP_ROOT/slow-store"; new_install "$work"
@@ -430,6 +451,14 @@ refute "nor a crash" "$out" "keeps stopping"
 check "and there is something to fix" "$out" "Fix the error above"
 UP_FAILS=1 STORE_STATES="neo4j=running starting 0 0" run_in "$work" --yes
 check "a store still starting is not what failed the start" "$out" "Fix the error above"
+# A store that is healthy again is not evidence of why `up` failed: a taken port or a missing image look the same. Its
+# health log keeps checks that timed out ("-TT-") from before, so those are not evidence either.
+UP_FAILS=1 STORE_STATES="mongodb=running healthy 0 0 t1 -TT-" run_in "$work" --yes
+check "every store healthy: there is something to fix" "$out" "Fix the error above"
+refute "and no store is blamed for having been slow" "$out" "too slowly"
+UP_FAILS=1 STORE_STATES="neo4j=running unhealthy 0 0;redis=paused healthy 0 0" run_in "$work" --yes
+check "a slow store beside a paused one: there is something to fix" "$out" "Fix the error above"
+refute "waiting is not enough then" "$out" "once they show healthy"
 : >"$DOCKER_LOG"
 UP_FAILS=1 run_in "$work" --yes
 check "before the start: how long a database may take" "$out" "up to 4 minutes"
@@ -747,7 +776,7 @@ conv="$TMP_ROOT/convert"; mkdir -p "$conv"
 { printf 'set -euo pipefail\n'
   for f in migrate_mongo_to_replset wait_for_converted_mongo stop_if_interrupted mongo_counts_js; do fn_text "$f"; done
   printf '%s\n' "ENV_FILE=$conv/.env; PROJECT_NAME=p; COMPOSE_FILE=c.yml; COMPOSE_FILES=(-f c.yml); COMPOSE_FILES_SHOWN='-f c.yml'; FLAG_YES=true" \
-    "MONGO_BACKUP_DIR=$conv/backups; BOLD=''; RESET=''; MONGO_CONVERT_WAIT_SECS=\${WAIT:-660}" \
+    "MONGO_BACKUP_DIR=$conv/backups; BOLD=''; RESET=''; $(grep '^MONGO_CONVERT_WAIT_SECS=' "$INSTALLER")" \
     'info() { echo "> $*"; }; success() { echo "+ $*"; }; warn() { echo "! $*"; }; error() { echo "x $*"; }; die() { error "$*"; exit 1; }' \
     'external_store_override() { return 1; }; volume_exists() { return 0; }; project_has_mongodb() { return 0; }' \
     'mongo_probe_name() { echo probe; }; start_mongo_probe() { return 0; }; stop_mongo_probe() { :; }' \
@@ -806,7 +835,9 @@ d = {
         "indexes": [ttl("publishedAt", 7 * day, partialFilterExpression={"status": "published"})],
         "docs": [{"status": "pending"}, {"status": "failed"},
                  {"status": "published", "publishedAt": {"ago": day}},
-                 {"status": "published", "publishedAt": {"ago": 7 * day - 120}}]},
+                 {"status": "published", "publishedAt": {"ago": 7 * day - 120}},
+                 # Outside the partial filter, so never deleted however old the field is.
+                 {"status": "failed", "publishedAt": {"ago": 30 * day}}]},
     "app.sessions": {"indexes": [ttl("expiresAt", 0)], "docs": [{"expiresAt": {"ago": -30 * day}}, {"expiresAt": {"ago": -60}}]},
     "app.seen": {"options": {"expireAfterSeconds": 3600}, "docs": [{"_id": {"ago": 0}}, {"_id": {"ago": 3500}}]},
     "app.ring": {"options": {"capped": True}, "docs": [{"n": 1}, {"n": 2}]},
@@ -823,9 +854,11 @@ check_exact "nothing changed: verified" "$rc $(grep -c '5 collections verified' 
 compared 'del d["app.outboxevents"]["docs"][3]; del d["app.sessions"]["docs"][1]; del d["app.seen"]["docs"][1]'
 check_exact "documents that expired during the wait are no difference" "$rc" 0
 compared 'del d["app.outboxevents"]["docs"][0]'
-check_exact "a lost pending outbox event fails" "$rc $(grep -c '^app.outboxevents 3' <<<"$out")" "1 1"
+check_exact "a lost pending outbox event fails" "$rc $(grep -c '^app.outboxevents 4' <<<"$out")" "1 1"
 compared 'del d["app.outboxevents"]["docs"][2]'
 check_exact "a lost published event far from its expiry fails" "$rc" 1
+compared 'del d["app.outboxevents"]["docs"][4]'
+check_exact "a lost old event the partial filter keeps fails" "$rc" 1
 compared 'del d["app.sessions"]["docs"][0]'
 check_exact "so does a lost session with a month left" "$rc" 1
 compared 'del d["app.users"]["docs"][0]'
@@ -855,6 +888,9 @@ check "and says so" "$out" "did not become a writable replica-set primary"
 converting HEALTHY_AT=100000 STATE="exited unhealthy 0"
 check "one that has exited fails at once" "$rc:$out" "1:"
 refute "without the wait" "$out" "Waiting for MongoDB"
+converting HEALTHY_AT=100000 STATE="restarting unhealthy 4"
+check "one that has restarted 4 times fails at once" "$rc:$out" "1:"
+refute "without the wait either" "$out" "Waiting for MongoDB"
 converting UP_RC=1
 check "MongoDB was marked as started before it was started, so a failure keeps the new files" \
   "$(grep -oE 'MARKED|STARTING' <<<"$out" | tr '\n' ' ')" "MARKED STARTING "

@@ -147,7 +147,7 @@ async def test_mw4_the_agent_tool_path_lists_and_calls_through_the_runner(monkey
     monkeypatch.setattr(client_module, "stdio_client", _no_host_spawn)
     listed = stdio_instance()
     registry = ToolRegistry()
-    with echo_declares(["api.listed.test"]), resolved_instance(listed):
+    with echo_declares(["http://api.listed.test"]), resolved_instance(listed):
         context, _ = await stdio_context(listed)
         await MCPToolProvider().load_into(registry, context)
         assert context.mcp_tool_load_failures == []

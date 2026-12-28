@@ -538,6 +538,8 @@ _RECORDS_PER_TRANSACTION = 100
 # Records one content-state read or write covers: a large space is stated in bounded statements, and since only
 # changed states are written, a run stopped part way picks up where it stopped.
 CONTENT_STATE_BATCH = 1_000
+# People linked per transaction by on_new_app_users, for the same reason: thousands of them outlast the timeout.
+_PEOPLE_PER_TRANSACTION = 500
 # A slice runs in a real transaction even where they are off by default (NEO4J_EXPLICIT_TRANSACTIONS=false), so a
 # timeout rolls it back whole and it can be written again; its timeouts are classified with the same mode.
 _SLICE_EXPLICIT = True
@@ -4678,9 +4680,10 @@ class DataSourceEntitiesProcessor:
             if current_status == ProgressStatus.QUEUED.value:
                 self.logger.debug(f"Record {record_id} already has status {current_status}, skipping reset")
                 return
-            # Only the status and the clock the stranded sweep ages it from: re-upserting the whole stored document would make strict validation see every legacy key.
+            # Only the status, the clock the stranded sweep ages it from and the reason: re-upserting the whole stored document would make strict validation see every legacy key.
+            # The old reason goes: a queued record shows its reason, and an earlier attempt's would read as why it waits now.
             await tx_store.batch_update_nodes(
-                [{"_key": record_id, "indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": get_epoch_timestamp_in_ms()}],
+                [{"_key": record_id, "indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": get_epoch_timestamp_in_ms(), "reason": None}],
                 CollectionNames.RECORDS.value,
             )
             self.logger.debug(f"Reset record {record_id} status from {current_status} to QUEUED")
@@ -7545,7 +7548,6 @@ class DataSourceEntitiesProcessor:
             )
         return bool(edges)
 
-    @retry_on_deadlock()
     async def on_new_app_users(self, users: list[AppUser]) -> None:
         _note_people_phase()
         try:
@@ -7559,10 +7561,15 @@ class DataSourceEntitiesProcessor:
             graph = await self._account_graph(users[0].connector_id) if directory else None
 
             async def link() -> None:
-                async with self.data_store_provider.transaction() as tx_store:
-                    await tx_store.batch_upsert_app_users(users, self.org_id)
-                    if graph:
-                        await graph.upsert(tx_store, users)
+                # In the order of the addresses, as every connector does it: two that link the same people wait for each other instead of
+                # each holding somebody the other needs next (a deadlock). A link only adds, so a stop in between leaves people unlinked
+                # until the next sync, never one linked wrongly. The accounts go last and together: two of them with one address have to
+                # be judged in one step.
+                people = sorted(users, key=lambda u: u.email.lower())
+                for start in range(0, len(people), _PEOPLE_PER_TRANSACTION):
+                    await self._link_people(people[start:start + _PEOPLE_PER_TRANSACTION])
+                if graph:
+                    await self._link_people(users, graph)
 
             if not directory:
                 await link()
@@ -7576,6 +7583,16 @@ class DataSourceEntitiesProcessor:
         except Exception as e:
             self._log_failure(f"Transaction on_new_users failed: {str(e)}", e)
             raise e
+
+    @retry_on_deadlock()
+    async def _link_people(self, users: list[AppUser], accounts: SourceAccountGraph | None = None) -> None:
+        """One transaction of ``on_new_app_users``, with tries of its own: another connector that links the same people can be met in
+        every part, and tries counted for the whole list ran out."""
+        async with self.data_store_provider.transaction() as tx_store:
+            if accounts:
+                await accounts.upsert(tx_store, users)
+            else:
+                await tx_store.batch_upsert_app_users(users, self.org_id)
 
     async def withdraw_reported_unusable(self, connector_id: str, source_ids: set[str]) -> None:
         """Withdraw the stored links of the accounts the source reported unusable (disabled, suspended, invited) on the
@@ -8129,11 +8146,15 @@ class DataSourceEntitiesProcessor:
         to_id = user_group.id
         to_collection = CollectionNames.GROUPS.value
 
-        for member in members:
-            resolved = await self._account_principal(tx_store, user_group.connector_id, member.source_user_id)
+        accounts = [await self._account_principal(tx_store, user_group.connector_id, m.source_user_id) for m in members]
+        # One read for all members looked up by address: the transaction remembers each, and the lookups below find them there.
+        by_address = [m.email for m, account in zip(members, accounts, strict=True) if m.email and not account]
+        await tx_store.get_users_by_emails(by_address, raise_on_error=True, org_id=self.org_id)
+        for member, account in zip(members, accounts, strict=True):
+            resolved = account
             if not resolved and member.email:
                 resolved = await self._resolve_principal(
-                    member.email, tx_store, account=(user_group.connector_id, member.source_user_id)
+                    member.email.lower(), tx_store, account=(user_group.connector_id, member.source_user_id)
                 )
 
             if not resolved:
@@ -9968,7 +9989,8 @@ class DataSourceEntitiesProcessor:
                         dropped |= {PARSE_NOW_STATUS: None, "reason": None, "indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value}
                     else:
                         # A stored parse-now copy is served by id too: it waits for the new copy like search does.
-                        dropped |= {"indexingStatus": ProgressStatus.NOT_STARTED.value, "queuedAtTimestamp": now,
+                        # The old reason goes too: a queued record shows its reason, and an earlier attempt's would read as why it waits now.
+                        dropped |= {"indexingStatus": ProgressStatus.NOT_STARTED.value, "queuedAtTimestamp": now, "reason": None,
                                     PARSE_NOW_STATUS: ProgressStatus.QUEUED.value, **run_reference(stored, WriteKind.QUEUE, now)}
                     updates.append((record_id, dropped, {name: stored.get(name) for name in ("virtualRecordId", "indexingStatus")}))
                 if updates:
@@ -10351,6 +10373,28 @@ class DataSourceEntitiesProcessor:
                 connector_id, CollectionNames.APPS.value,
                 CollectionNames.USER_APP_RELATION.value,
             )
+
+    @retry_on_deadlock()
+    async def remove_open_access_from_record_group(
+        self, connector_id: str, external_group_id: str, *, readers_too: bool = False,
+    ) -> None:
+        """Take the organization's own grant off one of the connector's record groups: the source says it is no longer
+        open to everyone, and not who may read it instead. With ``readers_too`` every other grant goes with it where none
+        of them is above read; otherwise they all stay. A failed read or write raises. Unlicensed
+        (``skips_permission_writes``), nothing goes."""
+        if await self.skips_permission_writes(connector_id):
+            return
+        groups, grants = CollectionNames.RECORD_GROUPS.value, CollectionNames.PERMISSION.value
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
+            group = await tx_store.get_record_group_by_external_id(connector_id, external_group_id)
+            if group is None:
+                return
+            if readers_too:
+                held = await tx_store.get_edges_to_node(f"{groups}/{group.id}", grants, raise_on_error=True)
+                if all(edge.get("role") == PermissionType.READ.value for edge in held or []):
+                    await self._write_permission_edges(tx_store, group.id, groups, [], replace=True)
+                    return
+            await tx_store.delete_edge(self.org_id, CollectionNames.ORGS.value, group.id, groups, grants)
 
     async def get_nodes_by_filters(
         self,

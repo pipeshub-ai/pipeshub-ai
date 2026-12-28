@@ -9410,6 +9410,7 @@ class IGraphDBProvider(ABC):
         *,
         include_service_accounts: bool = False,
         raise_on_error: bool = False,
+        match_email: bool = True,
     ) -> tuple[list[dict], int]:
         """
         Get users in an organization with pagination and search.
@@ -9425,6 +9426,10 @@ class IGraphDBProvider(ABC):
                 people and a service account's id is what binds an agent to it.
                 Only an organisation administrator may turn it on.
             raise_on_error (bool): Raise a failed read instead of answering no users.
+            match_email (bool): Whether ``search`` also matches the email. False
+                (the install hides emails, ``HIDE_EMAIL``) matches the name alone,
+                and not a name that holds an address ("@"), as connectors store
+                for a person without one. The rows and the count both follow it.
 
         Returns:
             Tuple[List[Dict], int]: (List of users, total count)

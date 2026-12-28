@@ -34622,6 +34622,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         *,
         include_service_accounts: bool = False,
         raise_on_error: bool = False,
+        match_email: bool = True,
     ) -> tuple[list[dict], int]:
         """
         Get users in an organization with pagination and search.
@@ -34631,9 +34632,13 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
 
             # Build search filter (case-insensitive)
             search_filter = ""
-            if search:
+            if search and match_email:
                 search_filter = """
                 FILTER (LOWER(user.fullName) LIKE @search OR LOWER(user.email) LIKE @search)
+                """
+            elif search:
+                search_filter = """
+                FILTER (LOWER(user.fullName) LIKE @search AND NOT CONTAINS(user.fullName, "@"))
                 """
 
             # The row carries `userId`, which is the id an agent stores when

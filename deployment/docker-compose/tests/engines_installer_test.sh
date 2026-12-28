@@ -1032,6 +1032,35 @@ run_install --upgrade --enable-engines --no-pull
 eq "with COMPOSE_FILE naming it: exits 0" "$RC" "0"
 eq "every compose call reads the saved files and the overrides" "$(compose_calls | grep -vc -- '-f docker-compose.yml -f docker-compose.site.yml -f docker-compose.custom.yml')" "0"
 eq "and the store keeps the image the site file pins" "$(cat "$STATE/cimage.c-qdrant")" "qdrant/qdrant:v1.20.2"
+# The CA override is this run's to rewrite or remove, by whatever name COMPOSE_FILE gives it, and only once the run goes on.
+printf 'services: {}\n' >"$WORK/docker-compose.ca.yml"
+sed -i.bak 's|^COMPOSE_FILE=.*|&:./docker-compose.ca.yml|' "$WORK/.env" && rm -f "$WORK/.env.bak"
+RUN_ENV=(PIPESHUB_STORES=postgres)
+run_install --upgrade --enable-engines --no-pull
+RUN_ENV=()
+lacks "a refused PIPESHUB_STORES stops it" "$RC" "0"
+contains "naming the request" "$OUT" "PIPESHUB_STORES=postgres cannot be applied"
+eq "and leaves the CA override as it was" "$(cat "$WORK/docker-compose.ca.yml")" "services: {}"
+: >"$DOCKER_LOG"
+run_install --upgrade --enable-engines --remove-ca-certs --no-pull
+eq "--remove-ca-certs with COMPOSE_FILE naming the CA override: exits 0" "$RC" "0"
+eq "and removes it" "$(ls "$WORK/docker-compose.ca.yml" 2>/dev/null)" ""
+eq "and no compose call names it" "$(compose_calls | grep -c -- 'docker-compose.ca.yml')" "0"
+# The stores a request is judged by are the ones those saved files set, for the upgrade and for the engine steps alone.
+new_install upgrade-stores repo
+upgrade_ready
+printf 'services: {}\n' | tee "$WORK/docker-compose.postgres-docstore.yml" >"$WORK/docker-compose.postgres-graph.yml"
+echo "COMPOSE_FILE=docker-compose.yml:docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml" >>"$WORK/.env"
+for up in "" --upgrade; do
+  RUN_ENV=(PIPESHUB_STORES=classic)
+  run_install $up --enable-engines --no-pull
+  lacks "PIPESHUB_STORES=classic with COMPOSE_FILE naming the PostgreSQL stores: refused ${up}" "$RC" "0"
+  contains "naming the stores there are ${up}" "$OUT" "and they are postgres"
+  RUN_ENV=(PIPESHUB_STORES=postgres)
+  run_install $up --enable-engines --no-pull
+  eq "and PIPESHUB_STORES=postgres goes on ${up}" "$RC" "0"
+done
+RUN_ENV=()
 new_install upgrade-plain repo
 upgrade_ready
 sed -i.bak 's|^qdrant qdrant/qdrant:v1.20.2$|qdrant qdrant/qdrant:v1.17.0|' "$STATE/config_images" && rm -f "$STATE/config_images.bak"

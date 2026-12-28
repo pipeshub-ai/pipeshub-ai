@@ -26,8 +26,8 @@ name and id) depends on records and nodes the caller can read alone. A store tha
 but the caller. No count of anything the caller cannot read is taken: only the deadline stops it, as undecided.
 
 
-Shortcut: each page is an unindexed Top-N over the caller's candidate records; past ~30k newer records the deadline
-answers 503; upgrade with an indexed stored sort time.
+Shortcut: on Neo4j and ArangoDB each page is an unindexed Top-N over the caller's candidate records; past ~30k newer
+records the deadline answers 503; upgrade with an indexed stored sort time. PostgreSQL has one (``graph.record_status``).
 """
 from __future__ import annotations
 

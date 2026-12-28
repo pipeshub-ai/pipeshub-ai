@@ -248,11 +248,30 @@ def test_the_cypher_fragment_captures_before_it_writes() -> None:
         assert f"n.{stored} AS" in with_clause
 
 
+@pytest.mark.parametrize("kind", [WriteKind.QUEUE, WriteKind.ATTEMPT_START, WriteKind.STATUS_VAR])
+def test_the_cypher_fragment_computes_the_last_outcome_and_the_open_test_once(kind: WriteKind) -> None:
+    """Neo4j plans the whole text on a plan-cache miss, so neither calculation is repeated in it."""
+    with_clause, patch = cypher_parts("n", kind, rev="$rev")
+    text = with_clause + patch
+    for stamp in ("_fa", "_li", "_ra"):
+        assert text.count(f"THEN {stamp} END") == 1
+    assert text.count("reduce(") == 1
+    assert text.count("_st IN") == 2  # the two arms of the one open-run test
+    # each step reads only names an earlier one defined
+    assert with_clause.index("AS _st") < with_clause.index("AS _os") < with_clause.index("AS _lo") < with_clause.index("AS _open")
+
+
+@pytest.mark.parametrize("kind", [WriteKind.FAILED, WriteKind.SINK_END, WriteKind.START])
+def test_a_cypher_write_that_does_not_read_the_rule_does_not_compute_it(kind: WriteKind) -> None:
+    with_clause, patch = cypher_parts("n", kind)
+    assert "_open" not in with_clause + patch and "reduce(" not in with_clause + patch
+
+
 def test_every_comparison_is_guarded_on_both_operands() -> None:
     lets, _ = aql_parts("doc", WriteKind.QUEUE)
     assert "IS_NUMBER(doc.firstQueuedAt)" in lets and all(f"IS_NUMBER(doc.{n})" in lets for n in ("failedAt", "lastIndexTimestamp", "restoredAtTimestamp", "queuedAtTimestamp"))
     assert "doc->'firstQueuedAt' IS NULL" not in sql_patch("doc", WriteKind.QUEUE)
-    assert "<> null" not in cypher_parts("n", WriteKind.QUEUE)[1]
+    assert "<> null" not in "".join(cypher_parts("n", WriteKind.QUEUE))
 
 
 def test_the_run_fields_are_the_three_the_rule_writes() -> None:

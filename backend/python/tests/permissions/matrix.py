@@ -206,7 +206,7 @@ ANCHORS: dict[str, str] = {
     'atlassian/jira_data_center': 'inherit_permissions=True,',
     'atlassian/jira_cloud_personal': '.with_permission_model(PermissionModel.APP_LEVEL)',
     'atlassian/jira_data_center_personal': '.with_permission_model(PermissionModel.APP_LEVEL)',
-    'microsoft/sharepoint_online': 'return False, unique_file_grants(role_grants, graph_permissions)',
+    'microsoft/sharepoint_online': 'return False, grants',
     'microsoft/onedrive': 'file_record.inherit_permissions = False',
     'google/drive/team': 'def item_inherits_parent(*, saw_permission_details',
     'google/drive/individual': '.with_permission_model(PermissionModel.APP_LEVEL)',

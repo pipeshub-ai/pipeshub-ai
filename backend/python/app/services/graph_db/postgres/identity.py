@@ -380,23 +380,25 @@ class IdentityMixin(PgBase):
     @_soft(lambda: ([], 0), flag=True)
     async def get_organization_users(self, org_id: str, search: str | None = None, page: int = 1, limit: int = 100,
                                      transaction: str | None = None, *, include_service_accounts: bool = False,
-                                     raise_on_error: bool = False) -> tuple[list[dict], int]:
+                                     raise_on_error: bool = False, match_email: bool = True) -> tuple[list[dict], int]:
         if not self._mine(org_id):
             return [], 0
         org = current_org_id()
-        # the search, the service-account filter and the page are bound parameters of one fixed statement
+        # the search, whether it reads the email, the service-account filter and the page are bound parameters of one fixed statement
         rows = await self._id_rows("""/* pipeshub:graph.get_organization_users */ WITH m AS (SELECT u.id, u.doc FROM graph.edges b
               JOIN graph.nodes u ON u.org_id = b.org_id AND u.coll = 'users' AND u.id = b.from_id
               WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'users' AND b.to_coll = 'organizations' AND b.to_id = $1 AND b.doc->>'entityType' = 'ORGANIZATION'
                 AND coalesce((u.doc->>'isActive')::boolean, false)
-                AND ($2::text IS NULL OR position(lower($2) in lower(coalesce(u.doc->>'fullName', ''))) > 0 OR position(lower($2) in lower(coalesce(u.doc->>'email', ''))) > 0)
+                AND ($2::text IS NULL
+                     OR (position(lower($2) in lower(coalesce(u.doc->>'fullName', ''))) > 0 AND ($7::boolean OR position('@' in coalesce(u.doc->>'fullName', '')) = 0))
+                     OR ($7::boolean AND position(lower($2) in lower(coalesce(u.doc->>'email', ''))) > 0))
                 AND ($3::boolean OR (coalesce(u.doc->>'kind', '') <> 'service' AND right(lower(coalesce(u.doc->>'email', '')), length($4::text)) <> $4::text))),
             cnt AS (SELECT count(DISTINCT id) AS total FROM m)
             SELECT cnt.total, p.doc FROM cnt LEFT JOIN LATERAL (SELECT DISTINCT ON (id) id, doc FROM m ORDER BY id) p ON false
             UNION ALL
             SELECT cnt.total, p.doc FROM cnt, LATERAL (SELECT doc FROM (SELECT DISTINCT ON (id) id, doc FROM m ORDER BY id) d
               ORDER BY doc->>'fullName' COLLATE "C" ASC NULLS LAST, id OFFSET $5 LIMIT $6) p""",
-                                  [org, search or None, include_service_accounts, _SERVICE_SUFFIX, (page - 1) * limit, limit], transaction)
+                                  [org, search or None, include_service_accounts, _SERVICE_SUFFIX, (page - 1) * limit, limit, match_email], transaction)
         total = rows[0]["total"] if rows else 0
         out = []
         for r in rows:

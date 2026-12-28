@@ -274,7 +274,10 @@ a count of records the user cannot see. With emails hidden a member's email
 is no match key either (`find_users(match_email=False)`, and the `people`
 argument's name rules): `me` still resolves, and an email typed for a
 non-member is still looked up (the reply names them only through readable
-records and prints no address).
+records and prints no address). `find_members` lists members from the member
+list and writes its own lines (`ops/members.py`) under the same switch: with
+emails hidden it matches and prints names only
+(`get_organization_users(match_email=False)`).
 
 A person who is not a member and has no name is not listed in entity search or in
 people filters. No name means a node with no name, or with a name that carries an

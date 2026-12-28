@@ -6036,7 +6036,7 @@
         "requiredEnvPlaceholder": "Přidejte název proměnné prostředí (např. API_KEY)",
         "egressHosts": "Hostitelé, které používá",
         "egressHostsPlaceholder": "Přidejte hostitele (např. api.example.com)",
-        "egressHostsHint": "Jeho MCP runner se připojí jen k těmto hostitelům. Změna odhlásí všechny z tohoto serveru.",
+        "egressHostsHint": "Jeho MCP runner se připojí jen k těmto hostitelům, a to přes HTTPS. Pokud hostitel používá nešifrované HTTP, začněte ho http://. Změna odhlásí všechny z tohoto serveru.",
         "defaultTokenEnvHint": "Pokud nejsou uvedeny žádné proměnné, token se příkazu předá jako {{name}}.",
         "url": "URL",
         "authMode": "Režim ověřování",

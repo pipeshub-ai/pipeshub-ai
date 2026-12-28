@@ -5964,7 +5964,7 @@
         "requiredEnvPlaceholder": "Aggiungi il nome di una variabile d'ambiente (es. API_KEY)",
         "egressHosts": "Host raggiunti",
         "egressHostsPlaceholder": "Aggiungi un host (es. api.example.com)",
-        "egressHostsHint": "Il suo runner MCP raggiunge solo questi host. Modificandoli, tutti verranno disconnessi da questo server.",
+        "egressHostsHint": "Il suo runner MCP raggiunge solo questi host, tramite HTTPS. Inizia un host con http:// se usa HTTP non cifrato. Modificandoli, tutti verranno disconnessi da questo server.",
         "defaultTokenEnvHint": "Se non sono elencate variabili, il token viene passato al comando come {{name}}.",
         "url": "URL",
         "authMode": "Modalità di autenticazione",
