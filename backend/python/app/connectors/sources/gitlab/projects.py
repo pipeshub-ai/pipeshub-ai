@@ -483,8 +483,8 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
             ]
         )
         self.logger.info(
-            "Applied creator-only fallback permissions to project %s (%s) for %s",
-            project.id, project.path_with_namespace, c.creator_email,
+            "Applied creator-only fallback permissions to project %s (%s)",
+            project.id, project.path_with_namespace,
         )
 
 # ------------------------------------------------------------------

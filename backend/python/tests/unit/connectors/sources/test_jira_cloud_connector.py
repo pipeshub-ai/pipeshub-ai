@@ -4666,7 +4666,7 @@ class TestFallbackPermissionsForForbiddenSchemeCloud:
         assert result[0].email == "dev@jira.com"
 
     @pytest.mark.asyncio
-    async def test_no_notify_and_no_grant_when_myself_email_not_cached(self):
+    async def test_notifies_but_grants_nobody_when_myself_email_not_cached(self):
         conn = _make_connector()
         conn.creator_email = "admin@pipes.com"
         conn._authenticated_jira_email = None
@@ -4674,7 +4674,8 @@ class TestFallbackPermissionsForForbiddenSchemeCloud:
         conn.notify = AsyncMock()
         result = await conn._fallback_permissions_for_forbidden_scheme("PROJ", 403, "permission scheme")
         assert result is None
-        conn.notify.assert_not_called()
+        conn.notify.assert_called_once()
+        assert "admin@pipes.com" not in conn.notify.call_args.kwargs["message"]
 
     @pytest.mark.asyncio
     async def test_init_caches_myself_email(self):

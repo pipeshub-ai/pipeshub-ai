@@ -46,7 +46,7 @@ from app.connectors.sources.google.drive.utils.native_revisions import (
     native_content_changed,
 )
 from app.models.entities import AppUser
-from tests.support.log_capture import warnings_of
+from tests.support.log_capture import assert_not_logged_mock, warnings_of
 
 LOGGER = logging.getLogger("drive-sync-safety")
 
@@ -367,11 +367,11 @@ class TestRunReport:
         conn.max_concurrent_batches = 10
         conn._sync_ledger = MagicMock()
         users = [_user("refused1@acme.example"), _user("ok@acme.example"), _user("refused2@acme.example"),
-                 _user("broken@acme.example")]
+                 _user("broken@acme.example").model_copy(update={"source_user_id": "g-broken"})]
         conn._get_users_to_sync = AsyncMock(return_value=users)
         refused = _refresh("unauthorized_client", "Client is unauthorized")
         outcomes = {"refused1@acme.example": refused, "refused2@acme.example": refused,
-                    "broken@acme.example": RuntimeError("drive answered nonsense")}
+                    "broken@acme.example": _http_error(500, "backendError", uri="https://g.example/broken@acme.example/files")}
 
         async def sync(user: AppUser) -> None:
             if user.email in outcomes:
@@ -386,8 +386,9 @@ class TestRunReport:
 
         await conn._process_users_in_batches(users)
 
-        skipped = [c for c in warnings_of(conn.logger) if "broken@acme.example" in str(c)]
+        skipped = [c for c in warnings_of(conn.logger) if "g-broken" in str(c)]
         assert len(skipped) == 1
+        assert_not_logged_mock(conn.logger, "acme.example")
         assert not [c for c in conn.logger.log.call_args_list if c.args[0] >= logging.ERROR]
         conn.logger.error.assert_not_called()
         conn.logger.exception.assert_not_called()

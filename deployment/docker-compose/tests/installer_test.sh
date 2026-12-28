@@ -613,6 +613,7 @@ check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/nul
 check "a repair records what it cut and where the copy is" "$(redis_aof_case "$damaged" false "")" "cut=1528 backup=$TMP_ROOT/redis-backups/redis-aof-pipeshub-ai-"
 check "a declined one records nothing" "$(redis_aof_case "$damaged" false "n")" "cut= backup="
 
+eval "$(extract_fn stop_if_interrupted "$INNER_INSTALLER")"
 eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
 (
   # MongoDB's tunable is applied and the stack still fails: Redis's repair is offered before giving up.
@@ -634,10 +635,11 @@ echo "== In-tree installer: a start from cached images builds nothing =="
 _pg_policy="$(awk '/^  [A-Za-z0-9_.-]+:/ { cur = $1; sub(":", "", cur) } cur == "postgres" && /^    pull_policy:/ { print FILENAME ": " $0 }' \
   "$COMPOSE_DIR"/docker-compose*.yml)"
 check_exact "the postgres image is built only when its revision's tag is missing (no pull_policy)" "$_pg_policy" ""
-for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up \
+for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up _compose_start stop_if_interrupted \
   migrate_image_is_this_checkouts resolved_path; do
   eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"
 done
+with_store_watch() { "$@"; }   # the watch beside a start has its own tests (installer_day2_test.sh)
 # The migration image's source digest: one script, run on the image's /app at build time and by the installer on the
 # same files exported from the build context.
 _digest_sh="$REPO_ROOT/backend/db/source-digest.sh"
@@ -3932,6 +3934,7 @@ echo "== A project without a mongodb service leaves an old MongoDB volume alone;
     check_exact "$fn: with one, the volume is opened" "$(SERVICES="mongodb pipeshub-ai" run "$fn")" "probe mongo:test"
     check_exact "$fn: a Compose error is not silent" "$(BROKEN=1 run "$fn")" "x Could not resolve the MongoDB image from c.yml."
   done
+  with_store_watch() { "$@"; }   # the watch beside a start has its own tests (installer_day2_test.sh)
   check_exact "the hardened check of a reused .env passes too" "$(SERVICES="postgres pipeshub-ai" run mongo_root_user_state)" "$(printf 'none\nreturned')"
 )
 

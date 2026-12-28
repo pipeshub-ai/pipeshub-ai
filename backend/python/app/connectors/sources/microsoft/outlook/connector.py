@@ -612,7 +612,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             return self._user_cache.get(email.lower())
         except Exception as e:
-            log_skipped_part(self.logger, e, f"Error getting user ID from cache for {email}: {e}")
+            log_skipped_part(self.logger, e, f"Error getting a user ID from the cache: {e}")
             return None
 
 
@@ -1889,7 +1889,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 )
                 yield f"User {i+1}/{len(users)}: {email_result}"
             except Exception as e:
-                log_skipped_part(self.logger, e, f"Error processing user {user.email}: {e}")
+                log_skipped_part(self.logger, e, f"Error processing user {user.source_user_id}: {e}")
                 self._full_sync_incomplete = True
                 self._skipped["mailboxes"] += 1
                 yield f"User {i+1}/{len(users)}: Failed - {str(e)}"
@@ -1960,7 +1960,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             await self._apply_mail_removals()
             self._full_sync_incomplete = incomplete_before or bool(failed_folders) or self._full_sync_incomplete
             if failed_folders == len(folders):
-                raise Exception(f"All {len(folders)} folders of {user.email} failed to sync")
+                raise Exception(f"All {len(folders)} folders of user {user.source_user_id} failed to sync")
             self._skipped["folders"] += failed_folders
 
             # After all folders are processed, create email thread edges using collected records
@@ -1969,7 +1969,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 if thread_edges_created > 0:
                     self.logger.debug(f"Created {thread_edges_created} thread edges for user {user.email}")
             except Exception as e:
-                log_skipped_part(self.logger, e, f"Error creating thread edges for user {user.email}: {e}")
+                log_skipped_part(self.logger, e, f"Error creating thread edges for user {user.source_user_id}: {e}")
 
             return f"Processed {total_processed} items across {len(folders)} folders: {'; '.join(folder_results)}"
 
@@ -2090,13 +2090,13 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         lambda tx_store: tx_store.batch_create_edges(edges, collection=CollectionNames.NODE_RELATIONS.value)
                     )
                 except Exception as e:
-                    log_skipped_part(self.logger, e, f"Error creating thread edges batch for user {user.email}: {e}")
+                    log_skipped_part(self.logger, e, f"Error creating thread edges batch for user {user.source_user_id}: {e}")
                     processed_count = 0
 
             return processed_count
 
         except Exception as e:
-            log_skipped_part(self.logger, e, f"Error creating all thread edges for user {user.email}: {e}")
+            log_skipped_part(self.logger, e, f"Error creating all thread edges for user {user.source_user_id}: {e}")
             return 0
 
     def _determine_folder_filter_strategy(self) -> tuple[list[str] | None, str | None]:
@@ -3989,7 +3989,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 all_updated_records_with_permissions.extend(updated)
                 all_non_updated_records.extend(non_updated)
             except Exception as e:
-                log_skipped_part(self.logger, e, f"Error reindexing records for user {user_email}: {e}")
+                log_skipped_part(self.logger, e, f"Error reindexing {len(user_records)} record(s) of a mailbox: {e}")
 
         return (all_updated_records_with_permissions, all_non_updated_records)
 
@@ -4008,7 +4008,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         try:
             user_id = user_id or await self._get_user_id_from_email(user_email)
             if not user_id:
-                self.logger.warning(f"Could not find user ID for email {user_email}")
+                self.logger.warning(f"Could not find the user whose {len(records)} record(s) are reindexed")
                 return ([], records)  # Return all as non-updated if user not found
 
             self.logger.debug(f"Checking {len(records)} records at source for user {user_email}")
@@ -4032,7 +4032,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             self.logger.debug(f"Completed source check for user {user_email}: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
 
         except Exception as e:
-            self.logger.error(f"Error reindexing records for user {user_email}: {e}")
+            self.logger.error(f"Error reindexing records for user {user_id}: {e}")
             raise
 
         return (updated_records_with_permissions, non_updated_records)

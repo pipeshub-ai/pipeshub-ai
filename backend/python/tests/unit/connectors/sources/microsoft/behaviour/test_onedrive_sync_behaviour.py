@@ -57,6 +57,9 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectionCheckResult,
 )
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    SavedRecords,
+)
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.registry.filters import FilterCollection, IndexingFilterKey
 from app.connectors.core.sync import sync_runner
@@ -74,6 +77,7 @@ from app.connectors.sources.microsoft.onedrive import (
 from app.connectors.sources.microsoft.onedrive.connector import (
     KNOWN_DRIVES_KEY,
     MAX_PAGE_ATTEMPTS,
+    DrivePageIncompleteError,
     OneDriveConnector,
     _drive_permissions_key,
     certificate_pem,
@@ -657,10 +661,11 @@ class TestDriveDeltaSync:
         feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
         feed.by_token[None] = page([drive_item("f1", "one.pdf"), broken, drive_item("f2", "two.pdf")], delta_link=delta_link("u-ana", "D1"))
         connector = await ready_connector(db, checkpoints)
+        bind_run_stats(SyncRunStats())
 
         await connector.run_sync()
 
-        assert sorted(db.records) == ["f1", "f2"]
+        assert sorted(db.records) == ["f1", "f2"] and unread_parts() == 1
         assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
 
     async def test_one_users_drive_failing_does_not_stop_the_other_users(self, cloud, tenant, db, checkpoints) -> None:
@@ -847,9 +852,189 @@ class TestDriveDeltaSync:
         for _ in range(4):
             await connector.run_sync()
             assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+        bind_run_stats(SyncRunStats())
         await connector.run_sync()
 
         assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+        assert unread_parts() == 1  # the run ends partial, not a plain success
+
+    @pytest.mark.parametrize("quarantined", [False, True])
+    async def test_a_new_file_that_can_not_be_saved_is_passed_over_after_five_attempts_and_the_run_says_so(
+        self, cloud, tenant, db, checkpoints, monkeypatch, quarantined
+    ) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page(
+            [drive_item("f2", "two.pdf"), drive_item("f-bad", "bad.pdf"), drive_item("f3", "three.pdf")],
+            next_link=delta_link("u-ana", "P2"),
+        )
+        feed.by_token["P2"] = page([drive_item("f4", "four.pdf")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        save = db.on_new_records
+
+        async def refuse_the_bad_one(records, **kwargs) -> SavedRecords | None:
+            if any(record.external_record_id == "f-bad" for record, _ in records):
+                if quarantined and len(records) == 1:  # refused by the schema: reported, not raised
+                    return SavedRecords(saved=[], quarantined=[records[0][0].id])
+                raise RuntimeError("the row is locked")
+            return await save(records, **kwargs)
+
+        with monkeypatch.context() as locked:
+            locked.setattr(connector.data_entities_processor, "on_new_records", refuse_the_bad_one)
+            for attempt in range(1, MAX_PAGE_ATTEMPTS):
+                await connector.run_sync()
+                assert drive_checkpoint(checkpoints)["heldPageAttempts"] == attempt and "f4" not in db.records
+            bind_run_stats(SyncRunStats())
+            await connector.run_sync()
+
+        assert sorted(db.records) == ["f1", "f2", "f3", "f4"]
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+        assert unread_parts() == 1
+        note = (await notes(connector))[-1]
+        assert note["title"] == "OneDrive sync finished in part"
+        assert note["message"] == (
+            "Changes left out because they could not be saved or read: 1. Each comes back when the item next changes in "
+            "OneDrive, or with a full sync."
+        )
+
+        feed.by_token["D2"] = page([drive_item("f-bad", "bad.pdf", etag="v2")], delta_link=delta_link("u-ana", "D3"))
+        await connector.run_sync()
+        assert "f-bad" in db.records
+
+    @pytest.mark.parametrize("failure", [ConnectionRefusedError("the store is down"), TimeoutError("the store is slow")], ids=type)
+    async def test_new_files_are_not_passed_over_while_the_store_does_not_answer(
+        self, cloud, tenant, db, checkpoints, monkeypatch, failure
+    ) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f2", "two.pdf"), drive_item("f3", "three.pdf")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+
+        async def no_answer(records, **kwargs) -> None:
+            raise failure
+
+        with monkeypatch.context() as down:
+            down.setattr(connector.data_entities_processor, "on_new_records", no_answer)
+            for _ in range(MAX_PAGE_ATTEMPTS + 2):
+                await connector.run_sync()
+                assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+        assert sorted(db.records) == ["f1"]
+
+        await connector.run_sync()
+        assert sorted(db.records) == ["f1", "f2", "f3"]
+
+    @pytest.mark.parametrize(("backend", "code", "held"), [
+        ("neo4j", "Neo.TransientError.Transaction.DeadlockDetected", False),
+        ("arango", "[1200] write-write conflict", False),
+        ("postgres", "SerializationConflict", False),
+        ("neo4j", "Neo.ClientError.Transaction.TransactionTimedOut", True),
+        ("neo4j", "Neo.TransientError.General.DatabaseUnavailable", True),
+    ])
+    async def test_two_files_that_lose_to_another_writer_every_time_do_not_hold_the_page_for_good(
+        self, cloud, tenant, db, checkpoints, monkeypatch, backend, code, held
+    ) -> None:
+        """A store at fault holds it; a conflict is about the rows, so after the usual attempts the files are left out."""
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f2", "two.pdf"), drive_item("f3", "three.pdf")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+
+        with monkeypatch.context() as busy:
+            error = self._store_error(busy, connector, backend, code)
+            if backend == "postgres":
+                error.__cause__ = lost = Exception("could not serialize access")
+                lost.sqlstate = "40001"      # as the driver's own error carries it
+            busy.setattr(connector.data_entities_processor, "on_new_records", AsyncMock(side_effect=error))
+            for _ in range(MAX_PAGE_ATTEMPTS - 1):
+                await connector.run_sync()
+                assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+            bind_run_stats(SyncRunStats())
+            await connector.run_sync()
+
+        assert sorted(db.records) == ["f1"]
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1" if held else "D2")
+        if not held:
+            assert unread_parts() == 2
+
+    async def test_a_store_that_times_out_its_own_way_on_every_file_holds_the_page(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
+        """Only the store knows its driver's timeout, as ``_may_pass`` asks it; the general classes call it a bug."""
+        connector = await ready_connector(db, checkpoints)
+        slow = RuntimeError("the transaction has been terminated")
+        monkeypatch.setattr(connector, "_may_pass", lambda e: e is slow)
+        monkeypatch.setattr(connector.data_entities_processor, "on_new_records", AsyncMock(side_effect=slow))
+        files = [(SimpleNamespace(external_record_group_id="d", external_record_id=f, id=f), []) for f in ("f1", "f2")]
+
+        with pytest.raises(DrivePageIncompleteError):
+            await connector._save_new_records(files, hold_page_on_failure=False)
+        await connector._save_new_records(files[:1], hold_page_on_failure=False)  # one file alone may be the cause
+    @pytest.mark.parametrize(("slow", "stored", "left_out"), [
+        pytest.param({"f2", "f3"}, ["f1"], 0, id="every file"),
+        pytest.param({"f2"}, ["f1", "f3"], 1, id="one of two"),
+    ])
+    async def test_a_store_that_times_out_holds_the_page_only_when_it_does_for_every_file(
+        self, cloud, tenant, db, checkpoints, monkeypatch, slow, stored, left_out
+    ) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f2", "two.pdf"), drive_item("f3", "three.pdf")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        save = db.on_new_records
+
+        async def time_out(records, **kwargs) -> SavedRecords | None:
+            if slow & {record.external_record_id for record, _ in records}:
+                raise TimeoutError
+            return await save(records, **kwargs)
+
+        monkeypatch.setattr(connector.data_entities_processor, "on_new_records", time_out)
+        for _ in range(MAX_PAGE_ATTEMPTS):
+            bind_run_stats(SyncRunStats())
+            await connector.run_sync()
+
+        assert sorted(db.records) == stored
+        assert connector._changes_passed_over == left_out
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2" if left_out else "D1")
+
+    async def test_a_single_new_file_that_times_out_is_left_out_after_five_attempts(
+        self, cloud, tenant, db, checkpoints, monkeypatch
+    ) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f2", "two.pdf")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+
+        async def time_out(records, **kwargs) -> None:
+            raise TimeoutError
+
+        monkeypatch.setattr(connector.data_entities_processor, "on_new_records", time_out)
+        for _ in range(MAX_PAGE_ATTEMPTS):
+            await connector.run_sync()
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+
+    async def test_a_new_file_the_schema_refuses_makes_the_run_partial(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
+        """The save of its batch returns normally and only its report names the file."""
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf"), drive_item("f-bad", "bad.pdf")], delta_link=delta_link("u-ana", "D1"))
+        connector = await ready_connector(db, checkpoints)
+        save = db.on_new_records
+
+        async def refuse(records, **kwargs) -> SavedRecords | None:
+            bad = [record.id for record, _ in records if record.external_record_id == "f-bad"]
+            await save([pair for pair in records if pair[0].external_record_id != "f-bad"], **kwargs)
+            return SavedRecords(saved=[], quarantined=bad)
+
+        monkeypatch.setattr(connector.data_entities_processor, "on_new_records", refuse)
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+
+        assert sorted(db.records) == ["f1"] and unread_parts() == 1
+        connector._pass_over_record(SimpleNamespace(external_record_group_id="d", external_record_id="x", id=None))
+        connector._pass_over_record(SimpleNamespace(external_record_group_id="d", external_record_id="x", id=None))
+        assert unread_parts() == 2, "a file met twice in one run counts once"
 
     async def test_a_later_page_that_keeps_failing_is_passed_over_after_five_attempts(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
         """Each run goes on at the page that failed: from the delta link, the pages before it would start its count again."""

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import app.services.graph_db.postgres.delete as delete_module
+from app.core.db import LockTimeout
 from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.models.blocks import SemanticMetadata
 from app.modules.entity_resolution.models import (
@@ -211,6 +212,49 @@ async def test_a_delete_does_not_finish_past_a_label_that_another_run_of_it_is_r
     assert reached and isinstance(got[0], asyncio.CancelledError) is (first_one == "stops"), got
     won = [g for g in got if isinstance(g, dict) and g["success"]]
     assert len(won) == 1 and (won[0]["deleted_orphan_taxonomy_count"], await topics_left(w)) == (1, {"mine"}), got
+
+
+async def test_labels_nobody_could_look_at_are_kept_for_the_call_that_finishes_the_delete(w: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """Another run holds the stash row through every try of the label step and lets it go before the last unit."""
+    await two_connectors(w, topics=5)
+    monkeypatch.setattr(delete_module, "_LABELS", 1)
+    real, tries = delete_module._label_batch, []
+
+    async def batch(tx: Tx, *args: Any) -> None:      # noqa: ANN401
+        async def execute(*_: Any) -> None:      # noqa: ANN401
+            tries.append(args)
+            raise LockTimeout(STORE_TEXT)
+        monkeypatch.setattr(tx, "execute", execute)
+        await real(tx, *args)
+    monkeypatch.setattr(delete_module, "_label_batch", batch)
+    got = await w.p.delete_connector_instance("c1", w.org)
+    assert got["success"] is False and got["partial"] is True and STORE_TEXT not in got["error"]
+    line = failure_line(caplog.records, "graph.provider.failed", "timeout", logging.WARNING, STORE_TEXT)
+    assert line["op"] == "delete_connector_instance" and line["connector_id"] == "c1" and line["partial"] is True
+    assert len(tries) == delete_module._LABEL_FAILURES and len(await topics_left(w)) == 6
+
+    monkeypatch.setattr(delete_module, "_label_batch", real)
+    got = await w.p.delete_connector_instance("c1", w.org)
+    assert got["success"] is True and got["deleted_orphan_taxonomy_count"] == 5 and await topics_left(w) == {"mine"}
+
+
+async def test_held_labels_that_a_later_try_got_past_do_not_keep_the_delete_open(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``t0`` meets the held stash row once and goes on its second try; ``t1`` cannot be removed at all, which does not keep the connector."""
+    await two_connectors(w, topics=2)
+    monkeypatch.setattr(delete_module, "_LABELS", 1)
+    real, tries = delete_module._label_batch, []
+
+    async def batch(tx: Tx, org: str, coll: str, keys: list[str], stash_id: str) -> None:
+        tries.append(keys[0])
+        if keys == ["t1"]:
+            raise RuntimeError(STORE_TEXT)
+        if tries.count("t0") == 1:
+            raise delete_module._LabelsHeldError("held")
+        await real(tx, org, coll, keys, stash_id)
+    monkeypatch.setattr(delete_module, "_label_batch", batch)
+    got = await w.p.delete_connector_instance("c1", w.org)
+    assert tries == ["t0", "t1", "t0", "t1"]
+    assert got["success"] is True and got["deleted_orphan_taxonomy_count"] == 1 and await topics_left(w) == {"mine", "t1"}
 
 
 async def test_nodes_a_build_adds_that_describe_only_the_connectors_records_go_with_it(w: World, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2134,8 +2134,8 @@ class DataSourceEntitiesProcessor:
                 # it once the connector has synced the group. Until then it holds
                 # none of the group's access, which hides rather than exposes it.
                 self.logger.warning(
-                    "Record %s is not placed in group %s: its group is not stored and the record has no record_group_type",
-                    record.external_record_id, record.external_record_group_id,
+                    "Record %s is not placed in its group: the group is not stored and the record has no record_group_type",
+                    record.external_record_id,
                 )
                 # Nor does it keep a group id it came with: that may be the group
                 # it is leaving (see _leaves_for_unstored_group).
@@ -2985,7 +2985,7 @@ class DataSourceEntitiesProcessor:
                     if shared_with_me_record_group.id not in attached_group_ids:
                         moved = True
                 else:
-                    self.logger.warning(f"Shared with me record group with external ID {external_group_id} not found in database")
+                    self.logger.warning(f"A shared with me record group of record {record.id} is not found in database")
             if prunes_shared:
                 left_group_ids = attached_group_ids - listed_group_ids - {None}
                 if left_group_ids:
@@ -3492,8 +3492,8 @@ class DataSourceEntitiesProcessor:
                     )
                     if user is None:
                         self.logger.warning(
-                            "User with source id %s for connector %s not found; record %s gets no grant from it",
-                            permission.external_id, record.connector_id, record.id,
+                            "A user named by source id for connector %s is not found; record %s gets no grant from it",
+                            record.connector_id, record.id,
                         )
                         continue
                     from_id, from_collection = user.id, CollectionNames.USERS.value
@@ -3512,7 +3512,7 @@ class DataSourceEntitiesProcessor:
                     from_id = user_group.id
                     from_collection = CollectionNames.GROUPS.value
                 else:
-                    self.logger.warning(f"User group with external ID {permission.external_id} not found in database")
+                    self.logger.warning(f"A user group granted record {record.id} is not found in database")
                     continue
             elif permission.entity_type == EntityType.ROLE.value:
                 user_role = None
@@ -3786,8 +3786,8 @@ class DataSourceEntitiesProcessor:
                                 membership_moved = True
                         else:
                             self.logger.warning(
-                                "Shared with me record group with external ID %s not found in database",
-                                external_group_id,
+                                "A shared with me record group of record %s is not found in database",
+                                record.id,
                             )
                     if record.shared_groups_complete:
                         unlisted_group_ids = attached_group_ids - listed_group_ids
@@ -4206,6 +4206,17 @@ class DataSourceEntitiesProcessor:
                     "queuedAtTimestamp": get_epoch_timestamp_in_ms(),
                     "md5Checksum": None,
                 }
+            if replace_permissions and not await self.skips_permission_writes(record.connector_id):
+                # Its access is written anew below. On Neo4j without transactions the restore commits on its own, so
+                # what the record had goes first: a save that ends here leaves it to nobody until the next one.
+                await tx_store.replace_edges_to(
+                    existing_record.id, CollectionNames.RECORDS.value, [], CollectionNames.PERMISSION.value
+                )
+                # Not of a record that may have an access group: _apply_access_group takes the old one off with its place in
+                # the list, and a later save that cannot read the group keeps the stored one (_keep_access_group).
+                if record.access_group_external_id is None and await self._drop_inherit_edges(tx_store, existing_record.id) \
+                        and narrowed_connectors is not None:
+                    narrowed_connectors.add(record.connector_id)
             restored = await tx_store.restore_records([restore], existing_record.delete_batch_id)
             if restored != [existing_record.id]:
                 raise RuntimeError(f"Could not bring record {existing_record.id} back from the trash")
@@ -6875,7 +6886,7 @@ class DataSourceEntitiesProcessor:
                 for record_group, permissions in record_groups:
                     record_group.org_id = self.org_id
 
-                    self.logger.debug(f"Processing record group: {record_group.name}")
+                    self.logger.debug(f"Processing record group: {record_group.id}")
                     existing_record_group = await tx_store.get_record_group_by_external_id(
                         connector_id=record_group.connector_id,
                         external_id=record_group.external_group_id
@@ -7061,7 +7072,7 @@ class DataSourceEntitiesProcessor:
                         self._note_full_sync_seen(
                             record_group.connector_id, CollectionNames.RECORD_GROUPS.value, parent_record_group.id
                         )
-                        self.logger.debug(f"Creating BELONGS_TO edge for RecordGroup '{record_group.name}' to parent '{parent_record_group.name}'")
+                        self.logger.debug(f"Creating BELONGS_TO edge for RecordGroup {record_group.id} to parent {parent_record_group.id}")
 
                         # Define the edge document from child to parent RecordGroup
                         parent_relation = {
@@ -7151,7 +7162,7 @@ class DataSourceEntitiesProcessor:
                                 from_id = user_group.id
                                 from_collection = CollectionNames.GROUPS.value
                             else:
-                                self.logger.warning(f"Could not find group with external_id {permission.external_id} for RecordGroup permission.")
+                                self.logger.warning(f"Could not find a group for a permission of record group {record_group.id}.")
 
                         elif permission.entity_type == EntityType.ROLE:
                             user_role = None
@@ -8097,6 +8108,19 @@ class DataSourceEntitiesProcessor:
             return await tx_store.get_groups_with_permission_to_node(
                 node_id, node_collection, raise_on_error=raise_on_error
             )
+
+    async def org_has_permission_to_node(self, node_id: str, node_collection: str) -> bool:
+        """Whether a grant to this processor's whole organisation is stored on the node. A failed read raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            edges = await tx_store.get_edges_to_node(
+                f"{node_collection}/{node_id}", CollectionNames.PERMISSION.value, raise_on_error=True
+            )
+        # Each graph store names an edge's source in its own way, as in ``has_stored_permissions``.
+        return any(
+            (edge.get("_from") or f"{edge.get('from_collection')}/{edge.get('from_id')}")
+            == f"{CollectionNames.ORGS.value}/{self.org_id}"
+            for edge in edges
+        )
 
     async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
         """The role of each permission edge into a record from a person (by lowercased email: a user, the source account
@@ -9286,7 +9310,7 @@ class DataSourceEntitiesProcessor:
             ):
                 # deleting the group now would drop grants nobody received; the next sync retries
                 self.logger.warning(
-                    f"Kept group '{group.name}' ({group.id}): its permissions were not all moved to the user"
+                    f"Kept group {group.id}: its permissions were not all moved to the user"
                 )
                 return
 
@@ -9384,7 +9408,7 @@ class DataSourceEntitiesProcessor:
                 )
                 if not record_group:
                     self.logger.warning(
-                        f"Cannot delete record group: Group with external ID {external_group_id} not found."
+                        f"Cannot delete a record group of connector {connector_id}: it is not found."
                     )
                     return False
                 group_ids, record_ids, shared = await self._collect_group_subtree(tx_store, record_group.id)
@@ -9440,7 +9464,7 @@ class DataSourceEntitiesProcessor:
             if self._must_propagate(e, None):
                 raise
             self.logger.error(
-                f"Failed to delete record group with external ID {external_group_id}: {str(e)}",
+                f"Failed to delete a record group of connector {connector_id}: {str(e)}",
                 exc_info=True
             )
             return False

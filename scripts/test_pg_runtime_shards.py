@@ -601,6 +601,20 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(any("pg_runtime_shards.py report" in s.get("run", "") for s in self.jobs["shard-times"]["steps"]))
         self.assertIn("python", self.jobs["shard-times"]["needs"])
 
+    def test_each_source_account_suite_runs_in_one_place_on_both_versions(self) -> None:
+        job = self.jobs["source-accounts"]
+        run, = [s for s in job["steps"] if "-m pytest" in s.get("run", "")]
+        step, = [s for s in self.python["steps"] if (s.get("env") or {}).get("PERM_SOURCE_ACCOUNTS") == "1"]
+        self.assertEqual((run["env"], job["env"]), (step["env"], self.python["env"]))
+        self.assertIn('sel=("tests/integration/graph_db/postgres/${{ matrix.suite }}.py" -m integration ', run["run"])
+        self.assertIn("matrix.shard == 4", step["if"])
+        self.assertEqual((job["strategy"]["matrix"]["pg"], set(job["strategy"]["matrix"])), (["17", "18"], {"pg", "suite"}))
+        ran = [f"{shards.SUITE}/{name}.py" for name in job["strategy"]["matrix"]["suite"]]
+        ran += re.findall(rf"{shards.SUITE}/test_\w+\.py", step["run"])
+        self.assertEqual(sorted(ran), [f"{shards.SUITE}/test_{name}.py" for name in (
+            "drive_returned_files_pg", "drive_simulated_sync_pg", "drive_unconfirmed_folder_pg", "identity", "source_account_writers")])
+        self.assertEqual([f for f in ran if not (shards.PYTHON / f).is_file()], [])
+
     def test_a_change_to_the_plan_runs_the_workflow(self) -> None:
         paths = yaml.safe_load(WORKFLOW.read_text())[True]["pull_request"]["paths"]
         for p in ("scripts/pg_runtime_shards.py", "scripts/pg_runtime_shard_durations.json", "scripts/test_pg_runtime_shards.py"):
