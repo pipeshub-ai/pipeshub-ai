@@ -1168,7 +1168,7 @@ class TestPlaceholderSweep:
         )
         db.placeholders = [page_stub]
         api.on("GET", f"{V2}/pages/10", {
-            "id": "10", "title": "Design doc", "spaceId": "77",
+            "id": "10", "title": "Design doc", "spaceId": "77", "body": {"atlas_doc_format": {"value": EMPTY_DOC}},
             "version": {"number": 4, "createdAt": "2024-05-01T10:00:00.000Z"}, "_links": {"base": WIKI, "webui": "/x/10"},
         })
         api.on("GET", f"{V1}/content/10/restriction", read_restricted_to("acc-ana"))
@@ -1284,6 +1284,18 @@ def in_space(*ids: str, archived: tuple[str, ...] = (), cursor: str | None = Non
     return {"results": items, "_links": links}
 
 
+EMPTY_DOC = '{"type":"doc","content":[]}'
+
+
+def serve_bodies(api: AtlassianApiStub) -> None:
+    """Answer the batch read of listed pages' bodies, so their links are read. A page whose body cannot be read stays
+    owed and is read again by id on every later sync, which adds calls a test counting them did not mean to count."""
+    def bodies(request: httpx.Request) -> httpx.Response:
+        ids = [i for v in request.url.params.get_list("id") for i in v.split(",") if i]
+        return json_response({"results": [{"id": i, "body": {"atlas_doc_format": {"value": EMPTY_DOC}}} for i in ids]})
+    api.on("GET", f"{V2}/pages", bodies)
+
+
 def in_space_under(parents: dict[str, str | None]) -> dict[str, Any]:
     """A v2 space listing of current pages with their parent ids."""
     items = [{"id": i, "status": "current", "title": f"Page {i}", **({"parentId": p} if p else {})}
@@ -1324,6 +1336,7 @@ class TestMovedPages:
         search.by_cursor = {None: search_page([v1_page("10"), v1_page("11")])}
         api.on("GET", f"{V2}/spaces/77/pages", in_space_under({"10": None, "11": None}))
         api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_spaces_content([ENG])
         search.by_cursor = {None: search_page([])}
@@ -3925,6 +3938,7 @@ class TestContentState:
         search.by_cursor = {None: search_page([v1_page("10"), v1_page("11")])}
         api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11"))
         api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_spaces_content([ENG])
         search.by_cursor = {None: search_page([])}

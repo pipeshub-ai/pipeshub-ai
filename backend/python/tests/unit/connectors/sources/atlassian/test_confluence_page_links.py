@@ -507,6 +507,7 @@ class TestLinksOwedAreReadAgain:
         ("no-document-value", ["100001"]),
         ("listing-fails", ["100001"]),
         ("restrictions-unread", ["100001"]),
+        ("fails-before-the-batch", ["100001"]),
     ])
     async def test_an_id_leaves_the_list_only_once_its_links_are_saved_or_it_is_gone(
         self, outcome: str, kept: list[str],
@@ -516,7 +517,21 @@ class TestLinksOwedAreReadAgain:
         unread_body = outcome in ("body-read-fails", "no-document-value")
         ds = _ds_with_bodies({} if unread_body else {"100001": body})
         items = [] if outcome == "gone-or-left-out" else [_sync_page_data_with_attachments([])]
+        if outcome == "fails-before-the-batch":
+            # Another page of the same listing page saves, so the batch save succeeds without the one that failed.
+            items.append(_sync_page_data_with_attachments([], item_id="100002"))
+            ds = _ds_with_bodies({"100001": body, "100002": body})
         _sync_with(c, ds, items, {"100001": _stored("1:c1" + LINKS_UNREAD_SUFFIX)})
+        if outcome == "fails-before-the-batch":
+            reader = c._content_reader()
+            fields_for = reader.fields_for
+
+            async def fails_for_the_owed_page(datasource: Any, content_type: str, item_id: str, *args: Any) -> Any:  # noqa: ANN401
+                if item_id == "100001":
+                    raise RuntimeError("metadata read failed")
+                return await fields_for(datasource, content_type, item_id, *args)
+
+            reader.fields_for = fails_for_the_owed_page
         if outcome == "body-read-fails":
             ds.get_page_content_v2 = AsyncMock(return_value=_mk_resp(503, {}))
         if outcome == "no-document-value":
@@ -580,7 +595,7 @@ class TestAReindexReadsThePagesLinks:
         ds.get_blog_post_by_id = AsyncMock(return_value=_mk_resp(200, data))
         check = c._check_and_fetch_updated_page if kind == "page" else c._check_and_fetch_updated_blogpost
         stored = MagicMock(id="rec-p1", external_record_id="100001", external_revision_id="2:c1", version=1,
-                           mime_type="text/blocks", link_refs_digest=None)
+                           mime_type="text/blocks", link_refs_digest=None, is_placeholder=False)
 
         record, _permissions = await check("org-1", stored)
 
@@ -596,6 +611,19 @@ class TestAReindexReadsThePagesLinks:
         check = c._check_and_fetch_updated_page if kind == "page" else c._check_and_fetch_updated_blogpost
         stored = MagicMock(id="rec-p1", external_record_id="100001", external_revision_id="2:c1", version=1,
                            mime_type="text/blocks", link_refs_digest="d")
+
+        assert await check("org-1", stored) is None
+
+    @pytest.mark.parametrize("kind", ["page", "blogpost"])
+    async def test_an_unchanged_placeholder_is_not_read_again(self, kind: str) -> None:
+        # A placeholder is given no reference digest, so a missing one does not mean its links are owed.
+        c = _mk_connector()
+        data = self._page_data(_doc())
+        ds = _reindexed(c, data)
+        ds.get_blog_post_by_id = AsyncMock(return_value=_mk_resp(200, data))
+        check = c._check_and_fetch_updated_page if kind == "page" else c._check_and_fetch_updated_blogpost
+        stored = MagicMock(id="rec-p1", external_record_id="100001", external_revision_id="2:c1", version=1,
+                           mime_type="text/blocks", link_refs_digest=None, is_placeholder=True)
 
         assert await check("org-1", stored) is None
 

@@ -2673,13 +2673,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             continue
 
                         webpage_record = webpage_record_update.record
+                        links_read = False
                         if self._reads_page_links(webpage_record, existing_record):
                             links = await self._page_links(datasource, content_type, str(item_id), listed_bodies)
                             self._set_page_links(webpage_record, links, existing_record)
-                            if links is None:
+                            links_read = links is not None
+                            if not links_read:
                                 self._note_links_read(space_key, record_type, str(item_id), read=False)
-                            else:
-                                links_in_save.append(str(item_id))
                         else:
                             # Its stored links are this revision's, saved before: none are owed.
                             self._note_links_read(space_key, record_type, str(item_id), read=True)
@@ -2704,6 +2704,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                         # Add item to batch. A content change publishes updateRecord.
                         records_with_permissions.append(synced(webpage_record, permissions, existing_record))
+                        if links_read:
+                            # Only once the page is in the batch: a step above that raises leaves it out of the save,
+                            # and its links stay owed even when the rest of the batch saves.
+                            links_in_save.append(str(item_id))
                         total_synced += 1
                         self.logger.debug(f"{content_type.capitalize()} {item_title}: {len(permissions)} permissions")
 
@@ -4911,6 +4915,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         )
 
     @staticmethod
+    def _links_stored(record: Record) -> bool:
+        """Whether a stored page's links were read and saved, so an unchanged revision needs no re-read. A placeholder
+        holds no links and never gets a reference digest (``prepare_record_links`` writes it none): without this, every
+        re-index of an unchanged placeholder would read it in full and write it again."""
+        return record.link_refs_digest is not None or record.is_placeholder
+
+    @staticmethod
     def _set_page_links(record: Record, links: list[RelatedExternalRecord] | None, existing: Record | None) -> None:
         """Set the links read from a page's body; None (unread) keeps the stored ones.
 
@@ -6905,9 +6916,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
             # Compare versions
             comments_indexed = await self._comments_indexed(RecordType.CONFLUENCE_PAGE)
-            # A page stored before its links were read (no link digest) is read in full even when unchanged: a
+            # A page stored before its links were read (``_links_stored``) is read in full even when unchanged: a
             # re-index of an unchanged record writes no links.
-            if record.link_refs_digest is not None and self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
+            if self._links_stored(record) and self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
                 self.logger.debug(f"Page {page_id} has not changed at source (version {current_version})")
                 return None
 
@@ -6976,7 +6987,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # Compare versions
             comments_indexed = await self._comments_indexed(RecordType.CONFLUENCE_BLOGPOST)
             # As for a page: one stored before its links were read is read in full even when unchanged.
-            if record.link_refs_digest is not None and self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
+            if self._links_stored(record) and self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
                 self.logger.debug(f"Blogpost {blogpost_id} has not changed at source (version {current_version})")
                 return None
 
