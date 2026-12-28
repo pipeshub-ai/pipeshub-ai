@@ -25,6 +25,7 @@ from app.connectors.core.attributes.visibility import field_visibility
 from app.modules.attributes import keys
 from app.modules.attributes.catalog_store import (
     CatalogRolledBack,
+    CatalogScopeMoved,
     GenerationalCatalogStore,
 )
 from app.modules.attributes.coverage import (
@@ -295,14 +296,22 @@ class AttributeKit:
         """After a definitions pass that did not finish: the stored scope saved again with every definition RESTRICTED,
         so no reader is shown a value under a visibility this run could not confirm (the source may have made the field
         staff-only or removed it since). Chunks are kept as stored; the next pass that finishes gives each field the
-        visibility the source shows. Returns how many definitions were open; a read or save that fails raises."""
+        visibility the source shows. Saved only over the generation it read: a run that stops after it lost its lease
+        must not replace the definitions a successor saved meanwhile with a restricted copy of the older ones, so a scope
+        saved since is left as it is (0 returned). Returns how many definitions were open; a read or save that fails
+        raises."""
         store = GenerationalCatalogStore(config)
-        stored = await store.load_scope(org_id, self.connector_id)
+        stored, generation = await store.load_scope_generation(org_id, self.connector_id)
         opened = sum(1 for d in stored if d.visibility is not Visibility.RESTRICTED)
         if opened:
-            await store.save_scope(org_id, self.connector_id, tuple(
-                d if d.visibility is Visibility.RESTRICTED else dataclasses.replace(d, visibility=Visibility.RESTRICTED)
-                for d in stored))
+            try:
+                await store.save_scope(org_id, self.connector_id, tuple(
+                    d if d.visibility is Visibility.RESTRICTED else dataclasses.replace(d, visibility=Visibility.RESTRICTED)
+                    for d in stored), only_over=generation)
+            except CatalogScopeMoved:
+                log_event(logger, "attributes.adapter.restrict_superseded", level=logging.INFO,
+                          connector_id=self.connector_id, definitions=len(stored))
+                return 0
         log_event(logger, "attributes.adapter.restricted_unconfirmed", level=logging.WARNING,
                   connector_id=self.connector_id, definitions=len(stored), restricted=opened)
         return opened

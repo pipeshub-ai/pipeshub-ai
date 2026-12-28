@@ -815,7 +815,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # The keys whose values chunk the stored catalog gave them (``DefinitionsPass.carried``).
         self._attribute_chunks_carried: frozenset[str] = frozenset()
         self._attribute_fields_read = False
-        # Whether this run's field list read registered the fields or restricted the stored ones.
+        # Whether this run's field list read finished registering the fields or restricting the stored ones.
         self._attribute_fields_settled = False
         # A chunk-1 claim write failed this sync: its keys are not indexed yet (``_record_attribute_coverage``).
         self._claims_unwritten = False
@@ -1523,13 +1523,16 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         else:
             note_token_accepted(self)
         finally:
-            if not self._attribute_fields_settled:
-                # Stopped before the field list was read: Jira may have restricted a field since, and the values stored
-                # issues hold for it would keep reaching their readers under the old visibility.
-                await self._restrict_unconfirmed_attribute_fields()
-            await self._stop_values_passes()
-            self._app_roles_mapping = None
-            self._synced_project_keys = None
+            try:
+                if not self._attribute_fields_settled:
+                    # Stopped before the field list was read and registered: Jira may have restricted a field since, and
+                    # the values stored issues hold for it would keep reaching their readers under the old visibility.
+                    # Shielded: a stop is the usual way here, and a second cancel must not leave the scope half done.
+                    await asyncio.shield(self._restrict_unconfirmed_attribute_fields())
+            finally:
+                await self._stop_values_passes()
+                self._app_roles_mapping = None
+                self._synced_project_keys = None
 
     # ============================================================================
     # Placeholder Sweep
@@ -5001,7 +5004,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._attribute_definitions = ()
         self._attribute_chunks_carried = frozenset()
         self._attribute_fields_read = False
-        self._attribute_fields_settled = True
         try:
             response = await self._call_with_retry(lambda ds: ds.get_fields(), ctx="reading the field list")
             if response.status != HttpStatusCode.OK.value:
@@ -5031,6 +5033,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             self.logger.warning("Jira custom fields not registered (%s): issues sync without attributes", type(exc).__name__)
             await self._restrict_unconfirmed_attribute_fields()
             return
+        self._attribute_fields_settled = True
         definitions, left_out = found.definitions, found.left_out
         if left_out:
             self.logger.warning("Jira custom fields: %d registered, %d left out past the catalog's bound",
@@ -5050,6 +5053,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         """Every stored custom field restricted, after a run that did not confirm what Jira shows its readers now."""
         try:
             await self._attribute_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id)
+            # Only once the save returned: a cancel before then leaves it to run_sync's finally.
+            self._attribute_fields_settled = True
         except Exception as e:
             # Issues still sync; the next run restricts again or registers what Jira shows.
             error_class.log_failure(self.logger, "jira.custom_fields.restrict_failed", e, level=logging.WARNING,

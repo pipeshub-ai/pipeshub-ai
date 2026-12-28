@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 from typing import TYPE_CHECKING
@@ -283,3 +284,58 @@ async def test_a_restrict_that_fails_is_logged_and_the_run_keeps_its_own_error(c
         await connector.run_sync()
 
     failure_line(caplog.records, "jira.custom_fields.restrict_failed", "unavailable", logging.WARNING, "store down")
+
+
+# A stop cancels the run: CancelledError passes every ``except Exception``, so only run_sync's finally can restrict.
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at", ["field_list", "register"])
+async def test_a_run_cancelled_inside_the_field_list_pass_restricts_every_stored_field(at: str) -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    await connector._load_attribute_fields()
+    before = await _stored(connector)
+    if at == "field_list":
+        connector.data_source.get_fields = AsyncMock(side_effect=asyncio.CancelledError())
+    else:
+        kit = connector._attribute_kit()
+        connector._attribute_kit = MagicMock(return_value=MagicMock(
+            register=AsyncMock(side_effect=asyncio.CancelledError()), restrict_stored=kit.restrict_stored))
+
+    async def cancelled_inside_the_pass() -> None:
+        await connector._load_attribute_fields()
+
+    _stops_before_the_field_list(connector, RuntimeError("unused"))
+    connector._stop_if_signed_out = cancelled_inside_the_pass
+    with pytest.raises(asyncio.CancelledError):
+        await connector.run_sync()
+
+    assert _unconfirmed(await _stored(connector), before)
+
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_during_the_finally_restrict_neither_stops_it_nor_skips_the_cleanup() -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    await connector._load_attribute_fields()
+    before = await _stored(connector)
+    kit = connector._attribute_kit()
+    entered, release, restricted = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def gated(*args: object, **kwargs: object) -> int:
+        entered.set()
+        await release.wait()
+        opened = await kit.restrict_stored(*args, **kwargs)
+        restricted.set()
+        return opened
+
+    connector._attribute_kit = MagicMock(return_value=MagicMock(restrict_stored=gated))
+    _stops_before_the_field_list(connector, asyncio.CancelledError())
+    connector._stop_values_passes = AsyncMock()
+    run = asyncio.ensure_future(connector.run_sync())
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    connector._stop_values_passes.assert_awaited_once()
+    release.set()
+    await asyncio.wait_for(restricted.wait(), timeout=5)
+    assert _unconfirmed(await _stored(connector), before)

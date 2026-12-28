@@ -131,6 +131,11 @@ class CatalogWriteConflict(RuntimeError):
     """Other writers kept winning the pointer swap."""
 
 
+class CatalogScopeMoved(RuntimeError):
+    """A save made only over the generation its caller loaded found the scope pointing at another one: a later save
+    published since, and what the caller built from the older generation must not replace it."""
+
+
 def _seal_token(value: object) -> str | None:
     token = value.get(_SEAL_TOKEN) if isinstance(value, dict) else None
     return token if isinstance(token, str) and token else None
@@ -314,6 +319,12 @@ class GenerationalCatalogStore:
     async def load_scope(self, org_id: str, scope: str) -> tuple[AttributeDefinition, ...]:
         return await self._load_scope_from(org_id, scope, await self._pointer(org_id, scope))
 
+    async def load_scope_generation(self, org_id: str, scope: str) -> tuple[tuple[AttributeDefinition, ...], str | None]:
+        """``load_scope`` and the generation it was read from (None for a scope no v2 save wrote): what a caller passes
+        to ``save_scope(only_over=...)`` so its save cannot replace a generation published after this read."""
+        loaded, pointer = await self._load_scope_with_pointer(org_id, scope, await self._pointer(org_id, scope))
+        return loaded, None if pointer is None else pointer["gen"]
+
     async def stored_chunks(self, org_id: str, scope: str) -> dict[str, int]:
         """Each key's values chunk in the generation the scope's pointer names; empty for a scope no v2 save wrote. Read
         even when a v1-only build wrote the scope since: that build stores no chunk, so the generation still holds the
@@ -329,14 +340,19 @@ class GenerationalCatalogStore:
 
     async def _load_scope_from(self, org_id: str, scope: str,
                                pointer: dict[str, Any] | None) -> tuple[AttributeDefinition, ...]:
+        return (await self._load_scope_with_pointer(org_id, scope, pointer))[0]
+
+    async def _load_scope_with_pointer(
+            self, org_id: str, scope: str, pointer: dict[str, Any] | None,
+    ) -> tuple[tuple[AttributeDefinition, ...], dict[str, Any] | None]:
         for attempt in range(2):
             if pointer is None:
-                return ()
+                return (), None
             if _V1_SEALED in pointer and await self._rolled_back(org_id, scope, pointer):
                 raise CatalogRolledBack(f"catalog scope {scope} was written by a v1-only build after v2 sealed it")
             loaded = await self._read_generation(org_id, scope, pointer)
             if loaded is not None:
-                return loaded
+                return loaded, pointer
             if attempt == 0:
                 # A page went missing: the generation was collected under a slow reader. Read the new pointer once.
                 pointer = await self._pointer(org_id, scope)
@@ -388,13 +404,15 @@ class GenerationalCatalogStore:
 
     # ---- writes ------------------------------------------------------------------------------------------------
 
-    async def save_scope(self, org_id: str, scope: str, definitions: Sequence[AttributeDefinition]) -> None:
+    async def save_scope(self, org_id: str, scope: str, definitions: Sequence[AttributeDefinition], *,
+                         only_over: str | None = None) -> None:
         """Store the scope as a new generation and swap the pointer to it, then seal its v1 directory; a save whose
         definitions did not change on a sealed scope writes nothing but ``collect``'s deletes of generations past their
         grace. A definition whose key is over
         ``keys.MAX_KEY_CHARS`` is left out and counted, as source data the grammar cannot hold; any other malformed key
         raises ``InvalidAttribute``. Raises ``StoreWriteFailed`` when a page is not saved and ``CatalogWriteConflict``
-        when other writers keep winning the swap or the seal's mark."""
+        when other writers keep winning the swap or the seal's mark. With ``only_over`` (a generation from
+        ``load_scope_generation``), the save is made only while the pointer still names that generation, checked in the same compare-and-set as the swap, and raises ``CatalogScopeMoved`` otherwise."""
         kept = self._admitted(org_id, scope, definitions)
         rows = sorted((definition_to_row(d) for d in kept), key=lambda r: str(r["key"]))
         if len({r["key"] for r in rows}) != len(rows):
@@ -405,6 +423,8 @@ class GenerationalCatalogStore:
         seal = self._v1_dir(org_id, scope) + V1_SEAL
         for attempt in range(MAX_CAS_RETRIES):
             pointer = await self._pointer(org_id, scope)
+            if only_over is not None and (pointer is None or pointer["gen"] != only_over):
+                raise CatalogScopeMoved(f"catalog scope {scope} of org {org_id} was saved since it was read")
             listed = set(await self._config.list_keys_in_directory(self._v1_dir(org_id, scope)))
             sealed = pointer is not None and _V1_SEALED in pointer
             rolled_back = sealed and await self._rolled_back(org_id, scope, pointer, listed)

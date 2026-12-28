@@ -21,7 +21,10 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.attributes import values_passes as vps
 from app.connectors.core.attributes.kit import AttributeKit
 from app.modules.attributes import coverage as cov
-from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.catalog_store import (
+    CatalogScopeMoved,
+    GenerationalCatalogStore,
+)
 from app.modules.attributes.claims import SOURCE_ATTRIBUTES, VALUES_AS_OF
 from app.modules.attributes.definition import Visibility
 from app.modules.attributes.values_pass import (
@@ -608,6 +611,60 @@ async def test_an_unconfirmed_scope_is_restricted_with_every_key_and_chunk_kept(
     assert await kit.restrict_stored(config, ORG) == 0  # type: ignore[arg-type]
     again = await kit.register(config, ORG, _site(CHUNK_SIZE + 3))  # type: ignore[arg-type]
     assert sum(1 for d in again.definitions if not d.fails_closed) == opened, "a pass that finishes opens them again"
+
+
+# A run cancelled by a lease takeover restricts in its finally, while the run that took over may save the scope. The
+# restricted copy of what the departing run read must never replace what the successor published.
+
+async def _successor_saved_during_restrict(config: InMemoryConfigService, kit: AttributeKit, *, at: str) -> int:
+    await kit.register(config, ORG, _site(3))  # type: ignore[arg-type]
+    successor = _site(3, start=7_000)
+    real = getattr(GenerationalCatalogStore, at)
+    fired = False
+
+    async def then_successor_saves(store: GenerationalCatalogStore, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        nonlocal fired
+        if not fired:
+            fired = True
+            if at == "load_scope_generation":
+                result = await real(store, *args, **kwargs)
+                await _kit().register(config, ORG, successor)  # type: ignore[arg-type]
+                return result
+            await _kit().register(config, ORG, successor)  # type: ignore[arg-type]
+        return await real(store, *args, **kwargs)
+
+    with patch.object(GenerationalCatalogStore, at, then_successor_saves):
+        return await kit.restrict_stored(config, ORG)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at", ["load_scope_generation", "_write_pages"])
+async def test_a_restrict_never_replaces_a_scope_a_successor_saved_after_its_read(
+        at: str, caplog: pytest.LogCaptureFixture) -> None:
+    # At the read: the successor saves before the restrict's save starts. At the pages: after the save read the
+    # pointer, so only the compare-and-set of the swap can see it.
+    config, kit = InMemoryConfigService(), _kit()
+    with caplog.at_level(logging.INFO, logger="app.connectors.core.attributes.kit"):
+        assert await _successor_saved_during_restrict(config, kit, at=at) == 0
+    stored = await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)  # type: ignore[arg-type]
+    assert sorted(d.key for d in stored) == [f"{CONNECTOR}/{n}" for n in range(7_000, 7_003)]
+    assert all(not d.fails_closed for d in stored), "the successor's definitions keep the visibility it saved"
+    logged_line(caplog.records, logging.INFO, "attributes.adapter.restrict_superseded")
+
+
+@pytest.mark.asyncio
+async def test_a_save_over_a_generation_the_scope_moved_past_is_refused() -> None:
+    config = InMemoryConfigService()
+    store = GenerationalCatalogStore(config)  # type: ignore[arg-type]
+    await _kit().register(config, ORG, _site(2))  # type: ignore[arg-type]
+    read, generation = await store.load_scope_generation(ORG, CONNECTOR)
+    assert generation is not None
+    await _kit().register(config, ORG, _site(2, start=7_000))  # type: ignore[arg-type]
+    with pytest.raises(CatalogScopeMoved):
+        await store.save_scope(ORG, CONNECTOR, read, only_over=generation)
+    current, now = await store.load_scope_generation(ORG, CONNECTOR)
+    await store.save_scope(ORG, CONNECTOR, current[:1], only_over=now)
+    assert [d.key for d in await store.load_scope(ORG, CONNECTOR)] == [current[0].key]
 
 
 @pytest.mark.asyncio

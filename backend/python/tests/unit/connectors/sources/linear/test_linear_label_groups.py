@@ -3,6 +3,7 @@ be read or stored answers as unknown, never as absent."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -1021,3 +1022,75 @@ async def test_a_restrict_that_fails_is_logged_and_the_run_keeps_its_own_error(c
     with caplog.at_level(logging.DEBUG, logger="test.linear.restrict"), pytest.raises(RuntimeError, match="users down"):
         await connector.run_sync()
     failure_line(caplog.records, "linear.label_groups.restrict_failed", "unavailable", logging.WARNING, "store down")
+
+
+# A stop cancels the run: CancelledError passes every ``except Exception``, so only run_sync's finally can restrict.
+
+@pytest.mark.parametrize("at", ["labels", "register"])
+async def test_a_run_cancelled_inside_the_label_pass_restricts_every_stored_group(at: str) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    before = await _definitions(connector)
+    if at == "labels":
+        linear.label_error = asyncio.CancelledError()  # type: ignore[assignment]
+    else:
+        kit = connector._label_group_kit()
+        connector._label_group_kit = MagicMock(return_value=MagicMock(
+            definitions=kit.definitions, register=AsyncMock(side_effect=asyncio.CancelledError()),
+            restrict_stored=kit.restrict_stored))
+
+    async def cancelled_inside_the_pass() -> None:
+        await connector._load_label_groups(["team-1"])
+
+    _stops_before_the_labels(connector, RuntimeError("unused"))
+    connector.drop_authenticator_link_if_listed = cancelled_inside_the_pass
+    with pytest.raises(asyncio.CancelledError):
+        await connector.run_sync()
+    assert _unconfirmed(await _definitions(connector), before)
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_re_read_cancelled_keeps_what_this_run_registered() -> None:
+    linear = _Linear(_workspace(), a=["s3"])
+    connector, _ = _world(linear)
+    await connector._load_label_groups(["team-1"])
+    before = await _definitions(connector)
+
+    async def cancelled_in_a_re_read() -> None:
+        await connector._load_label_groups(["team-1"])
+        linear.label_error = asyncio.CancelledError()  # type: ignore[assignment]
+        connector._label_groups_reread = True
+        await connector._load_label_groups(["team-1"])
+
+    _stops_before_the_labels(connector, RuntimeError("unused"))
+    connector.drop_authenticator_link_if_listed = cancelled_in_a_re_read
+    with pytest.raises(asyncio.CancelledError):
+        await connector.run_sync()
+    assert await _definitions(connector) == before
+
+
+async def test_a_second_cancel_during_the_finally_restrict_does_not_stop_it() -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    await _sync(connector)
+    before = await _definitions(connector)
+    kit = connector._label_group_kit()
+    entered, release, restricted = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def gated(*args: object, **kwargs: object) -> int:
+        entered.set()
+        await release.wait()
+        opened = await kit.restrict_stored(*args, **kwargs)
+        restricted.set()
+        return opened
+
+    connector._label_group_kit = MagicMock(return_value=MagicMock(restrict_stored=gated))
+    _stops_before_the_labels(connector, asyncio.CancelledError())
+    run = asyncio.ensure_future(connector.run_sync())
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    release.set()
+    await asyncio.wait_for(restricted.wait(), timeout=5)
+    assert _unconfirmed(await _definitions(connector), before)
