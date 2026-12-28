@@ -1246,7 +1246,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           user,
         );
         sinon.restore();
-        if (out.error) throw out.error instanceof Error ? out.error : new Error(String(out.error));
+        if (out.error) throw out.error instanceof Error ? out.error : new Error('refused', { cause: out.error });
         return out.body!;
       };
 
