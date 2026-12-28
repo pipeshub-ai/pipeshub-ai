@@ -569,6 +569,21 @@ async def test_the_request_of_a_schedule_is_not_known(call: str, whole: bool) ->
     assert label is not None and [s["recordId"] for s in label["sources"]] == ["rec-1"]
 
 
+_LOOKED_BEFORE = {"previous_conversations": [
+    {"role": "user_query", "content": "What do I have planned?"},
+    {"role": "bot_response", "content": "One.", "tool_results": [{"tool_name": "schedule_find", "status": "success"}]},
+]}
+
+
+@pytest.mark.parametrize(("chat", "whole"), [({}, True), (_LOOKED_BEFORE, False), ({"this_run_files_only": True}, False)],
+                         ids=["its first turn", "an earlier answer", "earlier turns it is not given"])
+async def test_only_the_first_turn_of_a_chat_can_name_all_its_sources(chat: dict[str, Any], whole: bool) -> None:
+    state = {**_state("rec-1"), "sources_given": {"recordIds": ["rec-2"], "complete": True}, **chat}
+    label = (await RequestSkillProvenance(state)()).label
+    assert label is not None and label["complete"] is whole
+    assert [s["recordId"] for s in label["sources"]] == ["rec-1", "rec-2"]
+
+
 async def test_a_skill_shown_while_a_save_reads_the_others_counts_for_the_next_save(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two calls of one turn: the words that are saved were written before the other call answered."""
     graph, state = FakeGraphProvider(), _state()

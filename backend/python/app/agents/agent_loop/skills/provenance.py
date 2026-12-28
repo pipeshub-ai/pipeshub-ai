@@ -163,7 +163,8 @@ class RunSkillProvenance:
 class RequestSkillProvenance:
     """What the skill writes of a request that is no durable run are stamped with: the records the request's tools have
     read by the write and the sources of the skill texts it was shown, and "not known" beside them where something it
-    read names no record, a schedule's request among it: an earlier run may have written that."""
+    read names no record, a schedule's request among it (an earlier run may have written that), and in a chat with
+    earlier turns: what an answer says of its sources leaves out what else its run was given."""
 
     def __init__(self, tool_state: Mapping[str, Any]) -> None:
         self._state = tool_state
@@ -174,6 +175,7 @@ class RequestSkillProvenance:
             request_sources,
         )
         from app.harness.labels import UNNAMED_READS_KEY
+        from app.modules.agents.context.told_files import THIS_RUN_FILES_KEY
         from app.schedules.arguments import (
             SCHEDULE_CREATE_TOOL,
             SCHEDULE_TOOL_NAMES,
@@ -182,6 +184,8 @@ class RequestSkillProvenance:
         try:
             shown = await _shown_label(self._state)
             records = request_sources(self._state)
+            if self._state.get("previous_conversations") or self._state.get(THIS_RUN_FILES_KEY):
+                records = None
             if any(call.get("tool_name") in SCHEDULE_TOOL_NAMES - {SCHEDULE_CREATE_TOOL} for call in self._state.get("all_tool_results") or ()):
                 records = None
             named = named_sources(self._state) if records is None else records

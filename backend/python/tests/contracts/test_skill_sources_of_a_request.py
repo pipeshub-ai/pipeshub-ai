@@ -182,7 +182,8 @@ async def test_a_run_given_a_projects_instructions_saves_a_skill_whose_sources_a
 
 @pytest.mark.parametrize(("called", "listed"), [("skills_list", True), ("skill_search", True), ("load_skill", False)])
 async def test_a_follow_up_counts_the_skills_an_earlier_turn_listed(skills: FakeGraphProvider, called: str, listed: bool) -> None:
-    """The catalog leaves a disabled skill out; the list the chat holds from its earlier turn doesn't."""
+    """The catalog leaves a disabled skill out; the list the chat holds from its earlier turn doesn't. No save of a
+    follow-up says that it names all its sources."""
     _ = await _run(SAVE, reads=True)
     text = skills._col("agentSkills")[f"{gs.ORG_ID}_refund-help"]["content"]
     await GraphSkillStore(skills, gs.ORG_ID, gs.USER_ID).update_skill("refund-help", text, status=SkillStatus.DISABLED)
@@ -193,4 +194,4 @@ async def test_a_follow_up_counts_the_skills_an_earlier_turn_listed(skills: Fake
     ]
     _ = await _run(_second(SAVE), previousConversations=earlier, sourcesGiven={"recordIds": [], "complete": True})
     read = await _run(_second(LOAD))
-    assert (read["recordIds"], read["complete"]) == ([RECORD] if listed else [], True)
+    assert (read["recordIds"], read["complete"]) == ([RECORD] if listed else [], False)
