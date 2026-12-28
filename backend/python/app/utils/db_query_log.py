@@ -147,7 +147,10 @@ def expecting(*codes: str | int) -> Iterator[None]:
 
 
 # Between a caller and the client, walked through: `async with` around a unit of work, asyncio.wait_for / timeouts.
-_PLUMBING = ("contextlib", "asyncio.", "app.utils.graph_call_metrics", "app.utils.loop_bridge")  # wrappers around a client call, not its caller
+# Wrappers around a client call, not its caller. The write capture wraps every graph provider method.
+_PLUMBING = (
+    "contextlib", "asyncio.", "app.utils.graph_call_metrics", "app.utils.loop_bridge", "app.services.graph_db.capture.",
+)
 _LOOP = ("asyncio.events", "asyncio.base_events")  # the event loop running a task: nothing past it called this task
 _GRAPH_PROVIDERS = "app.services.graph_db."
 # Graph-provider methods that only pass a statement on (the app-lock head, retry loops, generic query entry points, the knowledge

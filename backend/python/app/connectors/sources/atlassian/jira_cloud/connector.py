@@ -142,6 +142,9 @@ from app.connectors.sources.atlassian.core.people import (
     product_access_needs_confirming,
     ticket_people,
 )
+from app.connectors.sources.atlassian.core.project_access import (
+    with_stored_groups,
+)
 from app.connectors.sources.atlassian.core.read_outcome import (
     JiraReadError,
     StoredAccessReadError,
@@ -225,7 +228,7 @@ from app.models.entities import (
     SourcePerson,
     TicketRecord,
 )
-from app.models.permission import EntityType, Permission, PermissionType
+from app.models.permission import EntityType, Permission
 from app.modules.attributes.values_pass import ChunkRead
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
@@ -244,7 +247,7 @@ from app.sources.external.common.atlassian import (
 from app.sources.external.jira.jira import JiraDataSource
 from app.utils import error_class
 from app.utils.api_call import ApiCallError
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import error_text, log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
@@ -694,6 +697,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._projects_naming_unread_roles: set[str] = set()
         # Per project, the connected account's grant that stands in for a refused role list.
         self._refused_role_grants: dict[str, Permission] = {}
+        # Keys of the projects whose permission scheme Jira refused to share: their access is unknown this sync.
+        self._projects_scheme_refused: set[str] = set()
         # The role list security levels apply: the one read this sync, or the last one kept (``roles_for_levels``).
         self._level_roles: dict[str, list[dict[str, Any]]] = {}
         # Members of each group (by id and name) and role (``<key>_<role id>``, ``<key>_projectLead``) read in full by the
@@ -1258,8 +1263,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
     def _project_access_may_be_partial(self, project_key: str) -> bool:
         """Whether this project's access list may be partial: the user list was not read in
         full, so a user it names, or a role or lead under a renamed key, may be missing; or it
-        grants an application role that this sync's unread role list could not map to groups."""
-        return self._user_read_unfinished or project_key in self._projects_naming_unread_roles
+        grants an application role that this sync's unread role list could not map to groups; or
+        Jira refused to share who may open it."""
+        return (
+            self._user_read_unfinished
+            or project_key in self._projects_naming_unread_roles
+            or project_key in self._projects_scheme_refused
+        )
 
     # ============================================================================
     # Authentication & Token Management
@@ -1389,7 +1399,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             await self._note_kept_after_refusal(projects)
             # Saving a project replaces its access list, so projects whose scheme could not
             # be read are left as stored; their issues are still synced below.
-            readable_projects = [(group, perms) for group, perms in projects if perms is not None]
             for group, perms in projects:
                 if perms is None:
                     self.logger.warning(
@@ -1399,7 +1408,12 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     # Noted as seen by a full sync in progress when it has stored grants, so
                     # the unlink after that sync does not take away the access kept here.
                     await self._has_stored_access("record_group", str(group.external_group_id))
-            readable_projects = await self._keep_stored_project_access(readable_projects)
+            # Each is a project whose access may be out of date: the run is not a plain success.
+            note_unread_parts(sum(
+                perms is None or group.short_name in self._projects_scheme_refused for group, perms in projects))
+            if self._projects_naming_unread_roles and not self._app_roles_forbidden:
+                note_unread_parts()  # the role list, for the projects that name a role; a refused one is counted above
+            readable_projects = await self._keep_stored_project_access(projects)
             await self.data_entities_processor.on_new_record_groups(readable_projects)
             # A project kept as stored may still be granted through roles under its old key.
             access_written_in_full = len(readable_projects) == len(projects)
@@ -1930,18 +1944,27 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             ) from e
 
     async def _keep_stored_project_access(
-        self, projects: list[tuple[RecordGroup, list[Permission]]]
+        self, projects: list[tuple[RecordGroup, list[Permission] | None]]
     ) -> list[tuple[RecordGroup, list[Permission]]]:
         """Leave out the projects whose access list may be partial this sync and that already
         have stored access, so their stored list is kept. The rest are saved as read, and so is one
-        held back only by a refused role list (403), together with its stored groups."""
+        held back only by a refused role list (403), together with its stored groups. One whose access could not be
+        read at all (None) is left out too. A project that left and returned keeps nothing: only what was read is saved."""
         kept: list[tuple[RecordGroup, list[Permission]]] = []
         for group, permissions in projects:
+            if permissions is None:
+                if await self._left_and_returned(group):
+                    kept.append((group, []))
+                continue
             if self._project_access_may_be_partial(group.short_name) and await self._has_stored_access(
                 "record_group", str(group.external_group_id)
-            ):
+            ) and not await self._left_and_returned(group):
                 # A user list not read in full can miss a person who still has access, so it keeps the whole list.
-                if self._app_roles_forbidden and self._directory_read_complete():
+                # So does a refused permission scheme: nothing of that project's access was read.
+                if (
+                    self._app_roles_forbidden and self._directory_read_complete()
+                    and group.short_name not in self._projects_scheme_refused
+                ):
                     kept.append((group, await self._with_stored_groups(group, permissions)))
                     continue
                 self.logger.warning(
@@ -1952,45 +1975,33 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             kept.append((group, permissions))
         return kept
 
-    async def _with_stored_groups(self, group: RecordGroup, permissions: list[Permission]) -> list[Permission]:
-        """What was read of a project's access, plus every group already stored on it.
-
-        An application role only ever grants groups, so after a refused role list any stored group may
-        come from it and is kept. People, project roles and everyone else were read, removals included.
-        """
-        external_id = str(group.external_group_id)
-        processor = self.data_entities_processor
-        collection = CollectionNames.RECORD_GROUPS.value
+    async def _left_and_returned(self, group: RecordGroup) -> bool:
+        """Whether the project left the sync and is listed again: leaving marks the project itself as gone. Its records say
+        nothing, since the issues of one still in the sync can all be deleted in Jira too. ``_delete_project`` drops the
+        stored access first, so one whose removal stopped before the mark has none to keep; those removed by an earlier
+        version may still hold theirs."""
         try:
-            stored = await processor.get_record_group_by_external_id(self.connector_id, external_id)
-            groups = await processor.get_groups_with_permission_to_node(stored.id, collection, raise_on_error=True)
-            users = await processor.get_users_with_permission_to_node(stored.id, collection, raise_on_error=True)
+            stored = await self.data_entities_processor.get_record_group_by_external_id(
+                self.connector_id, str(group.external_group_id))
         except Exception as e:
-            raise StoredAccessReadError(f"Could not read the stored access of project {external_id}: {e}") from e
-        # The connected account's fallback grant is for a project with nothing stored. Here it keeps the grant it had,
-        # also when Jira now hides its email: its stored link still holds the address.
-        fallback = self._refused_role_grants.get(group.short_name)
-        permissions = [p for p in permissions if p is not fallback]
+            raise StoredAccessReadError(f"Could not read whether project {group.short_name} had left the sync: {e}") from e
+        return stored is not None and stored.is_deleted_at_source
+
+    async def _with_stored_groups(self, group: RecordGroup, permissions: list[Permission]) -> list[Permission]:
+        """What was read of a project's access, plus every group already stored on it."""
+        # The account keeps its grant also when Jira now hides its email: its stored link still holds the address.
         own_id = self._authenticated_jira_account_id
         own_emails = {(u.email or "").lower() for u in self._stored_app_users if own_id and u.source_user_id == own_id}
-        own_emails = (own_emails | {(self._authenticated_jira_email or "").lower()}) - {""}
-        own_stored = next((u.email for u in users if (u.email or "").lower() in own_emails), None)
-        if own_stored and not any(
-            p.entity_type == EntityType.USER and (p.email or "").lower() in own_emails for p in permissions
-        ):
-            permissions.append(Permission(
-                entity_type=EntityType.USER, email=own_stored, external_id=own_id, type=PermissionType.READ,
-            ))
-        read = {p.external_id for p in permissions if p.entity_type == EntityType.GROUP}
-        unread = [g.source_user_group_id for g in groups if g.source_user_group_id not in read]
+        permissions, unread = await with_stored_groups(
+            self.data_entities_processor, self.connector_id, group, permissions,
+            fallback=self._refused_role_grants.get(group.short_name),
+            own_accounts=[(own_id, (own_emails | {(self._authenticated_jira_email or "").lower()}) - {""})],
+        )
         if unread:
             self.kept_unread_access = True
             self.logger.info("Keeping %d stored group(s) of project %s that this sync could not confirm",
-                             len(unread), group.short_name)
-        return permissions + [
-            Permission(entity_type=EntityType.GROUP, external_id=group_id, type=PermissionType.READ)
-            for group_id in unread
-        ]
+                             unread, group.short_name)
+        return permissions
 
     async def _update_issues_sync_checkpoint(self, stats: dict[str, int], project_count: int) -> None:
         """
@@ -2214,7 +2225,12 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     async def _delete_project(self, project_id: str, project_key: str) -> bool:
         """Delete a project's records (placeholders included) and the project; True when it is gone."""
-        # Cleared first, so a project that comes back is read in full.
+        # The stored access goes before anything else: however far the removal gets, a project that comes back while Jira
+        # does not share its access then has none left from before. A failure stops the removal, and the next sync retries.
+        stored = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, project_id)
+        if stored is not None:
+            await self.data_entities_processor.on_new_record_groups([(stored, [])])
+        # Cleared before the records, so a project that comes back is read in full.
         await self.issues_sync_point.delete_sync_point(f"project_{project_key}")
         await self.issues_sync_point.delete_sync_point(versions_sync_point_key(project_id))
         record_ids: list[str] = []
@@ -3073,7 +3089,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     display_name = user.get("displayName") or email
                     return (account_id, email, display_name)
                 except Exception as e:
-                    self.logger.debug(f"⚠️ Reverse lookup failed for {email}: {e}")
+                    self.logger.debug(f"⚠️ Reverse lookup of an address failed: {error_text(e)}")
                     failed_lookups.append(email)
                     return None
 
@@ -4019,6 +4035,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
         self._scheme_members = {}
         self._browse_issue_holders = {}
+        self._projects_scheme_refused = set()
 
         # Build accountId -> AppUser lookup for permission scheme resolution
         perm_user_by_account_id: dict[str, AppUser] = {}

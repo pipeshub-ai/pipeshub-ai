@@ -141,13 +141,19 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     in_connector_trash,
 )
+from app.services.graph_db.errors import is_write_conflict
 from app.services.notification.types import (
     NotificationOutcome,
     NotificationSeverity,
     NotificationType,
 )
 from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
-from app.utils.error_class import log_skipped_part, retry_later
+from app.utils.error_class import (
+    classify_error,
+    failure_reason,
+    log_skipped_part,
+    retry_later,
+)
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -597,6 +603,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         self._user_drive_ids: dict[str, str] = {}
         self._drives_read: dict[str, str] = {}  # drive id -> owner's user id, for the drives synced in this run
         self._full_sync_incomplete = False
+        self._changes_passed_over = 0  # by this run
+        self._records_passed_over: set[tuple[str | None, str]] = set()  # (drive id, item id) of those with a record
         self._unsynced_drive_owners: set[str] = set()  # source user ids whose drive this run skipped or failed
         # Source user ids of the active users this run synced drives for; None until the run reads them.
         self._drive_owners_in_scope: set[str] | None = None
@@ -823,6 +831,13 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         # One past the limit is enough to tell the drive needs a full rewrite instead.
         if len(unknown) <= MAX_RECHECK_ITEMS:
             unknown.add(item_id)
+
+    def _pass_over_change(self) -> None:
+        """Count a change the drive's sync goes on without: delta names the item again only once it changes, so the run
+        ends ``partial`` and says so. Outside a run (a reindex) it counts nothing."""
+        before = unread_parts()
+        note_unread_parts()
+        self._changes_passed_over += unread_parts() - before
 
     async def _process_delta_item(
         self,
@@ -1092,6 +1107,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             # Whatever access it has stored is read again, so a rewrite of the drive can't skip it.
             self._queue_unknown_inheritance(item.parent_reference.drive_id if item.parent_reference else None, item.id)
             await self._keep_stored_item(getattr(item, "id", None))
+            self._pass_over_change()
             return None
 
     def _permissions_equal(self, old_perms: List[Permission], new_perms: List[Permission]) -> bool:
@@ -1253,6 +1269,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             except Exception as e:
                 log_skipped_part(self.logger, e, f"❌ Error processing item in generator: {e}")
                 await self._keep_stored_item(getattr(item, "id", None))
+                self._pass_over_change()
                 continue
 
     async def _stored_descendants(self, folder_id: str) -> list[Record]:
@@ -1327,12 +1344,53 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     f"the change of item {record_update.external_record_id} could not be saved just now"
                 ) from e
             log_skipped_part(self.logger, e, f"❌ Error handling record updates: {e}")
-            if record_update.record is not None:
-                self._queue_unknown_inheritance(
-                    record_update.record.external_record_group_id, record_update.record.external_record_id
-                )
-                if record_update.record.id:
-                    self._keep_stored_record(record_update.record.id)
+            self._pass_over_record(record_update.record)
+
+    async def _save_new_records(self, records: list[tuple[FileRecord, list[Permission]]], *, hold_page_on_failure: bool) -> None:
+        """Save a batch of a delta page. With ``hold_page_on_failure`` a batch that fails raises DrivePageIncompleteError, so
+        the page is read again; without, its files are saved one by one and only those that still fail are left out. A store
+        that does not answer, or times out on every one of several files, holds the page however often it was tried: that
+        is no fault of a file."""
+        try:
+            await self._save_and_count_refused(records)
+            return
+        except Exception as e:
+            if hold_page_on_failure:
+                raise DrivePageIncompleteError("new items could not be saved just now") from e
+            self.logger.warning("OneDrive items could not be saved together; saving them one by one: %s", failure_reason(e))
+        failed: list[tuple[Record, Exception]] = []
+        for record, permissions in records:
+            try:
+                await self._save_and_count_refused([(record, permissions)])
+            except Exception as e:
+                if classify_error(e) == "unavailable":
+                    raise DrivePageIncompleteError("new items could not be saved: the store does not answer") from e
+                failed.append((record, e))
+        # One file that always times out must not hold its drive for good; the store is at fault when none gets through.
+        # A write that lost to another writer is about its rows, not the store, however many files it happens to.
+        if len(failed) == len(records) > 1 and all(self._may_pass(e) and not is_write_conflict(e) for _, e in failed):
+            raise DrivePageIncompleteError("new items could not be saved: the store times out") from failed[0][1]
+        for record, e in failed:
+            log_skipped_part(self.logger, e, f"❌ Item {record.external_record_id} could not be saved; the sync goes on without it")
+            self._pass_over_record(record)
+
+    async def _save_and_count_refused(self, records: list[tuple[FileRecord, list[Permission]]]) -> None:
+        """Save new files. One the schema refuses is left out without an error, so it is passed over here."""
+        refused = set((await self.data_entities_processor.on_new_records(records, report=True)).quarantined)
+        for record, _ in records:
+            if record.id in refused:
+                self._pass_over_record(record)
+
+    def _pass_over_record(self, record: Record | None) -> None:
+        # The same run can read a drive twice (a change of how its access is stored): one file counts once.
+        item = (record.external_record_group_id, record.external_record_id) if record is not None else None
+        if item is None or item not in self._records_passed_over:
+            self._pass_over_change()
+        if record is not None:
+            self._records_passed_over.add(item)
+            self._queue_unknown_inheritance(record.external_record_group_id, record.external_record_id)
+            if record.id:
+                self._keep_stored_record(record.id)
 
     async def _run_sync_with_yield(self, user_id: str) -> None:
         """
@@ -1526,35 +1584,35 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     sync_point_key, sync_point_data={"pendingAccessReads": pending_access}
                 )
 
-            for file_record, permissions, record_update in processed:
-                # A deletion or an update is applied at once
-                if record_update.is_deleted or record_update.is_updated:
-                    try:
+            try:
+                for file_record, permissions, record_update in processed:
+                    # A deletion or an update is applied at once
+                    if record_update.is_deleted or record_update.is_updated:
                         await self._handle_record_updates(record_update, hold_page_on_failure=may_hold)
-                    except DrivePageIncompleteError:
-                        await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
-                        raise
-                    continue
+                        continue
 
-                if file_record:
-                    # Add to batch
-                    batch_records.append((file_record, permissions))
-                    batch_count += 1
+                    if file_record:
+                        # Add to batch
+                        batch_records.append((file_record, permissions))
+                        batch_count += 1
 
-                    # Process batch when it reaches the size limit
-                    if batch_count >= self.batch_size:
-                        await self.data_entities_processor.on_new_records(batch_records)
-                        batch_records = []
-                        batch_count = 0
+                        # Process batch when it reaches the size limit
+                        if batch_count >= self.batch_size:
+                            await self._save_new_records(batch_records, hold_page_on_failure=may_hold)
+                            batch_records = []
+                            batch_count = 0
 
-                        # Allow other operations to proceed
-                        await asyncio.sleep(0.1)
+                            # Allow other operations to proceed
+                            await asyncio.sleep(0.1)
 
-            # Process remaining records in batch
-            if batch_records:
-                await self.data_entities_processor.on_new_records(batch_records)
-                batch_records = []
-                batch_count = 0
+                # Process remaining records in batch
+                if batch_records:
+                    await self._save_new_records(batch_records, hold_page_on_failure=may_hold)
+                    batch_records = []
+                    batch_count = 0
+            except DrivePageIncompleteError:
+                await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
+                raise
 
             # Update sync state with next_link
             next_link = result.get('next_link')
@@ -1802,7 +1860,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 try:
                     onedrive_status = await self._user_has_onedrive(user.source_user_id)
                 except Exception as e:
-                    log_skipped_part(self.logger, e, f"❌ Error checking OneDrive for user {user.email}, skipping: {e}")
+                    log_skipped_part(self.logger, e, f"❌ Error checking OneDrive for user {user.source_user_id}, skipping: {e}")
                     failed_users.append((user.email, OneDriveUserStatus.UNKNOWN_ERROR))
                     note_unread_parts()
                     self._unsynced_drive_owners.add(user.source_user_id)
@@ -2314,6 +2372,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             await self._reinitialize_credential_if_needed()
             self.onedrive_users_synced = 0
             self._full_sync_incomplete = False
+            self._changes_passed_over = 0
+            self._records_passed_over = set()
             self._reset_permission_scopes()
 
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -2339,12 +2399,21 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
             log_sync_finished(self.logger, "OneDrive connector")
             if unread := unread_parts():
+                left_out = self._changes_passed_over
+                message = [
+                    f"Parts of OneDrive that could not be read (drives, or the user list): {unread - left_out}. "
+                    "What was synced before stays searchable, and they are read again on the next sync."
+                ] if unread > left_out else []
+                if left_out:
+                    message.append(
+                        f"Changes left out because they could not be saved or read: {left_out}. Each comes back when the "
+                        "item next changes in OneDrive, or with a full sync."
+                    )
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.WARNING,
                     title="OneDrive sync finished in part",
-                    message=f"Parts of OneDrive that could not be read (drives, or the user list): {unread}. "
-                    "What was synced before stays searchable, and they are read again on the next sync.",
+                    message=" ".join(message),
                     recipient_user_ids=[self.created_by],
                     payload={
                         "connector_id": self.connector_id,

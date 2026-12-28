@@ -1,6 +1,7 @@
 // One API process of api-processes.test.ts: the module's functions behind a small app that says what it does.
 import { Mutex } from 'async-mutex';
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import {
   aloneAmongProcesses,
   answerOtherProcesses,
@@ -20,6 +21,8 @@ const reloads: (string | undefined)[] = [];
 const setting: string[] = [];
 const held = new Map<string, Mutex>();
 const app = express();
+// As the real app does before anything that checks a token; the limit is far above what the test sends.
+app.use(rateLimit({ windowMs: 60_000, limit: 10_000 }));
 app.use(
   reloadInOtherProcesses((token) =>
     token === 'refused'

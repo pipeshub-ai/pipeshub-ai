@@ -158,8 +158,9 @@ def note_skipped_part() -> None:
 
 def note_unread_parts(count: int = 1) -> None:
     """Count parts of the source (a folder, a drive, a space, a mailbox, a whole listing) this run left unread after an
-    error and went past: a run with any ends ``partial``, full or incremental. Not for one item that failed while its
-    folder was read, which the connector retries. ``full_sync_coverage`` cannot answer this for an incremental run: it says
+    error and went past: a run with any ends ``partial``, full or incremental. Also for a
+    change given up on, which nothing reads again; not for one item that failed while its folder was read, which the
+    connector retries. ``full_sync_coverage`` cannot answer this for an incremental run: it says
     what a full sync may unlink, so a run that only reads changes is never complete by it. Outside a run it does nothing."""
     stats = _run_stats.get()
     if stats is not None and count > 0:

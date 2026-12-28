@@ -98,7 +98,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     bind_fleet_redis(None)
     await fleet_registry.aclose()
     with suppress(Exception):
-        config_service.close()
+        await config_service.close()
 
 
 def _create_app() -> FastAPI:

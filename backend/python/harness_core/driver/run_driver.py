@@ -95,6 +95,7 @@ if TYPE_CHECKING:
         PostRunStep,
         PreRunGate,
         PreRunStep,
+        RequestObserver,
         ResponseReview,
         RunPresenter,
         RunRestore,
@@ -163,6 +164,8 @@ class AssembledRuntime:
     mcp_pins: Callable[[], Mapping[str, Mapping[str, str]]] | None = None
     presenter: RunPresenter | None = None
     shaper: TurnShaper | None = None
+    # Sees each model request as it is sent, shaped or compiled.
+    request_observer: RequestObserver | None = None
     review: ResponseReview | None = None
     # What the run's verify gate (G-05) may look at: its workspace, its sources, its sandbox.
     verify: VerifyPorts | None = None
@@ -354,6 +357,7 @@ class RunDriver:
                 mcp_pins=runtime.mcp_pins,
                 presenter=runtime.presenter,
                 shaper=runtime.shaper,
+                request_observer=runtime.request_observer,
                 review=runtime.review,
                 verify=runtime.verify,
                 restore=runtime.restore,
