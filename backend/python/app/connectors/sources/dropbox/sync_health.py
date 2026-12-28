@@ -6,7 +6,8 @@ not reach. This collects those parts so the connector can say both, and tell som
 
 A file whose changed members could not be read or saved again is kept apart: it was listed, its stored access stays,
 and it is read again on the next run. It fails the run, but says nothing about what else Dropbox holds, so it stops
-no clean-up of other records or people.
+no clean-up of other records or people. So is a listed file that is in the trash here, while Dropbox gives no clear
+answer about it: it stays hidden, and the cursor waits so the next run lists it again.
 """
 
 from __future__ import annotations
@@ -22,8 +23,8 @@ class DropboxSyncIncomplete(Exception):
 
 
 class DropboxFilesOwed(DropboxSyncIncomplete, IncompleteSyncError):
-    """Raised at the end of a run that read all of Dropbox, but could not read or save the members of some files again:
-    it is recorded as failed, and a full sync still removes what is gone from Dropbox."""
+    """Raised at the end of a run that read all of Dropbox, but has some files still to read again: it is
+    recorded as failed, and a full sync still removes what is gone from Dropbox."""
 
 
 class DropboxAuthFailed(Exception):
@@ -36,6 +37,8 @@ class SyncHealth:
     # File id -> why it is still to be read again after a sharing change: people removed from it may keep their access
     # until then.
     owed_files: dict[str, str] = field(default_factory=dict)
+    # Listed files that stay in the trash because Dropbox gave no clear answer about them.
+    unchecked: list[str] = field(default_factory=list)
     auth_error: str | None = None
     # Folders listed again from the start because Dropbox reset their cursor.
     relisted: list[str] = field(default_factory=list)
@@ -62,10 +65,11 @@ class SyncHealth:
     @property
     def complete(self) -> bool:
         """Whether nothing is left to do."""
-        return self.source_read and not self.owed_files
+        return self.source_read and not self.owed_files and not self.unchecked
 
     def summary(self, limit: int = 5) -> str:
         parts = self.problems + [f"sharing change of file {file_id}: {why}" for file_id, why in self.owed_files.items()]
+        parts += self.unchecked
         shown = "; ".join(parts[:limit])
         more = len(parts) - limit
         return shown + (f"; and {more} more" if more > 0 else "")
@@ -76,9 +80,9 @@ class SyncHealth:
             raise DropboxAuthFailed(f"Dropbox refused the connector's credentials: {error_kind(self.auth_error)}")
         if self.problems:
             raise DropboxSyncIncomplete(
-                f"Dropbox sync skipped {len(self.problems) + len(self.owed_files)} part(s) of the source: {self.summary()}"
+                f"Dropbox sync skipped {len(self.problems) + len(self.owed_files) + len(self.unchecked)} part(s) of the source: {self.summary()}"
             )
-        if self.owed_files:
+        if self.owed_files or self.unchecked:
             raise DropboxFilesOwed(
-                f"Dropbox sync could not apply the sharing changes of {len(self.owed_files)} file(s): {self.summary()}"
+                f"Dropbox sync has {len(self.owed_files) + len(self.unchecked)} file(s) to read again: {self.summary()}"
             )

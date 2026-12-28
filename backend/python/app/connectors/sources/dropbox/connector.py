@@ -491,7 +491,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 )
                 exists = item_still_exists(answer) and answer.data.id == entry.id
                 if exists is None:
-                    self._health.skipped(f"entry {entry.path_lower}", "could not be checked; read again on the next run")
+                    # No gap in the listing: it holds the cursor, and no clean-up of the rest.
+                    self._health.unchecked.append(f"entry {entry.path_lower}: {error_kind(answer.error)}")
                 if not exists:
                     return None
             if existing_record is None:
@@ -1127,7 +1128,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                     self.logger.warning(f"Could not keep the stored files of suspended member {user.source_user_id}: {type(e).__name__}")
                     self._health.skipped(f"stored files of suspended member {user.source_user_id}", error_kind(e))
             await self._drop_vanished_shared_folders(plan)
-            if self._health.complete:
+            if self._health.source_read:
                 await self.dropbox_cursor_sync_point.update_sync_point(
                     _NESTED_FOLDERS_KEY, sync_point_data={"ids": sorted(nested)}
                 )
@@ -1286,7 +1287,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         the team's member list read whole; otherwise nothing is removed. A suspended member's list cannot be
         read, and what they shared stays shared, so a folder they hold stays as stored.
         """
-        if not getattr(self, "_plan_complete", False) or not self._health.complete:
+        if not getattr(self, "_plan_complete", False) or not self._health.source_read:
             return
         stored = await self.data_entities_processor.get_nodes_by_filters(
             CollectionNames.RECORD_GROUPS.value, {"connectorId": self.connector_id},
@@ -1510,6 +1511,9 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         # A folder with no live record (new, shared again, restored from the archive) is listed in full: an old
         # cursor would list only what changed since, and its records went with the group when it was deleted.
         cursor = None if folder_id in self._fresh_folders else sync_point.get('cursor')
+        if cursor is None and sync_point.get('cursor'):
+            # Not kept: a run that cannot finish this listing would leave the next one reading only changes since then.
+            await self.dropbox_cursor_sync_point.update_sync_point(sync_point_key, sync_point_data={"cursor": None})
         dates = self._get_date_filters()
         parents = ParentResolver(
             stored_id_at=lambda path: self._stored_id_at(path, record_group_id),
@@ -1554,7 +1558,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             entries = result.data.entries
             entries_read += len(entries)
             self.logger.debug(f"[{sync_log_name}] Got {len(entries)} entries. Has_more: {result.data.has_more}")
-            page_problems = len(self._health.problems)
+            page_problems = len(self._health.problems) + len(self._health.unchecked)
             updates = []
             async for _record, _permissions, record_update in self._process_dropbox_items_generator(
                 entries, user_id, user_email, record_group_id, folder_id is None,
@@ -1575,7 +1579,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             cursor = result.data.cursor
             # Dropbox lists a change once: after a page with a failed entry the saved cursor stays before it, and
             # the next run reads it again (its writes are idempotent). The pages after it are still written.
-            held = held or len(self._health.problems) > page_problems
+            held = held or len(self._health.problems) + len(self._health.unchecked) > page_problems
             if not (held or restart):
                 await self.dropbox_cursor_sync_point.update_sync_point(sync_point_key, sync_point_data={"cursor": cursor})
             if result.data.has_more is not True:
@@ -1757,8 +1761,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
     full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
-        """A run that skipped part of Dropbox did not see everything, so a full sync must remove nothing. Files whose
-        members are still to be read again do not count: they are kept as stored (``_owe_file``)."""
+        """A run that skipped part of Dropbox did not see everything, so a full sync must remove nothing. Files still
+        to be read again do not count: they are kept as stored (``_owe_file``), or stay in the trash."""
         return FullSyncCoverage(complete=self._health.source_read)
 
     async def run_sync(self) -> None:
@@ -1784,7 +1788,10 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 self._health.skipped("the sync", error_kind(ex))
             raise
         finally:
-            self.last_sync_summary = {"skipped": len(self._health.problems) + len(self._health.owed_files), "relisted": len(self._health.relisted)}
+            self.last_sync_summary = {
+                "skipped": len(self._health.problems) + len(self._health.owed_files) + len(self._health.unchecked),
+                "relisted": len(self._health.relisted),
+            }
             await SyncNotices(self).report(self._health, activity_log_missing=self._activity_log_missing)
         self._health.raise_if_incomplete()
 
