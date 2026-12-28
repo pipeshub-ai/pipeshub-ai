@@ -1,4 +1,5 @@
 """A removal of a source is saved and holds while Redis is away and a push of new texts of the same source waits for it.
+Whoever is given access finds the item in search within seconds, also with a list of what they may read saved a moment before.
 
 The producer, the caches of access and their invalidation are the service's own, over the Redis at REDIS_IT_HOST /
 REDIS_IT_PORT (a database number of its own, emptied first), reached through a line that can be closed or fall silent.
@@ -98,8 +99,15 @@ class Line:
 
 
 class Wired:
-    def __init__(self, pushed: Pushed, line: Line, redis: aioredis.Redis) -> None:
-        self.p, self.line, self.redis = pushed, line, redis
+    def __init__(self, pushed: Pushed, line: Line, redis: aioredis.Redis, searching: AccessibleRecordsCache) -> None:
+        self.p, self.line, self.redis, self.searching = pushed, line, redis, searching
+
+    async def finds(self, name: str) -> bool:
+        found = await self.p.provider.get_accessible_virtual_record_ids(self.p.world.people[name][1], self.p.world.org)
+        return self.p.id("doc") in found.values()
+
+    async def has_saved_lists(self) -> bool:
+        return bool(await self.redis.exists(self.searching._user_connector_key(self.p.world.org, self.p.world.conn)))
 
     async def announced(self, external_id: str) -> list[str]:
         """What the broker holds of the item for indexing."""
@@ -148,7 +156,7 @@ async def wired(p: Pushed, monkeypatch: pytest.MonkeyPatch, request: pytest.Fixt
     await connectors_main.start_custom_source_writer(connectors_main.app, content.store, config, logger)
     state.custom_source_writer._content = content
     try:
-        yield Wired(p, line, redis)
+        yield Wired(p, line, redis, searching)
     finally:
         await line.close()
         await cache.close()
@@ -254,3 +262,67 @@ async def test_with_redis_there_the_push_is_announced_once_and_queued(wired: Wir
     for name in NAMES:
         assert (await pushed.record(name))["indexingStatus"] == "QUEUED"
         assert await wired.announced(name) == ["newRecord"]
+
+
+INSIDE = access(2, "ann", inherit="container")
+BOB = [{"type": "user", "email": "bob@x.io"}]
+
+
+def _to(group: str) -> dict:
+    return access(2, grants=[{"type": "group", "id": group}])
+
+
+def _added(entity: str, name: str, version: int) -> tuple[str, dict]:
+    return "/access/changes", {"changes": [{"entity": entity, "id": name, "version": version + 1, "baseVersion": version, "add": BOB}]}
+
+
+def _group(name: str, version: int, *members: str, **more: object) -> tuple[str, dict]:
+    return "/groups", {"groups": [{"id": name, "name": name, "version": version, "members": [f"{m}@x.io" for m in members], **more}]}
+
+
+def _item(version: int, **more: object) -> tuple[str, dict]:
+    return "/items", {"items": [{"id": "doc", "version": version, "title": "doc", "container": "box", **more}]}
+
+
+#: How the item is before, and the request that lets bob in.
+OPENED = {
+    "a reader is added": ({"access": access(2, "ann")}, _added("item", "doc", 2)),
+    "a longer list": ({"access": access(2, "ann")}, _item(3, access=access(3, "ann", "bob"))),
+    "a member of a group": ({"access": _to("team")}, _group("team", 2, "bob")),
+    "a group that is sent after the item": ({"access": _to("late")}, _group("late", 1, "bob")),
+    "a group that is back": ({"access": _to("gone")}, _group("gone", 3, "bob", restoreOf=2)),
+    "a reader of the container": ({"access": INSIDE}, _added("container", "box", 1)),
+    "a container that is sent after the item": ({"container": "late", "access": INSIDE}, (
+        "/containers", {"containers": [{"id": "late", "name": "late", "version": 1, "access": access(1, "bob")}]})),
+    "inherits from the item above": ({"access": access(2, "ann"), "parent": "top"}, _item(
+        3, parent="top", access=access(3, "ann", inherit="parent"))),
+    "another item above": ({"access": access(2, "ann", inherit="parent"), "parent": "under"}, _item(3, parent="top")),
+}
+
+
+async def _within(seconds: float, holds: Callable[[], Awaitable[bool]]) -> bool:
+    end = time.monotonic() + seconds
+    while True:
+        if (held := await holds()) or time.monotonic() > end:
+            return held
+        await asyncio.sleep(0.1)
+
+
+@pytest.mark.parametrize("how", OPENED)
+async def test_who_is_given_access_finds_the_item_within_seconds(wired: Wired, how: str) -> None:
+    pushed, (before, (path, body)) = wired.p, OPENED[how]
+    for path_before, body_before in (_group("team", 1), _group("gone", 1), (
+            "/delete", {"deletes": [{"entity": "group", "id": "gone", "version": 2}]})):
+        await pushed.send(path_before, **body_before)
+    await pushed.item(1, id="top", container="box", access=access(1, "bob"))
+    await pushed.item(1, id="under", container="box", access=access(1, "ann"))
+    await pushed.item(2, **{"container": "box", **before})
+    settling = hooks._state["invalidator"]._settling
+    assert await _within(30, lambda: asyncio.sleep(0, not settling)), "a drop still owed for the steps above would hide a missing one"
+    assert not await wired.finds("bob")
+    assert not await wired.finds("bob"), "read again, from the saved list"
+    assert await wired.has_saved_lists() == isinstance(pushed.provider, Neo4jProvider)  # the others read the store each time
+
+    await pushed.send(path, **body)
+
+    assert await _within(6, lambda: wired.finds("bob"))
