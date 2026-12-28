@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from google_behaviour_fakes import ApiRequest
+from googleapiclient.errors import HttpError
 from test_drive_workspace_sync_behaviour import (  # noqa: F401
     ALICE,
     BOB,
@@ -242,6 +243,79 @@ async def test_a_lasting_failure_is_asked_again_each_run_and_who_cannot_open_it_
     ws.http.requests.clear()
     await ws.sync()
     assert not [r for r in ws.http.requests if r.identity == DAVE and r.path.endswith("/files/f")]  # answered
+
+
+@pytest.mark.parametrize("once", [False, True], ids=["", "asked once"])
+@pytest.mark.parametrize("undecided", [
+    "another answer is missing", "nobody is known to open it", "Drive refuses her the item", "a group cannot be read", "the write fails"])
+async def test_where_settling_fails_who_cannot_open_a_moved_item_goes_as_from_one_that_stayed(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, undecided: str, once: bool,
+) -> None:
+    """Carol has the item from a group, or a share of her own where only that can be decided. ``once``: a second question
+    about her has no answer."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    own = undecided in ("Drive refuses her the item", "a group cannot be read")
+    ws.world.add_group(TEAM, [DAVE] if own else [CAROL, DAVE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[
+        {"type": "group", "role": "reader", "emailAddress": TEAM}, *([reader(CAROL)] if own else [])])
+    await ws.sync()
+    connector, record = ws.connector, ws.records.records["f"]
+    others = {"another answer is missing": None, "nobody is known to open it": "refused", "Drive refuses her the item": None}
+    asked: list[str] = []
+
+    async def answer(_record: Record, user: User, _sources: dict) -> str:
+        asked.append(user.email)
+        if user.email != CAROL:
+            found = others.get(undecided, "open")
+        elif once and asked.count(CAROL) > 1:
+            found = None
+        else:
+            found = "refused" if undecided == "Drive refuses her the item" else "not_found"
+        if found is None:
+            raise RuntimeError("no answer")
+        return found
+
+    async def audience_answer(record: Record, user: User, sources: dict) -> str | None:
+        with contextlib.suppress(RuntimeError):
+            found = await answer(record, user, sources)
+            return None if found == "refused" else found
+        return None
+
+    monkeypatch.setattr(connector, "_file_state_for", answer)
+    monkeypatch.setattr(connector, "_audience_member_state", audience_answer)
+    if undecided == "a group cannot be read":
+        monkeypatch.setattr(connector, "_synced_group_members", AsyncMock(side_effect=RuntimeError("no answer")))
+    elif undecided == "the write fails":
+        monkeypatch.setattr(ws.records, "replace_record_grants", AsyncMock(side_effect=RuntimeError("database unavailable")))
+    with pytest.raises(Exception):  # noqa: B017
+        await connector._settle_moved_item(record)
+    assert CAROL not in _people(ws, "f") and DAVE not in _people(ws, "f") and bool(_groups(ws, "f")) == own
+
+
+async def test_an_item_that_stayed_keeps_its_group_while_an_answer_is_missing(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = []
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+    with pytest.raises(HttpError):
+        await ws.connector._settle_stored_grants(ws.records.records["f"])
+    assert _groups(ws, "f")
+
+
+async def test_the_plain_check_of_a_moved_item_leaves_out_who_met_it(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = drives  # noqa: F811
+    await _moved_with_a_check_owed(ws, [])
+    assert _owed(ws) == [f"f:{ALICE}:moved"]
+    plain = AsyncMock()
+    monkeypatch.setattr(ws.connector, "_drop_grants_of_people_who_cannot_open", plain)
+    await ws.connector._recheck_parked_holders()
+    assert plain.await_args.kwargs == {"skip_email": ALICE} and _owed(ws)
 
 
 async def test_each_stored_person_is_asked_once_for_each_item(drives: Workspace) -> None:

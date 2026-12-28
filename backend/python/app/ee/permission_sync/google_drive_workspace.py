@@ -17,6 +17,7 @@ import json
 import secrets
 from contextvars import ContextVar
 from enum import Enum
+from functools import partial
 from typing import TYPE_CHECKING, Optional
 
 from googleapiclient.errors import HttpError
@@ -1549,7 +1550,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                         record, self._holder_sources, skip_email=None if not_stored else reader_email or None
                     )
                 elif record is not None and changed_drive and file_id not in self._notes.sharing_read:  # its grants are the list read
-                    await self._settle_stored_grants(record)
+                    await self._settle_moved_item(record, met_by=reader_email or None)
                 if not not_stored:
                     answered.add(entry)
             except Exception as e:
@@ -1685,7 +1686,24 @@ class GoogleDriveWorkspacePermissionsMixin:
             and not await self._copies_no_source_access()
         )
 
-    async def _settle_stored_grants(self, record: Record, *, reader: str | None = None) -> bool:
+    async def _settle_moved_item(self, record: Record, *, reader: str | None = None, met_by: str | None = None) -> None:
+        """`_settle_stored_grants` for an item that changed drive. Where that fails, for any reason, what Drive answers
+        still takes grants away as for an item that stayed: at once by the answers there are, then by a plain check, which
+        leaves out who met the item. The failure is raised all the same, so the item is asked about again."""
+        try:
+            await self._settle_stored_grants(record, reader=reader, moved=True)
+        except ReindexSuperseded:
+            raise
+        except Exception:
+            try:
+                await self._drop_grants_of_people_who_cannot_open(record, self._holder_sources, skip_email=met_by)
+            except ReindexSuperseded:
+                raise
+            except Exception as e:
+                self.logger.debug(f"Not known who else can open item {record.external_record_id}: {_failure_summary(e)}")
+            raise
+
+    async def _settle_stored_grants(self, record: Record, *, reader: str | None = None, moved: bool = False) -> bool:
         """Replace an item's stored grants by those Drive confirms now, by asking everyone they name or reach. Returns
         whether someone opens it (in the trash, nobody does, though its grants stay).
 
@@ -1697,7 +1715,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         item. A check that fails for another reason raises, so the item is checked again. So does an item nobody opens
         while someone was refused or a group's people are unknown: that is no "it is gone". Before it raises, only
         own grants go: those of the people Drive clearly said cannot open it, and, once someone opens the item, of
-        those Google refused. No other answer can change that. Everything else stays as stored, groups included.
+        those Google refused. No other answer can change that. Everything else stays as stored, groups included; with
+        ``moved`` the grants of those Drive refuses the item go as well, and the groups of who cannot open it.
 
         shortcut: one files.get per person and item, HOLDER_CHECKS at a time, and a client kept per person for the run;
         batch them per person if a large group on many such items makes this full sync too slow."""
@@ -1731,17 +1750,33 @@ class GoogleDriveWorkspacePermissionsMixin:
                 if (isinstance(e, HttpError) and is_unrecognised_403(e)) or (
                     classify_access_problem(e, personal=False, impersonating_admin=False) is AccessProblem.USER_UNAVAILABLE
                 ):
-                    return "refused"
+                    return "unavailable"
                 raise
 
         states: dict[str, str] = {}
 
-        async def drop_answered(*answers: str) -> None:
-            for holder in holders:
-                if states.get((holder.email or "").lower()) in answers:
-                    await processor.delete_permission_from_record(
-                        record_id=record.id, user_email=holder.email, connector_id=record.connector_id
-                    )
+        async def drop_answered() -> None:
+            # Once someone opens the item, no missing answer can keep the grant of a person who was refused.
+            known = opened or reader
+            answers = {"not_found", *(("refused",) if known or moved else ()), *(("unavailable",) if known else ())}
+            removals = [
+                partial(processor.delete_permission_from_record,
+                        record_id=record.id, user_email=holder.email, connector_id=record.connector_id)
+                for holder in holders if states.get((holder.email or "").lower()) in answers
+            ]
+            for group_id, members in people.items() if moved else ():
+                held = self._audience_people(group_id)[0] if _is_audience_group(group_id) else members
+                if any(states.get(e) == "not_found" for e in held or ()):
+                    removals.append(partial(
+                        processor.delete_group_permission_from_record, record.id, group_id, record.connector_id))
+            # One that fails keeps no other grant, and hides nothing: the caller raises why it could not settle.
+            for removal in removals:
+                try:
+                    await removal()
+                except ReindexSuperseded:
+                    raise
+                except Exception as e:
+                    self.logger.warning(f"Could not remove a grant on item {record.external_record_id}: {_failure_summary(e)}")
 
         failure: BaseException | None = None
         for start in range(0, len(ask), HOLDER_CHECKS):
@@ -1752,8 +1787,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             failure = failure or next((a for a in answers if isinstance(a, BaseException)), None)
         opened |= {e for e, state in states.items() if state in ("open", "trashed")}
         if failure:
-            # Once someone opens the item, no missing answer can keep the grant of a person who was refused.
-            await drop_answered("not_found", *(("refused",) if opened or reader else ()))
+            await drop_answered()
             raise failure
         if not opened and not reader:
             unknown = [
@@ -1761,22 +1795,30 @@ class GoogleDriveWorkspacePermissionsMixin:
                 if members is None or (_is_audience_group(g) and g not in self._audience_members)
             ]
             try:
-                if unknown or "refused" in states.values():
+                if unknown or {"refused", "unavailable"} & set(states.values()):
                     raise _RemovalUndecided(f"Nobody asked said whether {record.record_name} is still there")
                 self._raise_if_cut_listing_left_out(record, everyone, None)
             except _RemovalUndecided:
-                await drop_answered("not_found")
+                await drop_answered()
                 raise
 
         kept_groups = {g for g, members in people.items() if members and members <= opened}
         through_groups = set().union(*(people[g] for g in kept_groups))
-        await processor.replace_record_grants(record, [
+        confirmed = [
             *(Permission(external_id=g, email=g, type=PermissionType(group_roles[g]), entity_type=EntityType.GROUP)
               for g in sorted(kept_groups)),
             *(Permission(email=e, external_id=self._listed_id(e), type=PermissionType(person_roles.get(e, PermissionType.READ.value)),
                          entity_type=EntityType.USER)
               for e in sorted(opened) if e in person_roles or e not in through_groups),
-        ])
+        ]
+        try:
+            await processor.replace_record_grants(record, confirmed)
+        except ReindexSuperseded:
+            raise
+        except Exception:
+            if moved:
+                await drop_answered()
+            raise
         if gone := (len(group_roles) - len(kept_groups)) + len(set(person_roles) - opened):
             self.logger.debug(f"{gone} stored grant(s) on {record.record_name} were not confirmed and were removed")
         return bool(reader) or "open" in states.values()
@@ -2667,7 +2709,10 @@ class GoogleDriveWorkspacePermissionsMixin:
                             # Someone read its list in this run, stored or not: who can't be asked may be on it.
                             list_read = file_id in self._notes.sharing_read or file_id in self._notes.sharing_not_stored
                             if changes_drive or (not item_drive_id and not list_read and await self._settles_stored_grants()):
-                                await self._settle_stored_grants(existing_record, reader=user_email)
+                                if changes_drive:
+                                    await self._settle_moved_item(existing_record, reader=user_email, met_by=user_email)
+                                else:
+                                    await self._settle_stored_grants(existing_record, reader=user_email)
                                 self.data_entities_processor.note_records_grants_read(
                                     self.connector_id, [existing_record.id])
                             else:

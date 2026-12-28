@@ -292,6 +292,40 @@ async def test_a_share_of_many_outlasts_one_person_who_cannot_open_it(
     assert {ALICE, BOB} <= await _who(sim) and not await _owed(sim)
 
 
+async def _no_answer(*_: object, **__: object) -> None:
+    raise ConnectionError("no answer")
+
+
+@pytest.mark.parametrize("undecided", ["another answer is missing", "a group cannot be read", "the write fails"])
+async def test_who_cannot_open_a_moved_file_goes_where_the_sync_cannot_settle_it(
+    shared: Sim, monkeypatch: pytest.MonkeyPatch, undecided: str,
+) -> None:
+    """Carol has the file from a group, or a share of her own where the group's people are not known."""
+    sim, world = shared, shared.world
+    own = undecided == "a group cannot be read"
+    if own:
+        world.add_group(TEAM, [ALICE])
+    world.add_drive(OWN, "Own", {BOB: "reader"})
+    world.files["f"].perms += [{"type": "group", "role": "reader", "emailAddress": TEAM}, *([_reader(CAROL)] if own else [])]
+    await sim.sync()
+    assert await _who(sim) == {ALICE, BOB, CAROL}
+    world.files["f"].perms[:] = []
+    world.files["f"].meta.pop("owners", None)
+    world.move_to("f", OWN)
+    with monkeypatch.context() as patched:
+        if undecided == "another answer is missing":
+            sim.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == ALICE)
+        elif own:
+            patched.setattr(GoogleDriveTeamConnector, "_synced_group_members", _no_answer)
+        else:
+            patched.setattr(type(sim.processor), "replace_record_grants", _no_answer)
+        await sim.sync()
+        assert CAROL not in await _who(sim) and await _owed(sim)
+    sim.http.clear_faults()
+    await sim.sync()
+    assert await _who(sim) == {BOB} and not await _owed(sim)
+
+
 async def test_a_group_that_lost_a_file_nobody_can_list_loses_it(shared: Sim) -> None:
     sim, world = shared, shared.world
     world.files["f"].perms.append({"type": "group", "role": "reader", "emailAddress": TEAM})
