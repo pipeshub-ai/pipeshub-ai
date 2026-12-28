@@ -385,12 +385,13 @@ class World:
 
         monkeypatch.setattr(ds_module.GhObject, "__getattr__", audited)
 
-        async def _stored_record(_: BlobStorage, virtual_record_id: str, org_id: str, lookup_result: dict[str, Any] | None = None,
-                                 *, relookup: bool = True, head_only: bool = False) -> dict[str, Any] | None:
-            assert org_id == world.org_id
-            return world.stored.get(virtual_record_id)
+        # The download alone: where a text is stored, the product looks up in the graph.
+        async def _download(_: BlobStorage, virtual_record_id: str, org_id: str, lookup_result: dict[str, Any] | None = None,
+                            *, relookup: bool = True, head_only: bool = False, sizing: dict | None = None) -> dict[str, Any] | None:
+            assert org_id == world.org_id and lookup_result == {"record_doc_id": f"doc-{virtual_record_id}", "fileSizeBytes": 10}
+            return world.stored[virtual_record_id]
 
-        monkeypatch.setattr(BlobStorage, "get_record_from_storage", _stored_record)
+        monkeypatch.setattr(BlobStorage, "_download_record", _download)
 
     async def add_pipeshub_user(self, email: str, *, user_id: str | None = None, active: bool = True) -> str:
         user_id = user_id or f"user-{uuid.uuid4().hex[:10]}"
@@ -556,6 +557,9 @@ class World:
             vrid = getattr(record, "virtual_record_id", None) or f"vrid-{rid}"
             if record.record_type in ("TICKET", "PULL_REQUEST"):
                 self.stored[vrid] = {"block_containers": json.loads(body)}
+                await self.graph.batch_upsert_nodes(
+                    [{"id": vrid, "orgId": self.org_id, "virtualRecordId": vrid, "record_doc_id": f"doc-{vrid}", "fileSizeBytes": 10}],
+                    CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value)
             await self.graph.update_node(rid, CollectionNames.RECORDS.value, {
                 "indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "virtualRecordId": vrid,
                 "lastIndexTimestamp": get_epoch_timestamp_in_ms()})

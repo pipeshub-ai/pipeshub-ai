@@ -6,7 +6,7 @@ issue or a pull request. ``earlier_version`` is that code; each test stores with
 
 import contextlib
 import json
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +14,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
+from app.config.constants.arangodb import CollectionNames
 from app.connectors.sources.github_teams import upload_repair
 from app.connectors.sources.github_teams.comments import CommentsHelper
 from app.connectors.sources.github_teams.upload_repair import UploadRepair
@@ -317,6 +318,38 @@ async def test_the_texts_are_read_again_a_part_with_each_sync(world, org, monkey
         assert len(_asked_again(world, since)) <= 2
         left.append(len(await _left(world, keys)))
     assert left == [5, 3, 1, 0, 0]
+
+
+@contextlib.contextmanager
+def _no_answer_where_the_texts_are_stored(world) -> Iterator[None]:
+    """As each store has it: nothing for a read that fails, or the error with ``raise_on_error``."""
+    graph, mapping = world.connector.data_store_provider.graph_provider, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+
+    def failing(real: Callable[..., Awaitable[Any]], nothing: object) -> Callable[..., Awaitable[Any]]:
+        async def run(*args: object, raise_on_error: bool = False, **kwargs: object) -> object:
+            if mapping not in (*args, *kwargs.values()):
+                return await real(*args, raise_on_error=raise_on_error, **kwargs)
+            if raise_on_error:
+                raise ConnectionError("no answer")
+            return nothing
+
+        return run
+
+    with pytest.MonkeyPatch.context() as m:
+        for name, nothing in (("get_document", None), ("get_nodes_by_filters", []), ("get_nodes_by_field_in", [])):
+            m.setattr(graph, name, failing(getattr(graph, name), nothing))
+        yield
+
+
+async def test_no_image_stays_because_the_graph_did_not_answer(world, org) -> None:
+    """For one sync nothing says where the texts are stored. That is not "no text stored"."""
+    keys = await _with_images(world, org, 2)
+    since = len(world.producer.history)
+    with _no_answer_where_the_texts_are_stored(world):
+        await world.sync()
+    assert await _left(world, keys) == keys and not _asked_again(world, since)
+    await world.sync()
+    assert not await _left(world, keys)
 
 
 async def test_a_text_that_could_not_be_read_is_asked_for_again(world, org) -> None:

@@ -16,7 +16,12 @@ from unittest.mock import AsyncMock, call
 
 import pytest
 
-from app.config.constants.arangodb import Connectors, DeleteSource, OriginTypes
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    DeleteSource,
+    OriginTypes,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -89,9 +94,11 @@ class _World:
         self.asked: list[str] = []
         self.log: list[tuple[str, object]] = []
         self.now = NOW
+        self.places_unknown = False  # the graph does not answer where the texts are stored
+        self.unbuildable: set[str] = set()  # stored records the typed batch leaves out
         monkeypatch.setattr(upload_repair, "get_epoch_timestamp_in_ms", lambda: self.now)
-        stored = _strict(BlobStorage, get_record_from_storage=self._text)
-        monkeypatch.setattr(BlobStorage, "get_record_from_storage", lambda _, *a, **kw: stored.get_record_from_storage(*a, **kw))
+        stored = _strict(BlobStorage, _download_record=self._text)  # only the download: the look-ups before it are the product's
+        monkeypatch.setattr(BlobStorage, "_download_record", lambda _, *a, **kw: stored._download_record(*a, **kw))
         processor = _strict(
             DataSourceEntitiesProcessor, get_records_in_record_group=self._group, get_typed_record_by_external_id=self._typed,
             get_typed_records_by_ids=self._by_id, reindex_existing_records=self._reindex,
@@ -107,7 +114,8 @@ class _World:
             record_sync_point=_strict(SyncPoint, read_sync_point=self._read_point, update_sync_point=self._write_point),
             record_remover=_strict(RecordRemover, remove_records=self._remove),
             data_source=_strict(GitHubAsyncDataSource, check_attachment=self._check),
-            data_store_provider=SimpleNamespace(graph_provider=_strict(IGraphDBProvider, get_document=self._doc)),
+            data_store_provider=SimpleNamespace(graph_provider=_strict(
+                IGraphDBProvider, get_document=self._doc, get_nodes_by_field_in=self._places, get_nodes_by_filters=self._places_by_filter)),
         )
 
     # What the stores answer.
@@ -121,7 +129,7 @@ class _World:
         return next((r for r in self.records if r.external_record_id == external_record_id and not r.is_deleted), None)
 
     async def _by_id(self, record_ids: list[str], *, raise_on_error: bool = False) -> dict[str, Any]:
-        return {r.id: r for r in self.records if r.id in record_ids}
+        return {r.id: r for r in self.records if r.id in record_ids and r.id not in self.unbuildable}
 
     async def _reindex(self, records: list[Any]) -> list[str]:
         assert records and all(type(r) is not Record for r in records), "a plain Record cannot be queued for indexing"
@@ -144,13 +152,35 @@ class _World:
         self.points[key] = {**self.points.get(key, {}), **data}
         return data
 
-    async def _text(self, virtual_record_id: str, org_id: str) -> dict[str, Any] | None:
-        text = self.texts.get(virtual_record_id.removeprefix("v-"))
+    async def _text(self, virtual_record_id: str, org_id: str, lookup_result: dict[str, Any] | None = None, **_: object) -> dict[str, Any]:
+        assert lookup_result == self._place(virtual_record_id)
+        text = self.texts[virtual_record_id.removeprefix("v-")]
         if isinstance(text, Exception):
             raise text
-        return None if text is None else {"block_containers": {"blocks": [], "block_groups": [{"data": text}]}}
+        return {"block_containers": {"blocks": [], "block_groups": [{"data": text}]}}
+
+    def _place(self, virtual_record_id: str) -> dict[str, Any] | None:
+        """As ``BlobStorage`` hands it on; None for a record without a stored text."""
+        stored = virtual_record_id.removeprefix("v-") in self.texts
+        return {"record_doc_id": f"doc-{virtual_record_id}", "fileSizeBytes": 10} if stored else None
+
+    async def _places(self, collection: str, field_name: str, field_values: list[str], return_fields: list[str] | None = None,
+                      transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict[str, Any]]:
+        """Every store answers a read that fails with nothing, unless ``raise_on_error`` asks for the error."""
+        assert collection == CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+        if self.places_unknown:
+            if raise_on_error:
+                raise ConnectionError("the graph does not answer")
+            return []
+        return [{"id": v, "virtualRecordId": v, **place} for v in field_values if (place := self._place(v))]
+
+    async def _places_by_filter(self, collection: str, filters: dict[str, Any], return_fields: list[str] | None = None,
+                                transaction: str | None = None, *, raise_on_error: bool = False, **_: object) -> list[dict[str, Any]]:
+        return await self._places(collection, "virtualRecordId", [filters["virtualRecordId"]], raise_on_error=raise_on_error)
 
     async def _doc(self, document_key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
+        if collection == CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value:
+            return next(iter(await self._places(collection, "id", [document_key], raise_on_error=raise_on_error)), None)
         assert collection == "records" and raise_on_error
         r = next((r for r in self.records if r.id == document_key), None)
         stored = r and {
@@ -270,6 +300,21 @@ async def test_a_file_github_does_not_find_goes_when_two_syncs_in_a_row_say_so(m
         state = await world.sync()
     assert ("1" in [r.id for r in world.records]) is left and "2" in [r.id for r in world.records]
     assert state["filesChecked"] is (answers[-1] is OWN or not left)
+
+
+@pytest.mark.parametrize("gone", [False, True])
+async def test_an_open_file_that_cannot_be_built_stays_open(monkeypatch, gone: bool) -> None:
+    """The batch leaves it out as it does a deleted one, which is done."""
+    world = _World(monkeypatch, [_file("theirs")], {"theirs": SILENT})
+    await world.sync()
+    world.answers, world.unbuildable = {"theirs": FOREIGN}, {"theirs"}
+    if gone:
+        world.records.clear()
+    state = await world.sync()
+    assert (state["filesChecked"], json.loads(state["open"])) == ((True, {}) if gone else (False, {"theirs": False}))
+    world.unbuildable.clear()
+    assert (await world.sync())["filesChecked"]
+    assert world.log == ([] if gone else [("removed for good", ["theirs"])])
 
 
 async def test_a_deletion_that_fails_forgets_nothing(monkeypatch) -> None:
@@ -416,6 +461,28 @@ async def test_a_storage_that_is_down_has_nothing_read_again(monkeypatch) -> Non
     assert (state["group"], state["after"], json.loads(state["waiting"])) == (0, "", {})
     world.texts = {"i2": f"![a]({IMAGE})"}
     assert json.loads((await world.sync())["waiting"]) == {"i2": NOW}, "the next sync goes on from there"
+
+
+async def test_a_graph_that_does_not_say_where_the_texts_are_stored_hides_no_image(monkeypatch) -> None:
+    """An answer that failed is not "no text stored": the sync after it looks at the same texts."""
+    monkeypatch.setattr(upload_repair, "_TEXTS_PAGE", 2)
+    world = _World(monkeypatch, _issues(5), texts={f"i{n}": f"![a]({IMAGE})" if n % 2 else "no image" for n in range(4)})
+    world.places_unknown = True
+    state = await world.sync()
+    assert (state["group"], state["after"], json.loads(state["waiting"])) == (0, "", {})
+    world.places_unknown = False
+    state = await world.sync()
+    assert state["group"] == 2 and json.loads(state["waiting"]) == {"i1": NOW, "i3": NOW}
+
+
+async def test_a_text_that_cannot_be_built_goes_on_waiting(monkeypatch) -> None:
+    world = _World(monkeypatch, _issues(1), texts={"i0": f"![a]({IMAGE})"})
+    await world.sync()
+    world.docs["i0"] = {"lastIndexTimestamp": NOW - HOUR, "indexingStatus": "FAILED"}
+    world.unbuildable, world.now = {"i0"}, NOW + HOUR
+    assert json.loads((await world.sync())["waiting"]) == {"i0": 0}
+    world.unbuildable.clear()
+    assert json.loads((await world.sync())["waiting"]) == {"i0": world.now}
 
 
 async def test_nothing_is_read_again_while_github_s_limit_is_reached(monkeypatch) -> None:

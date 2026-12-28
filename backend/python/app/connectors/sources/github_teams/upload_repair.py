@@ -124,12 +124,17 @@ class UploadRepair:
         now = get_epoch_timestamp_in_ms()
         # Record id -> whether GitHub did not find the file last time.
         still_open: dict[str, bool] = json.loads(stored.get("open") or "{}")
+        unread: dict[str, bool] = {}
         if still_open and _ALL not in still_open:
             texts = True
-            files = list((await c.data_entities_processor.get_typed_records_by_ids(list(still_open), raise_on_error=True)).values())
+            typed = await c.data_entities_processor.get_typed_records_by_ids(list(still_open), raise_on_error=True)
+            files = list(typed.values())
+            # Left out are the deleted ones, which are done, and any that is stored and cannot be built: it stays open.
+            unread = {i: missing for i, missing in still_open.items() if i not in typed and await self._document(i) is not None}
         else:
             files, texts = await self._stored_files(repo)
         foreign, unclear = await self._not_own(files, repo.id, still_open)
+        unclear |= unread
         waiting: dict[str, int] = json.loads(stored.get("waiting") or "{}")
         state = {
             "filesChecked": False, "open": stored.get("open") or "", "since": stored.get("since") or now,
@@ -258,17 +263,23 @@ class UploadRepair:
                                  len(waiting), repo.id)
 
     async def _with_image(self, texts: list[Record]) -> list[Record]:
-        """Those whose stored text holds an image. One that cannot be read counts, unless none can: then the storage is down."""
+        """Those whose stored text holds an image. One that cannot be read counts, unless none can: then the storage is down.
+
+        Raises when the graph does not say where the texts are stored: asked text by text, it answers that as if there
+        were none, and an image would stay for good."""
         c = self.c
         if not texts:
             return []
         store = BlobStorage(self.logger, c.config_service, c.data_store_provider.graph_provider)
+        places = await store.get_document_ids_by_virtual_record_ids([str(r.virtual_record_id) for r in texts], raise_on_error=True)
         found: list[Record] = []
         failed: list[BaseException] = []
         for start in range(0, len(texts), _TEXTS_AT_ONCE):
             batch = texts[start:start + _TEXTS_AT_ONCE]
             stored = await asyncio.gather(*(
-                store.get_record_from_storage(str(r.virtual_record_id), c.data_entities_processor.org_id) for r in batch
+                store.get_record_from_storage(
+                    str(r.virtual_record_id), c.data_entities_processor.org_id, places[str(r.virtual_record_id)])
+                for r in batch
             ), return_exceptions=True)
             failed.extend(s for s in stored if isinstance(s, BaseException))
             found.extend(r for r, s in zip(batch, stored) if isinstance(s, BaseException) or _holds_image(s))
@@ -288,8 +299,7 @@ class UploadRepair:
         c, now = self.c, get_epoch_timestamp_in_ms()
         left, again, cost = {}, [], 0
         for record_id, asked_at in waiting.items():
-            doc = await c.data_store_provider.graph_provider.get_document(
-                record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+            doc = await self._document(record_id)
             if doc is None or (asked_at and (doc.get("lastIndexTimestamp") or 0) >= asked_at):
                 continue
             if doc.get("isDeleted") is True:
@@ -301,4 +311,9 @@ class UploadRepair:
             else:
                 left[record_id] = asked_at
         records = await c.data_entities_processor.get_typed_records_by_ids(again, raise_on_error=True)
-        return left | await self._read_again(list(records.values())), cost
+        # One that is stored and cannot be built is left out there: it goes on waiting.
+        return left | dict.fromkeys(again, 0) | await self._read_again(list(records.values())), cost
+
+    async def _document(self, record_id: str) -> dict[str, Any] | None:
+        """The stored record, None when there is none; raises when it cannot be read."""
+        return await self.c.data_store_provider.graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
