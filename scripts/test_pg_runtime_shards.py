@@ -67,6 +67,12 @@ class PlanTest(unittest.TestCase):
         got = shards.estimates(ids, {ids[0]: 90.0, ids[2]: 4.0})
         self.assertEqual(got[ids[1]], 90.0)
 
+    def test_every_file_of_the_folder_carries_the_marker_the_shards_select(self) -> None:
+        files = list((shards.PYTHON / G).glob("test_*.py"))
+        self.assertTrue(files)
+        without = sorted(f.name for f in files if "pytest.mark.integration" not in f.read_text(encoding="utf-8"))
+        self.assertEqual(without, [], "no shard runs these files: add `pytestmark = pytest.mark.integration`")
+
     def test_the_plan_does_not_depend_on_the_process(self) -> None:
         ids, durations = world(7)
         self.assertEqual(shards.plan(ids, durations), shards.plan(list(ids), dict(reversed(list(durations.items())))))
