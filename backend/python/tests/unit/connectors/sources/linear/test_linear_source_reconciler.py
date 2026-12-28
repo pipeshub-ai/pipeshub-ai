@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, DeleteSource
 from app.connectors.sources.linear import source_reconciler
 from app.connectors.sources.linear.api_gateway import (
     LinearAuthError,
@@ -46,11 +46,12 @@ def _page(root, nodes, has_next=False, end_cursor=None) -> dict:
 
 
 def _record(record_id, external_id, record_type=RecordType.TICKET, team="team-1", parent=None,
-            is_placeholder=False, is_deleted=False, revision=None) -> SimpleNamespace:
+            is_placeholder=False, is_deleted=False, revision=None, deleted_by=None) -> SimpleNamespace:
     return SimpleNamespace(
         id=record_id, external_record_id=external_id, record_type=record_type,
         external_record_group_id=team, parent_external_record_id=parent,
-        is_placeholder=is_placeholder, is_deleted=is_deleted, external_revision_id=revision,
+        is_placeholder=is_placeholder, is_deleted=is_deleted or deleted_by is not None, delete_source=deleted_by,
+        external_revision_id=revision,
     )
 
 
@@ -873,3 +874,117 @@ class TestRemoveStaleTeams:
         env.processor.get_nodes_by_filters.return_value = stored
 
         assert await env.reconciler.remove_stale_teams({"team-1"}) == []
+
+
+# ---------------------------------------------------------------------------
+# What Linear has and PipesHub does not hold
+# ---------------------------------------------------------------------------
+
+
+class TestNotHeld:
+    TEAM = {"team": {"id": "team-1"}}
+
+    @pytest.mark.asyncio
+    async def test_issues_with_no_record_of_ours_that_stands_for_them(self) -> None:
+        stored = [
+            _record("n1", "live"), _record("n2", "restored", deleted_by=DeleteSource.CONNECTOR),
+            _record("n3", "deleted by a person", deleted_by=DeleteSource.USER), _record("n4", "stub", is_placeholder=True)]
+        listed = [{"id": i, **self.TEAM} for i in ("live", "restored", "deleted by a person", "stub", "never stored")] + [
+            {"id": "of a sub-team outside the sync", "team": {"id": "team-9"}}, {"id": "in the trash", "trashed": True, **self.TEAM}]
+        env = _make(lambda op, v: _page("issues", listed) if op == "issueIds" else _nothing_to_list(op, v),
+                    stored={RecordType.TICKET: stored})
+
+        assert (await env.reconciler.run({"team-1"}))["issues"] == 0
+
+        assert [n["id"] for n in env.reconciler.unheld_issues] == ["restored", "stub", "never stored"]
+
+    @pytest.mark.asyncio
+    async def test_projects_likewise(self) -> None:
+        listed = [{"id": i, "teams": {"nodes": [{"id": "team-1"}]}} for i in ("live", "restored", "never stored")]
+        env = _make(lambda op, v: _page("projects", listed), stored={RecordType.PROJECT: [
+            _record("p1", "live", RecordType.PROJECT),
+            _record("p2", "restored", RecordType.PROJECT, deleted_by=DeleteSource.CONNECTOR)]})
+
+        _, _, kept = await env.reconciler.run_projects({"team-1"})
+
+        assert list(kept) == ["live"]
+        assert [n["id"] for n in env.reconciler.unheld_projects] == ["restored", "never stored"]
+
+    @staticmethod
+    def _with_children(*, documents: list, attachments: list = (), in_trash: tuple = ()) -> SimpleNamespace:
+        """Issues ``i-here`` and ``i-moved`` (stored under team-1, in team-2 in Linear) and project ``p-1``."""
+        issues = [{"id": "i-here", "team": {"id": "team-1"}}, {"id": "i-moved", "team": {"id": "team-2"}}]
+
+        def respond(operation, variables) -> GraphQLResponse:
+            return {"issueIds": lambda: _page("issues", issues), "documentIds": lambda: _page("documents", documents),
+                    "attachmentIds": lambda: _page("attachments", list(attachments))}[operation]()
+
+        return _make(respond, stored={
+            RecordType.TICKET: [_record("n1", "i-here"), _record("n2", "i-moved")],
+            RecordType.PROJECT: [_record("n3", "p-1", RecordType.PROJECT)],
+            RecordType.WEBPAGE: [_record("d0", "held", RecordType.WEBPAGE, parent="i-here"), *(
+                _record(f"d-{i}", i, RecordType.WEBPAGE, deleted_by=DeleteSource.CONNECTOR) for i in in_trash)],
+            RecordType.LINK: [_record("a0", "held link", RecordType.LINK, parent="i-here")]})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("node", "lacking"), [
+        ({"id": "restored", "issue": {"id": "i-here"}}, ["i-here"]),
+        ({"id": "never stored", "issue": {"id": "i-here"}}, ["i-here"]),
+        ({"id": "restored", "issue": None, "project": {"id": "p-1"}}, ["p-1"]),
+        ({"id": "held", "issue": {"id": "i-here"}}, []),
+        ({"id": "restored", "trashed": True, "issue": {"id": "i-here"}}, []),
+        # Archived with its issue or project: no listing of the sync reads it, so it would be asked for with every sync.
+        ({"id": "restored", "issue": {"id": "i-here", "archivedAt": "2026-09-01T00:00:00.000Z"}}, []),
+        ({"id": "restored", "issue": None, "project": {"id": "p-1", "archivedAt": "2026-09-01T00:00:00.000Z"}}, []),
+        # Its issue is in another team in Linear than here: it waits until the issue has moved here too.
+        ({"id": "restored", "issue": {"id": "i-moved"}}, []),
+        ({"id": "restored", "issue": {"id": "not stored"}}, []),
+        ({"id": "restored", "issue": None, "project": None}, []),
+    ])
+    async def test_a_document_it_lacks_names_its_issue_or_project(self, node: dict, lacking: list[str]) -> None:
+        listed = [{"id": "held", "issue": {"id": "i-here"}}] * (node["id"] != "held") + [node]
+        env = self._with_children(documents=listed, in_trash=("restored",))
+
+        await env.reconciler.run({"team-1", "team-2"})
+
+        assert list(env.reconciler.incomplete) == lacking
+        assert [r.external_record_id for r in env.reconciler.incomplete.values()] == lacking
+
+    @pytest.mark.asyncio
+    async def test_an_attachment_likewise_and_each_parent_once(self) -> None:
+        env = self._with_children(
+            documents=[{"id": "held", "issue": {"id": "i-here"}}, {"id": "new", "issue": {"id": "i-here"}}],
+            attachments=[{"id": "held link", "issue": {"id": "i-here"}}, {"id": "new link", "issue": {"id": "i-here"}}])
+
+        await env.reconciler.run({"team-1", "team-2"})
+
+        assert list(env.reconciler.incomplete) == ["i-here"]
+
+    @pytest.mark.asyncio
+    async def test_one_read_in_vain_is_named_again_after_a_day(self) -> None:
+        documents = [{"id": "held", "issue": {"id": "i-here"}}, {"id": "never comes", "issue": {"id": "i-here"}}]
+        env = self._with_children(documents=documents)
+        named = []
+        for hours in (0, 1, 23, 24, 25):
+            env.clock.return_value = NOW + hours * 3_600_000
+            await env.reconciler.run({"team-1", "team-2"})
+            named.append(list(env.reconciler.incomplete))
+        assert named == [["i-here"], [], [], ["i-here"], []]
+
+        documents.pop()      # it came after all
+        await env.reconciler.run({"team-1", "team-2"})
+        documents.append({"id": "another", "issue": {"id": "i-here"}})
+        await env.reconciler.run({"team-1", "team-2"})
+        assert list(env.reconciler.incomplete) == ["i-here"], "what is missing now is not what was"
+
+    @pytest.mark.asyncio
+    async def test_what_a_pass_found_is_gone_with_the_next(self) -> None:
+        listed = [{"id": "restored", **self.TEAM}]
+        env = _make(lambda op, v: _page("issues", listed) if op == "issueIds" else _nothing_to_list(op, v),
+                    stored={RecordType.TICKET: [_record("n1", "restored", deleted_by=DeleteSource.CONNECTOR)]})
+        await env.reconciler.run({"team-1"})
+        assert env.reconciler.unheld_issues
+
+        listed.clear()
+        await env.reconciler.run({"team-1"})
+        assert env.reconciler.unheld_issues == []

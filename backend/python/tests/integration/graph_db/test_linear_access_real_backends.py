@@ -220,6 +220,26 @@ class _Env:
             self.user_ids[email], self.org_id, raise_on_error=True)
         return set(checked), set(searched.values()) & set(ids), await self.listed(email) & set(ids)
 
+    async def browse(self, email: str, node_id: str, kind: str) -> list[str]:
+        """The names the Knowledge Hub lists directly under a team ("recordGroup") or a record ("record")."""
+        await self._copy_for_listing()
+        page = await KnowledgeHubService(logger, self.graph).get_nodes(
+            user_id=self.user_ids[email], org_id=self.org_id, parent_id=node_id, parent_type=kind, limit=200)
+        assert page.success, page.error
+        return sorted(item.name for item in page.items)
+
+    async def group_id(self, team: Team) -> str:
+        docs = await self.graph.get_nodes_by_filters(
+            CollectionNames.RECORD_GROUPS.value, {"connectorId": self.connector_id, "externalGroupId": team.id})
+        return docs[0].get("id") or docs[0]["_key"]
+
+    def sent_for_indexing(self) -> list[str]:
+        """The ids of the records sent since the last call, one for each time."""
+        calls = self.processor.messaging_producer.send_messages.call_args_list
+        sent = [m["payload"]["recordId"] for call in calls for _, m in call.args[1] if m["eventType"] == "newRecord"]
+        calls.clear()
+        return sorted(sent)
+
     # ------------------------------------------------------------------ the oracle
 
     def in_scope(self, item: Issue | Project | Cycle) -> bool:
@@ -968,6 +988,162 @@ async def test_trashing_a_parent_keeps_its_live_sub_issues(env: _Env) -> None:
     assert await env.record(epic.id) is None, "the trashed epic is still stored"
     assert await env.record(child.id) is not None, "trashing the epic deleted its live sub-issue"
     assert await env.record(child.attachments[0].id) is not None, "trashing the epic deleted its sub-issue's attachment"
+    await env.assert_matches_linear()
+
+
+async def test_a_sub_issue_that_moves_with_its_parent_stands_only_under_it(env: _Env) -> None:
+    """Linear lists the newer sub-issue first, so it is stored in the new team before its parent follows it there."""
+    p = await _people(env, "alice")
+    ws = env.ws
+    eng, ops = ws.team("ENG", members=[p["sync"]]), ws.team("OPS", members=[p["sync"]])
+    epic = ws.issue(eng, "Epic")
+    child = ws.issue(eng, "Part", parent=epic)
+    ws.tick(10 * 60_000)
+    await env.sync()
+
+    ws.move(epic, ops)
+    ws.tick(10 * 60_000)
+    for _ in range(2):
+        await env.sync()
+
+        reader, epic_id = p["alice"].email, await env.stored_id(epic.id)
+        assert await env.browse(reader, await env.group_id(ops), "recordGroup") == [_name(epic)]
+        assert await env.browse(reader, epic_id, "record") == [_name(child)]
+        assert await env.browse(reader, await env.group_id(eng), "recordGroup") == []
+        await env.assert_matches_linear()
+
+
+# ---------------------------------------------------------------------- back from the trash
+
+async def test_what_linear_restores_comes_back_for_its_readers_of_now(env: _Env) -> None:
+    """A restore moves no ``updatedAt``. While it all was in the trash, alice left the private team and carol joined."""
+    p = await _people(env, "alice", "carol")
+    ws = env.ws
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
+    findings = ws.upload("findings.pdf", b"%PDF findings")
+    epic = ws.issue(sec, "Incident", description=f"[findings.pdf]({findings})", documents=[Document("Timeline", "09:00")],
+                    attachments=[Attachment("PR", "https://git.example/1")])
+    part = ws.issue(sec, "Rotate the key", parent=epic)
+    project = ws.project("Hardening", [sec], documents=[Document("Plan", "p")], links=[Link("Board", "https://b.example")])
+    kept = ws.issue(sec, "Kept", documents=[Document("Notes", "n")])
+    ws.tick(10 * 60_000)
+    await env.sync()
+    stored = {d["externalRecordId"]: d["id"] for d in await env.records()}
+    assert len(stored) == 10, sorted(d["recordName"] for d in await env.records())
+    await env.assert_matches_linear()
+
+    gone = [part, epic, project, kept.documents[0]]
+    for item in gone:
+        ws.trash(item)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert {d["externalRecordId"] for d in await env.records()} == {kept.id}
+
+    sec.members = [p["sync"], p["carol"]]
+    for item in gone:
+        ws.restore(item)
+    ws.tick(10 * 60_000)
+    env.sent_for_indexing()
+    await env.sync()
+
+    assert {d["externalRecordId"]: d["id"] for d in await env.records()} == stored
+    assert env.sent_for_indexing() == sorted(set(stored.values()) - {stored[kept.id]})
+    assert await env.readable(p["carol"].email) == set(stored.values())
+    assert await env.readable(p["alice"].email) == set()
+    assert await env.browse(p["carol"].email, stored[epic.id], "record") == sorted(
+        [_name(part), "findings.pdf", "PR", "Timeline"])
+    await env.assert_matches_linear()
+
+    await env.sync()
+    assert env.sent_for_indexing() == []
+
+
+async def test_a_person_suspended_during_the_restore_reads_it_when_active_again(env: _Env) -> None:
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"], p["bob"]])
+    issue = ws.issue(sec, "Incident", documents=[Document("Timeline", "09:00")])
+    project = ws.project("Hardening", [sec], documents=[Document("Plan", "p")])
+    ws.tick(10 * 60_000)
+    await env.sync()
+    stored = {d["id"] for d in await env.records()}
+    for item in (issue, project):
+        ws.trash(item)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert await env.records() == []
+
+    p["alice"].active = False
+    for item in (issue, project):
+        ws.restore(item)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert await env.readable(p["bob"].email) == stored
+    assert await env.readable(p["alice"].email) == set()
+    await env.assert_matches_linear()
+
+    p["alice"].active = True
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert await env.readable(p["alice"].email) == stored
+    await env.assert_matches_linear()
+
+
+async def test_what_changes_on_an_issue_that_left_the_sync_stays_away(env: _Env) -> None:
+    """The issue is in a private team the filter leaves out. What is written on it there is for that team alone."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    eng = ws.team("ENG", members=[p["sync"], p["alice"], p["bob"]])
+    hr = ws.team("HR", visibility="private", members=[p["sync"], p["alice"]])
+    env.select_teams(eng)
+    issue = ws.issue(eng, "Salary bands", documents=[Document("Bands", "draft")],
+                     attachments=[Attachment("Sheet", "https://docs.example/sheet")])
+    ws.issue(eng, "Kept")
+    ws.tick(10 * 60_000)
+    await env.sync()
+    ws.move(issue, hr)
+    ws.tick(10 * 60_000)
+    await env.sync()
+    assert await env.ticket_names() == {"[ENG-" + str(ws.issues[1].number) + "] Kept"}
+
+    now = ws.tick()
+    issue.documents[0].content, issue.documents[0].updated_at = "the final bands", now
+    issue.attachments[0].updated_at = now
+    issue.documents.append(Document("Names", "who earns what", created_at=now, updated_at=now))
+    ws.tick(10 * 60_000)
+    for _ in range(2):
+        await env.sync()
+        assert {d["recordName"] for d in await env.records()} == {_name(ws.issues[1])}
+        await env.assert_matches_linear()
+
+
+@pytest.mark.parametrize("how", ["deleted", "sync account removed"])
+async def test_a_shared_project_outlives_its_home_team(env: _Env, how: str) -> None:
+    """Everything filed under a team goes with it. A project another synced team still has is filed there instead."""
+    p = await _people(env, "alice", "bob")
+    ws = env.ws
+    home = ws.team("HOME", visibility="private", members=[p["sync"], p["alice"]])
+    ops = ws.team("OPS", visibility="private", members=[p["sync"], p["bob"]])
+    budget = ws.upload("budget.pdf", b"%PDF budget")
+    project = ws.project("Launch", [home, ops], lead=home, content=f"[budget.pdf]({budget})",
+                         documents=[Document("Plan", "p")], links=[Link("Board", "https://b.example")])
+    ws.tick(10 * 60_000)
+    await env.sync()
+    stored = {d["id"] for d in await env.records()}
+    assert len(stored) == 4
+    await env.assert_matches_linear()
+
+    if how == "deleted":
+        ws.teams.remove(home)
+        project.teams, project.lead = [ops], None
+    else:
+        home.members.remove(p["sync"])
+    ws.tick(10 * 60_000)
+    await env.sync()
+
+    assert {d["id"] for d in await env.records()} == stored
+    assert await env.readable(p["bob"].email) == stored
+    assert await env.readable(p["alice"].email) == set()
     await env.assert_matches_linear()
 
 

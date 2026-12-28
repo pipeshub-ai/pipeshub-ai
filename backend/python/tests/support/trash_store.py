@@ -305,6 +305,13 @@ class TrashStore(MockTransactionStore):
     ) -> int:
         return await super().delete_edges_by_relationship_types(from_id, from_collection, collection, relationship_types)
 
+    async def delete_nodes_and_edges(self, keys: list[str], collection: str) -> None:
+        gone = {f"{collection}/{key}" for key in keys}
+        for name, edges in self._s.edges.items():
+            self._s.edges[name] = [e for e in edges if not gone & {e["_from"], e["_to"]}]
+        for key in keys:
+            self._s.delete_node(collection, key)
+
     async def get_user_groups(self, connector_id: str, org_id: str, *, raise_on_error: bool = False) -> list[AppUserGroup]:
         return []
 

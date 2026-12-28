@@ -95,6 +95,7 @@ class LinearGraphQLOperations:
                 parent {
                     id
                     identifier
+                    trashed
                 }
                 relations(first: 50) {
                     nodes {
@@ -204,6 +205,7 @@ class LinearGraphQLOperations:
                 parent {
                     id
                     identifier
+                    trashed
                 }
                 relations(first: 20) {
                     nodes {
@@ -1234,7 +1236,7 @@ class LinearGraphQLOperations:
                 query issueIds($first: Int, $after: String, $filter: IssueFilter, $includeArchived: Boolean) {
                     issues(first: $first, after: $after, filter: $filter, includeArchived: $includeArchived) {
                         nodes {
-                            id trashed archivedAt team { id }
+                            id trashed archivedAt createdAt updatedAt team { id }
                         }
                         pageInfo {
                             hasNextPage
@@ -1271,7 +1273,7 @@ class LinearGraphQLOperations:
                 query projectIds($first: Int, $after: String, $filter: ProjectFilter, $includeArchived: Boolean) {
                     projects(first: $first, after: $after, filter: $filter, includeArchived: $includeArchived) {
                         nodes {
-                            id trashed archivedAt updatedAt health progress
+                            id trashed archivedAt createdAt updatedAt health progress
                             teams(first: 50) { nodes { id } pageInfo { hasNextPage endCursor } }
                             externalLinks(first: 50) { nodes { id updatedAt } pageInfo { hasNextPage endCursor } }
                             projectMilestones(first: 50) { nodes { id updatedAt } pageInfo { hasNextPage endCursor } }
@@ -1318,7 +1320,7 @@ class LinearGraphQLOperations:
                 query attachmentIds($first: Int, $after: String, $filter: AttachmentFilter, $includeArchived: Boolean) {
                     attachments(first: $first, after: $after, filter: $filter, includeArchived: $includeArchived) {
                         nodes {
-                            id
+                            id issue { id archivedAt }
                         }
                         pageInfo {
                             hasNextPage
@@ -1336,8 +1338,7 @@ class LinearGraphQLOperations:
                 query documentIds($first: Int, $after: String, $filter: DocumentFilter, $includeArchived: Boolean) {
                     documents(first: $first, after: $after, filter: $filter, includeArchived: $includeArchived) {
                         nodes {
-                            id
-                            trashed
+                            id trashed issue { id archivedAt } project { id archivedAt }
                         }
                         pageInfo {
                             hasNextPage

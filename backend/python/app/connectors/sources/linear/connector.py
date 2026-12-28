@@ -129,6 +129,7 @@ from app.connectors.sources.linear.listing_checkpoint import (
 from app.connectors.sources.linear.record_removal import RecordRemover
 from app.connectors.sources.linear.source_reconciler import (
     DISCUSSION_SYNC_POINT_KEY,
+    ID_PAGE,
     SourceReconciler,
 )
 from app.connectors.utils.record_ids import new_record_id
@@ -343,6 +344,13 @@ def link_destination(raw: str) -> str:
         end = raw.find(">")
         return raw[1:end].strip() if end > 0 else raw
     return raw.split(None, 1)[0] if raw else raw
+
+
+def parent_issue_id(issue_data: dict[str, Any]) -> str | None:
+    """The issue this one hangs under. Not one in Linear's trash: nobody can open that, and what takes its access from it
+    would be hidden with it."""
+    parent = issue_data.get("parent") or {}
+    return None if parent.get("trashed") else parent.get("id")
 
 
 def reads_current_content(record: Record, existing: Record | None) -> bool:
@@ -1082,6 +1090,10 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             # scope, deleted attachments and documents)
             await self._run_step("check for moved or deleted records", self._reconcile(synced_team_ids, forced=bool(full_sync_team_ids)))
 
+            # Step 14a: Read what Linear has and PipesHub does not hold (restored from Linear's trash). A
+            # team read from the beginning was just read whole.
+            await self._run_step("read restored records", self._read_unheld(synced_team_ids, just_read=full_sync_team_ids))
+
             # Step 14b: Index again what a comment or project update was deleted from. A team read
             # from the beginning was just read with its comments.
             if not full_sync_team_ids:
@@ -1182,6 +1194,55 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
     async def _reconcile(self, synced_team_ids: set[str], *, forced: bool) -> None:
         if await self._reconciler.due(forced=forced):
             await self._reconciler.run(synced_team_ids)
+
+    async def _read_unheld(self, synced_team_ids: set[str], *, just_read: set[str]) -> None:
+        """Read the issues, attachments and documents the last pass found Linear to have and PipesHub not to hold.
+        They come back with the access their team gives now. One that fails is found again by the next pass."""
+        teams = synced_team_ids - just_read
+        unread = self._reconciler.unheld_issues = [
+            n for n in self._reconciler.unheld_issues
+            if (n.get("team") or {}).get("id") in teams and self._listed_in_date_scope(n)]
+        unheld = {n["id"] for n in unread}
+        while unread:
+            batch = [n["id"] for n in unread[:ISSUE_REFRESH_BATCH]]
+            await self._read_part(self._refresh_issues(batch, synced_team_ids))
+            await self._read_part(self._rehang_sub_issues(batch, unheld, synced_team_ids))
+            del unread[:ISSUE_REFRESH_BATCH]  # not before: a spent allowance leaves the rest to the next sync
+
+        # For this sync only: by the next one an issue may be in a team that must not read what hangs under it.
+        incomplete, self._reconciler.incomplete = self._reconciler.incomplete, {}
+        # Only what the listings have passed: until each has been read to its end once, it brings the rest itself.
+        if not incomplete or not all([
+                await self._checkpoint(self.attachments_sync_point, "attachments").last_completed(),
+                await self._checkpoint(self.documents_sync_point, "documents").last_completed()]):
+            return
+        issues: dict[str, dict[str, str]] = {}
+        projects: list[str] = []
+        for record_id, record in incomplete.items():
+            if record.external_record_group_id not in teams or not self._in_date_scope(record):
+                continue
+            if record.record_type == RecordType.PROJECT:
+                projects.append(record_id)
+            else:
+                issues.setdefault(record.external_record_group_id, {})[record_id] = record.id
+        await self._read_part(self._store_children_of_arrived(issues))
+        await self._read_part(self._refresh_projects(sorted(projects), synced_team_ids, only_if_changed=True))
+
+    async def _read_part(self, part: Awaitable[object]) -> None:
+        """Read a part of what is missing. Its failure does not keep the others away."""
+        try:
+            await part
+        except Exception as e:
+            if self._stops_the_sync(e):
+                raise
+            log_skipped_part(self.logger, e, "❌ Linear records restored at the source could not be read; the next sync tries again")
+
+    async def _rehang_sub_issues(self, parent_ids: list[str], unheld: set[str], scope: set[str]) -> None:
+        """A sub-issue that stayed live while its parent was in the trash went to its team: back under the parent."""
+        nodes = await self._api.all_nodes(
+            "issueIds", ["issues"], {"filter": {"parent": {"id": {"in": parent_ids}}}, "includeArchived": True},
+            page_size=ID_PAGE)
+        await self._refresh_issues(sorted({n["id"] for n in nodes if not n.get("trashed")} - unheld), scope, only_if_changed=True)
 
     async def _withdraw_absent_app_users(self, listed: list[AppUser]) -> None:
         """Take the connector away from stored users the complete user read no longer lists as
@@ -1877,8 +1938,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         if status and not isinstance(status, Status):
             status = self.value_mapper.map_status(state.get("type"))
 
-        parent = issue_data.get("parent") or {}
-        parent_external_id = parent.get("id") if isinstance(parent, dict) else None
+        parent_external_id = parent_issue_id(issue_data)
 
         assignee = issue_data.get("assignee") or {}
         creator = issue_data.get("creator") or {}
@@ -2296,7 +2356,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         # then loses the comment, whose activity checkpoint moves past it.
         if reads_current_content(ticket_record, existing_record):
             self._refreshed_issue_ids.add(issue_id)
-        if arrived is not None and (existing_record is None or getattr(existing_record, "is_deleted", False) is True):
+        if arrived is not None and (
+                existing_record is None or getattr(existing_record, "is_deleted", False) is True
+                or getattr(existing_record, "is_placeholder", False) is True):
             arrived[issue_id] = ticket_record.id
 
         # An issue that changed team takes its files, attachments and documents along
@@ -2517,7 +2579,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                         )
                         parent_node_id = parent_record.id if parent_record else None
 
-                        if not parent_node_id or getattr(parent_record, "is_placeholder", False) is True:
+                        if not parent_node_id or getattr(parent_record, "is_placeholder", False) is True \
+                                or not is_live_record(parent_record):
                             # Parent issue not synced yet, skip this attachment
                             self.logger.debug(f"⚠️ Skipping attachment {attachment_id}: parent issue {issue_id} not synced")
                             continue
@@ -2657,7 +2720,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                             connector_id=self.connector_id,
                             external_record_id=parent_id
                         )
-                        if parent_record is None or getattr(parent_record, "is_placeholder", False):
+                        if parent_record is None or getattr(parent_record, "is_placeholder", False) \
+                                or not is_live_record(parent_record):
                             self.logger.debug(f"⚠️ Skipping document {document_id}: parent {parent_id} not synced")
                             continue
                         if not self._in_date_scope(parent_record):
@@ -3039,30 +3103,48 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             batch = issue_ids[start:start + ISSUE_REFRESH_BATCH]
             data = await self._api.run(
                 "issues", lambda ds, ids=batch: ds.issues(first=len(ids), filter={"id": {"in": ids}}, includeArchived=True))
+            arrived: dict[str, dict[str, str]] = {}
             for issue_data in ((data.get("issues") or {}).get("nodes") or []):
                 team_id = (issue_data.get("team") or {}).get("id")
                 if not team_id or team_id not in scope or issue_data.get("trashed"):
                     continue
                 try:
-                    await self._refresh_issue(issue_data, team_id, only_if_changed=only_if_changed)
+                    arrived.setdefault(team_id, {}).update(
+                        await self._refresh_issue(issue_data, team_id, only_if_changed=only_if_changed))
                 except Exception as e:
                     if self._stops_the_sync(e):
                         raise
                     failed.append(issue_data.get("identifier") or issue_data.get("id", "unknown"))
                     first = first or e
+            await self._store_children_of_arrived(arrived)
         if failed:
             raise IssueRefreshIncompleteError(failed) from first
 
-    async def _refresh_issue(self, issue_data: dict[str, Any], team_id: str, *, only_if_changed: bool = False) -> None:
+    async def _refresh_issue(
+        self, issue_data: dict[str, Any], team_id: str, *, only_if_changed: bool = False
+    ) -> dict[str, str]:
+        """Returns the issue's record id by its id when it is new to the store or back from its trash."""
         known = await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id, external_record_id=issue_data.get("id", ""))
-        records = await self._issue_to_records(issue_data, team_id)
+        arrived: dict[str, str] = {}
+        records = await self._issue_to_records(issue_data, team_id, arrived=arrived)
         if not self._in_date_scope(records[0][0]):
-            return
+            return {}
         if records[0][0].parent_external_record_id:
             self._issue_parent_ids.add(records[0][0].parent_external_record_id)
         await self._store_again(
             known, records[0][0], lambda: self._store_issue_records(records), only_if_changed=only_if_changed)
+        return arrived
+
+    async def _store_children_of_arrived(self, arrived: dict[str, dict[str, str]]) -> None:
+        """Attachments and documents of issues that were just stored anew, by team: they may be older than the
+        checkpoints of their own listings, or in our trash with their issue."""
+        for team_id, issues in arrived.items():
+            ids = list(issues)
+            for start in range(0, len(ids), ISSUE_REFRESH_BATCH):
+                batch = {i: issues[i] for i in ids[start:start + ISSUE_REFRESH_BATCH]}
+                if records := await self._children_of_arrived_issues(batch, team_id):
+                    await self.data_entities_processor.on_new_records(records)
 
     async def _refresh_changed_discussions(self, synced_team_ids: set[str]) -> None:
         """Read again the issues and projects a comment or project update was deleted from, and index those that no
@@ -4061,11 +4143,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
         # If no label matched, check if it's a sub-issue or default to TASK
         if not type_value:
-            parent = issue_data.get("parent")
-            if parent and parent.get("id"):
-                type_value = ItemType.SUB_ISSUE
-            else:
-                type_value = ItemType.ISSUE
+            type_value = ItemType.SUB_ISSUE if parent_issue_id(issue_data) else ItemType.ISSUE
 
         # Assignee information
         assignee = issue_data.get("assignee", {})
@@ -4078,8 +4156,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         creator_name = creator.get("displayName") or creator.get("name") if creator else None
 
         # Parent issue (for sub-issues)
-        parent = issue_data.get("parent")
-        parent_external_record_id = parent.get("id") if parent else None
+        parent_external_record_id = parent_issue_id(issue_data)
 
         # Timestamps
         created_at = self._parse_linear_datetime(issue_data.get("createdAt", "")) or 0
@@ -4654,9 +4731,11 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         """Whether the project sync stores this project, as an issue's ``project`` names it. Issues sync before
         projects, so a link to one it leaves out would leave a placeholder PROJECT for ``_settle_project_stubs`` to
         remove. The team filter needs no check: an issue's project is open to the issue's team, which is synced."""
-        if project.get("trashed"):
-            return False
-        created, updated = project.get("createdAt"), project.get("updatedAt")
+        return not project.get("trashed") and self._listed_in_date_scope(project)
+
+    def _listed_in_date_scope(self, node: dict[str, Any]) -> bool:
+        """``_in_date_scope`` for an issue or project as Linear lists it."""
+        created, updated = node.get("createdAt"), node.get("updatedAt")
         return self._dates_in_scope(
             self._parse_linear_datetime(created) if created else None,
             self._parse_linear_datetime(updated) if updated else None,
@@ -4831,6 +4910,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 if project_id not in self._refreshed_project_ids and (stamp is None or not (
                         record.external_revision_id or "").endswith(f":{stamp}:{self._project_grants_stamp(project, team_ids)}")):
                     changed.append(project_id)
+            # Restored from Linear's trash, or removed with its home team while another synced team still has it
+            changed += [n["id"] for n in self._reconciler.unheld_projects
+                        if self._listed_in_date_scope(n) and self._project_teams(n, team_ids)]
             pending = await self._pending_project_ids()
             # A pending project Linear no longer lists was removed above, or is not ours to store.
             await self._save_pending_projects(pending & listed.keys())

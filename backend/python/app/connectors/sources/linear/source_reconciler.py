@@ -1,4 +1,5 @@
-"""Finds what PipesHub still holds that Linear no longer has in the sync's scope.
+"""Finds what PipesHub still holds that Linear no longer has in the sync's scope, and what
+Linear has there that PipesHub does not hold.
 
 Linear offers no feed of deletions. An issue removed for good, an issue moved to a team
 outside the sync, a deleted attachment or document, a deleted team: none of them show up
@@ -14,6 +15,10 @@ Safety rules:
     partial listing raises and nothing is removed.
   * An issue missing from the listing is looked up by id before it is removed.
   * A team is removed only on a definite answer: not found, or archived.
+
+The other way round, an item restored from Linear's trash keeps every date it had, so no
+"changed since" listing names it either. The same listings show it: Linear has it, and
+PipesHub holds no record of it but one this connector put in the trash.
 
 It also finds the issues and projects a comment or project update was deleted from (``changed_discussions``).
 """
@@ -31,6 +36,7 @@ from app.connectors.sources.linear import discussion
 from app.connectors.sources.linear.api_gateway import LinearGateway, LinearNotFound
 from app.connectors.sources.linear.record_removal import RecordRemover
 from app.models.entities import Record, RecordType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 
 ID_PAGE = 250
 PROJECT_PAGE = 25  # the project listing also carries each project's link and milestone ids
@@ -63,6 +69,12 @@ class SourceReconciler:
         self._logger = logger
         self._now = now
         self._calls = 0
+        # What the last pass found Linear to have and PipesHub not to hold, for the connector to read: issues and
+        # projects as listed, and by its id each stored issue or project that lacks an attachment or document
+        self.unheld_issues: list[dict[str, Any]] = []
+        self.unheld_projects: list[dict[str, Any]] = []
+        self.incomplete: dict[str, Record] = {}
+        self._read_for_children: dict[str, int] = {}
 
     # ------------------------------------------------------------------ teams
 
@@ -121,15 +133,29 @@ class SourceReconciler:
 
     # ------------------------------------------------------------------ the pass
 
-    async def _stored(self, record_type: RecordType, scope: list[str]) -> list[Record]:
-        """This connector's live records of one type that are filed under a synced team."""
-        records = await self._processor.get_records_by_record_type(self._connector_id, record_type)
+    async def _of_type(self, record_type: RecordType) -> list[Record]:
+        """This connector's records of one type, trashed ones and placeholders included."""
+        return await self._processor.get_records_by_record_type(self._connector_id, record_type) or []
+
+    @staticmethod
+    def _live_in(records: list[Record], scope: list[str]) -> list[Record]:
         return [
-            r for r in records or []
+            r for r in records
             if r.external_record_group_id in scope
             and getattr(r, "is_placeholder", False) is not True
             and getattr(r, "is_deleted", False) is not True
         ]
+
+    async def _stored(self, record_type: RecordType, scope: list[str]) -> list[Record]:
+        """This connector's live records of one type that are filed under a synced team."""
+        return self._live_in(await self._of_type(record_type), scope)
+
+    @staticmethod
+    def _held(records: list[Record]) -> set[str]:
+        """The source ids that need no reading. One a person deleted is among them: it stays where they put it. One this
+        connector put in the trash is not, nor is a placeholder."""
+        return {r.external_record_id for r in records
+                if not in_connector_trash(r) and getattr(r, "is_placeholder", False) is not True}
 
     async def run_projects(
         self, team_ids: Iterable[str]
@@ -140,9 +166,11 @@ class SourceReconciler:
         id), so the caller can also spot projects whose links or milestones changed.
         """
         scope = sorted(set(team_ids))
+        self.unheld_projects = []
         if not scope:
             return 0, {}, {}
-        stored = await self._stored(RecordType.PROJECT, scope)
+        records = await self._of_type(RecordType.PROJECT)
+        stored = self._live_in(records, scope)
         listed = {
             n["id"]: n for n in await self._ids(
                 "projectIds", "projects",
@@ -155,6 +183,8 @@ class SourceReconciler:
             for field, operation in (("teams", "projectTeams"), ("externalLinks", "projectExternalLinks"),
                                      ("projectMilestones", "projectMilestones")):
                 await self._gateway.complete(node, field, operation, ["project", field], page_size=PROJECT_PAGE)
+        held = self._held(records)
+        self.unheld_projects = [node for project_id, node in listed.items() if project_id not in held]
         removed = 0
         kept: dict[str, Record] = {}
         for record in stored:
@@ -167,16 +197,21 @@ class SourceReconciler:
 
     async def run(self, team_ids: Iterable[str]) -> dict[str, int]:
         """One pass over issues, attachments and documents of the synced teams.
-        Returns counts of removals."""
+        Returns counts of removals; see ``unheld_issues`` and ``incomplete`` for the rest."""
         scope = sorted(set(team_ids))
         self._calls = 0
+        self.unheld_issues, self.incomplete = [], {}
         counts = {"issues": 0, "attachments": 0, "documents": 0}
         if not scope:
             return counts
 
-        counts["issues"] = await self._reconcile_issues(scope, await self._stored(RecordType.TICKET, scope))
-        counts["attachments"] = await self._reconcile_attachments(await self._stored(RecordType.LINK, scope))
-        counts["documents"] = await self._reconcile_documents(await self._stored(RecordType.WEBPAGE, scope))
+        counts["issues"], parents = await self._reconcile_issues(scope, await self._of_type(RecordType.TICKET))
+        parents.update({r.external_record_id: r for r in await self._stored(RecordType.PROJECT, scope)})
+        counts["attachments"] = await self._reconcile_attachments(
+            scope, await self._of_type(RecordType.LINK), parents)
+        counts["documents"] = await self._reconcile_documents(
+            scope, await self._of_type(RecordType.WEBPAGE), parents)
+        self._leave_out_read_lately()
 
         await self._sync_point.update_sync_point(
             SYNC_POINT_KEY, {"last_run": self._now(), "calls": self._calls})
@@ -184,15 +219,23 @@ class SourceReconciler:
             self._logger.info("Linear reconciliation removed %s", counts)
         return counts
 
-    async def _reconcile_issues(self, scope: list[str], stored: list[Record]) -> int:
-        if not stored:
-            return 0
+    async def _reconcile_issues(self, scope: list[str], records: list[Record]) -> tuple[int, dict[str, Record]]:
+        """Also returns, by id, the issues stored under the team Linear has them in now."""
+        stored = self._live_in(records, scope)
+        if not stored and not any(map(in_connector_trash, records)):
+            return 0, {}
         live = {
-            n["id"] for n in await self._ids(
+            n["id"]: n for n in await self._ids(
                 "issueIds", "issues",
                 {"filter": {"team": {"id": {"in": scope}}}, "includeArchived": True})
             if n.get("id") and not n.get("trashed")
         }
+        held = self._held(records)
+        team_of = {issue_id: (n.get("team") or {}).get("id") for issue_id, n in live.items()}
+        # Linear's team filter also returns the issues of sub-teams, which may be outside the sync.
+        self.unheld_issues = [n for issue_id, n in live.items() if issue_id not in held and team_of[issue_id] in scope]
+        in_place = {r.external_record_id: r for r in stored
+                    if team_of.get(r.external_record_id) == r.external_record_group_id}
         suspects = [r for r in stored if r.external_record_id not in live]
         removed = 0
         for start in range(0, len(suspects), CONFIRM_BATCH):
@@ -210,15 +253,36 @@ class SourceReconciler:
                     continue  # still there and still in a synced team: the listing was behind
                 await self._remover.remove_record(record)
                 removed += 1
-        return removed
+        return removed, in_place
 
-    async def _reconcile_attachments(self, stored: list[Record]) -> int:
+    def _note_incomplete(self, records: list[Record], listed: list[dict[str, Any]], parents: dict[str, Record]) -> None:
+        """What hangs under an archived issue or project is archived with it, and no listing of the sync reads that."""
+        held = self._held(records)
+        for node in listed:
+            parent = node.get("issue") or node.get("project") or {}
+            if parent.get("id") in parents and not parent.get("archivedAt") and not node.get("trashed") \
+                    and node.get("id") not in held:
+                self.incomplete[parent["id"]] = parents[parent["id"]]
+
+    def _leave_out_read_lately(self) -> None:
+        """One read for this that still lacks something is read again after a day: its own list leaves out what the
+        workspace's names, and asking with every sync would not change that."""
+        now = self._now()
+        lately = {i: at for i, at in self._read_for_children.items()
+                  if i in self.incomplete and now - at < EXPENSIVE_PASS_INTERVAL_MS}
+        self.incomplete = {i: r for i, r in self.incomplete.items() if i not in lately}
+        self._read_for_children = {**lately, **dict.fromkeys(self.incomplete, now)}
+
+    async def _reconcile_attachments(self, scope: list[str], records: list[Record], parents: dict[str, Record]) -> int:
         """Issue attachments only: a project's external links are compared when the
         project is read, and are skipped here by looking at the parent's type."""
-        if not stored:
+        stored = self._live_in(records, scope)
+        if not stored and not any(map(in_connector_trash, records)):
             return 0
         # An archived issue's attachments are archived with it, and are left out unless asked for
-        live = {n["id"] for n in await self._ids("attachmentIds", "attachments", {"includeArchived": True}) if n.get("id")}
+        listed = await self._ids("attachmentIds", "attachments", {"includeArchived": True})
+        self._note_incomplete(records, listed, parents)
+        live = {n["id"] for n in listed if n.get("id")}
         removed = 0
         parent_types: dict[str, RecordType | None] = {}
         for record in stored:
@@ -234,14 +298,14 @@ class SourceReconciler:
             removed += 1
         return removed
 
-    async def _reconcile_documents(self, stored: list[Record]) -> int:
-        if not stored:
+    async def _reconcile_documents(self, scope: list[str], records: list[Record], parents: dict[str, Record]) -> int:
+        stored = self._live_in(records, scope)
+        if not stored and not any(map(in_connector_trash, records)):
             return 0
         # A deleted document is trashed (archived); an archived issue's documents are archived too
-        live = {
-            n["id"] for n in await self._ids("documentIds", "documents", {"includeArchived": True})
-            if n.get("id") and not n.get("trashed")
-        }
+        listed = await self._ids("documentIds", "documents", {"includeArchived": True})
+        self._note_incomplete(records, listed, parents)
+        live = {n["id"] for n in listed if n.get("id") and not n.get("trashed")}
         removed = 0
         for record in stored:
             if record.external_record_id not in live:

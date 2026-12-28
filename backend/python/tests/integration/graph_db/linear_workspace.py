@@ -12,7 +12,7 @@ fake models comes from Linear's documentation:
 * lists are newest first, 50 to a page unless the query sizes them, at most 250;
 * trashed and archived issues are listed only with ``includeArchived`` and stay readable
   by id; something the API key cannot see is "Entity not found";
-* trashing an issue or project and restoring it leave its ``updatedAt`` alone, and so does
+* trashing an issue, project or document and restoring it leave its ``updatedAt`` alone, and so does
   deleting a comment or a project update, which no listing names again (all seen on a live
   workspace);
 * a team filter on issues also matches the issues of the team's sub-teams, and moving
@@ -97,6 +97,8 @@ class Attachment:
 class Document:
     title: str
     content: str
+    trashed: bool = False
+    archived_at: int | None = None
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     created_at: int = 0
     updated_at: int = 0
@@ -281,8 +283,12 @@ class LinearWorkspace:
         for child in [c for c in self.issues if c.parent is issue]:
             self.move(child, team)
 
-    def trash(self, item: Issue | Project) -> None:
+    def trash(self, item: Issue | Project | Document) -> None:
         item.trashed, item.archived_at = True, self.tick()
+
+    def restore(self, item: Issue | Project | Document) -> None:
+        item.trashed, item.archived_at = False, None
+        self.tick()
 
     # ------------------------------------------------------------------ visibility
 
@@ -426,7 +432,7 @@ class LinearWorkspace:
     def _root_attachments(self, args: dict[str, Any]) -> dict[str, Any]:
         nodes = [
             {**self._attachment(a), "issue": self._issue_ref(i)}
-            for i in self._visible_issues(include_archived=False) for a in i.attachments
+            for i in self._visible_issues(bool(args.get("includeArchived"))) for a in i.attachments
             if _matches({"id": a.id, "updatedAt": a.updated_at, "createdAt": a.created_at,
                          "issue": self._issue_facts(i)}, args.get("filter"))
         ]
@@ -440,16 +446,20 @@ class LinearWorkspace:
         raise EntityNotFound(args["id"])
 
     def _root_documents(self, args: dict[str, Any]) -> dict[str, Any]:
+        archived = bool(args.get("includeArchived"))
         nodes = [
             {**self._document(d), "issue": self._issue_ref(i), "project": None}
-            for i in self._visible_issues(include_archived=False) for d in i.documents
-            if _matches({"id": d.id, "updatedAt": d.updated_at, "createdAt": d.created_at,
-                         "issue": self._issue_facts(i)}, args.get("filter"))
+            for i in self._visible_issues(archived) for d in i.documents
+            if (archived or not d.archived_at) and _matches(
+                {"id": d.id, "updatedAt": d.updated_at, "createdAt": d.created_at,
+                 "issue": self._issue_facts(i)}, args.get("filter"))
         ] + [
             {**self._document(d), "issue": None, "project": {
-                "id": p.id, "name": p.name, "teams": {"nodes": [{"id": t.id} for t in p.teams]}}}
-            for p in self._visible_projects(include_archived=False) for d in p.documents
-            if _matches({"id": d.id, "updatedAt": d.updated_at, "createdAt": d.created_at}, args.get("filter"))
+                "id": p.id, "name": p.name, "archivedAt": _iso(p.archived_at) if p.archived_at else None,
+                "teams": {"nodes": [{"id": t.id} for t in p.teams]}}}
+            for p in self._visible_projects(archived) for d in p.documents
+            if (archived or not d.archived_at) and _matches(
+                {"id": d.id, "updatedAt": d.updated_at, "createdAt": d.created_at}, args.get("filter"))
         ]
         return _page(nodes, args)
 
@@ -458,6 +468,10 @@ class LinearWorkspace:
             for document in issue.documents:
                 if document.id == args["id"]:
                     return {**self._document(document), "issue": self._issue_ref(issue), "project": None}
+        for project in self._visible_projects(include_archived=True):
+            for document in project.documents:
+                if document.id == args["id"]:
+                    return {**self._document(document), "issue": None, "project": {"id": project.id, "name": project.name}}
         raise EntityNotFound(args["id"])
 
     def _visible_projects(self, include_archived: bool) -> list[Project]:
@@ -514,7 +528,8 @@ class LinearWorkspace:
                 "members": {"nodes": [self._user(u) for u in team.members if u.active]}}
 
     def _issue_ref(self, issue: Issue) -> dict[str, Any]:
-        return {"id": issue.id, "identifier": issue.identifier, "team": {"id": issue.team.id, "key": issue.team.key}}
+        return {"id": issue.id, "identifier": issue.identifier, "team": {"id": issue.team.id, "key": issue.team.key},
+                "archivedAt": _iso(issue.archived_at) if issue.archived_at else None}
 
     def _issue_facts(self, issue: Issue) -> dict[str, Any]:
         teams, team = [], issue.team
@@ -533,6 +548,7 @@ class LinearWorkspace:
     def _document(self, document: Document) -> dict[str, Any]:
         return {"id": document.id, "title": document.title, "content": document.content,
                 "url": f"https://linear.app/{self.url_key}/document/{document.id}", "slugId": document.id[:12],
+                "trashed": document.trashed or None,
                 "createdAt": _iso(document.created_at), "updatedAt": _iso(document.updated_at),
                 "creator": None}
 
@@ -554,7 +570,7 @@ class LinearWorkspace:
                 {"id": link.id, "url": link.url, "label": link.label, "sortOrder": 0, "creator": None,
                  "createdAt": _iso(project.created_at), "updatedAt": _iso(project.created_at)}
                 for link in project.links]},
-            "documents": {"nodes": [self._document(d) for d in project.documents]},
+            "documents": {"nodes": [self._document(d) for d in project.documents if not d.archived_at]},
             "projectMilestones": {"nodes": []},
             "comments": {"nodes": [self._comment(project, c) for c in project.comments]},
             "projectUpdates": {"nodes": [self._project_update(project, u) for u in project.updates]},
@@ -602,12 +618,13 @@ class LinearWorkspace:
             "assignee": None, "creator": None, "team": self._team(issue.team),
             "labelIds": [x.id for x in issue.labels],
             "labels": {"nodes": [self._label(x) for x in issue.labels]},
-            "parent": {"id": issue.parent.id, "identifier": issue.parent.identifier} if issue.parent else None,
+            "parent": {"id": issue.parent.id, "identifier": issue.parent.identifier,
+                       "trashed": issue.parent.trashed or None} if issue.parent else None,
             "children": {"nodes": [{"id": c.id, "identifier": c.identifier} for c in children]},
             "relations": {"nodes": []},
             "comments": {"nodes": [self._comment(issue, c) for c in issue.comments]},
             "attachments": {"nodes": [self._attachment(a) for a in issue.attachments]},
-            "documents": {"nodes": [self._document(d) for d in issue.documents]},
+            "documents": {"nodes": [self._document(d) for d in issue.documents if not d.archived_at]},
         }
 
 

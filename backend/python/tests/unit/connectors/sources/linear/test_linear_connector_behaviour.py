@@ -750,7 +750,7 @@ class TestCommentActivity:
             _issue("issue-elsewhere", team_id="team-9"),
         ])}))
 
-        async def issue_to_records(issue_data, team_id, *args) -> list:
+        async def issue_to_records(issue_data, team_id, *args, **_) -> list:
             return [(_ticket(issue_data["id"], team_id, record_id=f"fresh-{issue_data['id']}"), [])]
 
         connector._issue_to_records = AsyncMock(side_effect=issue_to_records)

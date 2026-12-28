@@ -77,16 +77,18 @@ class LinearWorld:
         self.connector._sleep = AsyncMock()
 
     async def sync(self, *, trouble: bool = False) -> None:
-        """One sync, minutes after the last: the connector reads a short overlap again. ``trouble``: a step of it fails."""
+        """One sync, long after the last change: the connector reads a short overlap again, and what falls into it says
+        nothing. ``trouble``: a step of it fails."""
         if self.connector.data_source is None:
             assert await self.connector.init() is True
         self.ws.operations.clear()
         self.connector.notify.reset_mock()
-        self.ws.tick()
+        self.ws.tick(10 * MINUTE)
         await self.connector.run_sync()
-        self.ws.tick(5 * MINUTE)
+        self.ws.tick(10 * MINUTE)
         assert not self.ws.gaps, f"the fake Linear does not model {self.ws.gaps}"
-        assert bool(self.connector.notify.await_args_list) is trouble, self.connector.notify.await_args_list
+        told = [call.kwargs.get("message") for call in self.connector.notify.await_args_list]
+        assert bool(told) is trouble, told
 
     async def full_sync(self) -> None:
         """A full sync as the connector sees it: its checkpoints are gone, the records are not."""
