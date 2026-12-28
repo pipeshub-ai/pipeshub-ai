@@ -1464,7 +1464,9 @@ class TestCreatorWhileRolesAreRefused:
         {**user("someone-else", "dave", None), "applicationRoles": {"size": 1, "items": [{"key": "jira-software"}]}},
         {**user("dave-key", "dave", None), "active": False,
          "applicationRoles": {"size": 1, "items": [{"key": "jira-software"}]}},
-    ], ids=["refused", "missing", "not said", "none shown", "another account", "inactive"])
+        {**user("dave-key", "dave", None), "applicationRoles": {"size": 2, "items": [{"key": "jira-software"}, None]}},
+        {**user("dave-key", "dave", None), "applicationRoles": {"size": 1, "items": [{"name": "Jira Software"}]}},
+    ], ids=["refused", "missing", "not said", "none shown", "another account", "inactive", "unreadable role", "unnamed role"])
     async def test_without_a_clear_answer_no_one_new_is_linked(self, jira, db, store, search, answer) -> None:
         await self._first_sync(jira, db, store, search, answer)
         assert {u.email for u in db.app_users} == {"alice@example.com"}

@@ -7,6 +7,7 @@ person waits ``WAIT`` seconds instead of 15.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from concurrent.futures import Future
@@ -21,17 +22,22 @@ from fastapi import HTTPException
 
 from app.connectors.api import router as routes
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
+from app.connectors.core.registry.filters import FilterOptionsResponse
 from app.connectors.sources.github_teams import runtime as github_runtime
 from app.connectors.sources.github_teams.filters import FiltersHelper as GitHubFilters
+from app.connectors.sources.github_teams.runtime import RefreshOutcome
 from app.connectors.sources.github_teams.runtime import RuntimeHelper as GitHubRuntime
 from app.connectors.sources.gitlab.filters import FiltersHelper as GitLabFilters
 from app.connectors.sources.gitlab.runtime import RuntimeHelper as GitLabRuntime
 from app.sources.client.github.github import GitHubResponse
 from app.sources.client.gitlab.gitlab import GitLabClientViaToken, GitLabResponse
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.request_deadline import PersonWaiting, person_waits, source_answered
 from tests.support.settle import settle
+from tests.unit.connectors.api import test_router_filter_options_failures as failures
 from tests.unit.connectors.api.test_router_filter_options_failures import _options_for
+from tests.unit.connectors.api.test_router_vendor_errors import _options_request
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -45,6 +51,16 @@ LOG = logging.getLogger("test.filter_patience")
 @pytest.fixture(autouse=True)
 def _short_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(routes, "FILTER_OPTIONS_WAIT_SECONDS", WAIT)
+    _type_of_the_connector(monkeypatch, "GitLab")
+
+
+def _type_of_the_connector(monkeypatch: pytest.MonkeyPatch, connector_type: str) -> None:
+    def request() -> MagicMock:
+        made = _options_request()
+        made.app.state.connector_registry.get_connector_instance.return_value["type"] = connector_type
+        return made
+
+    monkeypatch.setattr(failures, "_options_request", request)
 
 
 def _connector(runtime: type, filters: type, source: object) -> Any:  # noqa: ANN401
@@ -267,6 +283,91 @@ async def test_a_call_nobody_waits_for_keeps_its_time() -> None:
 
     connector = _github(slow)
     assert (await connector.runtime.ds_call(slow)).success is True
+
+
+@pytest.mark.parametrize(("connector_type", "limited"), [
+    ("Github", True), ("GitHub Teams", True), ("GitLab", True), ("GitLab Personal", True), ("Slack", False),
+])
+async def test_only_the_patient_sources_are_limited(
+    monkeypatch: pytest.MonkeyPatch, connector_type: str, limited: bool,
+) -> None:
+    _type_of_the_connector(monkeypatch, connector_type)
+    seen: list[float | None] = []
+
+    async def options(**_: object) -> FilterOptionsResponse:
+        seen.append(person_waits())
+        return FilterOptionsResponse(success=True, options=[], page=1, limit=20, has_more=False)
+
+    # _options_for reads an answer that is an error; the list itself is not what this test is about.
+    with contextlib.suppress(Exception):
+        await _options_for(SimpleNamespace(get_filter_options=options, display_name="Source"), "org_ids")
+    assert [s is not None for s in seen] == [limited]
+
+
+async def test_a_queued_github_search_is_told_once_the_wait_is_over() -> None:
+    search = AsyncMock()
+    connector = _github(search)
+    runtime = connector.runtime
+    async with runtime._search_lock:
+        assert (await _ask(connector, "repo_ids", search="widg"))[0] == 504
+    search.assert_not_awaited()
+
+    search.return_value = GitHubResponse(success=True, data=[])
+    assert (await runtime.search_call(search, "widg")).success is True
+    assert not runtime._search_lock.locked(), "and nothing stays taken"
+
+
+@pytest.mark.parametrize("source", ["github", "gitlab"])
+async def test_a_slow_token_refresh_leaves_the_call_its_time(gitlab: Callable[..., Any], source: str) -> None:
+    async def refreshed() -> RefreshOutcome:
+        await asyncio.sleep(WAIT * 1.5)
+        return RefreshOutcome.REFRESHED
+
+    if source == "github":
+        connector = _github(AsyncMock(side_effect=[
+            GitHubResponse(success=False, status_code=401, error="expired"), GitHubResponse(success=True, data=[])]))
+        call = connector.runtime.ds_call(connector.data_source.list_user_orgs)
+    else:
+        answers = [401, 200]
+        connector = gitlab(lambda request, _: _http(request, answers.pop(0)))
+        call = connector.runtime.ds_call(connector.data_source.list_groups, get_all=False)
+    connector.runtime.force_refresh_oauth_token = refreshed
+    with PersonWaiting(WAIT):
+        assert (await settle(call)).success is True
+
+
+async def test_a_short_gitlab_limit_that_no_longer_fits_is_told(gitlab: Callable[..., Any]) -> None:
+    sent: list[int] = []
+
+    def busy(request: object, _: float) -> requests.Response:
+        sent.append(1)
+        return _http(request, 429, Retry_After="1")
+
+    code, _, headers = await _ask(gitlab(busy), "group_ids")
+    assert (code, headers.get("Retry-After"), len(sent)) == (429, "1", 1)
+
+
+async def test_a_refused_credential_check_leaves_the_running_sync_alone(gitlab: Callable[..., Any]) -> None:
+    answers = [401, 429]
+    connector = gitlab(lambda request, _: _http(request, answers.pop(0)))
+    connector.runtime.force_refresh_oauth_token = AsyncMock(return_value=False)
+    connector.runtime._cannot_refresh = "an access token is not renewed automatically"
+    code, _, _ = await _ask(connector, "group_ids")
+    assert (code, answers, connector.run_state.rate_limited) == (409, [], False)
+
+
+async def test_a_group_that_was_cut_off_is_told_not_left_out(gitlab: Callable[..., Any]) -> None:
+    def answer(request: Any, timeout: float) -> requests.Response:  # noqa: ANN401
+        if "slow" in request.url:
+            time.sleep(timeout)
+            raise requests.exceptions.ReadTimeout("no answer")
+        return _http(request, 200)
+
+    connector = gitlab(answer)
+    connector._request_filter_context_group_paths = ["quick", "slow"]
+    with PersonWaiting(WAIT), pytest.raises(ApiCallError) as told:
+        await settle(connector.get_filter_options("project_ids"))
+    assert told.value.status_code == 504
 
 
 async def test_work_started_during_the_wait_is_not_limited_after_it() -> None:

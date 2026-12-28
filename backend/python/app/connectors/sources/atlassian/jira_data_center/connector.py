@@ -2570,10 +2570,10 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             return
         if not isinstance(data, dict) or data.get("key") != key or data.get("active") is not True or not holds_application_role(data):
             return
-        self._creator_key = key
-        self._creator_roles = {
-            role["key"] for role in data["applicationRoles"]["items"] if isinstance(role, dict) and role.get("key")
-        }
+        roles = {role.get("key") if isinstance(role, dict) else None for role in data["applicationRoles"]["items"]}
+        if None in roles:  # an entry that can't be read may be the role a project names
+            return
+        self._creator_key, self._creator_roles = key, roles
 
     async def _confirmed_licensed_keys(self, licensed: set[str]) -> set[str] | None:
         """``licensed``, or None (unread) when it would take the connector's own account out, or many linked accounts at

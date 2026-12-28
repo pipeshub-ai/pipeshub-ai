@@ -132,6 +132,11 @@ def _with_signal(response: GitLabResponse, signal: RateLimitSignal | None) -> Gi
     return response.model_copy(update=update) if update else response
 
 
+def _fits_a_waiting_person(seconds: float) -> bool:
+    waits = person_waits()
+    return waits is None or seconds < waits
+
+
 class _RateLimitWaits:
     """The rate-limit waits of one logical call: at most ``cap`` seconds in all."""
 
@@ -151,7 +156,7 @@ class _RateLimitWaits:
         """Wait while the connector holds its calls, as far as this call may wait. A call that may not wait out
         the whole hold is sent anyway: GitLab's own answer says how long the limit lasts, which the hold guessed."""
         held = min(self.rt.held_for(), self.cap - self.waited)
-        if held > 0:
+        if held > 0 and _fits_a_waiting_person(held):
             await self.rt.wait_rate_limit(held)
             self.waited += held
 
@@ -164,7 +169,7 @@ class _RateLimitWaits:
         # +1 to 2 s: the reset is in whole seconds, and the spread keeps concurrent calls off the same tick.
         wait = asked + random.uniform(1.0, 2.0)
         self.rt.hold_calls(min(wait, _GITLAB_RATE_LIMIT_PACE_MAX_SECONDS))
-        if self.waited + wait > self.cap:
+        if self.waited + wait > self.cap or not _fits_a_waiting_person(wait):
             self.rt.logger.warning(
                 "gitlab.rate_limit.gave_up",
                 extra={"op": self.label, "wait_s": round(asked), "waited_s": round(self.waited),
@@ -486,7 +491,7 @@ class RuntimeHelper:
         confirm = await self._execute_gitlab_op(lambda: c.data_source.get_user(), op_label="confirm credentials")
         if confirm.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:
             # The caller gets the original 401, which does not show the limit that cut the check short.
-            if flag_rate_limit:
+            if flag_rate_limit and person_waits() is None:
                 c.run_state.rate_limited = True
             return
         if not self._is_auth_error(confirm):
@@ -654,6 +659,7 @@ class RuntimeHelper:
         if not await self.force_refresh_oauth_token():
             await self._note_rejected_credentials(response, self._cannot_refresh, flag_rate_limit=flag_rate_limit)
             return response
+        source_answered()  # the refresh took its own time; the call it was for gets the full wait
         response = await self._execute_gitlab_op(op, timeout=timeout, op_label=op_label)
         if self._is_auth_error(response):
             await self._note_rejected_credentials(response, "also after a token refresh", flag_rate_limit=flag_rate_limit)

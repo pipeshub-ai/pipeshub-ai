@@ -9675,9 +9675,10 @@ async def get_connector_instance_filters(
 
 # Saved values one filter options call may look up (``ids``).
 MAX_FILTER_LABEL_IDS = 100
-# How long a filter list waits for a source that does not answer, before it says so. Of the source calls, only
-# those of GitHub and GitLab, which retry for minutes, read it (``person_waits``).
+# How long a filter list waits for a source that does not answer, before it says so. Only for these types,
+# whose calls retry for minutes and read it (``person_waits``).
 FILTER_OPTIONS_WAIT_SECONDS = 15.0
+_FILTER_OPTIONS_WAIT_TYPES = frozenset({"github", "github teams", "gitlab", "gitlab personal"})
 
 
 @router.get("/api/v1/connectors/{connector_id}/filters/{filter_key}/options", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
@@ -9808,7 +9809,10 @@ async def get_filter_field_options(
         # Get or initialize connector from container
         # get connector from container, if not found, initialize it
         connector = _get_connector_from_container(container, connector_id)
-        waiting = PersonWaiting(FILTER_OPTIONS_WAIT_SECONDS)
+        waiting = (
+            PersonWaiting(FILTER_OPTIONS_WAIT_SECONDS) if connector_type.casefold() in _FILTER_OPTIONS_WAIT_TYPES
+            else contextlib.nullcontext()
+        )
         if not connector:
             # Connector not in container, try to initialize it
             with waiting:

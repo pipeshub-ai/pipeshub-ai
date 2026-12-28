@@ -545,6 +545,7 @@ class RuntimeHelper:
                     await self._note_rejected_credentials(label, response, self._cannot_refresh)
                 if outcome is not RefreshOutcome.REFRESHED:
                     return response
+                source_answered()  # the refresh took its own time; the call it was for gets the full wait
                 refreshed = True
             elif self._is_rate_limited(response):
                 limited += 1
@@ -597,6 +598,9 @@ class RuntimeHelper:
                     _GITHUB_RETRY_MAX_DELAY_SECONDS,
                 )
                 delay *= 0.5 + random.random()  # jitter, so concurrent workers don't retry in lockstep
+                waits = person_waits()
+                if waits is not None and delay >= waits:
+                    return response
                 self.logger.info(
                     "GitHub op %s failed with status %s; retrying in %.1fs (attempt %s/%s).",
                     label, response.status_code, delay, attempt, _GITHUB_MAX_RETRIES,
@@ -641,8 +645,12 @@ class RuntimeHelper:
             ):
                 self._search_call_times.popleft()
 
-        async with self._search_semaphore:
-            async with self._search_lock:
+        if not await self._acquired_in_time(self._search_semaphore):
+            return self._timed_out_in_queue()
+        try:
+            if not await self._acquired_in_time(self._search_lock):
+                return self._timed_out_in_queue()
+            try:
                 now = time.monotonic()
                 _purge(now)
                 if len(self._search_call_times) >= GITHUB_SEARCH_WINDOW_BUDGET:
@@ -657,5 +665,26 @@ class RuntimeHelper:
                         await asyncio.sleep(wait_for)
                     _purge(time.monotonic())
                 self._search_call_times.append(time.monotonic())
+            finally:
+                self._search_lock.release()
             return await self.ds_call(method, *args, **kwargs)
+        finally:
+            self._search_semaphore.release()
+
+    @staticmethod
+    async def _acquired_in_time(primitive: asyncio.Lock | asyncio.Semaphore) -> bool:
+        """Whether it was acquired before a waiting person's time was over; without one it waits as long as it takes."""
+        try:
+            async with asyncio.timeout(person_waits()):
+                await primitive.acquire()
+        except TimeoutError:
+            return False
+        return True
+
+    @staticmethod
+    def _timed_out_in_queue() -> GitHubResponse:
+        return GitHubResponse(
+            success=False, error="GitHub search queued too long", status_code=HttpStatusCode.GATEWAY_TIMEOUT.value,
+            exception_type=asyncio.TimeoutError.__name__,
+        )
 
