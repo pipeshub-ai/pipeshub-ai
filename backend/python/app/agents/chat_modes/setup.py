@@ -275,7 +275,7 @@ def enrich_chat_identity(
     if isinstance(user_doc, BaseException):
         log.debug("Failed to load user doc for prompt enrichment", exc_info=user_doc)
     elif user_doc and isinstance(user_doc, dict):
-        for field in ("fullName", "firstName", "lastName", "displayName"):
+        for field in ("fullName", "firstName", "lastName", "displayName", "personalInstructions"):
             if user_doc.get(field):
                 user_info[field] = user_doc[field]
         # Reused by `fetch_available_connectors` so the same user lookup is

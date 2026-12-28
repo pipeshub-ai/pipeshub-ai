@@ -669,7 +669,7 @@ async def _enrich_user_info(user_info: dict[str, Any], user_doc: dict[str, Any])
     enriched["_key"] = user_doc.get("_key")
 
     # Add name fields if available
-    for field in ["fullName", "firstName", "lastName", "displayName"]:
+    for field in ["fullName", "firstName", "lastName", "displayName", "personalInstructions"]:
         if user_doc.get(field):
             enriched[field] = user_doc[field]
 

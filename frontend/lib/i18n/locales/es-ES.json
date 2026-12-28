@@ -6627,6 +6627,15 @@
         "label": "Mostrar el panel Contexto de forma predeterminada",
         "loadFailed": "No se pudo cargar este ajuste.",
         "title": "Chat"
+      },
+      "personalInstructions": {
+        "description": "Indica al asistente cómo quieres las respuestas, por ejemplo «respuestas breves» o «trabajo en finanzas». Las lee en cada chat que empiezas.",
+        "failed": "No se pudieron guardar tus instrucciones. Inténtalo de nuevo.",
+        "label": "Tus instrucciones para el asistente",
+        "loadFailed": "No se pudieron cargar tus instrucciones.",
+        "placeholder": "Responde de forma breve y usa viñetas.",
+        "saved": "Guardado.",
+        "title": "Instrucciones personales"
       }
     },
     "services": {

@@ -7110,6 +7110,15 @@
         "label": "Ve výchozím stavu zobrazit panel Kontext",
         "loadFailed": "Nastavení se nepodařilo načíst.",
         "title": "Chat"
+      },
+      "personalInstructions": {
+        "description": "Řekněte asistentovi, jaké odpovědi chcete, např. „odpovídej stručně“ nebo „pracuji ve financích“. Přečte si je v každém chatu, který zahájíte.",
+        "failed": "Pokyny se nepodařilo uložit. Zkuste to znovu.",
+        "label": "Vaše pokyny pro asistenta",
+        "loadFailed": "Pokyny se nepodařilo načíst.",
+        "placeholder": "Odpovídej stručně a používej odrážky.",
+        "saved": "Uloženo.",
+        "title": "Osobní pokyny"
       }
     },
     "services": {

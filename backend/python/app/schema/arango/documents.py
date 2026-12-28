@@ -92,6 +92,8 @@ user_schema = {
             "fullName": {"type": "string"},
             "email": {"type": "string"},
             "designation": {"type": "string"},
+            # How the person wants the assistant to answer them; written by the user update event, read by the chat prompt.
+            "personalInstructions": {"type": "string", "maxLength": 1000},
             "profileId": {"type": ["string", "null"]},
             "businessPhones": {
                 "type": "array",

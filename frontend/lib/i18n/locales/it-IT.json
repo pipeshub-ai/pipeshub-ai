@@ -7028,6 +7028,15 @@
         "label": "Mostra il pannello Contesto per impostazione predefinita",
         "loadFailed": "Impossibile caricare questa impostazione.",
         "title": "Chat"
+      },
+      "personalInstructions": {
+        "description": "Indica all'assistente come vuoi le risposte, ad esempio «risposte brevi» o «lavoro nella finanza». Le legge in ogni chat che inizi.",
+        "failed": "Impossibile salvare le tue istruzioni. Riprova.",
+        "label": "Le tue istruzioni per l'assistente",
+        "loadFailed": "Impossibile caricare le tue istruzioni.",
+        "placeholder": "Rispondi in breve e usa elenchi puntati.",
+        "saved": "Salvato.",
+        "title": "Istruzioni personali"
       }
     },
     "services": {

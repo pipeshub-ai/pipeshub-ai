@@ -2017,6 +2017,59 @@ export class UserController {
     }
   }
 
+  /**
+   * The caller's own instructions for the assistant; another person's id is refused, whoever asks. The user event
+   * carries them to the graph user, where the chat prompt reads them.
+   */
+  async updatePersonalInstructions(
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      if (!req.user) {
+        throw new UnauthorizedError('Unauthorized to update the user');
+      }
+      const { id } = req.params;
+      if (String(req.user.userId) !== String(id)) {
+        throw new ForbiddenError('You can change only your own instructions');
+      }
+      const { personalInstructions } = req.body as {
+        personalInstructions: string;
+      };
+      const user = await getUserRepository().updateProfile(
+        req.user.orgId as string,
+        id as string,
+        { personalInstructions },
+      );
+      if (!user) {
+        throw new NotFoundError('User not found');
+      }
+      auditUserChange('user.update', id as string, 'profile');
+
+      await this.eventService.start();
+      await this.eventService.publishEvent({
+        eventType: EventType.UpdateUserEvent,
+        timestamp: Date.now(),
+        payload: {
+          orgId: user.orgId,
+          userId: user._id,
+          fullName: user.fullName,
+          ...(user.firstName && { firstName: user.firstName }),
+          ...(user.lastName && { lastName: user.lastName }),
+          ...(user.designation && { designation: user.designation }),
+          // Always sent, empty when removed, so the graph user loses them too.
+          personalInstructions: user.personalInstructions ?? '',
+          email: user.email,
+        },
+      });
+      await this.eventService.stop();
+      res.json({ personalInstructions: user.personalInstructions ?? '' });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async updateEmail(
     req: AuthenticatedUserRequest,
     res: Response,

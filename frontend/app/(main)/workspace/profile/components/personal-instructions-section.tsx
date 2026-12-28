@@ -1,0 +1,108 @@
+'use client';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Box, Button, Flex, Text, TextArea } from '@radix-ui/themes';
+import { ProfileApi } from '../api';
+import { SettingsSection } from './settings-section';
+
+export const PERSONAL_INSTRUCTIONS_MAX = 1000;
+
+/** The person's own instructions for the assistant: saved on their account, read by the chat prompt. */
+export function PersonalInstructionsSection({ userId }: { userId: string | null }) {
+  const { t } = useTranslation();
+  const [saved, setSaved] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState<'idle' | 'saved' | 'failed' | 'loadFailed'>('idle');
+
+  const read = useCallback(async () => {
+    if (!userId) return;
+    setStatus('idle');
+    try {
+      const user = await ProfileApi.getUser(userId);
+      const value = user.personalInstructions ?? '';
+      setSaved(value);
+      setText(value);
+    } catch {
+      setStatus('loadFailed');
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    void read();
+  }, [read]);
+
+  const save = async () => {
+    if (!userId || saving) return;
+    setSaving(true);
+    setStatus('idle');
+    try {
+      const value = await ProfileApi.updatePersonalInstructions(userId, text);
+      setSaved(value);
+      setText(value);
+      setStatus('saved');
+    } catch {
+      setStatus('failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const label = t('workspace.profile.personalInstructions.label');
+  return (
+    <Box style={{ marginBottom: 'var(--space-5)' }}>
+      <SettingsSection title={t('workspace.profile.personalInstructions.title')}>
+        <Text size="2" as="p" style={{ color: 'var(--gray-11)', marginBottom: 'var(--space-2)' }}>
+          {t('workspace.profile.personalInstructions.description')}
+        </Text>
+        <TextArea
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            if (status === 'saved') setStatus('idle');
+          }}
+          maxLength={PERSONAL_INSTRUCTIONS_MAX}
+          disabled={saved === null}
+          rows={4}
+          aria-label={label}
+          placeholder={t('workspace.profile.personalInstructions.placeholder')}
+          data-testid="personal-instructions-input"
+        />
+        <Flex align="center" justify="between" gap="2" wrap="wrap" style={{ marginTop: 'var(--space-2)' }}>
+          <Text size="1" style={{ color: 'var(--gray-10)' }}>
+            {text.length}/{PERSONAL_INSTRUCTIONS_MAX}
+          </Text>
+          <Button
+            size="2"
+            onClick={() => void save()}
+            disabled={saved === null || saving || text === saved}
+            data-testid="personal-instructions-save"
+          >
+            {t('action.save')}
+          </Button>
+        </Flex>
+        {status === 'saved' && (
+          <Text size="1" as="p" role="status" style={{ color: 'var(--green-11)', marginTop: 'var(--space-2)' }}>
+            {t('workspace.profile.personalInstructions.saved')}
+          </Text>
+        )}
+        {status === 'failed' && (
+          <Text size="1" as="p" role="alert" style={{ color: 'var(--red-11)', marginTop: 'var(--space-2)' }}>
+            {t('workspace.profile.personalInstructions.failed')}
+          </Text>
+        )}
+        {status === 'loadFailed' && (
+          <Flex align="center" gap="2" wrap="wrap" style={{ marginTop: 'var(--space-2)' }}>
+            <Text size="1" as="p" role="alert" style={{ color: 'var(--red-11)' }}>
+              {t('workspace.profile.personalInstructions.loadFailed')}
+            </Text>
+            <Button size="1" variant="soft" color="gray" onClick={() => void read()}>
+              {t('action.tryAgain')}
+            </Button>
+          </Flex>
+        )}
+      </SettingsSection>
+    </Box>
+  );
+}

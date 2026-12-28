@@ -62,6 +62,7 @@ describe('User Routes', () => {
       updateFirstName: sinon.stub().resolves(),
       updateLastName: sinon.stub().resolves(),
       updateDesignation: sinon.stub().resolves(),
+      updatePersonalInstructions: sinon.stub().resolves(),
       updateLanguage: sinon.stub().resolves(),
       updateEmail: sinon.stub().resolves(),
       deleteUser: sinon.stub().resolves(),
@@ -963,6 +964,36 @@ describe('User Routes', () => {
       }
     });
 
+    it('PATCH /:id/personal-instructions handler should call userController.updatePersonalInstructions', async () => {
+      const router = createUserRouter(container);
+      const handler = findRouteHandler(router, '/:id/personal-instructions', 'patch');
+      expect(handler).to.not.be.undefined;
+
+      const { mockReq, mockRes, mockNext } = createMockReqRes();
+      await handler(mockReq, mockRes, mockNext);
+
+      expect(mockUserController.updatePersonalInstructions.calledOnce).to.be.true;
+    });
+
+    it('PATCH /:id/personal-instructions takes text up to 1,000 characters and no other field', async () => {
+      const router = createUserRouter(container);
+      const layer = findRouteLayer(router, '/:id/personal-instructions', 'patch');
+      // authenticate, requireScopes, validate, handler: no admin-or-self middleware, the handler allows only the caller.
+      expect(layer.route.stack).to.have.length(4);
+      const validate = layer.route.stack[2].handle;
+      const run = async (body: Record<string, unknown>) => {
+        const next = sinon.spy();
+        await validate({ body, query: {}, params: { id: '507f1f77bcf86cd799439011' }, headers: {} }, {}, next);
+        return next.firstCall?.args[0];
+      };
+      for (const ok of ['Answer briefly.', '', 'x'.repeat(1000)]) {
+        expect(await run({ personalInstructions: ok }), ok.slice(0, 20)).to.equal(undefined);
+      }
+      for (const body of [{ personalInstructions: 'x'.repeat(1001) }, {}, { personalInstructions: 5 }, { personalInstructions: 'a', other: 1 }]) {
+        expect(await run(body), JSON.stringify(body).slice(0, 40)).to.be.instanceOf(Error);
+      }
+    });
+
     it('PATCH /:id/email handler should call userController.updateEmail', async () => {
       const router = createUserRouter(container);
       const handler = findRouteHandler(router, '/:id/email', 'patch');
@@ -1129,6 +1160,7 @@ describe('User Routes - handler coverage', () => {
       updateFirstName: sinon.stub().resolves(),
       updateLastName: sinon.stub().resolves(),
       updateDesignation: sinon.stub().resolves(),
+      updatePersonalInstructions: sinon.stub().resolves(),
       updateEmail: sinon.stub().resolves(),
       deleteUser: sinon.stub().resolves(),
       updateUserDisplayPicture: sinon.stub().resolves(),
@@ -1609,6 +1641,7 @@ describe('User Routes - handler coverage 2', () => {
       updateFirstName: sinon.stub().resolves(),
       updateLastName: sinon.stub().resolves(),
       updateDesignation: sinon.stub().resolves(),
+      updatePersonalInstructions: sinon.stub().resolves(),
       updateEmail: sinon.stub().resolves(),
       deleteUser: sinon.stub().resolves(),
       updateUserDisplayPicture: sinon.stub().resolves(),

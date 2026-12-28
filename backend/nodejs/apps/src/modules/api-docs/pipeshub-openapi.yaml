@@ -6202,6 +6202,10 @@ components:
           type: string
           enum: [en-US, de-DE, es-ES, en-IN, hi-IN, ko-KR, zh-TW, zh-SG, zh-CN, cs-CZ, it-IT]
           description: The screen language the user chose for their account. Absent until they choose one.
+        personalInstructions:
+          type: string
+          maxLength: 1000
+          description: How the user wants the assistant to answer them, written by the user. Absent or empty when none.
         kind:
           title: Kind
           type: string
@@ -9007,6 +9011,10 @@ components:
           type: string
           enum: [en-US, de-DE, es-ES, en-IN, hi-IN, ko-KR, zh-TW, zh-SG, zh-CN, cs-CZ, it-IT]
           description: The screen language the user chose for their account. Absent until they choose one.
+        personalInstructions:
+          type: string
+          maxLength: 1000
+          description: How the user wants the assistant to answer them, written by the user. Absent or empty when none.
         kind:
           type: string
           enum: [human, service]
@@ -9152,6 +9160,10 @@ components:
           type: string
           enum: [en-US, de-DE, es-ES, en-IN, hi-IN, ko-KR, zh-TW, zh-SG, zh-CN, cs-CZ, it-IT]
           description: The screen language the user chose for their account. Absent until they choose one.
+        personalInstructions:
+          type: string
+          maxLength: 1000
+          description: How the user wants the assistant to answer them, written by the user. Absent or empty when none.
         kind:
           type: string
           enum: [human, service]
@@ -46640,6 +46652,80 @@ paths:
         '403':
           description: |
             The id is not the caller's (`You can change only your own language`), or an OAuth access token
+            without the `user:write` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The caller's account was removed (`User not found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /users/{id}/personal-instructions:
+    patch:
+      tags:
+        - Users
+      summary: Set your personal instructions for the assistant
+      description: |
+        Saves free text about how the caller wants the assistant to answer them ("keep answers short"). The chat
+        prompt reads it, after the system, agent and project instructions, while the org sends user context to the
+        model; a saved change reaches new chats a few seconds later. An empty text removes it. Only the caller's own
+        id is accepted: anyone else, an org admin included, gets `403`.
+      operationId: updateUserPersonalInstructions
+      security:
+        - bearerAuth: []
+        - oauth2: [user:write]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The caller's own user ID (24-character MongoDB ObjectId)
+          schema:
+            type: string
+            pattern: '^[a-fA-F0-9]{24}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [personalInstructions]
+              properties:
+                personalInstructions:
+                  type: string
+                  maxLength: 1000
+                  description: Trimmed before it is saved. Empty removes the instructions.
+      responses:
+        '200':
+          description: The instructions were saved
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [personalInstructions]
+                properties:
+                  personalInstructions:
+                    type: string
+                    maxLength: 1000
+        '400':
+          description: Text over 1,000 characters, another body field, or an invalid user ID (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The id is not the caller's (`You can change only your own instructions`), or an OAuth access token
             without the `user:write` scope.
           content:
             application/json:

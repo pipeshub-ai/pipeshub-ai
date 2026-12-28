@@ -21,6 +21,7 @@ export interface UserData {
   designation?: string;
   /** The screen language the person saved on their account; absent until they choose one. */
   language?: string;
+  personalInstructions?: string;
   email?: string;
   hasLoggedIn: boolean;
   isDeleted: boolean;
@@ -87,6 +88,16 @@ export const ProfileApi = {
   /** PATCH /api/v1/users/{userId}/language: the signed-in person's own screen language, saved quietly. */
   async updateLanguage(userId: string, language: string): Promise<void> {
     await apiClient.patch(`${USERS_URL}/${userId}/language`, { language }, { suppressErrorToast: true });
+  },
+
+  /** PATCH /api/v1/users/{userId}/personal-instructions: the caller's own; an empty text removes them. Answers the saved text. */
+  async updatePersonalInstructions(userId: string, personalInstructions: string): Promise<string> {
+    const { data } = await apiClient.patch<{ personalInstructions: string }>(
+      `${USERS_URL}/${userId}/personal-instructions`,
+      { personalInstructions },
+      { suppressErrorToast: true },
+    );
+    return data.personalInstructions ?? '';
   },
 
   /** GET /api/v1/users/dp — download current user's avatar (resolved from JWT) */

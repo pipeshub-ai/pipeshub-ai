@@ -6555,6 +6555,15 @@
         "label": "Kontext-Bereich standardmäßig anzeigen",
         "loadFailed": "Die Einstellung konnte nicht geladen werden.",
         "title": "Chat"
+      },
+      "personalInstructions": {
+        "description": "Sagen Sie dem Assistenten, wie Sie Antworten möchten, z. B. „Antworte kurz“ oder „Ich arbeite im Finanzbereich“. Er liest sie in jedem Chat, den Sie beginnen.",
+        "failed": "Ihre Anweisungen konnten nicht gespeichert werden. Versuchen Sie es erneut.",
+        "label": "Ihre Anweisungen für den Assistenten",
+        "loadFailed": "Ihre Anweisungen konnten nicht geladen werden.",
+        "placeholder": "Antworte kurz und nutze Aufzählungspunkte.",
+        "saved": "Gespeichert.",
+        "title": "Persönliche Anweisungen"
       }
     },
     "services": {

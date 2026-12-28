@@ -501,6 +501,7 @@ export interface IdentityUsers {
   push_life: string | null;
   push_closed_life: string | null;
   language: string | null;
+  personal_instructions: string | null;
 }
 
 export interface IntegrationsSlackThreads {
