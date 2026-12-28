@@ -81,6 +81,19 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         }
       )._clients.reduce((n, c) => n + c.connection.stream.bytesRead, 0);
 
+    /** Until a statement on a dashboard waits for a lock that somebody else holds. */
+    const somebodyWaits = (behind: string): Promise<void> =>
+      stack.admin(async (c) => {
+        for (let i = 0; ; i += 1) {
+          const { rows } = await c.query(
+            "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%dashboards%'",
+          );
+          if (rows.length > 0) return;
+          if (i > 400) throw new Error(`${behind}: nobody waited`);
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      });
+
     const stored = (orgId: string): Promise<Row[]> =>
       stack.admin(async (c) => {
         const all = new Map<unknown, Row>();
@@ -249,16 +262,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         await done;
         const erasing = inOrg(orgId, () => real.erasePerson(orgId, a));
         try {
-          await stack.admin(async (c) => {
-            for (let i = 0; ; i += 1) {
-              const { rows } = await c.query(
-                "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%dashboards%'",
-              );
-              if (rows.length > 0) break;
-              if (i > 400) throw new Error(`${name}: the erase did not wait`);
-              await new Promise((r) => setTimeout(r, 25));
-            }
-          });
+          await somebodyWaits(name);
         } finally {
           release();
         }
@@ -267,6 +271,45 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         await inOrg(orgId, () => real.erasePerson(orgId, h));
         await inOrg(orgId, () => real.erasePerson(orgId, e));
       }
+    });
+
+    it('a dashboard deleted after the purge has looked and before it holds it is not counted', async () => {
+      const real = new PgDashboardRepository();
+      const [orgId, a, h] = [newId(), newId(), newId()];
+      const owner = { orgId, userId: h };
+      const shared = (): Promise<DashboardDto> =>
+        inOrg(orgId, async () => {
+          const d = await real.create({ owner, definition: definition('x') });
+          if (typeof d === 'string') throw new Error(d);
+          await real.setShares(owner, d._id, d, {
+            add: [{ type: 'user', id: a }],
+          });
+          return d;
+        });
+      const [gone, left] = [await shared(), await shared()];
+      let release = (): void => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let deleted = (): void => undefined;
+      const done = new Promise<void>((resolve) => (deleted = resolve));
+      const deleting = inOrg(orgId, () =>
+        new PgUnitOfWork().run(async () => {
+          expect(await real.remove(owner, gone._id)).to.equal(true);
+          deleted();
+          await held;
+        }),
+      );
+      await done;
+      const forgetting = inOrg(orgId, () => real.forgetPerson(orgId, a));
+      try {
+        await somebodyWaits('a delete');
+      } finally {
+        release();
+      }
+      const [count] = await Promise.all([forgetting, deleting]);
+      expect(count).to.equal(1);
+      const after = JSON.stringify(await stored(orgId));
+      expect(after).to.contain(left._id).and.not.contain(gone._id);
+      expect(after).to.not.contain(a);
     });
 
     it('another kind of reader can be stored without a new revision; an account is still named by its id', async () => {

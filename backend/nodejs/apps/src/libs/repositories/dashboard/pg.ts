@@ -437,13 +437,13 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
     for (let at = 0; at < named.length; at += STEP_SIZE) {
       signal?.throwIfAborted();
       const ids = named.slice(at, at + STEP_SIZE);
-      await unitOf(orgId, true, async (k) => {
+      done += await unitOf(orgId, true, async (k) => {
         // All of them, whatever they say now: a save under way moves the person's id from the dashboard to an earlier version.
-        await lock(k, ids);
+        const held = await lock(k, ids);
         for (const statement of FORGET_PERSON)
           await k.query(statement, [k.orgId, person, ids]);
+        return held;
       });
-      done += ids.length;
     }
     return done;
   }
@@ -504,13 +504,15 @@ async function idsOf(
 /**
  * Locks dashboards by their ids alone, in one order. A statement that waits for a lock checks its condition again on the new row
  * but reads every other table as it was before: with a condition here, a dashboard could drop out of the list because of a row it
- * cannot see. So whoever changes many chooses them first, locks them all, and decides in the next statement.
+ * cannot see. So whoever changes many chooses them first, locks them all, and decides in the next statement. The number it holds:
+ * one that was deleted since it was chosen is not among them.
  */
-async function lock(k: KernelTx, ids: string[]): Promise<void> {
-  await k.query(
+async function lock(k: KernelTx, ids: string[]): Promise<number> {
+  const { rowCount } = await k.query(
     '/* pipeshub:dashboards.lock */ SELECT d.id FROM dashboards.dashboards d WHERE d.org_id = $1 AND d.id = ANY($2::text[]) ORDER BY d.id FOR UPDATE',
     [k.orgId, ids],
   );
+  return rowCount ?? 0;
 }
 
 /**
