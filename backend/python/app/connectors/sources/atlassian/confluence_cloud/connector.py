@@ -2668,7 +2668,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         if self._reads_page_links(webpage_record, existing_record):
                             self._set_page_links(webpage_record, await self._page_links(
                                 datasource, content_type, str(item_id), listed_bodies,
-                            ))
+                            ), existing_record)
                         listed_space = (item_data.get("space") or {}).get("id")
                         fields = await self._content_reader().fields_for(
                             datasource, content_type, str(item_id),
@@ -4787,13 +4787,22 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         )
 
     @staticmethod
-    def _set_page_links(record: Record, links: list[RelatedExternalRecord] | None) -> None:
-        """Set the links read from a page's body; None (unread) keeps the stored ones and marks the revision as one
-        whose links are still owed. The marked revision differs from the page's own, so the page's next read, by
-        a sync listing it or a re-index, reads it in full again rather than taking it as unchanged."""
+    def _set_page_links(record: Record, links: list[RelatedExternalRecord] | None, existing: Record | None) -> None:
+        """Set the links read from a page's body; None (unread) keeps the stored ones.
+
+        Unread links on a new revision of a page that holds links are marked as owed: the stored links are the old
+        revision's, and without the mark the next read would find its revision stored and take them as read. The
+        marked revision differs from the page's own, so that read, by a sync listing it or a re-index, reads it in
+        full again. A new page or one whose links were never read is not marked: it holds no links
+        (``link_refs_digest`` stays None), so its next read reads them anyway, and a mark would make an unchanged page
+        read as changed and be indexed again."""
         record.related_external_records = links
         revision = record.external_revision_id
-        if links is None and revision and not revision.endswith(LINKS_UNREAD_SUFFIX):
+        if (
+            links is None and revision and not revision.endswith(LINKS_UNREAD_SUFFIX)
+            and existing is not None and existing.link_refs_digest is not None
+            and revision != existing.external_revision_id
+        ):
             record.external_revision_id = revision + LINKS_UNREAD_SUFFIX
 
     async def _listed_body(
@@ -6781,7 +6790,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
             if not webpage_record:
                 return None
-            self._set_page_links(webpage_record, page_mentions(_adf_value_of(page_data)))
+            self._set_page_links(webpage_record, page_mentions(_adf_value_of(page_data)), record)
 
             # Fetch fresh permissions
             permissions = await self._fetch_page_permissions(page_id)
@@ -6849,7 +6858,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
             if not webpage_record:
                 return None
-            self._set_page_links(webpage_record, page_mentions(_adf_value_of(blogpost_data)))
+            self._set_page_links(webpage_record, page_mentions(_adf_value_of(blogpost_data)), record)
 
             # Fetch fresh permissions
             permissions = await self._fetch_page_permissions(blogpost_id)

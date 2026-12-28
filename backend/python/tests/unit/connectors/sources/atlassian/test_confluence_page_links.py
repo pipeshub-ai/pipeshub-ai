@@ -242,7 +242,7 @@ class TestWhenTheSyncReadsAPagesLinks:
     def test_a_page_saved_while_its_links_were_unread_is_read_again(self) -> None:
         c = _mk_connector()
         record = MagicMock(external_revision_id="2:c1")
-        c._set_page_links(record, None)
+        c._set_page_links(record, None, _stored("1:c1"))
         assert record.related_external_records is None
         assert record.external_revision_id == "2:c1" + LINKS_UNREAD_SUFFIX
         # The next listing gives the page's own revision, which differs: its links are read again.
@@ -253,11 +253,23 @@ class TestWhenTheSyncReadsAPagesLinks:
     def test_a_read_marks_nothing_and_a_mark_is_not_doubled(self) -> None:
         c = _mk_connector()
         read = MagicMock(external_revision_id="2:c1")
-        c._set_page_links(read, [])
+        c._set_page_links(read, [], _stored("1:c1"))
         assert (read.related_external_records, read.external_revision_id) == ([], "2:c1")
         marked = MagicMock(external_revision_id="2:c1" + LINKS_UNREAD_SUFFIX)
-        c._set_page_links(marked, None)
+        c._set_page_links(marked, None, _stored("1:c1"))
         assert marked.external_revision_id == "2:c1" + LINKS_UNREAD_SUFFIX
+
+    @pytest.mark.parametrize("existing", [
+        None, _stored("2:c1", links_read=False), _stored("1:c1", links_read=False), _stored("2:c1"),
+    ], ids=["new", "never-read", "never-read-new-revision", "same-revision"])
+    def test_a_page_holding_no_links_of_an_older_revision_is_not_marked(self, existing: Any) -> None:  # noqa: ANN401
+        # A mark would make an unchanged page read as changed and be indexed again; one holding no links reads its
+        # links on its next read anyway (its stored digest stays None).
+        c = _mk_connector()
+        record = MagicMock(external_revision_id="2:c1")
+        c._set_page_links(record, None, existing)
+        assert record.related_external_records is None
+        assert record.external_revision_id == "2:c1"
 
     def test_the_listing_marks_the_same_pages_for_the_batch_read(self) -> None:
         c = _mk_connector()
@@ -333,9 +345,24 @@ class TestTheSyncSetsAPagesLinks:
 
         ds.get_page_content_v2.assert_awaited_once()
         assert record.related_external_records is None
-        assert record.external_revision_id == "1:c1" + LINKS_UNREAD_SUFFIX
+        assert record.external_revision_id == "1:c1"
         saved = c.data_entities_processor.on_new_records.call_args[0][0]
         assert [r for r, _ in saved] == [record]
+
+    async def test_an_unchanged_page_never_read_whose_body_cannot_be_read_keeps_its_revision(self) -> None:
+        c = _mk_connector()
+        ds = _ds_with_bodies({})
+        ds.get_page_content_v2 = AsyncMock(return_value=_mk_resp(503, {}))
+        stored = {"100001": _stored("1:c1", links_read=False)}
+        [record] = _sync_with(c, ds, [_sync_page_data_with_attachments([])], stored)
+
+        await c._sync_content("S1", RecordType.CONFLUENCE_PAGE)
+
+        ds.get_page_content_v2.assert_awaited_once()
+        assert record.related_external_records is None
+        # Still the stored revision: the page is not taken as changed, and its next sync reads its links again.
+        assert record.external_revision_id == "1:c1"
+        assert c._reads_page_links(record, stored["100001"])
 
     async def test_a_body_read_on_its_own_serves_the_links_and_the_images(self) -> None:
         c = _mk_connector()
