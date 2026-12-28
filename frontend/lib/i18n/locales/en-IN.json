@@ -1212,7 +1212,7 @@
         "agent": "This answer is hidden because it used an agent you can't use.",
         "deleted": "This answer is hidden because a source it used was deleted.",
         "stopped": "The person who asked stopped this answer.",
-        "sourcesNotKnown": "Only the person who asked can see this answer, because its sources aren't known."
+        "sourcesNotKnown": "Not everyone in this chat can see this answer, because its sources aren't known."
       },
       "unconfirmed": "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.",
       "askAgain": "Ask again"
@@ -7290,7 +7290,7 @@
       "subtitle": "Install the Business license key for this installation and see what it covers.",
       "loadFailed": "Couldn't load the license status.",
       "upgradeGrace": "This installation copies access from its sources, which needs a license key. Permission sync stays on until {{date}}. To keep it on, install a key that includes permission sync and is still in force on that date.",
-      "permissionSyncOff": "Permission sync is off. Company-wide connectors that copy access from their source are limited to the person who created them, who can open only what they could already open. If such a connector was added without a key, nobody can open its content. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
+      "permissionSyncOff": "Permission sync is off. Company-wide connectors that copy access from their source are limited to the person who created them, who can open only what they could already open. If such a connector was added without a key and never synced with one, nobody can open its content. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
       "statusTitle": "Status",
       "status": {
         "active": "Active",
@@ -7342,7 +7342,7 @@
         "fileRead": "Couldn't read that file. Try again, or paste the key instead."
       },
       "startsOn": "This key starts on {{date}}.",
-      "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them, who can open only what they could already open. If such a connector was added without a key, nobody can open its content. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
+      "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them, who can open only what they could already open. If such a connector was added without a key and never synced with one, nobody can open its content. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
       "needMoreTime": "Need more time? Email <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Free 14-day Business trial",
@@ -12105,8 +12105,8 @@
     "grace_one": "Company-wide connectors that copy access from their sources need a license key. Without one, they'll be limited to the people who created them in {{count}} day, on {{date}}. Nothing is deleted.",
     "grace_other": "Company-wide connectors that copy access from their sources need a license key. Without one, they'll be limited to the people who created them in {{count}} days, on {{date}}. Nothing is deleted.",
     "installKey": "Install a license key",
-    "limited_one": "{{count}} company-wide connector is limited, because no license key allows permission sync. The person who created it can open only what they could already open. If it was added without a key, nobody can open its content. Nothing was deleted.",
-    "limited_other": "{{count}} company-wide connectors are limited, because no license key allows permission sync. The people who created them can open only what they could already open. If such a connector was added without a key, nobody can open its content. Nothing was deleted.",
+    "limited_one": "{{count}} company-wide connector is limited, because no license key allows permission sync. The person who created it can open only what they could already open. If it was added without a key and never synced with one, nobody can open its content. Nothing was deleted.",
+    "limited_other": "{{count}} company-wide connectors are limited, because no license key allows permission sync. The people who created them can open only what they could already open. If such a connector was added without a key and never synced with one, nobody can open its content. Nothing was deleted.",
     "restoring": {
       "admin_one": "Restoring access: {{count}} connector is running the full sync that brings back its access.",
       "admin_other": "Restoring access: {{count}} connectors are running the full syncs that bring back their access.",
@@ -12123,7 +12123,7 @@
       "affectedTooltipKeyLater": "Your license key starts on {{start}}, after the upgrade grace ends on {{date}}. In between, only the person who created this connector can see its content. Nothing is deleted. Creators keep only what they could already open.",
       "affectedTooltipKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. From {{date}}, when the upgrade grace ends, only the person who created this connector can see its content. Nothing is deleted. Creators keep only what they could already open.",
       "limited": "Limited",
-      "limitedTooltip": "No license key allows permission sync, so access to this connector is limited. The person who created it can open only what they could already open. If it was added without a key, nobody can open its content. Nothing was deleted. Install a key that includes permission sync.",
+      "limitedTooltip": "No license key allows permission sync, so access to this connector is limited. The person who created it can open only what they could already open. If it was added without a key and never synced with one, nobody can open its content. Nothing was deleted. Install a key that includes permission sync.",
       "restoring": "Restoring access",
       "restoringTooltip": "A license key is in place. Access comes back when this connector's full sync finishes."
     },
