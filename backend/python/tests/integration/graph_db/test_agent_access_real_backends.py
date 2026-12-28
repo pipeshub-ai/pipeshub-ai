@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import for_org
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -107,12 +108,13 @@ async def test_a_template_of_another_organization_is_neither_listed_nor_opened(w
         assert await graph.batch_upsert_nodes([{"_key": team, "name": "other team", "orgId": org, "createdAtTimestamp": now, "updatedAtTimestamp": now}], TEAMS)
         assert await graph.batch_upsert_nodes([{**template, "_key": tpl, "name": "theirs", "orgId": org},
                                                {**template, "_key": own, "name": "no org named"}], TEMPLATES)
-        assert await graph.batch_create_edges([
-            _edge(USERS, ids["teamowner"], TEAMS, team, "USER", "READER"),
-            _edge(TEAMS, team, TEMPLATES, tpl, "TEAM", "READER"),
-            _edge(TEAMS, ids["team"], TEMPLATES, own, "TEAM", "READER"),
-            _edge(USERS, ids["writer"], TEMPLATES, tpl, "USER", "READER"),
-        ], PERMISSION)
+        with for_org(ids["org"], job="test-setup"):      # a grant into a node that names no org takes the lock of the bound one
+            assert await graph.batch_create_edges([
+                _edge(USERS, ids["teamowner"], TEAMS, team, "USER", "READER"),
+                _edge(TEAMS, team, TEMPLATES, tpl, "TEAM", "READER"),
+                _edge(TEAMS, ids["team"], TEMPLATES, own, "TEAM", "READER"),
+                _edge(USERS, ids["writer"], TEMPLATES, tpl, "USER", "READER"),
+            ], PERMISSION)
         assert {t["_key"] for t in await graph.get_all_agent_templates(ids["teamowner"])} == {ids["tpl"], own}      # one that names no org is still listed
         assert {t["_key"] for t in await graph.get_all_agent_templates(ids["writer"])} == {ids["tpl"]}
         for user in ("teamowner", "writer"):

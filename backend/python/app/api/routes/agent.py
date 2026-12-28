@@ -614,10 +614,12 @@ def _apply_user_context_gate(user_info: dict[str, Any], *, enabled: bool) -> Non
 
 
 
-async def _get_user_document(user_id: str, graph_provider: IGraphDBProvider, logger: Logger) -> dict[str, Any]:
-    """Get user document with validation"""
+async def _get_user_document(
+    user_id: str, graph_provider: IGraphDBProvider, logger: Logger, *, org_id: str | None = None
+) -> dict[str, Any]:
+    """Get user document with validation; with ``org_id``, only a user of that organization"""
     try:
-        user = await get_user_or_503(graph_provider, user_id)
+        user = await get_user_or_503(graph_provider, user_id, org_id=org_id)
         if not user or not isinstance(user, dict):
             raise HTTPException(status_code=404, detail="User not found")
 
@@ -1410,7 +1412,7 @@ async def create_agent_template(request: Request) -> JSONResponse:
         body = _parse_request_body(await request.body())
         _validate_required_fields(body, ["name", "description", "systemPrompt"], ("startMessage",))
 
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=user_context["orgId"])
         time = get_epoch_timestamp_in_ms()
         template_key = str(uuid.uuid4())
         bind_request_log_fields(request, template_id=template_key)
@@ -1481,7 +1483,7 @@ async def get_agent_templates(request: Request) -> JSONResponse:
         services = await get_services(request)
         user_context = _get_user_context(request)
 
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=user_context["orgId"])
         templates = await await_or_503(services["graph_provider"].get_all_agent_templates(user_doc["_key"], raise_on_error=True))
 
         return JSONResponse(
@@ -1505,7 +1507,7 @@ async def get_agent_template(request: Request, template_id: str) -> JSONResponse
         services = await get_services(request)
         user_context = _get_user_context(request)
 
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=user_context["orgId"])
         template = await get_template_or_503(services["graph_provider"], template_id, user_doc["_key"])
 
         if not template:
@@ -1532,7 +1534,7 @@ async def clone_agent_template(request: Request, template_id: str) -> JSONRespon
         services = await get_services(request)
         user_context = _get_user_context(request)
         graph_provider = services["graph_provider"]
-        user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"])
+        user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"], org_id=user_context["orgId"])
 
         # The provider copies any template by key, so the caller's access is checked here.
         if not await get_template_or_503(graph_provider, template_id, user_doc["_key"]):
@@ -1598,7 +1600,7 @@ async def delete_agent_template(request: Request, template_id: str) -> JSONRespo
         services = await get_services(request)
         user_context = _get_user_context(request)
 
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=user_context["orgId"])
         template = await get_template_or_503(services["graph_provider"], template_id, user_doc["_key"])
         if not template:
             raise AgentTemplateNotFoundError(template_id)
@@ -1628,7 +1630,7 @@ async def update_agent_template(request: Request, template_id: str) -> JSONRespo
         user_context = _get_user_context(request)
 
         body = _parse_request_body(await request.body())
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=user_context["orgId"])
         if "memory" in body and body["memory"] is None:
             body["memory"] = {"type": []}
 
