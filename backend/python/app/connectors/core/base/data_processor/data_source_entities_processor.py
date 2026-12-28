@@ -204,6 +204,7 @@ from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     PENDING_VIRTUAL_RECORD_ID,
     RecordVisibility,
+    in_connector_trash,
     is_live_record,
 )
 from app.services.graph_db.common.utils import (
@@ -3994,8 +3995,8 @@ class DataSourceEntitiesProcessor:
     async def _keep_access_group(self, record: Record, tx_store: TransactionStore) -> None:
         """A write that names no access group (an issue whose level could not be read this time) keeps
         the stored one, and its stored rule when it keeps its stored grants: handed back to what it is
-        filed under, it would be read by everyone who reads that. Filed in another record group now, it
-        names none, and the edges to the old one go."""
+        filed under, it would be read by everyone who reads that. Filed in another record group now, or
+        back from the trash, it names none, and the edges to the old one go."""
         existing = await tx_store.get_record_by_external_id(connector_id=record.connector_id, external_id=record.external_record_id)
         if existing is None or not existing.record_group_id:
             return
@@ -4011,6 +4012,11 @@ class DataSourceEntitiesProcessor:
             # Unlicensed: no access-group edge is removed, so whatever it holds stays as stored and counts as seen.
             for gid in held:
                 self._note_full_sync_seen(record.connector_id, CollectionNames.RECORD_GROUPS.value, gid)
+        elif in_connector_trash(existing):
+            # Nothing followed who is in that group while the record was in the trash. It comes back closed, as a new
+            # issue whose level could not be read is, until a sync reads the level.
+            record.access_group_external_id, record.access_rule = "", AccessRule.RESTRICTED
+            return
         if record.external_record_group_id:
             filed = await tx_store.get_record_group_by_external_id(
                 connector_id=record.connector_id, external_id=record.external_record_group_id)
@@ -4498,13 +4504,21 @@ class DataSourceEntitiesProcessor:
         # since some connectors see one record more than once and list part of
         # its permissions each time. A metadata or content update carries no
         # permissions (or a single fallback grant) and must leave them alone.
+        # The write that brings a record back from the trash replaces them in any
+        # sync, even when it only adds (`adds_permissions`): nothing followed its
+        # sharing there, so one revoked meanwhile would come back with it.
         # replace_permissions is the caller's full list, including none, so a
         # record that only inherits can drop grants an earlier sync wrote.
         replace = replace_permissions or (
             permissions_fetched
             and existing_record is not None
-            and not record.adds_permissions
-            and self._first_full_sync_visit(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
+            and (
+                restored_from_trash
+                or (
+                    not record.adds_permissions
+                    and self._first_full_sync_visit(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
+                )
+            )
         )
         await self._handle_record_permissions(record, permissions, tx_store, replace=replace)
         if permissions_fetched and not record.adds_permissions:

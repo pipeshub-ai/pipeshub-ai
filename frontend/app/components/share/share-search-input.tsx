@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Box, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -33,6 +33,8 @@ interface ShareSearchInputProps {
   onEmailSubmit?: (email: string) => void;
   /** Chips wrap onto new lines and the box grows with them, then scrolls, instead of one sideways-scrolling line. */
   multiline?: boolean;
+  /** The text field, for a caller that puts the focus in it. */
+  fieldRef?: RefObject<HTMLInputElement | null>;
 }
 
 export function ShareSearchInput({
@@ -49,10 +51,12 @@ export function ShareSearchInput({
   onRemoveLastSelection,
   onEmailSubmit,
   multiline = false,
+  fieldRef,
 }: ShareSearchInputProps) {
   const { t } = useTranslation();
   const searchLabel = t(supportsTeams ? 'shareSidebar.searchPlaceholderTeams' : 'shareSidebar.searchPlaceholderUsers');
-  const inputRef = useRef<HTMLInputElement>(null);
+  const ownRef = useRef<HTMLInputElement>(null);
+  const inputRef = fieldRef ?? ownRef;
   const chipsRef = useRef<HTMLDivElement>(null);
   // Once the chips scroll, keep the input (the last row) in view as people are added.
   useEffect(() => {

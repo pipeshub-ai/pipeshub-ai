@@ -120,6 +120,18 @@ describe('Getting started', () => {
     expect(screen.queryByText('gettingStarted.title')).toBeNull();
   });
 
+  it.each([
+    ['put away', { on: false, done: [] }],
+    ['still on', { on: true, done: ['connector'] }],
+  ])('asks nothing in a browser that has decided before (%s)', async (_what, progress) => {
+    localStorage.setItem(KEY, JSON.stringify(progress));
+    mount();
+    if (progress.on) expect(await screen.findByText('gettingStarted.title')).toBeTruthy();
+    await Promise.resolve();
+    expect(api.fetchConversations).not.toHaveBeenCalled();
+    expect(saved()).toEqual(progress);
+  });
+
   it('decides nothing when the chat list cannot be read', async () => {
     api.fetchConversations.mockRejectedValue(new Error('down'));
     mount();
