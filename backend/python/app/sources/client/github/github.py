@@ -109,6 +109,17 @@ class GitHubResponse(BaseModel):
         return is_github_rate_limit(self.status_code, None, self.api_message or self.error)
 
 
+def _sendable_token(token: str) -> str:
+    """``token`` without the whitespace a paste adds. One that still cannot go in a header is refused here, unquoted:
+    the HTTP libraries quote the whole header, token included, in their error, which callers log and show."""
+    token = token.strip()
+    if not token:
+        raise ValueError("The GitHub token is empty. Copy it again from GitHub.")
+    if not (token.isascii() and token.isprintable()):
+        raise ValueError("The GitHub token holds characters a token cannot have. Copy it again from GitHub.")
+    return token
+
+
 # Auth holder clients
 class GitHubClientViaToken:
     def __init__(
@@ -118,7 +129,7 @@ class GitHubClientViaToken:
         timeout: float | None = None,
         per_page: int | None = None,
     ) -> None:
-        self.token = token
+        self.token = _sendable_token(token)
         self.base_url = base_url
         self._sdk = None  # PyGithub instance
         self.timeout = timeout
@@ -156,7 +167,7 @@ class GitHubClientViaToken:
         OAuth access token requires a new ``Github`` instance rather than
         mutating the existing one in place.
         """
-        self.token = token
+        self.token = _sendable_token(token)
         self.create_client()
 
 
