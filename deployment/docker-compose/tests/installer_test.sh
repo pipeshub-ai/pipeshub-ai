@@ -2034,6 +2034,46 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
   check_exact "and writes no custom-ca.pem" "$(find "$work" -name custom-ca.pem | wc -l | tr -d ' ')" "0"
   (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_STORES=postgres bash ./install.sh --remove-ca-certs --yes --print-env-only >/dev/null 2>&1)
   check_exact "a refused run with --remove-ca-certs keeps docker-compose.ca.yml" "$(cat "$work/docker-compose.ca.yml" 2>/dev/null)" "services: {}"
+  # A refused run rewrites no CA override either, even one this run would rewrite.
+  out="$(reuse PIPESHUB_STORES=postgres bash ./install.sh)" || true
+  check_exact "a refused run without CA flags leaves docker-compose.ca.yml as it was" "$(cat "$work/docker-compose.ca.yml")" "services: {}"
+  rm -f "$work/docker-compose.ca.yml"
+
+  # The CA override covers the services of the files the run uses, read without the override itself: dropping the parsing
+  # file and asking for the CAs again leaves no parsing entry behind, which Compose could not start.
+  if command -v openssl >/dev/null 2>&1 && openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=test-ca -days 1 \
+      -keyout "$work/ca.key" -out "$work/ca.pem" >/dev/null 2>&1; then
+    printf 'services:\n  parsing:\n    image: example/parsing:1\n' >"$work/parsing.yml"
+    reuse PIPESHUB_COMPOSE_OVERRIDES=parsing.yml bash ./install.sh --ca-cert "$work/ca.pem" >/dev/null
+    check "the CA override covers the parsing service while its file is used" "$(cat "$work/docker-compose.ca.yml")" $'\n  parsing:'
+    reuse PIPESHUB_STORES=postgres PIPESHUB_COMPOSE_OVERRIDES= bash ./install.sh --replace-overrides >/dev/null || true
+    check "a refused run keeps it as it was" "$(cat "$work/docker-compose.ca.yml")" $'\n  parsing:'
+    reuse PIPESHUB_COMPOSE_OVERRIDES= bash ./install.sh --replace-overrides --ca-cert "$work/ca.pem" >/dev/null
+    check_exact "without the parsing file, --ca-cert leaves no parsing entry" "$(grep -c '^  parsing:' "$work/docker-compose.ca.yml")" "0"
+    reuse bash ./install.sh >/dev/null
+    check_exact "nor does the next run's rewrite" "$(grep -c '^  parsing:' "$work/docker-compose.ca.yml")" "0"
+    rm -rf "$work/docker-compose.ca.yml" "$work/certs" "$work/ca.pem" "$work/ca.key" "$work/parsing.yml"
+  else
+    for name in "the CA override covers the parsing service while its file is used" "a refused run keeps it as it was" \
+        "without the parsing file, --ca-cert leaves no parsing entry" "nor does the next run's rewrite"; do
+      pass "$name (skipped: no openssl here)"
+    done
+  fi
+
+  # A file of the operator's that puts the graph on ArangoDB: the menu says so, and ArangoDB is the graph server that starts.
+  if docker compose version >/dev/null 2>&1; then
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      - DATA_STORE=arangodb\n' >"$work/custom-arango.yml"
+    out="$(fresh PIPESHUB_COMPOSE_OVERRIDES=custom-arango.yml)"
+    check "an override's ArangoDB graph is named in the menu" "$out" "Graph: ArangoDB"
+    check "and its graph server starts" "$(saved COMPOSE_PROFILES)" "graph-arango"
+    check_exact "and no Neo4j" "$(saved COMPOSE_PROFILES | grep -c graph-neo4j)" "0"
+    check_exact "and .env names it" "$(saved DATA_STORE)" "DATA_STORE=arangodb"
+    rm -f "$work/custom-arango.yml"
+  else
+    for name in "an override's ArangoDB graph is named in the menu" "and its graph server starts" "and no Neo4j" "and .env names it"; do
+      pass "$name (skipped: no docker compose here)"
+    done
+  fi
   rm -f "$work/docker-compose.ca.yml" "$work/custom-flow.yml" "$work/custom-classic.yml"
 
   fresh PIPESHUB_STORES=classic >/dev/null

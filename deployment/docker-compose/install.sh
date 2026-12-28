@@ -174,7 +174,7 @@ MONGO_RSEQ_HEAL_TRIED MONGO_RSEQ_PROBE_SECS QDRANT_PROBE_REQUEST_SECS QDRANT_STE
 REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS STORE_START_SECONDS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
 _APP_MEMORY_FLOOR_MB _APP_SWAP_HEADROOM_MB _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS \
 _KEEP_VERSION _RAM_MIN_MB _SIBLING_MEMORY_RESERVE_MB _STOP_ONLY _USE_BUILD _app_mem_mb _app_memswap_mb \
-_bind_kept _ca_asked _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has _engines_app_ok \
+_bind_kept _ca_early_exit _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has _engines_app_ok \
 _engines_app_running _engines_broker_registry_differs _engines_broker_release_differs _engines_broker_started \
 _engines_migrated _engines_plane_changed _engines_plane_down _engines_proxy_has_token _ep _ep_max _ep_port \
 _has_arango _has_neo4j _heal_wait _healed_deadline _is_tty _keep_pg _le_export _llm_mem_mb _mem_bytes \
@@ -5088,17 +5088,15 @@ fi
 # The app container trusts the CAs through docker-compose.ca.yml, which every
 # compose call below includes while it exists.
 # ==============================================================================
-# What --ca-cert and --remove-ca-certs ask for is applied once the run can no longer be refused before it changes anything
-# (apply_requested_ca_certs, after .env is read); until then every compose call reads the CA settings there are.
-_ca_asked=false
-{ [[ ${#CLI_CA_CERTS[@]} -gt 0 ]] || $FLAG_REMOVE_CA_CERTS; } && _ca_asked=true
-if ! $_ca_asked && [[ -f "$CA_COMPOSE_FILE" ]]; then
+# The commands that exit below (they take no CA flag) use the CA settings as they are. Every other run writes, rewrites or
+# removes the CA override only once it can no longer be refused before it changes anything (apply_ca_settings, after .env is
+# read), and its compose calls until then leave the override out: a stale one may name a service the run no longer has.
+_ca_early_exit=false
+{ $FLAG_DOCTOR || $FLAG_STOP || $FLAG_UNINSTALL || $FLAG_ADD_CLAUDE_CODE; } && _ca_early_exit=true
+if $_ca_early_exit && [[ -f "$CA_COMPOSE_FILE" ]]; then
   # Rewritten each run: the parsing service may have been added or removed since.
   write_ca_compose_file "$CA_COMPOSE_FILE"
-fi
-
-if [[ -f "$CA_COMPOSE_FILE" ]]; then
-  $_ca_asked || warn_if_parsing_only_in_compose_file
+  warn_if_parsing_only_in_compose_file
   COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")
 fi
 COMPOSE_FILES_SHOWN="$(printf '%q ' "${COMPOSE_FILES[@]}")"
@@ -5656,9 +5654,16 @@ refuse_unapplied_stores_request() {
   [[ "$kept" != other ]] || kept="the ones its overrides set"
   die "PIPESHUB_STORES=${asked} cannot be applied: ${why}, and they are ${kept}. Nothing was changed. Run without PIPESHUB_STORES to keep them."
 }
-apply_requested_ca_certs() {
+# Reads which services to cover (stack_has_parsing) from the run's files without the CA override, which would name its own
+# stale entries, then adds the override back while it exists.
+apply_ca_settings() {
   local i
   local -a kept=()
+  for ((i = 0; i < ${#COMPOSE_FILES[@]}; i++)); do
+    if [[ "${COMPOSE_FILES[i]}" == -f && "${COMPOSE_FILES[i + 1]:-}" == "$CA_COMPOSE_FILE" ]]; then i=$((i + 1)); continue; fi
+    kept+=("${COMPOSE_FILES[i]}")
+  done
+  COMPOSE_FILES=("${kept[@]}")
   if [[ ${#CLI_CA_CERTS[@]} -gt 0 ]]; then
     mkdir -p "$CA_DIR"
     chmod 755 "$CA_DIR"
@@ -5675,14 +5680,10 @@ apply_requested_ca_certs() {
     # it has been recreated without the override (remove_ca_files).
     rm -f "$CA_COMPOSE_FILE"
     success "Removed the custom CA certificates from the configuration; the app will use the default CA list."
-  else
-    return 0
+  elif [[ -f "$CA_COMPOSE_FILE" ]]; then
+    # Rewritten each run: the parsing service may have been added or removed since.
+    write_ca_compose_file "$CA_COMPOSE_FILE"
   fi
-  for ((i = 0; i < ${#COMPOSE_FILES[@]}; i++)); do
-    if [[ "${COMPOSE_FILES[i]}" == -f && "${COMPOSE_FILES[i + 1]:-}" == "$CA_COMPOSE_FILE" ]]; then i=$((i + 1)); continue; fi
-    kept+=("${COMPOSE_FILES[i]}")
-  done
-  COMPOSE_FILES=("${kept[@]}")
   if [[ -f "$CA_COMPOSE_FILE" ]]; then
     warn_if_parsing_only_in_compose_file
     COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")
@@ -5694,7 +5695,7 @@ apply_requested_ca_certs() {
 # Before the wizard, which a run that reuses .env skips: such a run would otherwise go on with the stores it has. Before the
 # CA changes too, so a refused run leaves those files as they were.
 refuse_unapplied_stores_request
-apply_requested_ca_certs
+apply_ca_settings
 
 # Before this run writes anything to .env or restarts anything: the new version's images are here, or the run stops.
 if ${SKIP_WIZARD:-false} && ! $ENGINES_ONLY && ! $FLAG_ADD_CLAUDE_CODE && ! $FLAG_PRINT_ENV_ONLY && ! $FLAG_NO_PULL \
@@ -5994,6 +5995,15 @@ if ! ${SKIP_WIZARD:-false}; then
     _graph_label="PostgreSQL if built from source, else Neo4j"
   fi
   if pg_only_override; then _kv_label="PostgreSQL"; _broker_label="PostgreSQL"; fi
+  # A file of the operator's that sets the graph: what Compose hands the app, for the menu here and the graph server below.
+  _custom_graph=""
+  ! override_sets_store || _custom_graph="$(app_service_config DATA_STORE)"
+  case "$_custom_graph" in
+    neo4j) _graph_label="Neo4j" ;;
+    arangodb) _graph_label="ArangoDB" ;;
+    postgres) _graph_label="PostgreSQL" ;;
+  esac
+  [[ -z "$_custom_graph" ]] || _eval_graph_label="$_graph_label"
 
   # ── 6. DEPLOYMENT TYPE ──────────────────────────────────────────────────────
   header "Deployment type"
@@ -6176,7 +6186,8 @@ if ! ${SKIP_WIZARD:-false}; then
   # What an override fixes is shown as it is and not asked: the app runs it whatever .env says.
   _graph_fixed=""; _docs_shown="mongodb"
   if pg_only_override; then _graph_fixed="postgres (docker-compose.postgres-only.yml)"
-  elif pg_graph_override; then _graph_fixed="postgres (docker-compose.postgres-graph.yml)"; fi
+  elif pg_graph_override; then _graph_fixed="postgres (docker-compose.postgres-graph.yml)"
+  elif [[ -n "$_custom_graph" ]]; then _graph_fixed="${_custom_graph} (PIPESHUB_COMPOSE_OVERRIDES)"; fi
   if pg_only_override; then _docs_shown="postgres (docker-compose.postgres-only.yml)"
   elif pg_docstore_override; then _docs_shown="postgres (docker-compose.postgres-docstore.yml)"; fi
 
@@ -6228,6 +6239,11 @@ if ! ${SKIP_WIZARD:-false}; then
     [[ -z "$_graph_fixed" || -z "${PIPESHUB_GRAPH_DB:-}" ]] || warn "PIPESHUB_GRAPH_DB is ignored: the graph is on ${_graph_fixed}."
     info "Using component overrides: graph=${_graph_fixed:-$GRAPH_DB} broker=$BROKER kv=$KV_STORE"
   fi
+  # The graph server the operator's file names is the one that starts, and the one .env names, whatever was picked above.
+  case "$_custom_graph" in
+    neo4j) GRAPH_DB=neo4j ;;
+    arangodb) GRAPH_DB=arango ;;
+  esac
 
   # The security profile and the harness switch decide defaults below (code execution, the bind address, the key).
   _env_existed="$ENV_EXISTS"
