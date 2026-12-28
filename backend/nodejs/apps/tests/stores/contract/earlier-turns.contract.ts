@@ -40,6 +40,7 @@ import { ProjectService } from '../../../src/modules/projects/services/project.s
 import type * as compareController from '../../../src/modules/enterprise_search/controller/compare.controller';
 import { ConversationSharing } from '../../../src/modules/enterprise_search/services/conversation/sharing/conversation-sharing';
 import * as conversationArtifacts from '../../../src/modules/artifacts/services/conversation-artifacts.service';
+import { historyForSender } from '../../../src/modules/enterprise_search/utils/follow-up-turn';
 import { senderHistoryCheck } from '../../../src/modules/enterprise_search/utils/own-answers';
 import { withUnnamedWords } from '../../../src/modules/agent-harness/domain/sources-given';
 import { UNTITLED_CHAT } from '../../../src/libs/utils/quoted-selection';
@@ -884,17 +885,39 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
             ...turnOf(bob, 'wren', { ...reads(READ), ...(await citing(org, bob)) }), ...turnOf(ann, 'rook', older), ...turnOf(ann, 'dove', lists),
           ]);
           await shareWith(org, ann, carol, chat);
+          // Whoever a chat is shared with asks nothing in it: what a model would be told for them, by what a turn asks.
+          const toldFor = async (user: string, of: ToldChat, open: string[]): Promise<string> => {
+            accessCheckBreakers.reset();
+            const ai = new FakeAIBackend();
+            ai.install();
+            ai.replyWith(/\/chat\/records\/access/, access(open));
+            const history = await inOrg(org, async () => {
+              const { session } = (await repo.findHarnessSession(of.chatId, org))!;
+              const rows = await repo.listMessages(of.chatId, { orgId: org, withLabels: true, withCitations: true, withSenders: true });
+              return historyForSender({ appConfig } as never, { conversation: { ...session, orgId: org }, run: { requestedBy: user } } as never, rows.map(({ dto }) => dto) as never[]);
+            }, user);
+            sinon.restore();
+            return among(history as unknown as Array<{ content: string }>).join(' ');
+          };
+          /** What the copy's maker and a reader are shown and a model is told for them; `whole`: the chat, to one who can open every file. */
           const agree = async (copy: ToldChat, open: string[], whole: string, state: string): Promise<void> => {
-            expect(among(await shownTo(org, ann, chat, open)).join(' '), `${state}, the chat, its owner`).to.equal(whole);
-            expect(among(await shownTo(org, ann, copy, open)).join(' '), `${state}, the copy, its owner`).to.equal('rook dove');
-            for (const [where, of] of [['the chat', chat], ['the copy', copy]] as const)
-              expect(among(await shownTo(org, carol, of, [OWN])).join(' '), `${state}, ${where}, a reader`).to.equal('');
+            for (const [where, of, theirs] of [['the chat', chat, whole], ['the copy', copy, 'rook dove']] as const) {
+              expect(among(await shownTo(org, ann, of, open)).join(' '), `${state}, ${where}, its owner`).to.equal(theirs);
+              expect((await given(org, ann, of, open)).join(' '), `${state}, ${where}, a model for its owner`).to.equal(theirs);
+            }
+            for (const [where, of, everyFile] of [['the chat', chat, whole === 'wren rook dove' ? whole : ''], ['the copy', copy, '']] as const)
+              for (const [who, opens, theirs] of [['a reader', [OWN], ''], ['a reader with every file', [OWN, READ], everyFile]] as const) {
+                expect(among(await shownTo(org, carol, of, [...opens])).join(' '), `${state}, ${where}, ${who}`).to.equal(theirs);
+                expect(await toldFor(carol, of, [...opens]), `${state}, ${where}, a model for ${who}`).to.equal(theirs);
+              }
           };
           if (when === 'after') await remove(org, ann);
           const copy = await copied(org, ann, chat);
           await shareWith(org, ann, carol, copy);
           if (when === 'before') {
             await agree(copy, [OWN, READ], 'wren rook dove', 'there');
+            deleted = [READ];
+            await agree(copy, [OWN], 'rook dove', 'deleted');
             await remove(org, ann);
           }
           await agree(copy, [OWN], 'rook dove', 'removed');
