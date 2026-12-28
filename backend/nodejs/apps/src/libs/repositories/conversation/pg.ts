@@ -140,6 +140,7 @@ import type {
   RedactionRequestRef,
   UserSessionDto,
   MessageLabelRow,
+  LabelledAnswerRow,
   RunStepsRow,
   AnswerConsentDto,
   EndedAnswerShare,
@@ -3914,6 +3915,41 @@ export class PgConversationRepository
         removed: r.removed,
         ...(r.parts !== null && { parts: r.parts }),
         ...(r.sources_read !== null && { sourcesRead: r.sources_read }),
+      }));
+    });
+  }
+
+  async listLabelledAnswers(
+    orgId: string,
+    sessionId: string,
+    maxSeq: number,
+  ): Promise<LabelledAnswerRow[]> {
+    const session = oidOf(sessionId);
+    if (!session) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{
+        seq: number | string;
+        label_ver: string | null;
+        label: unknown;
+        sources_read: unknown;
+        sources_given: unknown;
+      }>(
+        `/* pipeshub:conversation.list_labelled_answers */ SELECT m.seq, m.label_ver, m.label,
+            CASE WHEN m.label IS NOT NULL THEN m.harness->'sourcesRead' END AS sources_read,
+            CASE WHEN m.label IS NOT NULL THEN m.harness->'sourcesGiven' END AS sources_given
+          FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.message_type IN ('bot_response', 'error')
+            AND m.seq <= $3
+          ORDER BY m.seq`,
+        [k.orgId, session, maxSeq],
+      );
+      return rows.map((r) => ({
+        seq: Number(r.seq),
+        ...(r.label_ver !== null && { labelVer: r.label_ver }),
+        ...(r.label !== null && { label: r.label }),
+        ...(r.sources_read !== null && { sourcesRead: r.sources_read }),
+        ...(r.sources_given !== null && { sourcesGiven: r.sources_given }),
       }));
     });
   }

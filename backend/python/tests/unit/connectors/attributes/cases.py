@@ -19,8 +19,14 @@ from app.connectors.sources.linear.label_groups import SOURCE as LINEAR_SOURCE
 from app.connectors.sources.notion.property_attributes import (
     SOURCE as NOTION_SOURCE,
 )
+from app.connectors.sources.salesforce.custom_fields import SOURCE as SALESFORCE_SOURCE
 from app.connectors.sources.zendesk.custom_fields import SOURCE as ZENDESK_SOURCE
-from tests.unit.connectors.attributes import github_world, notion_world, zendesk_world
+from tests.unit.connectors.attributes import (
+    github_world,
+    notion_world,
+    salesforce_world,
+    zendesk_world,
+)
 from tests.unit.connectors.attributes.conformance import ConformanceCase, World
 from tests.unit.connectors.attributes.fakes import fake_case
 from tests.unit.connectors.sources.atlassian.jira.test_custom_attributes_golden import (
@@ -137,6 +143,13 @@ GITHUB = ConformanceCase(
     hidden=github_world.HIDDEN, connector_id="github-personal-1", connector_name="GITHUB",
 )
 
+SALESFORCE = ConformanceCase(
+    name="salesforce", source=SALESFORCE_SOURCE, definitions=salesforce_world.DESCRIBE_FIELDS,
+    records=salesforce_world.ROWS, attribute_ids=salesforce_world.ATTRIBUTE_IDS, renamed=salesforce_world.renamed,
+    twin=salesforce_world.twin, hidden=salesforce_world.HIDDEN, connector_id="salesforce-org-1",
+    connector_name="SALESFORCE", every_field_restricted=True,
+)
+
 NOTION = ConformanceCase(
     name="notion", source=NOTION_SOURCE, definitions=notion_world.DEFINITIONS, records=notion_world.ROWS,
     attribute_ids=notion_world.ATTRIBUTE_IDS, renamed=notion_world.renamed, twin=notion_world.twin,
@@ -154,6 +167,7 @@ CASES: dict[str, ConformanceCase] = {
     "JiraAttributeSource": JIRA,
     "LinearAttributeSource": LINEAR,
     "GitHubLabelsSource": GITHUB,
+    "SalesforceAttributeSource": SALESFORCE,
     "NotionAttributeSource": NOTION,
     "ZendeskAttributeSource": ZENDESK,
     "FakeTicketsSource": fake_case(),

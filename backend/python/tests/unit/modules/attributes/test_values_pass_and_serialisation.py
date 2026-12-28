@@ -172,6 +172,8 @@ _CLAIM_READERS = {
     "services/graph_db/attr_rev.py",
     # empties the map when the text it was read from is replaced; hands no value on
     "modules/indexing/replaced_content.py",
+    # compares a record's stored map with the one just read from Salesforce, to skip an unchanged row; returns only a yes or no
+    "connectors/sources/salesforce/connector.py",
 }
 #: The one statement of each of these modules that may name a claim map: it takes the map out of a copy and reads no value.
 _TAKES_OUT = {

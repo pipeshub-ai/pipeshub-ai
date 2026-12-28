@@ -121,6 +121,13 @@ def object_waits(what: str, parents: list[str]) -> str:
     )
 
 
+def object_cut(what: str) -> str:
+    return (
+        f"Salesforce said more {what} records follow but gave no way to read them, so some were not "
+        "synced this time; the next sync reads them again."
+    )
+
+
 def fields_left_out(sobject: str, fields: list[str]) -> str:
     return (
         f"The connected Salesforce user cannot read these {sobject} fields, so they were left out: "
