@@ -1147,7 +1147,7 @@ class TestDriveDeltaSync:
         assert sorted(db.records) == ["f1", "f2"]
         assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
 
-    @pytest.mark.parametrize("status", [429, 503])
+    @pytest.mark.parametrize("status", [403, 429, 503])
     async def test_a_fresh_start_asks_again_for_a_file_graph_could_not_answer_for(self, cloud, tenant, db, checkpoints, status) -> None:
         _feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
         cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2", graph_error(status, "serviceNotAvailable"))

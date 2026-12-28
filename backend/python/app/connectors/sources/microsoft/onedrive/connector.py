@@ -1686,7 +1686,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
     async def _remove_unlisted_items(self, user_id: str, listed: set[str]) -> bool:
         """Remove the drive's records a listing of the whole drive left out and Graph answers 404 for.
-        False when one of them is still to be settled (Graph could not answer for it just now, or it could not be removed):
+        False when one of them is still to be settled (Graph answered neither with it nor 404, or it could not be removed):
         no later delta reports that deletion. A store that does not answer, or times out on every one of several, raises."""
         drive_id = await self._user_drive_id(user_id)
         if drive_id is None:
@@ -1702,11 +1702,11 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 async with self.msgraph_client.rate_limiter:
                     await self.msgraph_client.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
             except Exception as e:
-                status = getattr(e, "response_status_code", None)
-                if status == HTTPStatus.NOT_FOUND:
+                if getattr(e, "response_status_code", None) == HTTPStatus.NOT_FOUND:
                     return Unlisted.GONE
-                if status is None or status == HTTPStatus.TOO_MANY_REQUESTS or status >= HTTPStatus.INTERNAL_SERVER_ERROR:
-                    settled = False
+                # A refusal (403) says no more about the item than no answer does.
+                settled = False
+                log_skipped_part(self.logger, e, "OneDrive item %s of drive %s is not listed any more and could not be checked", item_id, drive_id)
             return Unlisted.KEPT
 
         def not_removed(record: Record, error: Exception) -> None:
