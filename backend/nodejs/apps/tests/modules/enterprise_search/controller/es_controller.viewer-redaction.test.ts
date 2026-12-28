@@ -22,6 +22,8 @@ import EnterpriseSemanticSearch from '../../../../src/modules/enterprise_search/
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { setSemanticSearchRepository } from '../../../../src/libs/repositories/semantic-search'
 import { IAMServiceCommand } from '../../../../src/libs/commands/iam/iam.service.command'
+import { getUserRepository } from '../../../../src/libs/repositories/user'
+import { runWithRequestContext } from '../../../../src/libs/context/request-context'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
@@ -600,6 +602,7 @@ describe('shared chats: per-viewer citations', () => {
       setSharing: async () => ({ ...stored, isShared: true }),
     } as never)
     sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
+    sinon.stub(getUserRepository(), 'listLiveByIds').callsFake(async (_orgId: string, ids: string[]) => ids.map((_id) => ({ _id })) as never)
     const r = res()
     const next = sinon.stub()
     try {
@@ -613,6 +616,64 @@ describe('shared chats: per-viewer citations', () => {
     expect(out.isShared).to.equal(true)
     expect(Object.keys(out.records)).to.deep.equal(['rec-ok'])
     expect(JSON.stringify(out)).to.not.contain(SECRET)
+  })
+
+  describe('a search shared with a token limited to some knowledge', () => {
+    const knowledgeLimit = { apps: ['app-1'], recordGroups: [], records: [] }
+    /** Shares as such a token: the limit is on the account and on the request's context. */
+    const share = async (readable: string[] | null, records: Record<string, string>, limited = true, hitOf?: string) => {
+      stubAccess(readable)
+      const stored = { _id: SESSION, userId: VIEWER, query: 'q', sharedWith: [], citationIds: [], records }
+      const setSharing = sinon.stub().resolves({ ...stored, isShared: true })
+      setSemanticSearchRepository({ findVisible: async (_o: string, _u: string, _id: string, opts?: { populateCitations?: boolean }) =>
+        hitOf === undefined ? stored : { ...stored, citationIds: [opts?.populateCitations ? { _id: 'c1', content: 'text', metadata: { recordId: hitOf } } : 'c1'] }, setSharing } as never)
+      const people = sinon.stub(getUserRepository(), 'listLiveByIds').callsFake(async (_orgId: string, ids: string[]) => ids.map((_id) => ({ _id })) as never)
+      const limit = limited ? { knowledgeLimit } : {}
+      const token = { userId: VIEWER, orgId: ORG, isOAuth: true, oauthScopes: ['semantic:write'], ...limit }
+      const r = res()
+      const next = sinon.stub()
+      try {
+        await runWithRequestContext({ userId: VIEWER, ...limit } as never, () =>
+          shareSearch(appConfig)(req(VIEWER, { user: token, params: { searchId: SESSION }, body: { userIds: [OWNER], accessLevel: 'read' } }), r, next),
+        )
+      } finally {
+        setSemanticSearchRepository()
+      }
+      return { status: next.firstCall?.args[0]?.statusCode, saved: setSharing.called, asked: people.called, body: r.json.firstCall?.args[0] }
+    }
+
+    it('is shared when the token reads all it found', async () => {
+      const { status, saved, body } = await share(['rec-ok'], { 'rec-ok': '{"name":"ok"}' })
+      expect([status, saved]).to.deep.equal([undefined, true])
+      expect(body.query).to.equal('q')
+      const access = (AIServiceCommand.prototype.execute as sinon.SinonStub).thisValues.find((c: any) => c.uri.endsWith('/chat/records/access')) as { body: string }
+      expect(JSON.parse(access.body).knowledgeLimit, 'the token limit goes with the question').to.deep.equal(knowledgeLimit)
+    })
+
+    for (const [what, records] of [
+      ['found a record outside the limit', { 'rec-ok': '{"name":"ok"}', 'rec-no': '{"name":"no"}' }],
+      ['found nothing', {}],
+    ] as const) {
+      it(`is refused when the search ${what}: the token does not read its text either`, async () => {
+        const { status, saved, asked } = await share(['rec-ok'], records)
+        expect([status, saved, asked]).to.deep.equal([403, false, false])
+      })
+    }
+
+    it('is refused when a hit is of a record that was deleted since, which only the hit still names', async () => {
+      const { status, saved, asked } = await share(['rec-ok'], { 'rec-ok': '{"name":"ok"}' }, true, 'rec-gone')
+      expect([status, saved, asked]).to.deep.equal([403, false, false])
+    })
+
+    it('answers that it cannot tell now when the check fails, and shares nothing', async () => {
+      const { status, saved } = await share(null, { 'rec-ok': '{"name":"ok"}' })
+      expect([status, saved]).to.deep.equal([503, false])
+    })
+
+    it('leaves a token without a limit as it was', async () => {
+      const { status, saved } = await share(['rec-ok'], { 'rec-ok': '{"name":"ok"}', 'rec-no': '{"name":"no"}' }, false)
+      expect([status, saved]).to.deep.equal([undefined, true])
+    })
   })
 
   it('a search the viewer owns hides hit text and record entries for a record they lost', async () => {

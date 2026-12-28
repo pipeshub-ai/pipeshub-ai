@@ -10,6 +10,7 @@ import {
   single,
   startHarness,
 } from './connectors-http-harness'
+import { answerScheduleRepairs, scheduleRepairsRead } from '../../../helpers/schedule-repairs'
 
 const CONNECTOR_ID = '3f2c9e7a-1b4d-4c8e-9a6f-2d5e8b7c1a90'
 
@@ -24,9 +25,11 @@ describe('Connector config routes: replaceUnreadable', () => {
 
   beforeEach(async () => {
     h = await startHarness()
+    answerScheduleRepairs(ADMIN.orgId)
   })
 
   afterEach(async () => {
+    await scheduleRepairsRead()
     sinon.restore()
     await h.close()
   })

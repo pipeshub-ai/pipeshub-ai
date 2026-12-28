@@ -44,14 +44,31 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from app.agent_loop_lib.tools.summarizer import ArgsFormatter, ResultFormatter, ToolCallSummary
+from app.agent_loop_lib.tools.summarizer import (
+    ArgsFormatter,
+    ResultFormatter,
+    ToolCallSummary,
+)
 from app.agents.actions.util.tool_summaries import (
     as_text as _as_text,
+)
+from app.agents.actions.util.tool_summaries import (
     bullet_list as _bullet_list,
+)
+from app.agents.actions.util.tool_summaries import (
     domain_of as _domain,
+)
+from app.agents.actions.util.tool_summaries import (
     first_line as _first_line,
+)
+from app.agents.actions.util.tool_summaries import (
     inline_args,
+)
+from app.agents.actions.util.tool_summaries import (
     parse_json_maybe as _parse_json_maybe,
+)
+from app.agents.actions.util.tool_summaries import (
+    result_text as _result_text,
 )
 from app.modules.agents.context.tool_result_extractor import ToolResultExtractor
 from app.utils.citations import extract_tiny_ref
@@ -369,7 +386,8 @@ def _fetch_full_record_args_impl(args: dict[str, Any]) -> str | None:
 
 
 def _fetch_full_record_result_impl(args: dict[str, Any], result: "ToolResult") -> str | None:
-    text = _as_text(result.content)
+    # Text and image parts when a record read has images.
+    text = _result_text(result.content)
     if not text:
         return None
     if result.is_error:
