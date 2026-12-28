@@ -834,6 +834,8 @@ describe('licence: trial, development key, purchase and renewal through the bill
         seats: 5,
       });
       expect(noAddress.json.reasonCode).to.equal('no_address');
+      // The buy form reads the prices when it opens, and hears it there.
+      expect((await getRoute('plans')).json.reasonCode).to.equal('no_address');
       process.env[PUBLIC_URL_ENV] = ADDRESS;
       for (const body of [
         { plan: 'business_annual', seats: 1001 },

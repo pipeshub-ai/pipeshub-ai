@@ -75,6 +75,13 @@ class CustomSourceEdition:
     #: Removes what this edition itself read out of items' texts and keeps beside them. Called with the store of the
     #: transaction that replaces or takes away the texts, the org and the records' ids; ``None``: it keeps nothing.
     on_text_replaced: Callable[[object, str, Collection[str]], Awaitable[None]] | None = None
+    #: An edition may show a record's state from more than its own row. Called with rows ``{id, indexingStatus, reason}``
+    #: of one source and the graph provider; it changes ``indexingStatus`` and ``reason`` in place and raises when it
+    #: cannot tell. ``None``: records are shown as stored.
+    shown_records: Callable[[list, object], Awaitable[object]] | None = None
+    #: With it, the records ``/problems`` lists although their stored status does not say so: ``{id: {indexingStatus,
+    #: reason}}``, the first ``limit`` after ``after`` in id order, for (graph provider, org, source, after, limit).
+    more_unsearchable: Callable[[object, str, str, str, int], Awaitable[dict[str, dict]]] | None = None
 
     async def can_update_shared_access(self) -> bool:
         """``False`` also where that cannot be read."""

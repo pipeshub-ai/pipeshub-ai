@@ -1148,8 +1148,8 @@ export class Application {
         (await accounts().create(orgId, input)).id,
       createClient: (params) => oauthApps().createIngestClient(params),
       revokeClient: (params) => oauthApps().revokeIngestClient(params),
-      listClientIds: (orgId) =>
-        getOAuthAppRepository().listIngestClientIds(orgId),
+      listClientIds: (orgId, options) =>
+        getOAuthAppRepository().listIngestClientIds(orgId, options),
       findClient: (clientId) =>
         getOAuthAppRepository().findByClientId(clientId),
     });

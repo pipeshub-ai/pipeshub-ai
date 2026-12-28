@@ -358,6 +358,8 @@ export interface Readable {
   storeUnread?: true;
   /** The answers of others that may rest on a memory nothing names (`MemoryDoubt`), by id; '' for one asked and in no doubt. */
   memoryDoubts?: Map<string, MemoryDoubt | ''>;
+  /** The questions, by id, stored with what their Slack thread says that may be another person's: later answers were given those words. */
+  othersThreads?: Set<string>;
   /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
   pending?: Map<string, Promise<Readable>>;
 }
@@ -2695,6 +2697,15 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   messages.forEach((m, i) => {
     const why = notKnownOwn.get(m);
     if (why !== undefined) copiedThreadTurns.set(turnOf[i] ?? 0, why);
+    const id = idOfValue(m._id);
+    if (
+      id !== undefined &&
+      m.messageType === 'user_query' &&
+      typeof m.content === 'string' &&
+      opensWithThreadText(m.content) &&
+      (why !== undefined || isOthers(m))
+    )
+      (known.othersThreads ??= new Set()).add(id);
   });
   const readForAsker = (m: M): ReadonlySet<string> | undefined => {
     if (judgedWhole(m)) return undefined;

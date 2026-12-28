@@ -24,16 +24,17 @@ class _Ns(Namespace):
 
 
 async def _compare(layer: PgLayer, world, states: tuple[str, ...] = door.STATES) -> list[str]:
-    custom = door.as_custom(world, door.source_apps(world))
+    apps = door.source_apps(world)
+    worlds = [door.as_custom(world, apps), world, door.without(world, apps)]
     try:
-        await layer.preload([custom, world])
-        spaces = [_Ns(layer._prefix[custom]), _Ns(layer._prefix[world])]
+        await layer.preload(worlds)
+        spaces = [_Ns(layer._prefix[w]) for w in worlds]
         provider = door.InOrg(layer._provider, spaces)
-        for w, ns in zip((custom, world), spaces, strict=True):
+        for w, ns in zip(worlds, spaces, strict=True):
             await door.link_org(provider, w, ns)
         return await door.door_findings(provider, world, *spaces, states=states)
     finally:
-        await layer.release([custom, world])
+        await layer.release(worlds)
 
 
 @pytest.mark.parametrize("served", ["walk", "kg"])

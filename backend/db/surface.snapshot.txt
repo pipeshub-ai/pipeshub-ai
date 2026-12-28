@@ -2575,6 +2575,7 @@ func retrieval.org_space_replace_empty(text,integer,text) owner=pipeshub_vetted_
 func retrieval.points_member_keys() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp body=4ad58bfe8dca9b96d84ab6c6aa1919b4 ext=-
 func retrieval.postings_df_capture() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;enable_nestloop=off;jit=off body=3aafa56cc4be81c737ff962fda2dd794 ext=-
 func retrieval.search_sparse(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=30d790991bd94bae7c7f6ba070301b97 ext=-
+func retrieval.search_sparse_counted(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer,bigint[]) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=50aa81ffeb454cb042c7df4c5cf109b9 ext=-
 func retrieval.sweep_purged_collections() owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=725126c563fc63490dc1e327c7fce78d ext=-
 func retrieval.vrid_held_elsewhere(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5fe07c5cf707ea14417034c8fe0d83e3 ext=-
 func retrieval.vrid_orgs(text[]) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=053b81fdd72b9c2dc3be4dde01323756 ext=-
@@ -2875,6 +2876,7 @@ funcacl retrieval.org_space_replace_empty(text,integer,text) pipeshub_indexing E
 funcacl retrieval.points_member_keys() PUBLIC EXECUTE
 funcacl retrieval.postings_df_capture() PUBLIC EXECUTE
 funcacl retrieval.search_sparse(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer) pipeshub_app EXECUTE
+funcacl retrieval.search_sparse_counted(smallint,bigint[],real[],text[],text[],text[],text[],text[],integer,bigint[]) pipeshub_app EXECUTE
 funcacl retrieval.sweep_purged_collections() pipeshub_jobs EXECUTE
 funcacl retrieval.vrid_held_elsewhere(text) pipeshub_indexing EXECUTE
 funcacl retrieval.vrid_orgs(text[]) pipeshub_indexing EXECUTE
@@ -3198,8 +3200,8 @@ index identity.users_pkey on identity.users unique=true exclusion=false valid=tr
 index identity.users_removed_by_time on identity.users unique=false exclusion=false valid=true def=bf04cf60aacc7cb7b26572d8b3b8aa8a
 index ingest.ingest_details_by_source on ingest.ingest_details unique=false exclusion=false valid=true def=b95ebaba602091744bf4b68db1b2f3cc
 index ingest.ingest_details_pkey on ingest.ingest_details unique=true exclusion=false valid=true def=89362c4ced1fb94dc0ad0bcb798f2ba1
-index ingest.ingest_ledger_by_external_id on ingest.ingest_ledger unique=false exclusion=false valid=true def=ea714d84831d1f1f0787ea24c58f75e2
-index ingest.ingest_ledger_by_source on ingest.ingest_ledger unique=false exclusion=false valid=true def=16663895646ea148a67a4e846fbc483a
+index ingest.ingest_ledger_by_external_id on ingest.ingest_ledger unique=false exclusion=false valid=true def=1becdcd08fc68090a7b96b08d0086b87
+index ingest.ingest_ledger_by_source on ingest.ingest_ledger unique=false exclusion=false valid=true def=b4f1953ed6336367f26dbcfa4e0b2153
 index ingest.ingest_ledger_container on ingest.ingest_ledger unique=false exclusion=false valid=true def=c4510dc05ecece6d38e508f19f00678b
 index ingest.ingest_ledger_deleting on ingest.ingest_ledger unique=false exclusion=false valid=true def=46bc82afff5ff59e3b4d9bd3e0927e75
 index ingest.ingest_ledger_deleting_due on ingest.ingest_ledger unique=false exclusion=false valid=true def=b5e20c70f57c67d20cc8eb68379e7b3b

@@ -19,6 +19,7 @@ import { ConfigService } from '../../../src/modules/tokens_manager/services/cm.s
 import { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service';
 import { EncryptionService } from '../../../src/libs/encryptor/encryptor';
 import * as cmConfig from '../../../src/modules/configuration_manager/config/config';
+import { ServiceUnavailableError } from '../../../src/libs/errors/http.errors';
 import { onGraphStore } from '../../helpers/graph-store';
 import * as feature from '../../../src/modules/custom_source/feature';
 import { isIngestMarker } from '../../../src/libs/middlewares/ingest-token';
@@ -441,6 +442,16 @@ describe('a push token on every Node route', function () {
     customSources.resolves(false);
     const role = routes.find((r) => r.id === 'GET /api/v1/users/me/role')!;
     expect(await probe(role, pushToken(), { 'x-service-authorization': serviceCredential() })).to.equal(401);
+  });
+
+  it('a flag that cannot be read is told to be asked again, on the push routes and for the role', async () => {
+    customSources.rejects(new ServiceUnavailableError('cannot read', { reasonCode: 'server_busy', retryAfter: '1' }));
+    for (const id of PUSH_ROUTES) {
+      const route = routes.find((r) => r.id === id)!;
+      expect(await probe(route, pushToken([], `ingest-unread-${id}`), {}, '127.0.0.10'), id).to.equal(503);
+    }
+    const role = routes.find((r) => r.id === 'GET /api/v1/users/me/role')!;
+    expect(await probe(role, pushToken(), { 'x-service-authorization': serviceCredential() })).to.equal(503);
   });
 
   it('only the reviewed routes are marked', () => {

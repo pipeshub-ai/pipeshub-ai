@@ -95,7 +95,7 @@ class CustomSourceCleanupTask:
             await processor.initialize(org_agnostic=True)
 
             async def drop_access(org_id: str, connector_id: str) -> None:
-                await notify_connector_permissions_changed(connector_id, org_id)
+                await notify_connector_permissions_changed(connector_id, org_id, at_once=True)
 
             self._writer = Writer(processor, content, drop_access, asker(ctx.raw_config_service))
         return self._writer

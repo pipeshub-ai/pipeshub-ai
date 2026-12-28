@@ -736,6 +736,13 @@ jobs:
         working-directory: backend/python
         run: pytest tests/cohesion tests/contracts -m "not docker and not slow" -v
 
+      # The two files of the custom source end-to-end suite that need no running PipesHub. Its live scenarios
+      # (test_live_*.py) run by hand: see the suite's README.
+      - name: Run the custom source client and check tests
+        if: ${{ !cancelled() }}
+        working-directory: backend/python
+        run: pytest tests/e2e/custom_source/test_client.py tests/e2e/custom_source/test_checks_bite.py --address standin -v
+
   # backend/python/tests/integration holds 24 files and only the three under
   # redis_cluster were run by any workflow. Despite the name most need no
   # services: the ones that do are written to skip when the service is

@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import contextvars
 import functools
+import itertools
 import logging
 import uuid
 from collections.abc import (
@@ -4297,6 +4298,17 @@ class DataSourceEntitiesProcessor:
                     "queuedAtTimestamp": get_epoch_timestamp_in_ms(),
                     "md5Checksum": None,
                 }
+            if replace_permissions and not await self.skips_permission_writes(record.connector_id):
+                # Its access is written anew below. On Neo4j without transactions the restore commits on its own, so
+                # what the record had goes first: a save that ends here leaves it to nobody until the next one.
+                await tx_store.replace_edges_to(
+                    existing_record.id, CollectionNames.RECORDS.value, [], CollectionNames.PERMISSION.value
+                )
+                # Not of a record that may have an access group: _apply_access_group takes the old one off with its place in
+                # the list, and a later save that cannot read the group keeps the stored one (_keep_access_group).
+                if record.access_group_external_id is None and await self._drop_inherit_edges(tx_store, existing_record.id) \
+                        and narrowed_connectors is not None:
+                    narrowed_connectors.add(record.connector_id)
             restored = await tx_store.restore_records([restore], existing_record.delete_batch_id)
             if restored != [existing_record.id]:
                 raise RuntimeError(f"Could not bring record {existing_record.id} back from the trash")
@@ -5143,18 +5155,26 @@ class DataSourceEntitiesProcessor:
     async def publish_record_events(self, events: list[tuple[Record, str]]) -> list[str]:
         """Publish ``(record, eventType)`` after their write has committed. Returns the
         ids that were not published; the stranded-record sweep sends those again."""
-        published: list[str] = []
+        messages: list[tuple[str, dict[str, Any]]] = []
         failed: list[str] = []
         for record, event_type in events:
             try:
-                if await self.messaging_producer.send_message(
-                    "record-events", self._record_event(record, event_type), key=record.id,
-                ) is False:
-                    raise RuntimeError("the message broker did not accept the event")
-                published.append(record.id)
+                messages.append((record.id, self._record_event(record, event_type)))
             except Exception as e:
                 self.logger.error("Record %s committed but %s was not published: %s", record.id, event_type, e)
                 failed.append(record.id)
+        published: list[str] = []
+        if messages:
+            # In one call: a producer that paces an organization then waits once, not once for each record.
+            try:
+                taken = await self.messaging_producer.send_messages("record-events", messages)
+            except Exception as e:
+                self.logger.error("Events of committed records were not published: %s", e)
+                taken = []
+            for (record_id, _), ok in itertools.zip_longest(messages, taken, fillvalue=False):
+                (published if ok else failed).append(record_id)
+        if failed:
+            self.logger.error("%d of %d records committed but were not published: %s", len(failed), len(events), ", ".join(failed))
         if published:
             await self._mark_queued_after_publish(published)
         return failed

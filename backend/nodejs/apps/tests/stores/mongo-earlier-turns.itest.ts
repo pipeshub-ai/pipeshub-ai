@@ -34,5 +34,5 @@ describe('the earlier turns a model is told of, on MongoDB', function () {
     }
   });
 
-  describeEarlierTurnsContract({ repo, newId: () => new mongoose.Types.ObjectId().toHexString(), transactional: isReplicaSet() });
+  describeEarlierTurnsContract({ repo, newId: () => new mongoose.Types.ObjectId().toHexString(), transactional: isReplicaSet(), branches: true });
 });
