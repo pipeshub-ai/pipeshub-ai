@@ -7,6 +7,7 @@ import logging
 import threading
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -524,21 +525,23 @@ async def test_a_file_of_a_skill_that_changed_meanwhile_is_refused_and_can_be_re
         assert ("body" in data) is ("error" not in data)
         return data.get("error"), staged[f"skills/{NAME}/a.md"].decode() if staged else None
 
+    def named_and_whole() -> tuple[list[str], bool]:
+        if not durable:
+            sources = answer_sources_read(state)
+            return sorted(sources["recordIds"]), sources["complete"]
+        labels = [entry["label"] for entry in state[SKILL_LABELS_STATE]]
+        return sorted({s["recordId"] for label in labels for s in label["sources"]}), all(label["complete"] for label in labels)
+
     with caplog.at_level(logging.DEBUG):
         refused, text = await given()
     assert refused is not None and text is None
     assert not any(content in refused + caplog.text for content in ("before", "after", "last", "Be kind", "Be brief"))
     assert ("can't be read right now; try again shortly" in refused) is (how != "deleted")
+    assert named_and_whole() == (["rec-3"], True), "the run was given nothing of what the skill is by now"
 
     error, text = await given()
     assert (error is not None, text) == (file is None, file)
-    if durable:
-        labels = [entry["label"] for entry in state[SKILL_LABELS_STATE]]
-        assert sorted({s["recordId"] for label in labels for s in label["sources"]}) == named
-        assert all(label["complete"] for label in labels)
-    else:
-        sources = answer_sources_read(state)
-        assert (sorted(sources["recordIds"]), sources["complete"]) == (named, True)
+    assert named_and_whole() == (named, True)
 
 
 @pytest.mark.parametrize("durable", [False, True])
@@ -550,6 +553,19 @@ async def test_a_file_of_a_skill_nobody_changed_adds_nothing(durable: bool) -> N
     _ = await manager.load_resource(NAME, "a.md")
     _ = await manager.get_resources(NAME)
     assert (state[SKILL_LABELS_STATE], await _whole(state)) == ([], True)
+
+
+@pytest.mark.parametrize("read", ["one", "all"])
+@pytest.mark.parametrize("durable", [False, True])
+async def test_a_file_of_a_skill_nobody_changed_names_its_sources_with_one_note(read: str, durable: bool) -> None:
+    state, graph = {**_state(), SKILL_LABELS_STATE: []}, FakeGraphProvider()
+    await _run_store(graph, _state("rec-1")).create_skill(NAME, BY_A_RUN, resources={"a.md": "text"})
+    manager = (LabelledSkillManager if durable else RequestSkillManager)(_Files(GraphSkillStore(graph, ORG, "u1")), state, HELD)
+    with patch.object(manager, "_note", wraps=manager._note) as note:
+        _ = await (manager.load_resource(NAME, "a.md") if read == "one" else manager.get_resources(NAME))
+    assert note.await_count == 1
+    named = state[SKILL_LABELS_STATE][0]["label"]["sources"] if durable else [{"recordId": r} for r in answer_sources_read(state)["recordIds"]]
+    assert [s["recordId"] for s in named] == ["rec-1"]
 
 
 @pytest.mark.parametrize(("parts", "whole"), [
