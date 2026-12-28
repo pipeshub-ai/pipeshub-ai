@@ -326,6 +326,36 @@ async def test_who_cannot_open_a_moved_file_goes_where_the_sync_cannot_settle_it
     assert await _who(sim) == {BOB} and not await _owed(sim)
 
 
+@pytest.mark.parametrize("undecided", ["her answer is missing", "the write fails"])
+async def test_who_still_opens_a_moved_file_after_its_group_went_gets_it_once_google_answers(
+    shared: Sim, monkeypatch: pytest.MonkeyPatch, undecided: str,
+) -> None:
+    """Alice had the file from the group alone and still opens it where it is now. The group goes at once, for Carol does not
+    open it; nothing in Alice's own feed reports the file, so only the check that is owed can bring it back to her."""
+    sim, world = shared, shared.world
+    world.add_drive(OWN, "Own", {BOB: "reader"})
+    world.files["f"].perms.append({"type": "group", "role": "reader", "emailAddress": TEAM})
+    await sim.sync()
+    assert await _who(sim) == {ALICE, BOB, CAROL}
+    before = len(world.log)
+    world.files["f"].perms[:] = [_reader(ALICE)]
+    world.files["f"].meta.pop("owners", None)
+    world.move_to("f", OWN)
+    for change in world.log[before:]:
+        change.affected.discard(ALICE)
+    with monkeypatch.context() as patched:
+        if undecided == "her answer is missing":
+            sim.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == ALICE)
+        else:
+            patched.setattr(type(sim.processor), "replace_record_grants", _no_answer)
+        for _ in range(2):
+            await sim.sync()
+            assert await _who(sim) == {BOB} and await _owed(sim)
+    sim.http.clear_faults()
+    await sim.sync()
+    assert await _who(sim) == {ALICE, BOB} and not await _owed(sim)
+
+
 async def test_a_group_that_lost_a_file_nobody_can_list_loses_it(shared: Sim) -> None:
     sim, world = shared, shared.world
     world.files["f"].perms.append({"type": "group", "role": "reader", "emailAddress": TEAM})

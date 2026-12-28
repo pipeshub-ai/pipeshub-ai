@@ -294,6 +294,51 @@ async def test_where_settling_fails_who_cannot_open_a_moved_item_goes_as_from_on
     assert CAROL not in _people(ws, "f") and DAVE not in _people(ws, "f") and bool(_groups(ws, "f")) == own
 
 
+@pytest.mark.parametrize("later", ["open", "not found", "refused"])
+@pytest.mark.parametrize("undecided", ["his answer is missing", "the write fails", "another group cannot be read"])
+async def test_the_people_of_a_group_a_moved_item_lost_are_asked_until_they_answer(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, undecided: str, later: str,
+) -> None:
+    """Carol and Dave had the item from the group. It goes at once, for Carol does not open the item; no grant names Dave then."""
+    ws, other = drives, "other@example.com"  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_group(other, [BOB])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[
+        {"type": "group", "role": "reader", "emailAddress": g}
+        for g in (TEAM, *([other] if undecided == "another group cannot be read" else []))])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(DAVE)] if later == "open" else []  # before the move: Dave's feed says nothing of it
+    _to(ws, "f", "sd-2", "sd-2")
+    for change in ws.world.log:
+        change.affected.discard(DAVE)
+    members = type(ws.connector)._synced_group_members
+
+    async def one_unread(self: object, group: str) -> set[str] | None:
+        if group == other:
+            raise RuntimeError("no answer")
+        return await members(self, group)
+
+    with monkeypatch.context() as patched:
+        if undecided == "his answer is missing":
+            ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+        elif undecided == "the write fails":
+            patched.setattr(ws.records, "replace_record_grants", AsyncMock(side_effect=RuntimeError("database unavailable")))
+        else:
+            patched.setattr(type(ws.connector), "_synced_group_members", one_unread)
+        # A full sync lists Dave's files, so there he would have an open one from his own listing.
+        for run in ("sync", "sync" if later == "open" else "full sync", "sync"):
+            await _run(ws, run)
+            assert TEAM not in _groups(ws, "f") and not {CAROL, DAVE} & _people(ws, "f") and _owed(ws)
+    ws.http.clear_faults()
+    if later == "refused":
+        ws.http.fail("GET", "/drive/v3/files/f", 403, "insufficientFilePermissions", when=lambda r: r.identity == DAVE)
+    await ws.sync()
+    assert (DAVE in _people(ws, "f")) == (later == "open") and CAROL not in _people(ws, "f") and not _owed(ws)
+    assert not ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["groups"]
+
+
 async def test_an_item_that_stayed_keeps_its_group_while_an_answer_is_missing(drives: Workspace) -> None:
     ws = drives  # noqa: F811
     ws.world.add_user(DAVE)
