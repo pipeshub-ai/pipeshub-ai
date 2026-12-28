@@ -1,3 +1,4 @@
+import { shownTitle } from '../../../../libs/utils/quoted-selection';
 import { RequestHandler, Router } from 'express';
 import { Container } from 'inversify';
 import { ownersFailures } from '../../../../libs/repositories/conversation/chat-files';
@@ -609,8 +610,24 @@ const defaults = (): ConversationExtensions => ({
 
 let current: ConversationExtensions | undefined;
 
+/** `next` in place of the defaults, whose titles are shown by the one rule (`shownTitle`). */
+const extended = (
+  next: Partial<ConversationExtensions> = {},
+): ConversationExtensions => {
+  const all = { ...defaults(), ...next };
+  const { views } = all;
+  return {
+    ...all,
+    views: {
+      ...views,
+      displayTitle: (title, conversation, viewerId) =>
+        views.displayTitle(shownTitle(title), conversation, viewerId),
+    },
+  };
+};
+
 export function conversationExtensions(): ConversationExtensions {
-  current ??= defaults();
+  current ??= extended();
   return current;
 }
 
@@ -630,7 +647,7 @@ export function extensionRelays(eventName: string): boolean {
 export function useConversationExtensions(
   next: Partial<ConversationExtensions> | undefined,
 ): void {
-  current = next === undefined ? defaults() : { ...defaults(), ...next };
+  current = extended(next);
 }
 
 /** For a message list. */

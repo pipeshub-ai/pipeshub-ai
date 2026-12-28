@@ -61,7 +61,7 @@ async def readable_input(
         or not 1 <= version <= metadata.version
     ):
         return None
-    if told is not None and told.read_as is not None and await registry.is_untold(told, ref.artifact_id, version):
+    if told is not None and await registry.is_untold(told, ref.artifact_id, version):
         return None
     return metadata, version
 

@@ -163,6 +163,10 @@ import {
 } from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
+import {
+  carriesThreadText,
+  typedQuestion,
+} from '../../../libs/utils/thread-text';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
 import {
@@ -1624,7 +1628,12 @@ const historyTurn = (
       ? [...toolResultsFromParts(parts), ...askResults]
       : [];
   return {
-    content: removed ? '' : msg.content,
+    // A question stored with what its Slack thread said is given as it was typed.
+    content: removed
+      ? ''
+      : msg.messageType === 'user_query' && carriesThreadText(msg.content)
+        ? typedQuestion(msg.content)
+        : msg.content,
     role: msg.messageType,
     // Whose turn it is when not the owner's (SS2): history read for another
     // actor stubs it.

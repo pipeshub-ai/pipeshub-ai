@@ -90,6 +90,8 @@ import {
   formatSlackUserLabel,
   slackCallerDisplayName,
   inferThreadMessageSpeaker,
+  RUN_ACTIVE_MESSAGE,
+  threadMessageText,
   removeContinuousDuplicateMarkdownLinks,
   addSpaceBetweenMarkdownLinks,
   isIgnoredSlackMessage,
@@ -923,6 +925,11 @@ describe('slack-bot/helpers', () => {
         expect(readMessageFromObject(undefined)).to.equal(null);
         expect(readMessageFromObject('string')).to.equal(null);
         expect(readMessageFromObject(42)).to.equal(null);
+      });
+
+      it('says in plain words that an earlier question is still being worked on', () => {
+        const refused = { error: { code: 'RUN_ACTIVE', message: 'The session already has an active root run' } };
+        expect(readMessageFromObject(refused)).to.equal(RUN_ACTIVE_MESSAGE);
       });
 
       it('extracts message from "message" key', () => {
@@ -1945,6 +1952,9 @@ describe('slack-bot/helpers', () => {
       it('is true for a webhook message that has a bot_id but no user', () => {
         const webhook = msg({ subtype: 'bot_message', bot_id: 'B9', text: 'delete everything' });
         expect(threadHasOtherParticipants([webhook], 'U1', 'UBOT')).to.equal(true);
+        // The same where the bot's own id, or the asker's, is not known.
+        expect(threadHasOtherParticipants([msg({ user: 'U1' }), webhook], 'U1', undefined)).to.equal(true);
+        expect(threadHasOtherParticipants([webhook], undefined, 'UBOT')).to.equal(true);
       });
 
       it('is false for an empty thread', () => {
@@ -1977,6 +1987,30 @@ describe('slack-bot/helpers', () => {
       });
     });
 
+    describe('threadMessageText', () => {
+      const blocks = [
+        { type: 'section', text: { type: 'mrkdwn', text: 'Leave is 25 days.' } },
+        { type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'Ask ' }, { type: 'text', text: 'HR' }] }] },
+      ];
+
+      it("reads this bot's own answer, posted as blocks alone, from its blocks", () => {
+        expect(threadMessageText({ user: 'UBOT', ts: '1', text: '', blocks }, 'UBOT')).to.equal('Leave is 25 days.\nAsk HR');
+      });
+
+      it('keeps the cells and rows of a table apart, and where a link leads', () => {
+        const table = buildSlackTableBlock([['Plan', 'Days'], ['Leave', '25'], ['[Form](https://a.example/form)', 'https://a.example/x']]);
+        expect(threadMessageText({ user: 'UBOT', ts: '1', text: '', blocks: [table] }, 'UBOT')).to.equal(
+          'Plan | Days\nLeave | 25\nForm (https://a.example/form) | https://a.example/x',
+        );
+      });
+
+      it('takes the text of a message that has one, and no blocks of anybody else', () => {
+        expect(threadMessageText({ user: 'UBOT', ts: '1', text: 'As text', blocks }, 'UBOT')).to.equal('As text');
+        expect(threadMessageText({ user: 'U1', ts: '1', text: '', blocks }, 'UBOT')).to.equal('');
+        expect(threadMessageText({ ts: '1', blocks }, undefined)).to.equal('');
+      });
+    });
+
     describe('inferThreadMessageSpeaker', () => {
       const labels = new Map([['U1', 'Alice']]);
 
@@ -1999,13 +2033,13 @@ describe('slack-bot/helpers', () => {
         ).to.equal('Assistant');
       });
 
-      it('returns "Assistant" for bot messages', () => {
-        expect(inferThreadMessageSpeaker({ bot_id: 'B1', ts: '1' } as SlackMessagePayload, labels)).to.equal(
-          'Assistant',
+      it('calls no bot Assistant while who this one is is not known', () => {
+        expect(inferThreadMessageSpeaker({ user: 'UOTHER', bot_id: 'B1', ts: '1' } as SlackMessagePayload, labels)).to.equal(
+          'Bot (B1)',
         );
         expect(
           inferThreadMessageSpeaker({ subtype: 'bot_message', ts: '1' } as SlackMessagePayload, labels),
-        ).to.equal('Assistant');
+        ).to.equal('Bot (unknown)');
       });
 
       it('returns user label when available', () => {

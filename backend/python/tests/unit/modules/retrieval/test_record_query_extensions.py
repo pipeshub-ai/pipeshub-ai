@@ -254,7 +254,8 @@ async def test_the_pushed_walk_starts_at_the_root_and_names_the_content_types() 
     await run_record_query(drive, VIEWER, inside("Legal", depth=3))
     (spec,) = drive.walks
     assert spec == {"ids": ["Legal"], "link_relations": [], "depth": 3, "record_types": sorted(CONTENT_RECORD_TYPES),
-                    "link_direction": "any", "root_children": True, "max_nodes": extensions.MAX_WALK_NODES}
+                    "link_direction": "any", "root_children": True, "max_nodes": extensions.MAX_WALK_NODES,
+                    "containment": ["PARENT_CHILD", "ATTACHMENT"]}
 
 
 def test_before_it_resolves_the_condition_selects_nothing() -> None:
@@ -373,7 +374,8 @@ async def test_a_walk_hands_its_link_relations_to_the_provider() -> None:
     (spec,) = drive.walks
     assert spec == {"ids": ["Legal"], "link_relations": ["LINKED_TO"], "depth": 2,
                     "record_types": sorted(CONTENT_RECORD_TYPES), "link_direction": "any", "root_children": True,
-                    "max_nodes": extensions.MAX_WALK_NODES}
+                    "max_nodes": extensions.MAX_WALK_NODES,
+                    "containment": ["PARENT_CHILD", "ATTACHMENT"]}
 
 
 async def test_a_walk_from_a_root_the_viewer_cannot_open_follows_no_link(

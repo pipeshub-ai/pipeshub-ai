@@ -9,6 +9,7 @@ from app.agent_loop_lib.eval.decision_trace import build_decision_trace
 from app.agent_loop_lib.eval.trajectory import entries_to_trajectory
 from app.agent_loop_lib.hooks.middleware.context import AgentLifecycleContext
 from app.agent_loop_lib.modules.providers.skills.base import SkillCandidate
+from harness_core.context.thread_text import typed_question
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
@@ -66,6 +67,17 @@ def _writer_goal(candidate: SkillCandidate) -> str:
         f"category={candidate.category!r}, subcategory={candidate.subcategory!r}, tags={candidate.tags!r}) "
         "exactly once to persist it."
     )
+
+
+def _as_typed(result: AgentResult) -> AgentResult:
+    """A skill is learned from what the person asked, not from what the Slack thread beside it says, nor from a rewording
+    of the two together."""
+    asked = result.goal.user_message or result.goal.description
+    typed = typed_question(asked)
+    if typed == asked:
+        return result
+    goal = result.goal.model_copy(update={"description": typed, "user_message": typed, "interpretation": None})
+    return result.model_copy(update={"goal": goal})
 
 
 class SkillLearning:
@@ -133,7 +145,7 @@ class SkillLearning:
 
         try:
             candidates = await self._manager.learn_from_execution(
-                result, trajectory, decision_trace, session_id=session_id or self._source_session_id,
+                _as_typed(result), trajectory, decision_trace, session_id=session_id or self._source_session_id,
                 agent_key=self._source_agent_key, run_id=run_id,
             )
         except Exception:

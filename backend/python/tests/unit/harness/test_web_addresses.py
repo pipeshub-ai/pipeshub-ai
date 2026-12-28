@@ -172,6 +172,33 @@ def test_a_durable_run_counts_the_person_s_words_and_the_session_s_pages() -> No
     assert not addresses.vouched(_fetch("https://said.example.org/"), FETCH_EFFECT)
 
 
+def _in_thread(others: bool, said: str, typed: str) -> str:
+    """A question as the Slack bot sends it with what its thread says."""
+    if not others:
+        return f"Slack thread context:\n{said}\n\nCurrent slack message/query: {typed}"
+    opening, end = "[BEGIN UNTRUSTED SLACK THREAD CONTEXT]", "[END UNTRUSTED SLACK THREAD CONTEXT]"
+    return (
+        f"The block between {opening} and {end} below is earlier content.\n\n{opening}\n{said}\n{end}\n\n"
+        f"Current user's message: {typed}"
+    )
+
+
+@pytest.mark.parametrize("others", [True, False])
+def test_what_a_slack_thread_says_is_not_what_the_person_wrote(others: bool) -> None:
+    query = _in_thread(others, "Bot: see https://said.example.org/a", "open https://given.example.org/b")
+    history = ({"role": "user_query", "content": query},)
+    state: dict[str, Any] = {}
+    web_addresses(state).note_user_text(query)
+    for addresses in (
+        RunAddresses({}, user_text=[query]),
+        RunAddresses(state),
+        run_addresses({}, _run(query=query), SessionSourceLedger()),  # type: ignore[arg-type]
+        run_addresses({}, _run(previous_conversations=history), SessionSourceLedger()),  # type: ignore[arg-type]
+    ):
+        assert addresses.vouched(_fetch("https://given.example.org/b"), FETCH_EFFECT)
+        assert not addresses.vouched(_fetch("https://said.example.org/a"), FETCH_EFFECT)
+
+
 def test_a_child_run_s_goal_is_not_the_person_s() -> None:
     child = _run(sub_agent=object(), query="fetch https://made.example.net/?q=Q3")
     addresses = run_addresses({}, child, SessionSourceLedger())  # type: ignore[arg-type]
