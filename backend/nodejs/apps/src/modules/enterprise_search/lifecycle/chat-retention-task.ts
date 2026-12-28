@@ -35,6 +35,8 @@ export function createChatRetentionTask(): JanitorTask {
             next: null,
           };
         }
+        // the task contract: no destructive write once the runner has given up on this batch
+        ctx.signal?.throwIfAborted();
         const n = await getConversationRepository().softDeleteInactiveBefore(
           orgId,
           cutoff,
@@ -44,7 +46,8 @@ export function createChatRetentionTask(): JanitorTask {
         // a dry-run count does not shrink, so it moves on to the next organisation
         return {
           processed: n,
-          deleted: dryRun ? 0 : n,
+          // in a dry run, the chats that would go
+          deleted: n,
           skipped: 0,
           failed: 0,
           next: !dryRun && n === BATCH ? 'more' : null,

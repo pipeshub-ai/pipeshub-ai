@@ -57,10 +57,17 @@ describe('chatRetention janitor task', () => {
     expect(softDeleteInactiveBefore.firstCall.args[1]).to.equal(NOW.getTime() - 30 * DAY_MS);
   });
 
-  it('a dry run only counts, reported as nothing deleted', async () => {
+  it('a dry run only counts, and reports the chats that would go', async () => {
     softDeleteInactiveBefore.resolves(3);
     const result = await createChatRetentionTask().runBatch(ctx(true));
     expect(softDeleteInactiveBefore.firstCall.args[3]).to.equal(true);
-    expect(result.deleted).to.equal(0);
+    expect(result.deleted).to.equal(3);
+  });
+
+  it('deletes nothing once the runner has given up on the batch', async () => {
+    const aborted = new AbortController();
+    aborted.abort();
+    await createChatRetentionTask().runBatch({ ...ctx(), signal: aborted.signal }).catch(() => undefined);
+    expect(softDeleteInactiveBefore.called).to.equal(false);
   });
 });
