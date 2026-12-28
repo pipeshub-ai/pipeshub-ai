@@ -46,9 +46,13 @@ from sharepoint_behaviour_fakes import (
     site_record_group,
 )
 
-from app.connectors.sources.microsoft.sharepoint_online import connector as sharepoint_module
+from app.connectors.sources.microsoft.sharepoint_online import (
+    connector as sharepoint_module,
+)
 from app.connectors.sources.microsoft.sharepoint_online.connector import NOT_REINDEXED
-from app.connectors.sources.microsoft.sharepoint_online.draft_visibility import DraftState
+from app.connectors.sources.microsoft.sharepoint_online.draft_visibility import (
+    DraftState,
+)
 from app.models.entities import FileRecord, RecordGroupType, SharePointPageRecord
 
 if TYPE_CHECKING:
