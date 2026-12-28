@@ -1,3 +1,4 @@
+import { shownTitle } from '../../../../../libs/utils/quoted-selection';
 import { AsyncResource } from 'node:async_hooks';
 import { getCurrentOrgId } from '../../../../../libs/context/orgContext';
 import {
@@ -38,7 +39,7 @@ export function tellRemovedFromChat(
     identity.userId,
     {
       subjectId: chat._id.toString(),
-      name: chat.title,
+      name: shownTitle(chat.title),
     },
   );
 }
@@ -67,7 +68,7 @@ export function tellSharedUsersOnceDeleted(
         getCurrentOrgId(),
         owner ? [owner, ...shared] : shared,
         req.user?.userId,
-        { subjectId: chat._id.toString(), name: chat.title },
+        { subjectId: chat._id.toString(), name: shownTitle(chat.title) },
       );
     }),
   );

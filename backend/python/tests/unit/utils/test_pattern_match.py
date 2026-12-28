@@ -2721,6 +2721,16 @@ class TestRenderPatternMatchHint:
         assert "rec-1" in result
         assert "rec-2" in result
 
+    def test_kept_metadata_gives_the_same_hint_without_rendering_it_again(self) -> None:
+        entries = [{"virtual_record_id": f"vrid-{i}", "_match_count": i} for i in range(3)]
+        vr_map = {f"vrid-{i}": {"id": f"rec-{i}", "recordName": f"Doc {i}", "recordType": "FILE"} for i in range(3)}
+        expected = render_pattern_match_hint(entries, vr_map)
+        rendered: dict[str, str] = {}
+
+        assert render_pattern_match_hint(entries, vr_map, rendered=rendered) == expected
+        with patch("app.utils.pattern_match._render_graph_record_metadata", side_effect=AssertionError):
+            assert render_pattern_match_hint(entries, vr_map, rendered=rendered) == expected
+
     def test_skips_entries_missing_from_vr_map(self):
         entries = [
             {"virtual_record_id": "vrid-1"},

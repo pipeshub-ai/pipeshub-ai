@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.connectors.sources.localKB.push.orphan_sweep import PushOrphanSweep
 from app.core.org_context import spawn_detached
+from app.services.janitor.connector_cache import ConnectorCacheOrphansTask
 from app.services.janitor.heartbeat import HeartbeatTask
 from app.services.janitor.kb_abandoned_uploads import KbAbandonedUploads
 from app.services.janitor.org_redis_keys import OrgRedisKeysTask
@@ -17,6 +18,7 @@ from app.services.janitor.tasks.artifact_orphans import ArtifactOrphansTask
 from app.services.janitor.tasks.conversation_record_redaction import (
     ConversationRecordRedactionTask,
 )
+from app.services.janitor.tasks.crm_orphans import CrmOrphansTask
 from app.services.janitor.tasks.dangling_graph_edges import DanglingGraphEdgesTask
 from app.services.janitor.tasks.orphan_graph_nodes import OrphanGraphNodesTask
 from app.services.janitor.tasks.orphan_vector_points import OrphanVectorPoints
@@ -54,9 +56,11 @@ def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -
         ArtifactOrphansTask(),
         ConversationRecordRedactionTask(),
         TempDirsTask(),
+        ConnectorCacheOrphansTask(),
         KbAbandonedUploads(),
         StreamGroupsTask(),
         OrgRedisKeysTask(),
+        CrmOrphansTask(),
         OrphanGraphNodesTask(),
         UngrantedPerUserRecords(),
         OrphanVectorPoints(),

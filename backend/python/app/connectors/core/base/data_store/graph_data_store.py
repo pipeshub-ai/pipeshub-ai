@@ -1665,21 +1665,26 @@ class GraphTransactionStore(TransactionStore):
         Delegates to graph_provider for implementation. Skipped when the connector is gone or
         being deleted: a sync that outlives the delete must not write the app back.
         """
-        if users:
-            connector_id = users[0].connector_id
-            app = await self.graph_provider.get_document(
-                connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True,
-            )
-            if app is None or is_app_deleting(app):
-                self.logger.warning(f"app users skipped: connector gone | connector={connector_id}")
-                return None
+        if users and await self._connector_gone(users[0].connector_id):
+            self.logger.warning(f"app users skipped: connector gone | connector={users[0].connector_id}")
+            return None
         return await self.graph_provider.batch_upsert_app_users(users, transaction=self.txn, org_id=org_id)
+
+    async def _connector_gone(self, connector_id: str) -> bool:
+        app = await self.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True,
+        )
+        return app is None or is_app_deleting(app)
 
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:
         """
         Ensure the org's "All" team has an edge to the app in userAppRelation.
-        Idempotent. Used by TEAM-scope connectors.
+        Idempotent. Used by TEAM-scope connectors. Skipped, as the app users are, when the connector is
+        gone or being deleted: Neo4j and PostgreSQL would write the app back.
         """
+        if await self._connector_gone(connector_id):
+            self.logger.warning(f"team link skipped: connector gone | connector={connector_id}")
+            return None
         return await self.graph_provider.ensure_team_app_edge(connector_id, org_id, transaction=self.txn)
 
     async def upsert_authenticated_as(
@@ -2020,6 +2025,14 @@ class GraphTransactionStore(TransactionStore):
         return await self.graph_provider.get_nodes_by_field_in(
             collection, field, values, return_fields, transaction=self.txn, raise_on_error=raise_on_error
         )
+
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
+        """The ``keys`` that exist in ``collection``, as this transaction sees them; raises when the read fails."""
+        return await self.graph_provider.get_existing_keys(collection, keys, transaction=self.txn)
+
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str]) -> int:
+        """See the abstract method."""
+        return await self.graph_provider.delete_access_edges_of_missing_records(record_ids, transaction=self.txn)
 
     async def remove_nodes_by_field(self, collection: str, field: str, value) -> int:
         """Remove nodes matching field value"""
@@ -2678,6 +2691,9 @@ _HARMLESS_WRITERS = frozenset({
     "set_app_model_under_limit",
     # an empty write that only locks a record document
     "lock_record_if_present",
+    # edges at records that are not stored: the upsert that creates each record is noted itself. A stored record that inherited from
+    # one is not: it is as after a delete of that record, which sweeps the same edge
+    "delete_access_edges_of_missing_records",
     # a record's link references and the keys it can be found at: link keys, their edges and the record's digests
     "replace_record_refs", "attach_link_keys",
 })

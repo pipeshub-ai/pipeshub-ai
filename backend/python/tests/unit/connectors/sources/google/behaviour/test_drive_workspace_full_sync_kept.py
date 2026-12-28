@@ -110,7 +110,8 @@ def _drives_listed_without(ws: Workspace, drive_id: str) -> None:  # noqa: F811
 
     def listing(req: ApiRequest) -> object:
         page = real(req)
-        if isinstance(page, dict) and req.query.get("useDomainAdminAccess") == "true":
+        # A listing narrowed to the drive's name still has it.
+        if isinstance(page, dict) and req.query.get("useDomainAdminAccess") == "true" and not req.query.get("q"):
             page = {**page, "drives": [d for d in page.get("drives", []) if d["id"] != drive_id]}
         return page
 

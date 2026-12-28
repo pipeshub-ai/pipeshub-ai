@@ -507,6 +507,7 @@ def remove_org_dir(org_id: str, base: Path | None = None) -> bool:
 
 
 GENERATION_RE = re.compile(r"g\d{6,12}")
+EMPTY_GENERATION = "g000000"  # what a new repository has until its first commit
 # A sync marks the generation it reads; a mark older than this is a sync that died, and no longer keeps its generation.
 # shortcut: a sync that really runs longer than this loses its generation to the next commit; upgrade by refreshing the mark while it runs.
 READER_TTL_SECONDS = 6 * 3600
@@ -1200,7 +1201,7 @@ class Repo:
         if (self.dir / "current").exists():
             return
         self.generations.mkdir(parents=True, exist_ok=True)
-        first = self.generations / "g000000"
+        first = self.generations / EMPTY_GENERATION
         first.mkdir(exist_ok=True)
         self._point_at(first.name)
 
@@ -1480,6 +1481,8 @@ class Repo:
                         run.on_published.append((epoch, on_published))
                     return
             run.done.wait()
+            if isinstance(run.error, FileNotFoundError) and not self.exists():
+                return  # the repository was removed: every further worker would end the same way, and its calls go with it (``_settle``)
 
     def _still(self, incarnation: str) -> bool:
         """Whether ``incarnation`` still stands under the key: False once removed or replaced, True when that cannot be read (the worker's own

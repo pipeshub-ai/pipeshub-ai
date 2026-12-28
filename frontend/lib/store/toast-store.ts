@@ -8,6 +8,8 @@ import { onSessionEnd } from '@/lib/api/session-cache';
 import {
   describeFailure,
   errorToastIdOf,
+  forgetFailureNotice,
+  forgetFailureNotices,
   forgetApiErrorToast,
   isUntoldFailure,
   recentApiErrorToast,
@@ -57,9 +59,14 @@ export interface Toast {
    * for a notice the reader did not ask for: far enough from the edge to leave the page's header and footer buttons free.
    */
   placement?: ToastPlacement;
+  /**
+   * Toasts on one topic follow each other: a new one takes the place of the one before, its Undo included, so Undo takes back
+   * what the reader did last. Without a topic a toast waits for an Undo that shows.
+   */
+  topic?: string;
   createdAt: number;                // Timestamp for ordering
   isExiting?: boolean;              // For exit animation
-  /** Raised while an Undo toast showed; it comes up, in order, once that one has gone. */
+  /** Raised while an Undo toast showed, or news that made way for the reader's own toast; it comes up, in order, once that one has gone. */
   isWaiting?: boolean;
   /**
    * Called once, with the reason, when the toast ends by any route (see `ToastCloseReason`). Held outside the immer state, like
@@ -77,6 +84,7 @@ export interface ToastOptions {
   duration?: number | null;         // Override default duration
   contentLayout?: 'default' | 'expanded';
   placement?: ToastPlacement;
+  topic?: string;
   onClose?: (reason: ToastCloseReason) => void;
 }
 
@@ -99,6 +107,7 @@ function fireClose(id: string, reason: ToastCloseReason): void {
 /** While a replacement is under way, the `onClose` calls it owes: they run once the new toast is in place (see `presentToast`). */
 let deferredCloses: [string, ToastCloseReason][] | null = null;
 function closeOrDefer(id: string, reason: ToastCloseReason): void {
+  forgetFailureNotice(id);
   if (deferredCloses) deferredCloses.push([id, reason]);
   else fireClose(id, reason);
 }
@@ -127,32 +136,57 @@ export function runToastAction(id: string, run: () => void): void {
 }
 
 // One auto-dismiss timer per toast, so a variant change replaces the old one instead of racing it.
-// A timer pauses while the reader points at or focuses the toast, and resumes with the time it had left.
+// A toast's timer pauses while the reader points at or focuses that toast, and an error's also while the page is in a
+// background tab: an error's time runs only while it can be seen. A timer resumes with the time it had left.
 interface RemovalTimer {
   handle: ReturnType<typeof setTimeout> | null;
   remaining: number;
   startedAt: number;
+  isError: boolean;
   remove: (id: string) => void;
 }
 const removalTimers = new Map<string, RemovalTimer>();
-let timersPaused = false;
+/** What keeps a toast: the pointer resting on it, or focus inside it. */
+export type ToastHoldSource = 'pointer' | 'focus';
+const holds = new Map<ToastHoldSource, string>();
 
-function startTimer(id: string, entry: RemovalTimer): void {
-  entry.startedAt = Date.now();
-  entry.handle = setTimeout(() => {
-    removalTimers.delete(id);
-    entry.remove(id);
-  }, entry.remaining);
+const isHeld = (id: string) => [...holds.values()].includes(id);
+const isPageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
+function syncTimer(id: string, entry: RemovalTimer): void {
+  const paused = isHeld(id) || (entry.isError && isPageHidden());
+  if (paused && entry.handle) {
+    clearTimeout(entry.handle);
+    entry.handle = null;
+    entry.remaining = Math.max(0, entry.remaining - (Date.now() - entry.startedAt));
+  } else if (!paused && !entry.handle) {
+    entry.startedAt = Date.now();
+    entry.handle = setTimeout(() => {
+      removalTimers.delete(id);
+      entry.remove(id);
+    }, entry.remaining);
+  }
 }
 
-function scheduleRemoval(id: string, duration: number | null | undefined, remove: (id: string) => void): void {
+function syncTimers(): void {
+  removalTimers.forEach((entry, id) => syncTimer(id, entry));
+}
+
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', syncTimers);
+
+function scheduleRemoval(
+  id: string,
+  duration: number | null | undefined,
+  remove: (id: string) => void,
+  isError = false,
+): void {
   const existing = removalTimers.get(id);
   if (existing?.handle) clearTimeout(existing.handle);
   removalTimers.delete(id);
   if (!duration) return;
-  const entry: RemovalTimer = { handle: null, remaining: duration, startedAt: Date.now(), remove };
+  const entry: RemovalTimer = { handle: null, remaining: duration, startedAt: Date.now(), isError, remove };
   removalTimers.set(id, entry);
-  if (!timersPaused) startTimer(id, entry);
+  syncTimer(id, entry);
 }
 
 // One toast at a time means a newer toast can replace a loading toast whose
@@ -168,11 +202,11 @@ const forwardedIds = new Map<string, string>();
 
 // The API client's toast for a failed call carries the server's reason. The
 // component that made the call usually raises its own "Failed to …" toast in its
-// `catch`, and with one toast at a time that would replace the reason. So an
+// `catch`, which would be a second notice without the reason. So an
 // error toast with nothing under its title, raised while that failure is still
 // being handled (the same task, see `markApiErrorToast`), is folded into the API
 // toast instead: its title, the server's reason under it. A bare error toast
-// raised later is about something else and replaces it as any toast would.
+// raised later is about something else and is a notice of its own.
 const API_ERROR_FOLD_MS = 2000;
 // Set while `toast.promise` shows the outcome of a promise whose error the API
 // client did not show. That error is known not to be the API toast's failure, so
@@ -229,26 +263,6 @@ function resolveToastId(id: string): string {
   return current;
 }
 
-function pauseRemovalTimers(): void {
-  if (timersPaused) return;
-  timersPaused = true;
-  const now = Date.now();
-  removalTimers.forEach((entry) => {
-    if (!entry.handle) return;
-    clearTimeout(entry.handle);
-    entry.handle = null;
-    entry.remaining = Math.max(0, entry.remaining - (now - entry.startedAt));
-  });
-}
-
-function resumeRemovalTimers(): void {
-  if (!timersPaused) return;
-  timersPaused = false;
-  removalTimers.forEach((entry, id) => {
-    if (!entry.handle) startTimer(id, entry);
-  });
-}
-
 export function getToastRenderDescription(
   id: string,
 ): (() => ReactNode) | undefined {
@@ -261,8 +275,8 @@ export function getToastRenderDescription(
 
 interface ToastState {
   toasts: Toast[];
-  isHovered: boolean;               // Pointer or focus is on the toast: its timer is paused
-  maxVisibleToasts: number;         // One toast at a time: a new one replaces the one showing
+  isHovered: boolean;               // Pointer or focus is on a toast: that toast's timer is paused
+  maxVisibleToasts: number;         // One replaceable toast at a time: a new one replaces the one showing
 }
 
 interface ToastActions {
@@ -272,8 +286,11 @@ interface ToastActions {
   /** Ends a toast. `reason` is what its `onClose` hears: a caller dismissing by id is `dismissed`, the clock is `timeout`, a press of the close button is `close`. */
   removeToast: (id: string, reason?: ToastCloseReason) => void;
   updateToast: (id: string, updates: ToastUpdate) => void;
+  /** The same failure happened again: newest words, and its whole time from now. */
+  renewToast: (id: string, updates: Pick<ToastUpdate, 'description'>) => void;
   clearAll: () => void;
-  setHovered: (hovered: boolean) => void;
+  /** Keeps exactly the toast the pointer or focus is on; `null` when it has left. */
+  hold: (source: ToastHoldSource, id: string | null) => void;
 }
 
 type ToastStore = ToastState & ToastActions;
@@ -310,11 +327,53 @@ function exitMs(): number {
   return raw.endsWith('ms') ? value : value * 1000;
 }
 
-// A toast with an action (Undo, View) is never replaced: the reader could lose
-// the only way back from what they just did. Toasts raised while one shows stay
-// in the store marked `isWaiting`, and come up in order, one at a time, once it
-// has gone. Only the newest toast that is not waiting is drawn.
+// A toast with an action (Undo, View) is never replaced, but by the next one on
+// its topic: the reader could lose the only way back from what they just did.
+// While one with a clock shows, later toasts stay in the store marked
+// `isWaiting`, and come up in order, one at a time, once it has gone. One with
+// no clock (an outage) holds nothing back, or they would wait for good.
+//
+// An error is never replaced by another notice. It shows at once, beside the
+// others, while there is a place for it; further errors wait and come up, oldest
+// first, as places come free. A notice with a button and no clock has one place, and the next such notice waits for it.
+/** The container draws this many error cards. */
+const MAX_ERRORS_SHOWN = 3;
+/** Errors with no clock take at most this many, so one with a clock is never kept out by them. */
+const MAX_STANDING_ERRORS = 2;
+const isError = (t: Toast) => t.variant === 'error';
 const isShowing = (t: Toast) => !t.isExiting && !t.isWaiting;
+const isKept = (t: Toast) => !!t.action && t.variant !== 'loading';
+const holdsOthers = (t: Toast) => isShowing(t) && isKept(t) && !!t.duration;
+/** Whether the next waiting toast would cut short what still has to be read. */
+const holdsQueue = (t: Toast) => holdsOthers(t) || (isShowing(t) && isError(t) && !!t.duration);
+/** A notice with a button and no clock, not an error: it stays until used, and the container has one card for it. */
+export const isPinned = (t: Toast) => isKept(t) && !t.duration && !isError(t);
+function hasPlaceFor(toast: Toast, toasts: Toast[]): boolean {
+  const others = toasts.filter((t) => t.id !== toast.id && isShowing(t));
+  if (isPinned(toast)) return !others.some(isPinned);
+  if (!isError(toast)) return true;
+  const shown = others.filter(isError);
+  if (shown.length >= MAX_ERRORS_SHOWN) return false;
+  return !!toast.duration || shown.filter((t) => !t.duration).length < MAX_STANDING_ERRORS;
+}
+/** Waiting for its turn, not for the pinned card alone: that wait has no end in sight, and must not hold up what comes after. */
+const isQueued = (t: Toast, toasts: Toast[]) => !!t.isWaiting && !isError(t) && hasPlaceFor(t, toasts);
+
+// The same failure again renews the notice that is there or waiting, so attempts do not queue one each. One with a
+// button, rich content or a close handler is its own: folding it away would lose what only it carries.
+const carriesItsOwn = (t: Toast) => !!t.action || renderDescriptionByToastId.has(t.id) || onCloseByToastId.has(t.id);
+const failureOf = (t: Toast) => `${t.title}\n${t.description ?? ''}`;
+function sameFailure(error: Toast, toasts: Toast[]): Toast | undefined {
+  if (!isError(error) || carriesItsOwn(error)) return undefined;
+  return toasts.find(
+    (t) => t.id !== error.id && !t.isExiting && isError(t) && !carriesItsOwn(t) && failureOf(t) === failureOf(error),
+  );
+}
+
+// News of something elsewhere that its link opens ("Answer ready"). Nobody
+// pressed anything for it, so it holds up other news only: it makes way for the
+// reader's own toasts, and comes up again after them.
+const isNews = (t: Toast) => t.variant === 'info' && Boolean(t.action?.href);
 
 /** Whether a toast is on screen or waiting for its turn. */
 export function isToastActive(id: string): boolean {
@@ -333,7 +392,27 @@ const initialState: ToastState = {
 
 export const useToastStore = create<ToastStore>()(
   devtools(
-    immer((set, get) => ({
+    immer((set, get) => {
+    const release = (id: string) => {
+      for (const [source, heldId] of holds) if (heldId === id) holds.delete(source);
+      if (get().isHovered !== holds.size > 0) set((state) => { state.isHovered = holds.size > 0; });
+    };
+
+    /** Brings up what waits: each error there is a place for, then one other toast once nothing is left to be read. */
+    const promote = () => {
+      for (const waiting of get().toasts.filter((t) => t.isWaiting && isError(t))) {
+        const still = get().toasts.find((t) => t.id === waiting.id && t.isWaiting);
+        if (still && hasPlaceFor(still, get().toasts)) get().presentToast({ ...still, createdAt: Date.now() });
+      }
+      if (get().toasts.some(holdsQueue)) return;
+      const next = get().toasts.find((t) => isQueued(t, get().toasts));
+      if (!next) return;
+      get().presentToast({ ...next, createdAt: Date.now() });
+      // It has a card of its own and no clock: what waited behind it comes up beside it.
+      if (isPinned(next)) promote();
+    };
+
+    return {
       ...initialState,
 
       addToast: (toastData) => {
@@ -362,12 +441,37 @@ export const useToastStore = create<ToastStore>()(
           duration,
         };
 
-        const holdsUndo = get().toasts.some((t) => isShowing(t) && t.action && t.variant !== 'loading');
-        if (holdsUndo || get().toasts.some((t) => t.isWaiting)) {
+        const same = sameFailure(toast, get().toasts);
+        if (same) {
+          get().renewToast(same.id, { description: toast.description });
+          return same.id;
+        }
+        const before = toast.topic ? get().toasts.find((t) => !t.isExiting && t.topic === toast.topic) : undefined;
+        if (before && !before.isWaiting) {
+          get().presentToast(toast);
+          return id;
+        }
+        if (before) get().removeToast(before.id);
+
+        const { toasts } = get();
+        // News the reader points at stays: their press must not land on a card that took its place.
+        const makesWay = (t: Toast) => !isNews(toast) && isNews(t) && (t.isWaiting || !isHeld(t.id));
+        const holdsUp = (t: Toast) => !makesWay(t) && (holdsOthers(t) || isQueued(t, toasts));
+        if (!hasPlaceFor(toast, toasts) || (!isError(toast) && toasts.some(holdsUp))) {
           set((state) => {
-            state.toasts.push({ ...toast, isWaiting: true });
+            const firstNews = state.toasts.findIndex((t) => t.isWaiting && makesWay(t));
+            state.toasts.splice(firstNews === -1 ? state.toasts.length : firstNews, 0, { ...toast, isWaiting: true });
           });
           return id;
+        }
+        // An error and a pinned notice have a card of their own beside it.
+        const news = isError(toast) || isPinned(toast) ? undefined : toasts.find((t) => holdsOthers(t) && makesWay(t));
+        if (news) {
+          scheduleRemoval(news.id, null, () => {});
+          set((state) => {
+            const shown = state.toasts.find((t) => t.id === news.id);
+            if (shown) shown.isWaiting = true;
+          });
         }
         get().presentToast(toast);
         return id;
@@ -375,21 +479,17 @@ export const useToastStore = create<ToastStore>()(
 
       presentToast: (toast) => {
         const { id, duration } = toast;
-        // A pause belongs to the card that was pointed at or focused. That card is
-        // leaving (replaced, closed, or its action pressed), and a removed card
-        // fires no leave or blur event, so the pause ends here: the new card
-        // starts its full lifetime, and pauses again once the pointer comes to it, or on focus.
-        if (get().isHovered) get().setHovered(false);
-        // One toast at a time: the one showing makes way for the new one. A
-        // loading toast is remembered so its outcome can still be shown.
+        const showing = get().toasts.filter(isShowing);
+        // The newest toast takes the place of the one showing, unless that one is an error or has an action and is not on
+        // its topic. A loading toast is remembered so its outcome can still be shown.
         // The replaced toasts' `onClose` calls wait until the new one is in place: a handler that raises a toast of its own, or clears them all,
         // then meets the new toast like any other, not a store that is about to get one.
         const outer = deferredCloses;
         const owed: [string, ToastCloseReason][] = [];
         deferredCloses = owed;
         try {
-          get()
-            .toasts.filter(isShowing)
+          showing
+            .filter((t) => (!isKept(t) && !isError(t)) || (toast.topic !== undefined && t.topic === toast.topic))
             .forEach((t) => {
               if (t.variant === 'loading') {
                 const { id: replacedId, createdAt: _createdAt, isExiting: _isExiting, isWaiting: _isWaiting, ...fields } = t;
@@ -407,7 +507,7 @@ export const useToastStore = create<ToastStore>()(
           state.toasts.unshift({ ...toast, isWaiting: false });
         });
 
-        scheduleRemoval(id, duration, (toastId) => get().removeToast(toastId, 'timeout'));
+        scheduleRemoval(id, duration, (toastId) => get().removeToast(toastId, 'timeout'), isError(toast));
         for (const [closedId, reason] of owed) closeOrDefer(closedId, reason);
       },
 
@@ -443,9 +543,9 @@ export const useToastStore = create<ToastStore>()(
           }
         });
 
-        // The next waiting toast comes up as this one leaves, with its full lifetime from now.
-        const next = get().toasts.find((t) => t.isWaiting);
-        if (next) get().presentToast({ ...next, createdAt: Date.now() });
+        release(id);
+        // What waits comes up with its full lifetime from now. A replaced toast's place goes to the one replacing it.
+        if (reason !== 'replaced') promote();
         // After the next one is up, so a handler that raises a toast of its own queues behind it instead of cutting in.
         closeOrDefer(id, reason);
 
@@ -457,9 +557,6 @@ export const useToastStore = create<ToastStore>()(
           set((state) => {
             state.toasts = state.toasts.filter((t) => t.id !== id);
           });
-          // A card removed from under the pointer or focus fires no leave or blur event,
-          // so with nothing left on screen the pause ends here.
-          if (get().toasts.length === 0 && get().isHovered) get().setHovered(false);
         }, exitMs());
       },
 
@@ -511,22 +608,58 @@ export const useToastStore = create<ToastStore>()(
         set((state) => {
           const toast = state.toasts.find((t) => t.id === id);
           if (toast) {
+            const previousDuration = toast.duration;
             Object.assign(toast, toastUpdates);
 
             // A changed variant (e.g. loading -> error) gets the new variant's close button and
             // auto-dismiss, with an explicit duration taking precedence over the default.
             if (toastUpdates.variant) {
-              const newDuration = toastUpdates.duration !== undefined
-                ? toastUpdates.duration
-                : TOAST_DEFAULT_DURATIONS[toastUpdates.variant];
-              toast.duration = newDuration;
+              if (toastUpdates.duration === undefined) toast.duration = TOAST_DEFAULT_DURATIONS[toastUpdates.variant];
               toast.showCloseButton = toastUpdates.showCloseButton ?? (toastUpdates.variant !== 'loading');
+            }
 
-              // A waiting toast's clock starts when it comes up, not now.
-              if (!toast.isWaiting) scheduleRemoval(id, newDuration, (toastId) => get().removeToast(toastId, 'timeout'));
+            // A waiting toast's clock starts when it comes up, not now. The same duration again leaves a running clock alone.
+            const durationChanged = toastUpdates.duration !== undefined && toastUpdates.duration !== previousDuration;
+            if ((toastUpdates.variant || durationChanged) && !toast.isWaiting && !toast.isExiting) {
+              scheduleRemoval(id, toast.duration, (toastId) => get().removeToast(toastId, 'timeout'), isError(toast));
             }
           }
         });
+
+        const changed = get().toasts.find((t) => t.id === id && !t.isExiting);
+        const same = changed && toastUpdates.variant ? sameFailure(changed, get().toasts) : undefined;
+        if (changed && same) {
+          get().removeToast(id, 'replaced');
+          forwardedIds.set(id, same.id);
+          get().renewToast(same.id, { description: changed.description });
+          promote();
+          return;
+        }
+        // A card that has turned into one with no place left for it waits its turn as that.
+        if (changed && isShowing(changed) && !hasPlaceFor(changed, get().toasts)) {
+          scheduleRemoval(id, null, () => {});
+          release(id);
+          set((state) => {
+            // Behind those already waiting: the list's order is the order they come up in.
+            state.toasts = [...state.toasts.filter((t) => t.id !== id), { ...changed, isWaiting: true }];
+          });
+        }
+        // What was waiting and has turned into a failure waits no longer; a place this one gave up is taken.
+        promote();
+      },
+
+      renewToast: (requestedId, updates) => {
+        const id = resolveToastId(requestedId);
+        const current = get().toasts.find((t) => t.id === id && !t.isExiting);
+        if (!current) return;
+        set((state) => {
+          const toast = state.toasts.find((t) => t.id === id);
+          if (toast) Object.assign(toast, updates);
+        });
+        // A waiting toast's clock has not started.
+        if (!current.isWaiting) {
+          scheduleRemoval(id, current.duration, (toastId) => get().removeToast(toastId, 'timeout'), isError(current));
+        }
       },
 
       clearAll: () => {
@@ -543,11 +676,12 @@ export const useToastStore = create<ToastStore>()(
         closeForReplaced.clear();
         forwardedIds.clear();
         forgetApiErrorToast();
+        forgetFailureNotices();
         removalTimers.forEach((timer) => {
           if (timer.handle) clearTimeout(timer.handle);
         });
         removalTimers.clear();
-        timersPaused = false;
+        holds.clear();
         set((state) => {
           state.toasts = [];
           state.isHovered = false;
@@ -562,14 +696,16 @@ export const useToastStore = create<ToastStore>()(
         });
       },
 
-      setHovered: (hovered) => {
-        if (hovered) pauseRemovalTimers();
-        else resumeRemovalTimers();
+      hold: (source, id) => {
+        if (id) holds.set(source, id);
+        else holds.delete(source);
+        syncTimers();
         set((state) => {
-          state.isHovered = hovered;
+          state.isHovered = holds.size > 0;
         });
       },
-    })),
+    };
+    }),
     { name: 'ToastStore' }
   )
 );
@@ -648,6 +784,13 @@ export const toast = {
    */
   update: (id: string, updates: ToastUpdate): void => {
     useToastStore.getState().updateToast(id, updates);
+  },
+
+  /**
+   * The same failure again: show the newest words for the toast's whole time
+   */
+  renew: (id: string, updates: Pick<ToastUpdate, 'description'>): void => {
+    useToastStore.getState().renewToast(id, updates);
   },
 
   /**
@@ -739,8 +882,14 @@ export const toast = {
 };
 
 // A loading toast waits on work of the session that just ended, which never settles; other toasts
-// (e.g. "Password updated" before a planned sign-out) stay.
+// (e.g. "Password updated" before a planned sign-out) stay. An error still waiting for a place is dropped: it would
+// first be seen in the next session, with this one's names and reasons, and a Retry on it would send this one's work.
+// One with no clock (an outage, a locked account) stays.
 onSessionEnd(() => {
+  useToastStore
+    .getState()
+    .toasts.filter((t) => t.isWaiting && isError(t) && !!t.duration)
+    .forEach((t) => toast.dismiss(t.id));
   useToastStore
     .getState()
     .toasts.filter((t) => t.variant === 'loading')

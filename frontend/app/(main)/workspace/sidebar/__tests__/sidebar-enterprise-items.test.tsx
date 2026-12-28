@@ -69,6 +69,7 @@ const LOCKED = [
   { label: NAV.groups, href: '/workspace/groups' },
   { label: NAV.tenants, href: '/workspace/tenants' },
   { label: NAV.scim, href: '/workspace/enterprise/scim' },
+  { label: NAV.webhooks, href: '/workspace/enterprise/webhooks' },
   { label: NAV.usage, href: '/workspace/enterprise/usage' },
   { label: NAV.auditLogs, href: '/workspace/enterprise/audit-logs' },
   { label: NAV.agentActivity, href: '/workspace/enterprise/agent-activity' },
@@ -118,7 +119,7 @@ describe('WorkspaceSidebar — Enterprise Edition pages', () => {
     expect(before(linkTo(NAV.tenants), linkTo(NAV.scim))).toBe(true);
   });
 
-  it('lists Groups, Tenants and SCIM under Overview, Audit logs then Agent activity last under Security, and Usage before Developer settings', () => {
+  it('lists Groups, Tenants and SCIM under Overview, Webhooks last under Integrations, Audit logs then Agent activity last under Security, and Usage before Developer settings', () => {
     renderSidebar();
 
     // The section and its one item share a name; the header is the one outside a link.
@@ -127,7 +128,7 @@ describe('WorkspaceSidebar — Enterprise Edition pages', () => {
     const inOrder = [
       header(SECTIONS.overview), linkTo(NAV.groups), linkTo(NAV.tenants), linkTo(NAV.scim),
       header(SECTIONS.ai), linkTo(NAV.aiModels), linkTo(NAV.prompts), linkTo(NAV.webSearch),
-      header(SECTIONS.integrations), linkTo(NAV.connectors), linkTo(NAV.actions), linkTo(NAV.mcpServers), linkTo(NAV.bots),
+      header(SECTIONS.integrations), linkTo(NAV.connectors), linkTo(NAV.actions), linkTo(NAV.mcpServers), linkTo(NAV.bots), linkTo(NAV.webhooks),
       header(SECTIONS.security), linkTo(NAV.authentication), linkTo(NAV.serviceAccounts), linkTo(NAV.mcpAccess), linkTo(NAV.auditLogs), linkTo(NAV.agentActivity),
       header(SECTIONS.system), linkTo(NAV.mail), linkTo(NAV.services),
       usageSection, linkTo(NAV.usage),

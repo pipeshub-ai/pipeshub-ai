@@ -52,6 +52,7 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: True,
     CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY: False,
     CONFIG.ENABLE_KH_SCOPE_LISTING: False,
+    CONFIG.ENABLE_KH_EXACT_TOTALS: False,
     CONFIG.ENABLE_API_TOOLSETS: False,
     CONFIG.ENABLE_CLASSIFY_ON_FIRST_USE: False,
     CONFIG.ENABLE_ARTIFACT_WRITE: False,
@@ -706,6 +707,14 @@ async def is_kh_scope_listing_enabled(config_service: Optional["ConfigurationSer
     if config_service is None:
         return False
     return await read_platform_feature_flag(CONFIG.ENABLE_KH_SCOPE_LISTING, config_service, use_cache=True)
+
+
+async def is_kh_exact_totals_enabled(config_service: Optional["ConfigurationService"]) -> bool:
+    """Whether All Records counts every item of a long list (``ENABLE_KH_EXACT_TOTALS``) or stops at a cap. Defaults to
+    DISABLED. Read on every listing page, through the config cache; a save in Labs invalidates it everywhere."""
+    if config_service is None:
+        return False
+    return await read_platform_feature_flag(CONFIG.ENABLE_KH_EXACT_TOTALS, config_service, use_cache=True)
 
 
 async def is_search_rerank_enabled(config_service: ConfigurationService | None = None) -> bool:

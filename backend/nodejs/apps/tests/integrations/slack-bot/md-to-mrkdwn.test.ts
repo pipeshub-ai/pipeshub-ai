@@ -7,6 +7,21 @@ describe('slack-bot/utils/md_to_mrkdwn headings', () => {
     expect(markdownToText('## Plan for C# ##  ')).to.equal('Plan for C#');
   });
 
+  for (const [markdown, heading] of [
+    ['# C#', 'C#'], ['## F#', 'F#'], ['# C# and F#  ', 'C# and F#'], ['# Title #', 'Title'], ['## Title ##', 'Title'],
+    ['# Title\t#', 'Title'], ['# Title ## #', 'Title ##'],
+  ] as const) {
+    it(`closing #s need a space or tab before them: ${JSON.stringify(markdown)}`, () => {
+      expect(markdownToSlackMrkdwn(markdown)).to.equal(`*${heading}*`);
+      expect(markdownToText(markdown)).to.equal(heading);
+    });
+  }
+
+  it('a heading of only #s is empty', () => {
+    expect(markdownToSlackMrkdwn('a\n## ##\nb')).to.equal('a\n\nb');
+    expect(markdownToText('## ##')).to.equal('');
+  });
+
   for (const convert of [markdownToSlackMrkdwn, markdownToText]) {
     it(`a long run of spaces inside one is read once: ${convert.name}`, () => {
       const started = process.cpuUsage();

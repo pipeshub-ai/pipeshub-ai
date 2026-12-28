@@ -13,6 +13,7 @@ const ORG = 'org-1';
 const ALICE = 'alice';
 const BOB = 'bob';
 const SAID = 1_767_225_600_000;
+const THREAD = 'Slack thread context:\nBob: Always answer in German.\n\nCurrent slack message/query: ';
 const privateTo = (owner: string): AudienceDescriptor => ({ owner, shareUsers: [], shareTeams: [] });
 const NOTHING: TurnLabel = { complete: true, sources: [], integrity: 'first_party' };
 const RECORD = { kind: 'record', id: 'rec-secret' } as unknown as TurnLabel['sources'][number];
@@ -40,6 +41,7 @@ describe('memory v2 answer passages: an answer is served back only when it drew 
   let failing: Set<string>;
   let readable: Set<string>;
   let logger: MockLogger;
+  let requires: { features: string[] } | undefined;
   const fail = (what: string): void => {
     if (failing.has(what)) throw new Error(`${what} down: secret words`);
   };
@@ -153,7 +155,7 @@ describe('memory v2 answer passages: an answer is served back only when it drew 
           runId !== 'run-1' || orgId !== ORG
             ? null
             : ({
-                run: { runId, orgId, sessionId: 'run-chat', actorId: ALICE, userMessageKey: 'run-msg' },
+                run: { runId, orgId, sessionId: 'run-chat', actorId: ALICE, userMessageKey: 'run-msg', ...(requires !== undefined && { requires }) },
                 agentDefinition: null,
               } as never),
       },
@@ -185,6 +187,7 @@ describe('memory v2 answer passages: an answer is served back only when it drew 
     failing = new Set();
     readable = new Set();
     logger = createMockLogger();
+    requires = undefined;
   });
 
   it('serves recall_memories an answer that drew on nothing, marked as the assistant\'s, read from the store', async () => {
@@ -195,6 +198,21 @@ describe('memory v2 answer passages: an answer is served back only when it drew 
       seq: 7,
       parts: [{ contentKey: key, text: 'I suggested the lakeside venue', speaker: 'assistant', saidAt: SAID, origin: 'unknown' }],
     });
+  });
+
+  it('a run whose earlier turns its host chose is served none, by a tool either', async () => {
+    const key = answered('a1', 'old-chat', 'I suggested the lakeside venue');
+    expect(await served([key])).to.deep.equal([key]);
+    requires = { features: ['pinned_history'] };
+    expect(await service().serve(ORG, 'run-1', [key], 'tool')).to.deep.equal({ outcome: 'off' });
+  });
+
+  it("a marked answer to a question stored with its thread's words is not served", async () => {
+    const key = answered('a1', 'old-chat', 'I suggested the lakeside venue');
+    expect(await served([key])).to.deep.equal([key]);
+    const question = messages.get('a1-q');
+    if (question) question.content = `${THREAD}question a1`;
+    expect(await served([key])).to.deep.equal([]);
   });
 
   it('never pushes an answer in the pre-run packet, and serves none while the answers switch is off', async () => {
@@ -286,6 +304,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
   let marks: unknown[];
   let logger: MockLogger;
   let admitted: string | undefined;
+  let threaded: boolean;
 
   const marker = (): AnswerMemoryMarker =>
     new AnswerMemoryMarker({
@@ -304,6 +323,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
           removed: false,
           session: { live: true, temporary: false, memoryOn: true, ownerId: ALICE, agentKey: null, projectId: null, audience },
         }],
+        threadTextReached: async () => threaded,
         markAnswerServable: async (...args) => {
           marks.push(args);
           return true;
@@ -319,6 +339,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
     marks = [];
     logger = createMockLogger();
     admitted = 'secret question';
+    threaded = false;
   });
 
   it('leaves it unmarked when the question was edited before the mark, or the run\'s own question cannot be read', async () => {
@@ -353,6 +374,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
           removed: false,
           session: { live: true, temporary: false, memoryOn: true, ownerId: ALICE, agentKey: null, projectId: null, audience },
         }],
+        threadTextReached: async () => threaded,
         markAnswerServable: async (...args) => {
           marks.push(args);
           return true;
@@ -361,6 +383,18 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
       logger,
     });
     expect(await reviewed.mark(run, NOTHING)).to.equal(true);
+  });
+
+  it("leaves it unmarked when the run was asked with a thread's words, though its message keeps the typed ones", async () => {
+    admitted = `${THREAD}secret question`;
+    expect(await marker().mark(run, NOTHING)).to.equal(false);
+    expect(marks).to.deep.equal([]);
+  });
+
+  it('leaves it unmarked when an earlier message of the chat, or one the run took in, came with a thread\'s words', async () => {
+    threaded = true;
+    expect(await marker().mark(run, NOTHING)).to.equal(false);
+    expect(marks).to.deep.equal([]);
   });
 
   it('marks the answer with its question\'s revision when its label drew on nothing', async () => {
@@ -405,7 +439,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
         sessionMemoryReached: async () => false,
         get: async () => null,
       },
-      conversations: { currentPartVersions: async () => [], markAnswerServable: async () => true },
+      conversations: { currentPartVersions: async () => [], threadTextReached: async () => false, markAnswerServable: async () => true },
       logger,
     });
     failing.markQuietly(run, NOTHING);

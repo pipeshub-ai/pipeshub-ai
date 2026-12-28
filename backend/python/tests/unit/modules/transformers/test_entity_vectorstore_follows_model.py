@@ -29,6 +29,7 @@ from app.modules.transformers.entity_vectorstore import (
 )
 from app.services.vector_db.models import ScrollWindowExceededError, VectorPoint
 from app.services.vector_db.precision_guard import PrecisionUnreadable
+from app.utils.llm import LLMUnavailableError
 from tests.support.embedding_config import (
     another_process,
     config_service,
@@ -607,6 +608,19 @@ class TestOneRecreateAtATime:
 
 
 class TestRecreateOnSwitch:
+    @pytest.mark.parametrize("held", [True, False])
+    async def test_only_a_plug_ins_hold_starts_no_retry_window(self, held: bool, monkeypatch) -> None:
+        store = _store(FakeEntityVectorDB(), config_service(SMALL_CONFIG))
+        monkeypatch.setattr("app.modules.transformers.entity_vectorstore.embedding_held", AsyncMock(return_value=held))
+        with patch.object(store, "_init_embeddings", AsyncMock(side_effect=LLMUnavailableError("paused", sent=False))), \
+                pytest.raises(LLMUnavailableError):
+            await store.embedding_fingerprint()
+        if held:
+            assert (await store.upsert_entities_batch([_topic()], merge_membership=False)).written == 1  # the hold ended
+        else:
+            with pytest.raises(VectorStoreError, match="failed recently"):
+                await store.upsert_entities_batch([_topic()], merge_membership=False)
+
     async def test_a_failed_point_read_fails_the_switch_and_is_retried(self, monkeypatch) -> None:
         """An unread collection may still hold the old model's vectors, so the
         new model is not adopted on the strength of a failed read."""

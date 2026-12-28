@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from typing import Any
 
 import pytest
 
+from app.connectors.core.attributes.values_passes import later_chunks
 from app.modules.attributes import coverage as cov
 from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.attributes.values_pass import CHUNK_SIZE, MAX_VALUE_PASSES
@@ -120,16 +120,20 @@ def test_carrying_indexed_lifts_no_stale_volatile_or_not_fetched_key() -> None:
     assert got[pushed_out.key] == cov.NOT_FETCHED
 
 
-def test_no_code_reads_values_chunks_past_the_first() -> None:
-    # Coverage carries `indexed` per key, which is right only while chunk 1 alone is read. A chunk pass over chunks 2+
-    # needs each key's chunk stored first, so an indexed key cannot move into a chunk its records were never read with.
-    app = Path(__file__).resolve().parents[4] / "app"
-    callers = sorted(str(p.relative_to(app)) for p in app.rglob("*.py")
-                     if "run_chunk_pass(" in p.read_text(encoding="utf-8") and p.name != "values_pass.py")
-    assert not callers, (f"{callers} call run_chunk_pass: store each key's values chunk (stored chunk placement) "
-                         "before any code reads chunks past the first")
-    body = (app / "modules" / "attributes" / "values_pass.py").read_text(encoding="utf-8")
-    assert body.count("run_chunk_pass(") == 1, "values_pass.py itself calls run_chunk_pass: store chunk placement first"
+def test_a_stored_chunk_holds_when_a_key_before_it_goes() -> None:
+    # Places are stored, not positional: removing a chunk-1 key frees a place there but moves no chunk-2 key into it,
+    # so a finished chunk 1 never makes a key read indexed whose values its records never had.
+    defs = [_defn(i, values_chunk=1 if i < CHUNK_SIZE else 2) for i in range(CHUNK_SIZE + 1)]
+    planned = cov.plan(defs[1:], {1})
+    assert planned[defs[-1].key] == cov.BUILDING
+    assert cov.chunk_of(defs[1:])[defs[-1].key] == 2
+
+
+def test_the_values_passes_read_the_stored_chunks_of_the_catalog() -> None:
+    # The background passes take each chunk's keys from the definitions, the same placement coverage plans with.
+    defs = [_defn(1, values_chunk=1), _defn(2, values_chunk=3), _defn(3, values_chunk=2), _defn(4, values_chunk=0)]
+    assert {c: [d.key for d in v] for c, v in later_chunks(defs).items()} == {2: [defs[2].key], 3: [defs[1].key]}
+    assert list(later_chunks(defs)) == [2, 3]
 
 
 # ---- the projector's overlay ------------------------------------------------------------------------------------------

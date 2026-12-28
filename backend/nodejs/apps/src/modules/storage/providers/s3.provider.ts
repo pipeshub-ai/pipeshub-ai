@@ -1198,33 +1198,24 @@ class AmazonS3Adapter implements StorageServiceInterface {
 
   async deleteTree(storagePath: string): Promise<StorageServiceResponse<void>> {
     try {
-      // List all objects with this prefix (across all pages) then delete them in batches
       const prefix = storagePath.endsWith('/')
         ? storagePath
         : `${storagePath}/`;
-      const allObjects = await this._listAllObjects(prefix);
-
-      // Batch delete in chunks of 1000 (S3 DeleteObjects API limit)
-      for (let i = 0; i < allObjects.length; i += 1000) {
-        const batch = allObjects.slice(i, i + 1000);
-        const result = await this.s3
-          .deleteObjects({
+      // A page at a time: the list of a large connector's folder alone would fill the heap.
+      let next: string | undefined;
+      do {
+        const page = await this.s3
+          .listObjectsV2({
             Bucket: this.bucketName,
-            Delete: { Objects: batch.map((o) => ({ Key: o.Key! })) },
+            Prefix: prefix,
+            ...(next && { ContinuationToken: next }),
           })
           .promise();
-        // DeleteObjects resolves even when individual keys fail (e.g. AccessDenied).
-        if (result.Errors && result.Errors.length > 0) {
-          throw new StorageUploadError(
-            'Failed to delete some objects from S3',
-            {
-              originalError: result.Errors.slice(0, 10)
-                .map((e) => `${e.Key}: ${e.Code} ${e.Message ?? ''}`.trim())
-                .join('; '),
-            },
-          );
-        }
-      }
+        await this.deleteObjects(
+          (page.Contents ?? []).flatMap((o) => (o.Key ? [o.Key] : [])),
+        );
+        next = page.IsTruncated ? page.NextContinuationToken : undefined;
+      } while (next);
 
       // Also try to delete the exact key in case storagePath itself is a file
       try {

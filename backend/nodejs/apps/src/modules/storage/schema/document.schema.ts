@@ -229,13 +229,17 @@ DocumentSchema.index({ orgId: 1, documentPath: 1, _id: 1 });
 // Lets a retried create find what its first attempt made, and settles two
 // attempts racing each other. Keys are per principal (initiatorUserId, null for
 // service tokens). Partial, so documents without a key are exempt.
-DocumentSchema.index(
+export const UPLOAD_KEY_INDEX: [
+  Record<string, 1>,
+  { unique: true; partialFilterExpression: Record<string, unknown> },
+] = [
   { orgId: 1, initiatorUserId: 1, idempotencyKey: 1 },
   {
     unique: true,
     partialFilterExpression: { idempotencyKey: { $type: 'string' } },
   },
-);
+];
+DocumentSchema.index(...UPLOAD_KEY_INDEX);
 // One document per set key (`artifactSet.rev`: a revision's shared set, or a
 // stored write's own `{rev}-{writeId}`), so two presigns of the same set racing
 // each other settle on one. Its prefix also serves listing and purging a virtual
@@ -250,6 +254,16 @@ DocumentSchema.index(
     },
   },
 );
+
+// Finds a connector's documents by their `connectorId` tag, in id order (its storage release). The org first: the
+// release's delete names a tag but no org, so it cannot leave the ids it is given for this index. Last: an upgrade builds
+// it over every stored row, after the unique indexes above.
+DocumentSchema.index({
+  orgId: 1,
+  'customMetadata.key': 1,
+  'customMetadata.value': 1,
+  _id: 1,
+});
 
 // Create and export the model
 export const DocumentModel = mongoose.model<DocumentModel>(

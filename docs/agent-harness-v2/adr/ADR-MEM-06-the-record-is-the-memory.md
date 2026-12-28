@@ -346,9 +346,15 @@ Invariants, each checked at the moment of serving:
 - Export and the Memories page show a person their own statements and feed no model; there the author is enough.
   They are not run recall and never call the serve gate, which answers "off" for a paused person and needs the
   run's conversation: pause keeps a person's memories for them to see, edit and delete.
-- Person memory reaches a run of an agent the person did not author only if the person turned that on for the
-  agent. The built-in assistant is always allowed. Consent is asked again when someone other than the consented
-  author edits the agent's instructions.
+- Person memory reaches a run of an agent only if the person owns the agent and published the version that is
+  running, or turned that on for the agent as it is now; a version with no recorded publisher counts as published by
+  someone else. Owning alone is not enough: a member's removal hands their agents to an heir and publishes nothing,
+  so the heir's memory stays out of instructions they did not write. An owner whose running version names no
+  publisher (one migrated from before versions) gets their memory there only once they publish a changed version
+  of their own, since a save that changes nothing publishes no version (PR #9251). The built-in assistant is always
+  allowed. An opt-in is bound to the version it was given for: it lapses when a new version is published. A new
+  version the owner published themselves needs no opt-in, by the owner rule above; any other new version needs a
+  new one.
 - A batched read of the conversation store (messages before sessions where they are separate reads, so a change
   between them is seen in its newer state) confirms that a holder's part version is current, in a
   conversation that exists and has memory on, and returns its scope and audience. Where they are separate reads,
@@ -447,10 +453,11 @@ memory context shaper applies and re-checks it on every model call, the response
 Invariants:
 
 - On every top-level run of a person who has memory that the serve gate allows (the built-in assistant, or an
-  agent the person opted in for, under a readable policy), without any cue word: the standing layer, with a line
+  agent the person owns and published the running version of, or opted in for, under a readable policy), without
+  any cue word: the standing layer, with a line
   saying that memory exists; once the pollution gate has passed, the cards that pass a relevance floor, or a
-  statement that it looked and found none; and the memory tools. The rules below narrow this: no agent without
-  opt-in, the hook deadline, child runs and engines.
+  statement that it looked and found none; and the memory tools. The rules below narrow this: no agent the E7
+  agent rule refuses, the hook deadline, child runs and engines.
 - A card is the typed text of the person's own message part, or a claim that is an event, a state, a total or a
   typed preference; first-party, not contextual, not a destination or endorsement. Pasted and unmarked text
   inside a part is left out. Episodes count, not only stated preferences.
@@ -460,7 +467,8 @@ Invariants:
   floor; did not look, with the reason. The last is never shown as the second.
 - A card already given in a conversation is not given again. The search uses the request and the person's
   previous message.
-- In a run of an agent the person has not opted in for, nothing of memory appears: no line, no card, no tool.
+- In a run of an agent the E7 agent rule refuses (one the person neither owns and published the running version
+  of nor opted in for), nothing of memory appears: no line, no card, no tool.
 - A pushed item passes the same serve gate as a pulled one (E7): the audience rule, the agent rule, the flow
   rule and the budget apply unchanged.
 - An item is given in full, never as a snippet that needs a second call. Results are filled one per
@@ -1041,6 +1049,15 @@ E11's pre-run push of the person's earlier words (the memory packet, `harness_co
   references and a hash in the journal, left in history and re-resolved through the gate on each request); "found
   nothing" only when the index has caught up and every leg ran; otherwise the fixed note that memory could not be
   checked. Memory off gives the model nothing. A passage an earlier note of the conversation gave is not given again.
+- **Not the conversation's own words.** E11's "a card already given is not given again" also covers words the request
+  already holds: a passage whose text, whitespace collapsed, is found whole in a typed message of the same speaker in
+  the history the run's first request starts from (the driver's rendered history, compactions applied, notes left
+  out), or in the run's input, is left out after the gate answers and before the budget, so it takes no budget and
+  leaves no reference. The test reads the rendered result, so no replay rule is copied: a turn replayed whole holds
+  all its passages, a cut turn only those in its kept head, imported and pinned turns theirs; a compacted or dropped
+  turn holds none and is memory again. A history that cannot be rendered leaves nothing out. Only echoes: the slot is
+  `none`. The `memory.packet` line counts them (`echoed`). `recall_memories` applies the same test to the request
+  its call belongs to, replaced on each request by the shaper.
 - **Flow rule.** A run's packet that gave passages makes its session private (`SessionSourceLedger`, from the pre-run
   slot), as a recalled memory does.
 - **Not built:** the person's assistant answers in the pushed packet (E11; `recall_memories` serves them, below); paste
@@ -1125,6 +1142,20 @@ under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet'
   answers written before the switch, imported or seeded without a harness label.
 
 ## Deviations
+
+- **The echo test's known limits** (memory packet). (1) The history is read at pre-run, so a reduction journaled
+  between pre-run and the first request can compact a turn the packet treated as held; `recall_memories` and the next
+  run give it back. (2) Echoes still take candidate slots, as before (the search cannot leave them out); a refill is
+  built only if passages of other conversations are measured as crowded out. (3) Words typed again in another
+  conversation are left out with the echo: only their earlier date is lost. (4) With the context compiler on, no host
+  seam sees the compiled request, so `recall_memories` leaves out no echo there; the pushed packet still does.
+  (5) On the shaped path the history read at pre-run is not yet the first request: the turn shaper's in-request
+  compaction and sliding window (never journaled) run after it, so a turn they summarise or evict still counts as held
+  and the packet withholds it. `recall_memories` reads the request after the shaper and gives it back; the packet's
+  filter moves to the first request if measurement shows this.
+  (6) A resumed attempt has shaped no request yet, so a `recall_memories` call it dispatches before its first request
+  leaves out no echo (one repeated passage, nothing lost). A run that carries the person's `/compact` counts nothing as
+  held at pre-run, since the compaction runs between pre-run and the first request.
 
 - **`recall_memories` journals the passages' words** (B2), against E13 and ADR-MEM-05 D11, which want tool-result
   events of memory to hold references. No tool-result note exists in the kernel (it would be a new fold version), and

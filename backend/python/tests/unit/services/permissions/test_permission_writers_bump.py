@@ -182,6 +182,11 @@ NO_BUMP = {
     "agents/agent_purge.py::purge_agent": AGENT,
     "agents/agent_purge.py::purge_template": AGENT,
     "agents/knowledge_cleanup.py::_drop_one": AGENT,
+    "connectors/services/late_write_sweep.py::_delete_late_nodes":
+        "the groups and roles a late sync wrote for a connector that is gone: what they gave access to went with it",
+    "connectors/services/late_write_sweep.py::_delete_link_state": "the link reconciler's note about a connector that is gone: no grant",
+    "services/janitor/tasks/crm_orphans.py::sweep_page":
+        "the CRM links of people and accounts nothing uses any more: no access query reads them, and a node that holds a grant stays",
     "agents/agent_loop/skills/graph_store.py::_erase_skill": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
     "agents/agent_loop/skills/graph_store.py::move_skills": AGENT,

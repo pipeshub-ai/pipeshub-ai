@@ -1,7 +1,8 @@
-import axios, { AxiosError, InternalAxiosRequestConfig, isAxiosError } from 'axios';
+import axios, { AxiosError, AxiosRequestConfig, InternalAxiosRequestConfig, isAxiosError } from 'axios';
 import { useAuthStore } from '@/config';
 import { ErrorType, extractApiErrorMessage, processError, ProcessedError } from './api-error';
 import { showErrorToast } from './error-toast';
+import { endFailureNotices, markFailedRequest, nextMoment } from './error-description';
 import {
   refreshOrSignOut,
   sessionOver,
@@ -13,6 +14,7 @@ import {
 } from './token-refresh';
 import { renewForAppSession } from './app-session-renewal';
 import { captureSession } from './session-cache';
+import { requestKeyOf } from './request-fingerprint';
 import { sessionUnavailableMessage } from './session-notice';
 import { missingSetupOf, watchSetupRequired } from './setup-required';
 import { i18n } from '@/lib/i18n';
@@ -33,6 +35,8 @@ declare module 'axios' {
      * arrives after it ended is dropped. Do not set it or copy it into another request.
      */
     sessionCurrent?: () => boolean;
+    /** @internal Set by apiClient itself: when the request was sent, to order it against failures. */
+    sentAt?: number;
   }
 }
 
@@ -114,10 +118,14 @@ export async function decodeErrorBody(data: unknown): Promise<unknown> {
   }
 }
 
+/** Which request this is, for the notices about it. No body is kept: see `requestKeyOf`. */
+const keyOf = (config: AxiosRequestConfig) => requestKeyOf(config, apiClient.getUri(config));
+
 function rejectShown(
   processedError: ProcessedError,
-  config: { suppressErrorToast?: boolean | ((error: ProcessedError) => boolean) } | undefined,
+  config: AxiosRequestConfig | undefined,
 ): Promise<never> {
+  if (config) markFailedRequest(processedError, keyOf(config), config.sessionCurrent ?? (() => true));
   const suppress = config?.suppressErrorToast;
   const suppressed = typeof suppress === 'function' ? suppress(processedError) : suppress;
   if (!suppressed && missingSetupOf(processedError) === null) {
@@ -162,6 +170,8 @@ apiClient.interceptors.request.use(
   async (config) => {
     // Kept on the 401 retry, which passes the same config back in.
     config.sessionCurrent ??= captureSession();
+    // Set on every send, the 401 retry included.
+    config.sentAt = nextMoment();
     config.baseURL = getApiBaseUrl();
     applyElectronOverrides(config);
 
@@ -196,8 +206,10 @@ apiClient.interceptors.request.use(
         accessToken = refreshed;
       }
       // No answer: send with the token we have and let the server decide, unless it has run out.
-      // The "Reconnecting…" notice says it already, and one toast shows at a time: no error toast in its place.
+      // The "Reconnecting…" notice says it already: no error toast beside it.
       else if (isTokenExpired(accessToken, 0)) return Promise.reject(sessionUnavailable());
+      // It leaves only now: its success also answers a failure that came during the wait.
+      config.sentAt = nextMoment();
     }
 
     if (accessToken) {
@@ -217,7 +229,14 @@ apiClient.interceptors.request.use(
 // All concurrent 401s collapse onto the same in-flight refresh via the
 // shared lock in `token-refresh.ts`.
 apiClient.interceptors.response.use(
-  (response) => (sessionEnded(response.config) ? dropped() : response),
+  (response) => {
+    if (sessionEnded(response.config)) return dropped();
+    // A caller may accept another status as an answer, which is not the request succeeding: an error, or a 304, which
+    // says that a kept copy is still good and downloads nothing.
+    const { sentAt } = response.config;
+    if (response.status < 300 && sentAt !== undefined) endFailureNotices(keyOf(response.config), sentAt);
+    return response;
+  },
   async (error: AxiosError) => {
     // A rejection from the request interceptor lands here too, with no
     // request config; it is already the error the caller should see.

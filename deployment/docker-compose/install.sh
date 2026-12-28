@@ -4706,6 +4706,8 @@ show_status() {
   printf '\n'
   health="$(day2_compose exec -T pipeshub-ai curl -sf --max-time 10 http://localhost:3000/api/v1/health/services 2>/dev/null)" || health=""
   if [[ -n "$health" ]]; then printf 'Services: %s\n' "$health"; fi
+  # The install's last lines print it too, but they scroll away before the first account is created.
+  setup_token show
   if app_is_healthy >/dev/null; then success "PipesHub is healthy."; return 0; fi
   error "PipesHub is not healthy. Look at: ./install.sh --logs pipeshub-ai"
   return 1
@@ -6989,7 +6991,9 @@ fi
 # --print-env-only: show the compose command and exit
 if $FLAG_PRINT_ENV_ONLY; then
   persist_requested_image_source
-  _ca_image="${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}"
+  # The image the printed command starts: the digest .env pins, else the tag.
+  _ca_image="$(env_resolved PIPESHUB_APP_PINNED)"
+  _ca_image="${_ca_image:-${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}}"
   _ca_bundle_step=""
   if [[ -f "$CA_COMPOSE_FILE" ]] && ! ca_bundle_is_current "$CA_DIR"; then
     if docker image inspect "$_ca_image" >/dev/null 2>&1; then
@@ -6997,7 +7001,7 @@ if $FLAG_PRINT_ENV_ONLY; then
     else
       # This mode starts nothing, so it does not pull either; the bundle is
       # built by the printed command once the image is on this host.
-      _ca_bundle_step="docker run --rm -i --network none --entrypoint python3 ${_ca_image} -c '${CA_BUNDLE_PY}' <${CA_DIR}/custom-ca.pem >${CA_DIR}/ca-bundle.pem.tmp && chmod 644 ${CA_DIR}/ca-bundle.pem.tmp && mv ${CA_DIR}/ca-bundle.pem.tmp ${CA_DIR}/ca-bundle.pem && cp ${CA_DIR}/custom-ca.pem ${CA_DIR}/ca-bundle.src.pem || rm -f ${CA_DIR}/ca-bundle.pem.tmp"
+      _ca_bundle_step="docker run --rm -i --network none --entrypoint python3 $(printf '%q' "$_ca_image") -c '${CA_BUNDLE_PY}' <${CA_DIR}/custom-ca.pem >${CA_DIR}/ca-bundle.pem.tmp && chmod 644 ${CA_DIR}/ca-bundle.pem.tmp && mv ${CA_DIR}/ca-bundle.pem.tmp ${CA_DIR}/ca-bundle.pem && cp ${CA_DIR}/custom-ca.pem ${CA_DIR}/ca-bundle.src.pem || { rm -f ${CA_DIR}/ca-bundle.pem.tmp; false; }"
     fi
   fi
   _build_flag=""
@@ -7131,6 +7135,22 @@ snapshot_restarts() {
   done
 }
 
+# How many of a container's restarts happened since the snapshot. args: id restart-count started-at. The id may be
+# longer than the snapshot's: `docker compose ps` prints it whole, `docker ps` shortened.
+restarts_this_run() {
+  local base_count base_running base_started
+  # A container this run created or recreated is not in the snapshot, so all of its restarts are this run's.
+  read -r base_count base_running base_started < <(printf '%s' "${_RESTART_BASELINE:-}" \
+    | awk -v i="$1" 'index(i, $1)==1 && !n++{print $2, $3, $4}') || true
+  if [[ -n "${base_started:-}" && "$3" == "$base_started" ]]; then
+    echo 0  # not started during this run, so none of its restarts are this run's
+  elif [[ "${base_running:-}" == true ]]; then
+    echo $(( ${2:-0} - ${base_count:-0} ))
+  else
+    echo "${2:-0}"
+  fi
+}
+
 # Restarts accumulated since the snapshot. An id absent from the baseline is a
 # container this run created or recreated, so all of its restarts are ours.
 # Cheap -- one inspect per container, no probing -- so the healthy path can call
@@ -7174,6 +7194,9 @@ MONGO_BACKUP_DIR="${SCRIPT_DIR}/backups"
 # entry at its end; Redis then refuses to start ("Bad file format reading the append only file"), and all Compose
 # reports is that redis is unhealthy.
 REDIS_AOF_HEAL_TRIED=false
+# What a repair of the log did, for the report of a start that still fails: the copy made before the cut, and its size.
+_REDIS_AOF_BACKUP=""
+_REDIS_AOF_CUT=""
 REDIS_AOF_MANIFEST=/data/appendonlydir/appendonly.aof.manifest
 
 # True when no running container mounts the volume; otherwise says why the log is being left alone.
@@ -7259,12 +7282,14 @@ repair_redis_aof() {
   # Checked again: the prompt can wait for minutes, and a container started meanwhile would be appending while --fix
   # cuts. shortcut: one can still start between this check and --fix; Docker has no volume lock to close that.
   redis_volume_unused "$volume" || return 1
+  _REDIS_AOF_BACKUP="$backup"
   # --fix asks before it truncates; the answer was given above.
   if ! printf 'y\n' | docker run --rm -i --network none -v "${volume}:/data" --entrypoint redis-check-aof "$image" \
       --fix "$REDIS_AOF_MANIFEST" >/dev/null 2>&1; then
     warn "redis-check-aof --fix failed. The original log is in ${backup}."
     return 1
   fi
+  _REDIS_AOF_CUT="$cut"
   success "Cut the last ${cut} bytes of ${file}. The original log is in ${backup}."
   return 0
 }
@@ -8255,6 +8280,59 @@ no_build_when_images_cached() {
   [[ -z "$unchecked" ]] || warn "Cannot check that${unchecked} was built from this checkout: Compose rebuilds it on every up (pull_policy: build), and only the migration image records its source. Compose builds it, which needs the internet; on an air-gapped host, set its pull_policy to missing in your override so the loaded image is used (air-gapped-install.md)."
   [[ -n "$missing$other$unread$unchecked" ]] || _UP_ARGS=(--no-build)
 }
+# `docker compose` for this install, to be pasted into a shell.
+compose_shown() { printf 'docker compose %s -p %s --env-file %q' "$COMPOSE_FILES_SHOWN" "$PROJECT_NAME" "$ENV_FILE"; }
+say_database_wait() {
+  info "A database with a lot to read back can take up to 10 minutes on a slow disk; Compose shows it as Waiting. To follow it: $(compose_shown) logs -f"
+}
+# After a failed start: which stores are why. One that is running and has not restarted may only need longer, and a
+# second run then succeeds; one that exited or restarts has failed, and waiting will not help it.
+report_unready_stores() {
+  local stores="arango etcd kafka-1 mongodb neo4j postgres qdrant redis zookeeper"
+  local svc cid state health restarts code started how compose
+  compose="$(compose_shown)"
+  for svc in $stores; do
+    # A Docker that does not answer must not end the script here: the caller still has to say what to do.
+    cid="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" ps -a -q "$svc" 2>/dev/null | sed -n 1p)" || cid=""
+    [[ -n "$cid" ]] || continue
+    state=""; health=""; restarts=""; code=""; started=""
+    read -r state health restarts code started <<<"$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}} {{.State.ExitCode}} {{.State.StartedAt}}' "$cid" 2>/dev/null)" || true
+    [[ -n "$state" ]] || continue
+    # A paused container keeps the health it had, so it is asked about first.
+    if [[ "$state" == paused ]]; then
+      warn "${svc} is paused. Resume it, then run the same command again: ${compose} unpause ${svc}"
+      continue
+    fi
+    [[ "$health" != healthy ]] || continue
+    how=""
+    restarts="$(restarts_this_run "$cid" "$restarts" "$started")"
+    if [[ "$state" == restarting ]] || (( restarts > 0 )); then
+      how="restarted ${restarts} times"
+      [[ "$state" == running ]] || how="${how}, last exit code ${code}"
+    elif [[ "$state" == exited || "$state" == dead ]]; then
+      how="exit code ${code}"
+    fi
+    if [[ -n "$how" ]]; then
+      error "${svc} keeps stopping (${how}): it is failing, not only slow. Fix what its log shows, then run again:"
+      error "  ${compose} logs ${svc}"
+    elif [[ "$state" == created ]]; then
+      warn "${svc} was created but never started: something it waits for was not ready, or Docker could not start it"
+      warn "(the messages above say which). Fix that, then run the same command again."
+    elif [[ "$state" == running && "$health" != none ]]; then
+      warn "${svc} is not ready yet. It has not stopped; a large store, or a slow disk, can need longer."
+      [[ "$svc" == redis && -n "${_REDIS_AOF_BACKUP:-}" ]] || warn "Nothing was deleted: its data is where it was."
+      warn "When \`docker compose -p ${PROJECT_NAME} ps ${svc}\` shows healthy, run the same command again."
+      warn "Its progress (look there for errors too): ${compose} logs -f ${svc}"
+    fi
+  done
+  # The one thing a start here changes in a store's data, and only when asked to: said again, after everything else.
+  if [[ -n "${_REDIS_AOF_CUT:-}" ]]; then
+    warn "This run repaired Redis's append-only log: the last ${_REDIS_AOF_CUT} bytes of it were cut."
+    warn "The log as it was is in ${_REDIS_AOF_BACKUP:-}"
+  elif [[ -n "${_REDIS_AOF_BACKUP:-}" ]]; then
+    warn "This run tried to repair Redis's append-only log, and that failed. The log as it was is in ${_REDIS_AOF_BACKUP}"
+  fi
+}
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
 # Start the stack, healing a MongoDB rseq segfault or a damaged Redis log once if
@@ -8744,6 +8822,7 @@ if $_USE_BUILD; then
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
   preflight_gvisor_engines
   upgrade_qdrant_storage
+  say_database_wait
   prepare_mongo_for_launch
   persist_requested_image_source
   prepare_sandbox_plane
@@ -8753,6 +8832,7 @@ if $_USE_BUILD; then
   remove_withdrawn_containers before-start
   if ! compose_up_with_mongo_heal "up --build" --build; then
     [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
+    report_unready_stores
     die "Fix the error above and re-run install.sh."
   fi
 else
@@ -8821,7 +8901,7 @@ else
     pin_release_image app "$_app_pin_before" require true >/dev/null || exit 1
   fi
   # After the signature check, so the bundle is never cut from an image that failed it.
-  ensure_ca_bundle "$_APP_IMAGE"
+  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
   # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
@@ -8829,6 +8909,7 @@ else
   # While the app still runs, which says what it is on; a storage upgrade stops it.
   record_previous_image
   upgrade_qdrant_storage
+  say_database_wait
   prepare_mongo_for_launch
   persist_requested_image_source
   prepare_sandbox_plane
@@ -8841,6 +8922,7 @@ else
   if ! compose_up_with_mongo_heal "up"; then
     [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     update_helper --remove-if-off
+    report_unready_stores
     die "Fix the error above and re-run install.sh."
   fi
 fi
@@ -8902,18 +8984,11 @@ check_host_reachable() {
 # OOM), 139 = segfault. Output is one indented line per offending container.
 CRASH_LOOP_THRESHOLD=4
 crash_looping_containers() {
-  local id name count started base_count base_running base_started exit_code
+  local id name count started exit_code
   for id in $(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" 2>/dev/null); do
     read -r count started < <(docker inspect "$id" --format '{{.RestartCount}} {{.State.StartedAt}}' 2>/dev/null \
       || echo 0 -)
-    # A container this run created or recreated has a new id, so all of its restarts are this run's.
-    read -r base_count base_running base_started < <(printf '%s' "${_RESTART_BASELINE:-}" \
-      | awk -v i="$id" '$1==i && !n++{print $2, $3, $4}') || true
-    if [[ -n "${base_started:-}" && "$started" == "$base_started" ]]; then
-      continue  # not started during this run, so none of its restarts are this run's
-    elif [[ "${base_running:-}" == true ]]; then
-      count=$(( ${count:-0} - ${base_count:-0} ))
-    fi
+    count="$(restarts_this_run "$id" "${count:-0}" "$started")"
     if [[ "${count:-0}" -ge "$CRASH_LOOP_THRESHOLD" ]]; then
       name="$(docker inspect "$id" --format '{{.Name}}' 2>/dev/null | sed 's#^/##')"
       exit_code="$(docker inspect "$id" --format '{{.State.ExitCode}}' 2>/dev/null || echo '?')"

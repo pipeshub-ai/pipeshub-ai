@@ -5,6 +5,7 @@
  *
  * - its label drew on nothing (`answerDrewOnNothing`);
  * - the session's journal says no read went unnamed and the question brought nothing (`unnamedReads(..., true)`);
+ * - no message of the conversation came with what its Slack thread says (`threadTextReached`), nor did the run's own;
  * - no memory reached any run of the conversation (an earlier packet note stays in its history);
  * - the conversation is its person's alone, so the answer cannot restate another member's words.
  *
@@ -16,6 +17,7 @@ import type {
   AnswerQuestionRef,
   ConversationRepository,
 } from '../../../libs/repositories/conversation';
+import { carriesThreadText } from '../../../libs/utils/thread-text';
 import { answerDrewOnNothing, audienceShared } from '../domain/memory-answers';
 import { storedQuestion } from '../domain/commands';
 import type { HarnessRun } from '../domain/execution';
@@ -34,6 +36,7 @@ export interface AnswerMemoryMarkerDeps {
   >;
   conversations: {
     currentPartVersions: ConversationRepository['currentPartVersions'];
+    threadTextReached: ConversationRepository['threadTextReached'];
     markAnswerServable(
       orgId: string,
       sessionId: string,
@@ -82,6 +85,9 @@ export class AnswerMemoryMarker {
       return false;
     if (await this.deps.executions.sessionMemoryReached(orgId, sessionId))
       return false;
+    // An earlier turn, or a message the run took in: the answer may repeat words whose sources nobody names.
+    if (await this.deps.conversations.threadTextReached(orgId, sessionId))
+      return false;
     const [asked, [question]] = await Promise.all([
       this.deps.executions.get(orgId, runId),
       this.deps.conversations.currentPartVersions(orgId, [run.userMessageKey]),
@@ -90,6 +96,8 @@ export class AnswerMemoryMarker {
     if (
       question === undefined ||
       typeof asked?.input?.query !== 'string' ||
+      // Its message keeps the typed words alone; the answer was given those of the thread too.
+      carriesThreadText(asked.input.query) ||
       storedQuestion(asked.input.query, asked.input.command) !==
         question.content ||
       question.removed ||

@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 
 import { isElectron } from '@/lib/electron';
 
+import { useCanHover } from './use-can-hover';
 import { useChatSpeechConfig } from './use-chat-speech-config';
 import { useServerSpeechRecognition } from './use-server-speech-recognition';
 import { useSpeechRecognition } from './use-speech-recognition';
@@ -75,9 +76,24 @@ function isEdgeBrowser(): boolean {
 export function useChatSpeechRecognition(
   options: UseChatSpeechRecognitionOptions = {}
 ): UseChatSpeechRecognitionReturn {
-  const { hasStt, isLoading, checkFailed } = useChatSpeechConfig();
-
   const browser = useSpeechRecognition(options);
+  // In Electron the browser path is non-functional regardless of what
+  // `window.SpeechRecognition` reports: Chromium ships the API surface,
+  // but the upstream Google speech endpoint rejects requests from the
+  // `app://` origin / missing API key, so the recognizer ends ~instantly
+  // after `start()`. Brave and Edge should also use the configured server STT
+  // route instead of the browser recognizer. Some browsers expose no
+  // recognizer at all. Surface these cases to the UI so the mic button can be
+  // disabled with an explanatory "configure STT" tooltip instead of silently
+  // failing. A probe that failed is not "no provider": the tooltip then says
+  // the check could not be made, not to configure a model that may be set.
+  const requiresServerStt =
+    isElectron() || isBraveBrowser() || isEdgeBrowser() || !browser.isSupported;
+  // A pointer passes over the message box first, which asks. A finger comes to the microphone without a warning, and a
+  // dictation started before the answer is there goes to the browser's own recognizer.
+  const canHover = useCanHover();
+  const { hasStt, isLoading, checkFailed } = useChatSpeechConfig({ shown: requiresServerStt || !canHover });
+
   const server = useServerSpeechRecognition({
     lang: options.lang,
     onError: options.onError,
@@ -118,18 +134,6 @@ export function useChatSpeechRecognition(
     if (!activeListening) setStarted(null);
   }, [activeReset, activeListening]);
 
-  // In Electron the browser path is non-functional regardless of what
-  // `window.SpeechRecognition` reports: Chromium ships the API surface,
-  // but the upstream Google speech endpoint rejects requests from the
-  // `app://` origin / missing API key, so the recognizer ends ~instantly
-  // after `start()`. Brave and Edge should also use the configured server STT
-  // route instead of the browser recognizer. Some browsers expose no
-  // recognizer at all. Surface these cases to the UI so the mic button can be
-  // disabled with an explanatory "configure STT" tooltip instead of silently
-  // failing. A probe that failed is not "no provider": the tooltip then says
-  // the check could not be made, not to configure a model that may be set.
-  const requiresServerStt =
-    isElectron() || isBraveBrowser() || isEdgeBrowser() || !browser.isSupported;
   const unavailableReason: UseChatSpeechRecognitionReturn['unavailableReason'] =
     requiresServerStt && !wantServer
       ? isLoading
