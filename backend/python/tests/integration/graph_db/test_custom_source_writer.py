@@ -629,22 +629,23 @@ async def test_an_address_on_hold_waits_and_no_answer_is_an_error(s: Source, mon
     assert await s.record("other") is None
 
 
-async def test_the_open_deletes_reach_everything_above_their_roots(
+async def test_the_open_deletes_reach_everything_above_and_below_their_roots(
     s: Source, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await s.writer.apply(s.ctx, [
         box("outer"), box("inner", parent="outer"), box("sub", parent="inner"), box("aside"),
+        box("under_it", parent="sub"),
         doc("page", container="outer"),
     ])
     row = await s.row("container", "sub")
     async with s.processor.write_transaction() as tx:
         await tx.lock_ingest_rows(s.org, s.conn, [RowKey(row.id, "container", "sub")])
         await tx.save_ingest_rows(s.org, [dataclasses.replace(row, state="deleting")])
-    seen: dict[str, bool] = {}
+    seen: dict[str, tuple[bool, bool]] = {}
     facts = writer.Facts
 
     def spy(**kwargs: Any) -> Any:  # noqa: ANN401
-        seen[current[0]] = kwargs["deleting_below"]
+        seen[current[0]] = (kwargs["deleting_below"], kwargs["deleting_above"])
         return facts(**kwargs)
 
     monkeypatch.setattr(writer, "Facts", spy)
@@ -654,11 +655,15 @@ async def test_the_open_deletes_reach_everything_above_their_roots(
         ("inner", box("inner", "ann", version=2, parent="outer")),
         ("aside", box("aside", "ann", version=2)),
         ("page", doc("page", "ann", version=2, container="outer")),
+        ("under", doc("under", "ann", container="under_it")),
         ("group", Change("group", "team", version=1, content=Content(title="t"), access=access(1, "none", "ann"))),
     ):
         current[0] = name
         await s.writer.apply(s.ctx, [entry])
-    assert seen == {"outer": True, "inner": True, "aside": False, "page": False, "group": True}
+    assert seen == {
+        "outer": (True, False), "inner": (True, False), "aside": (False, False), "page": (False, False),
+        "under": (False, True), "group": (True, False),
+    }
 
 
 # -- crashes -----------------------------------------------------------------------------------------------------

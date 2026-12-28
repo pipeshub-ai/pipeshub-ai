@@ -776,6 +776,95 @@ def test_nothing_is_written_to_an_entry_that_is_being_deleted(w: MemoryWriter) -
     assert w.links[("item", "i")].grants == {ANN}
 
 
+@pytest.fixture
+def half_deleted(w: MemoryWriter) -> MemoryWriter:
+    """``top`` with a reader, ``mid`` and ``low`` in it; ``top`` is on its way out and still has its reader."""
+    saved(w.push(box("top", 1, access(1, "none", BOB))))
+    saved(w.push(box("mid", 1, access(1, "parent"), parent="top")))
+    saved(w.push(box("low", 1, access(1, "none", ANN), parent="mid")))
+    put(w, id_="in", acc=access(10, "none", ANN), container="mid")
+    put(w, id_="both", acc=access(10, "container", ANN, combine="all"), container="mid")
+    put(w, id_="out", acc=access(10, "container"))
+    assert saved(w.delete("container", "top", 20, cascade=True)).writes.row.state == "deleting"
+    assert w.readers("container", "mid") == {"bob"}, "the delete has not got to it yet"
+    return w
+
+
+@pytest.mark.parametrize("change", [
+    item("new", 30, container="mid", parent=None, access=access(30, "container")),
+    box("new", 30, access(30, "parent"), parent="mid"),
+    item("new", 30, container="mid", parent="in", access=access(30, "container", CAT)),
+    Change("item", "in", access=access(30, "container")),
+    Change("item", "both", access=access(30, "container", ANN)),
+    Change("item", "both", access=access(30, "container", BOB, combine="all")),
+    box("low", 30, access(30, "parent", ANN), parent="mid"),
+    item("out", 30, container="mid", parent=None, access=access(30, "container")),
+], ids=["new-item", "new-container", "new-item-under-an-item", "inherits-again", "all-to-any", "named-under-all", "a-container", "moves-in"])
+def test_nobody_gets_in_through_what_is_being_deleted(half_deleted: MemoryWriter, change: Change) -> None:
+    w = half_deleted
+    assert refused(nothing_changed(w, lambda: w.push(change)), "entity_deleting").error.retryable
+    assert "bob" not in w.readers(change.entity, change.external_id)
+    w.finish_jobs()
+    assert w.state("container", "mid") == "deleted"
+
+
+def test_a_change_call_lets_nobody_in_through_what_is_being_deleted(half_deleted: MemoryWriter) -> None:
+    w = half_deleted
+    decision = nothing_changed(w, lambda: w.change(AccessChange("item", "both", 30, 10, add=(BOB,))))
+    assert refused(decision, "entity_deleting").error.retryable
+
+
+def test_a_list_that_takes_away_and_adds_is_refused_as_a_whole_and_the_removal_alone_goes_through(
+    half_deleted: MemoryWriter,
+) -> None:
+    """The client is told, never answered "applied" with a removal left out."""
+    w, key = half_deleted, ("item", "both")
+    mixed = Change(*key, access=access(30, "container", BOB, combine="all"))
+    for call in (lambda: w.push(mixed), lambda: w.change(AccessChange(*key, 30, 10, add=(BOB,), remove=(ANN,)))):
+        decision = refused(nothing_changed(w, call), "entity_deleting")
+        assert (decision.error.retryable, decision.access) == (True, None)
+        assert w.links[key].grants == {ANN}
+    saved(w.change(AccessChange(*key, 31, 10, remove=(ANN,))))
+    assert w.links[key].grants == set()
+
+
+def test_a_whole_list_without_the_inherited_readers_takes_away_and_adds(half_deleted: MemoryWriter) -> None:
+    w = half_deleted
+    assert saved(w.push(Change("item", "in", access=access(30, "none", CAT)))).access == "applied"
+    assert w.readers("item", "in") == {"cat"}, "ann is gone, nothing comes from above"
+
+
+def test_a_removal_only_push_takes_away_under_a_delete(half_deleted: MemoryWriter) -> None:
+    w = half_deleted
+    w.push(Change("item", "both", access=access(30, "container", BOB), mode="remove_only"))
+    assert w.links[("item", "both")].grants == set()
+    assert w.readers("item", "both") == set()
+
+
+def test_when_the_delete_is_through_the_answer_is_final(half_deleted: MemoryWriter) -> None:
+    """What was refused for now is not refused for ever, and what is outside is taken again."""
+    w = half_deleted
+    late = item("new", 30, container="mid", parent=None, access=access(30, "container"))
+    assert refused(w.push(late), "entity_deleting").error.retryable
+    assert refused(w.push(Change("item", "in", access=access(30, "container"))), "entity_deleting").error.retryable
+    w.finish_jobs()
+    assert not refused(w.push(late), "container_not_found").error.retryable
+    assert not refused(w.push(Change("item", "in", access=access(30, "container"))), "item_deleted").error.retryable
+    saved(w.push(replace(late, container="c1")))
+    assert w.readers("item", "new") == {"ann"}
+
+
+def test_under_a_delete_removals_content_and_readers_of_its_own_go_on(half_deleted: MemoryWriter) -> None:
+    w = half_deleted
+    assert saved(w.push(item("in", 30, "renamed"))).content == "applied"
+    saved(w.push(Change("item", "in", access=access(31, "none", CAT))))
+    assert w.readers("item", "in") == {"cat"}
+    saved(w.push(Change("item", "both", access=access(32, "none"))))
+    assert w.readers("item", "both") == set()
+    saved(w.push(item("in", 33, container="c1", parent=None, access=access(33, "container"))))
+    assert w.readers("item", "in") == {"ann"}, "out of there it inherits as ever"
+
+
 # -- bringing an entry back --------------------------------------------------------------------------------------------
 
 
@@ -1826,7 +1915,7 @@ def test_the_facts_that_keep_people_out_cannot_be_left_out(w: MemoryWriter) -> N
     with pytest.raises(TypeError):
         rules.decide_delete(row, DeleteTarget("item", "i", 99), NOW)
     whole = {f.name: getattr(w.facts(item("i", 10)), f.name) for f in fields(Facts)}
-    for name in ("removing_lists", "has_children", "has_items", "below", "parent_cycle", "source_uses_all"):
+    for name in ("removing_lists", "has_children", "has_items", "below", "parent_cycle", "source_uses_all", "deleting_below", "deleting_above"):
         with pytest.raises(TypeError):
             Facts(**{k: v for k, v in whole.items() if k != name})
 
