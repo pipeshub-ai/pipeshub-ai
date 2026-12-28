@@ -61,6 +61,11 @@ async def topics_left(w: World) -> set[str]:
     return {r["id"] for r in rows}
 
 
+async def blocks_another(w: World, pid: int) -> bool:
+    """Whether another session waits for a lock the session ``pid`` holds."""
+    return await w.p._q(lambda tx: tx.fetchval("SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE NOT l.granted AND $1 = ANY(pg_blocking_pids(l.pid)))", pid), None)
+
+
 async def _links(w: World, transaction: str) -> None:
     await w.p.batch_create_edges([{"from_collection": "records", "from_id": "new", "to_collection": "topics", "to_id": "t0"}], "belongsToTopic", transaction=transaction)
 
@@ -91,7 +96,7 @@ async def test_a_link_to_a_label_that_is_being_removed_waits_and_then_is_refused
     assert await w.p._q(lambda tx: delete_module._remove_unlinked_labels(tx, w.org, "topics", ["t0"]), delete) == 1
     pid = await w.p._q(lambda tx: tx.fetchval("SELECT pg_backend_pid()"), delete)
     link = asyncio.create_task(w.p.batch_create_edges([{"from_collection": "records", "from_id": "new", "to_collection": "topics", "to_id": t} for t in ("t0", "mine")], "belongsToTopic"))
-    waits = await until(lambda: w.p._q(lambda tx: tx.fetchval("SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE NOT l.granted AND $1 = ANY(pg_blocking_pids(l.pid)))", pid), None), timeout=4)
+    waits = await until(lambda: blocks_another(w, pid), timeout=4)
     await w.p.commit_transaction(delete)
     with pytest.raises(TaxonomyNodeGoneError):
         await link
@@ -142,6 +147,30 @@ async def test_the_labels_go_a_few_at_a_time_each_once_in_transactions_of_their_
     assert got["success"] is True and got["deleted_orphan_taxonomy_count"] == 5 and await topics_left(w) == {"mine"}
     assert [keys for _, keys in steps] == [["t0", "t1"], ["t2", "t3"], ["t4"], []]
     assert len({x for x, _ in steps}) == 4
+
+
+async def test_a_second_delete_counts_the_labels_the_first_is_still_removing(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first delete has removed the topic and not committed yet; it goes on once the second one waits for it or has ended."""
+    await two_connectors(w)
+    real = delete_module._remove_unlinked_labels
+    removing: asyncio.Future[int] = asyncio.get_running_loop().create_future()      # the first delete's session
+    go_on = asyncio.Event()
+
+    async def removed(tx: Tx, org: str, coll: str, keys: list[str]) -> int:
+        n = await real(tx, org, coll, keys)
+        if not removing.done():
+            removing.set_result(await tx.fetchval("SELECT pg_backend_pid()"))
+            await go_on.wait()
+        return n
+    monkeypatch.setattr(delete_module, "_remove_unlinked_labels", removed)
+    first = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
+    pid = await removing
+    second = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
+    met = await until(lambda: second.done() or blocks_another(w, pid))
+    go_on.set()
+    got = [await first, await second]
+    assert met and [g["deleted_orphan_taxonomy_count"] for g in got if g["success"]] == [1], got
+    assert await topics_left(w) == {"mine"}
 
 
 async def test_a_step_that_fails_once_leaves_no_label_behind(w: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

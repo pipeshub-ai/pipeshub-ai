@@ -214,8 +214,13 @@ async def _purge_scope(tx: Tx, org: str, scope: str, connector_id: str | None) -
         VALUES ($1, $2, $3, (extract(epoch FROM clock_timestamp()) * 1000)::bigint)""", org, scope, connector_id)
 
 
+async def _lock_app(tx: Tx, org: str, connector_id: str) -> Any:      # noqa: ANN401
+    """The connector's row, held until the unit commits, or None when another run of the delete has removed it."""
+    return await tx.fetchrow("/* pipeshub:graph.connector_delete_app */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = $2 FOR UPDATE", org, connector_id)
+
+
 async def _delete_connector(tx: Tx, org: str, connector_id: str) -> dict[str, Any]:
-    row = await tx.fetchrow("/* pipeshub:graph.connector_delete_app */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = $2 FOR UPDATE", org, connector_id)
+    row = await _lock_app(tx, org, connector_id)
     if not row:
         return {"success": False, "error": f"Connector instance {connector_id} not found"}
     app = _doc(row["doc"])
@@ -326,7 +331,7 @@ async def _stashed(tx: Tx, org: str, connector_id: str, wanted: list[str]) -> di
 async def _close_connector(tx: Tx, org: str, connector_id: str) -> dict[str, Any] | None:
     """The connector's document, after nobody can reach it any more: the grants on the app (they are the gate every access check starts from) and the
     source-account links go first, so a delete that stops part way leaves records no one can open, never a half-deleted tree that opens more than it did."""
-    row = await tx.fetchrow("/* pipeshub:graph.connector_delete_app */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = $2 FOR UPDATE", org, connector_id)
+    row = await _lock_app(tx, org, connector_id)
     if not row:
         return None
     await tx.execute("/* pipeshub:graph.connector_delete_gate */ DELETE FROM graph.edges WHERE org_id = $1 AND coll IN ('permission', 'userAppRelation') AND to_coll = 'apps' AND to_id = $2", org, connector_id)
@@ -409,8 +414,12 @@ async def _node_batch(tx: Tx, org: str, connector_id: str, coll: str, after: str
     return last, removed
 
 
-async def _label_batch(tx: Tx, org: str, coll: str, keys: list[str], stash_id: str) -> None:
-    """``_remove_unlinked_labels``, counted on the stash row the labels are from: the answer counts what every run of the delete removed."""
+async def _label_batch(tx: Tx, org: str, connector_id: str, coll: str, keys: list[str], stash_id: str) -> None:
+    """``_remove_unlinked_labels``, counted on the stash row the labels are from: the answer counts what every run of the delete removed.
+    Under the lock of the app, which the last unit takes too. Without it a second run passed over the labels this one was removing (``SKIP LOCKED``) and ended the
+    delete before their count was committed."""
+    if not await _lock_app(tx, org, connector_id):      # another run ended the delete
+        return
     if n := await _remove_unlinked_labels(tx, org, coll, keys):
         await tx.execute("""/* pipeshub:graph.connector_delete_label_count */ UPDATE graph.nodes SET doc = doc || jsonb_build_object('removed', coalesce((doc->>'removed')::int, 0) + $4::int)
             WHERE org_id = $1 AND coll = $2 AND id = $3""", org, _HANDLES, stash_id, n)
@@ -428,7 +437,7 @@ async def _remove_stashed_labels(run: Callable[..., Awaitable[Any]], org: str, c
 
     async def remove(coll: str, keys: list[str], stash_id: str) -> None:
         try:
-            await run(lambda tx: _label_batch(tx, org, coll, keys, stash_id))
+            await run(lambda tx: _label_batch(tx, org, connector_id, coll, keys, stash_id))
         except Exception as e:
             failures.append(e)
             again.append((coll, keys, stash_id))
@@ -454,7 +463,7 @@ async def _remove_stashed_labels(run: Callable[..., Awaitable[Any]], org: str, c
 async def _finish_connector(tx: Tx, org: str, connector_id: str) -> dict[str, Any] | None:
     """The last unit of a delete in batches: the source-account links, the app, the check that no record of the connector is left and the stash. What the answer names is
     read from the stash here, whatever run wrote it. None when the app is already gone (another run finished first)."""
-    if not await tx.fetchrow("/* pipeshub:graph.connector_delete_app */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = $2 FOR UPDATE", org, connector_id):
+    if not await _lock_app(tx, org, connector_id):
         return None
     await tx.execute("/* pipeshub:graph.connector_delete_links */ DELETE FROM graph.edges WHERE org_id = $1 AND coll = 'authenticatedAs' AND doc->>'connectorId' = $2", org, connector_id)
     await _remove_nodes(tx, org, "apps", [connector_id])
