@@ -2557,7 +2557,7 @@ class TestSyncContacts:
         # the account an earlier sync wrote, reached by the org's own prospect edge
         mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "organizations/org-acme"}])
 
-        async def nodes(collection, field, values) -> list[dict]:
+        async def nodes(collection, field, values, *, raise_on_error=False) -> list[dict]:
             return [{"id": "org-acme", "name": "Acme Corp", "isExternal": True}] if collection == CollectionNames.ORGS.value else []
 
         async def first_attempt_rolled_back(func, *args) -> object:
@@ -2589,7 +2589,7 @@ class TestSyncContacts:
         # the account an earlier sync wrote, reached by the org's own prospect edge
         mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "organizations/org-acme"}])
 
-        async def nodes(collection, field, values) -> list[dict]:
+        async def nodes(collection, field, values, *, raise_on_error=False) -> list[dict]:
             if collection == CollectionNames.ORGS.value:
                 return [{"id": "org-acme", "name": "Acme Corp", "isExternal": True}]
             return [{"id": "person-stored", "email": "alice@example.com", "updatedAtTimestamp": 1}]

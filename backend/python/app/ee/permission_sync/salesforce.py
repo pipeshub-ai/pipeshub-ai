@@ -325,6 +325,7 @@ class SalesforcePermissionsMixin:
                 collection=CollectionNames.RECORDS.value,
                 field="recordType",
                 values=[RecordType.DEAL.value, RecordType.TASK.value, RecordType.CASE.value, RecordType.PRODUCT.value],
+                raise_on_error=True,
             )
             # A record in the trash is gone from Salesforce: asking about it can fail the read.
             salesforce_records = [
@@ -349,6 +350,7 @@ class SalesforcePermissionsMixin:
                 collection=CollectionNames.RECORD_GROUPS.value,
                 field="groupType",
                 values=[RecordGroupType.SALESFORCE_ORG.value],
+                raise_on_error=True,
             )
             salesforce_record_groups = [r for r in salesforce_record_groups if r.get("connectorId") == self.connector_id]
 
@@ -359,6 +361,7 @@ class SalesforcePermissionsMixin:
                 collection=CollectionNames.USERS.value,
                 field="email",
                 values=sorted(emails),
+                raise_on_error=True,
             )
 
         # 3. Build O(1) lookup maps to avoid per-record DB round-trips
@@ -614,10 +617,12 @@ class SalesforcePermissionsMixin:
         ]
 
     async def _takes_access_from_record(self, record_id: str) -> bool:
-        """Whether the stored copy of a file takes its access from the record it is on: a private one does not."""
+        """Whether the stored copy of a file takes its access from the record it is on: a private one does not. A failed
+        read raises: taken for a private file, an open one would be closed to everybody."""
         async with self.data_store_provider.transaction() as tx_store:
             return bool(await tx_store.get_edges_from_node(
                 f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.INHERIT_PERMISSIONS.value,
+                raise_on_error=True,
             ))
 
     async def _write_file_access(self, copy: FileRecord, grants: list[Permission]) -> None:

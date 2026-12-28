@@ -55,6 +55,14 @@ DROPPABLE: dict[str, frozenset[str]] = {
     }),
 }
 
+# What a record shows of another object: the selected path (lower case), and the field it reads there, which has rights of
+# its own. An owner can also be a queue; its name and email are no person's.
+LENT = {
+    "contact.name": "Contact.Name", "contact.email": "Contact.Email",
+    "owner.name": "User.Name", "owner.email": "User.Email",
+    "createdby.name": "User.Name", "createdby.email": "User.Email",
+}
+
 _SELECT = "SELECT "
 _FROM = " FROM "
 
@@ -203,14 +211,25 @@ def fields_with_rights(sobject: str, describe: dict[str, Any]) -> frozenset[str]
     )
 
 
+def lent_fields(sobject: str) -> dict[str, frozenset[str]]:
+    """The fields of other objects a record of ``sobject`` shows (``LENT``), by object."""
+    by_object: dict[str, set[str]] = {}
+    for path, field in LENT.items():
+        if path in DROPPABLE.get(sobject, ()):
+            by_object.setdefault(field.partition(".")[0], set()).add(field)
+    return {lender: frozenset(fields) for lender, fields in by_object.items()}
+
+
 def without_hidden(soql: str, sobject: str, hidden: frozenset[str]) -> str:
     """``soql`` without the ``DROPPABLE`` fields that are in ``hidden`` (``object.field``, lower case). A path goes with
-    the lookup it follows (``Contact.Email`` with ``ContactId``), but ``Account.Name`` stays: it places a deal."""
+    the lookup it follows (``Contact.Email`` with ``ContactId``) and with the field it reads there, but
+    ``Account.Name`` stays: it places a deal."""
     droppable = DROPPABLE.get(sobject, frozenset()) - {"account.name"}
     kept: list[str] = []
     for item in (selected := selected_fields(soql)):
         head, dot, _ = item.lower().partition(".")
-        if item.lower() not in droppable or f"{sobject}.{head}{'id' if dot else ''}".lower() not in hidden:
+        names = {f"{sobject}.{head}{'id' if dot else ''}".lower(), LENT.get(item.lower(), "").lower()}
+        if item.lower() not in droppable or not names & hidden:
             kept.append(item)
     return soql if kept == selected else f"{_SELECT}{', '.join(kept)}{soql[_top_level_from(soql):]}"
 
@@ -218,18 +237,20 @@ def without_hidden(soql: str, sobject: str, hidden: frozenset[str]) -> str:
 def withheld_names(sobject: str, describe: dict[str, Any], hidden: frozenset[str]) -> list[str]:
     """The fields in ``hidden`` a record of ``sobject`` would hold otherwise, as Salesforce writes them."""
     droppable = DROPPABLE.get(sobject, frozenset())
-    return [f["name"] for f in describe["fields"]
-            if f["name"].lower() in droppable and f"{sobject}.{f['name']}".lower() in hidden]
+    own = [f["name"] for f in describe["fields"]
+           if f["name"].lower() in droppable and f"{sobject}.{f['name']}".lower() in hidden]
+    return own + [f for fields in lent_fields(sobject).values() for f in fields if f.lower() in hidden]
 
 
 def names_everyone_sees(sobject: str, describe: dict[str, Any], hidden: frozenset[str]) -> set[str]:
     """What a tracked change can call a field that is not in ``hidden``, lower case. Chatter names a field by a label
-    ("Stage", "Account Name", "Case Owner"), so a name counts only when every field it can stand for does. The rights
-    on custom fields are not read: theirs do not count."""
+    ("Stage", "Account Name", "Case Owner"), so a name counts only when every field it can stand for does. A changed
+    lookup says the name of what it points at. The rights on custom fields are not read: theirs do not count."""
     shown: dict[str, bool] = {}
     kind = str(describe.get("label") or sobject).lower()
     for f in describe["fields"]:
-        everyone = not f.get("custom") and f"{sobject}.{f['name']}".lower() not in hidden
+        points_at = LENT.get(f"{f['name'].lower().removesuffix('id')}.name", "").lower()
+        everyone = not f.get("custom") and not {f"{sobject}.{f['name']}".lower(), points_at} & hidden
         label = str(f.get("label") or f["name"]).lower()
         short = label.removesuffix(" id")
         for name in {f["name"].lower(), label, short, f"{short} name", f"{kind} {short}"}:

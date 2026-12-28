@@ -53,7 +53,7 @@ CASE_SOQL = (
     "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp, IsClosed FROM Case"
 )
 TASK_SOQL = (
-    "SELECT Id, Subject, Status, Priority, ActivityDate, Description, WhoId, Who.Email, WhatId, What.Name, "
+    "SELECT Id, Subject, Status, Priority, ActivityDate, Description, WhoId, WhatId, What.Name, "
     "What.Type, OwnerId, TaskSubtype, Owner.Name, Owner.Email, CreatedBy.Name, CreatedBy.Email, "
     "CreatedDate, LastModifiedDate, SystemModstamp FROM Task"
 )
@@ -92,7 +92,7 @@ _PARENT_LOOKUPS: dict[str, tuple[str, ...]] = {
 }
 # Lookups read for a value only (a person's name or email, a flag), never as a stored parent.
 _VALUE_LOOKUPS = frozenset({
-    "id", "ownerid", "owner", "createdbyid", "createdby", "whoid", "who", "contact",
+    "id", "ownerid", "owner", "createdbyid", "createdby", "whoid", "contact",
     "convertedcontactid", "contentdocumentid", "contentdocument",
 })
 

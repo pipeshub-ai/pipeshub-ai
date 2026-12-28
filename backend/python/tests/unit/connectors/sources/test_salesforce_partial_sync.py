@@ -707,7 +707,9 @@ def _graph(connector: SalesforceConnector) -> tuple[list[str], list[str]]:
     nodes = [{**n, "connectorId": connector.connector_id} for n in _STORED.values()]
     group = {"externalGroupId": _ACCOUNT_ID, "groupType": "SALESFORCE_ORG", "connectorId": connector.connector_id}
 
-    async def _nodes(*, collection: str, field: str, values: list[str]) -> list[dict[str, Any]]:
+    async def _nodes(
+        *, collection: str, field: str, values: list[str], raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
         if collection != "records":
             return [group] if field == "connectorId" else []
         return [n for n in nodes if n.get(field) in values]
@@ -865,7 +867,9 @@ class _World:
         _stored_points(c, self.points)
         self.graph: dict[str, dict[str, Any]] = {}
 
-        async def _nodes(*, collection: str, field: str, values: list[str]) -> list[dict[str, Any]]:
+        async def _nodes(
+            *, collection: str, field: str, values: list[str], raise_on_error: bool = False,
+        ) -> list[dict[str, Any]]:
             return [n for n in self.graph.values() if n.get(field) in values]
 
         tx_store = MagicMock()
