@@ -286,7 +286,9 @@ async def test_reindex_leaves_never_indexed_parked_records_alone() -> None:
 
     off = ProgressStatus.AUTO_INDEX_OFF.value
     parked = MagicMock(id="r1", is_placeholder=False, virtual_record_id=None, indexing_status=off)
-    parked_indexed = MagicMock(id="r2", is_placeholder=False, virtual_record_id="v2", indexing_status=off)
+    parked_indexed = MagicMock(
+        id="r2", is_placeholder=False, is_internal=False, virtual_record_id="v2", indexing_status=off,
+    )
     parsed_only = MagicMock(id="r4", is_placeholder=False, virtual_record_id="v4", indexing_status=off)
     pending = MagicMock(
         id="r3", is_placeholder=False, virtual_record_id=None,
@@ -305,7 +307,7 @@ async def test_reindex_leaves_never_indexed_parked_records_alone() -> None:
 
     processor = AsyncMock()
     processor.initialize = AsyncMock()
-    processor.reindex_existing_records = AsyncMock()
+    processor.reindex_existing_records = AsyncMock(return_value=["r2", "r3"])
 
     with (
         patch.object(rebuild, "DataSourceEntitiesProcessor", return_value=processor),
@@ -314,7 +316,7 @@ async def test_reindex_leaves_never_indexed_parked_records_alone() -> None:
         await rebuild.start_vector_store_reindex(
             logger=MagicMock(),
             graph_provider=graph,
-            data_store_provider=MagicMock(),
+            data_store_provider=AsyncMock(),
             config_service=MagicMock(),
             lock=lock,
             redis=redis,
@@ -329,6 +331,74 @@ async def test_reindex_leaves_never_indexed_parked_records_alone() -> None:
         ProgressStatus.NOT_STARTED.value,
         exclude_statuses=[ProgressStatus.IN_PROGRESS.value, off],
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("published", "still_stored", "fails"),
+    [
+        pytest.param(["r1", "r3"], {"r1", "r3"}, False, id="all-published"),
+        pytest.param(["r3"], {"r1", "r3"}, True, id="parked-refused"),
+        pytest.param(["r3"], {"r3"}, False, id="parked-deleted-meanwhile"),
+    ],
+)
+async def test_reindex_queues_published_parked_records_and_reports_the_rest(
+    published: list[str], still_stored: set[str], fails: bool,
+) -> None:
+    """An indexed manual-indexing record is QUEUED once its event is sent, and a send that failed fails the job.
+
+    The publish only promotes NOT_STARTED, and nothing sends a parked record again.
+    """
+    from app.connectors.services import vector_store_rebuild as rebuild
+
+    redis = FakeRedis()
+    lock = RebuildJobLock(redis, token="reindex")
+    await lock.try_acquire()
+
+    off = ProgressStatus.AUTO_INDEX_OFF.value
+    parked = MagicMock(id="r1", is_placeholder=False, is_internal=False, virtual_record_id="v1", indexing_status=off)
+    never_indexed = MagicMock(id="r2", is_placeholder=False, virtual_record_id=None, indexing_status=off)
+    pending = MagicMock(
+        id="r3", is_placeholder=False, virtual_record_id=None,
+        indexing_status=ProgressStatus.NOT_STARTED.value,
+    )
+    graph = AsyncMock()
+    # One page per connector; the second shows a refused send does not stop the job.
+    graph.get_records_by_status = AsyncMock(side_effect=[[parked, never_indexed, pending], []])
+    graph.get_document = AsyncMock(return_value={"indexingStatus": off, "hasIndexedCopy": True})
+
+    data_store = AsyncMock()
+    data_store.get_existing_record_keys = AsyncMock(return_value=still_stored)
+    processor = AsyncMock()
+    processor.reindex_existing_records = AsyncMock(return_value=published)
+
+    with (
+        patch.object(rebuild, "DataSourceEntitiesProcessor", return_value=processor),
+        patch.object(rebuild, "_page_size", return_value=10),
+    ):
+        job = rebuild.start_vector_store_reindex(
+            logger=MagicMock(),
+            graph_provider=graph,
+            data_store_provider=data_store,
+            config_service=MagicMock(),
+            lock=lock,
+            redis=redis,
+            apps=[("org-1", "app-1"), ("org-1", "app-2")],
+        )
+        if fails:
+            with pytest.raises(RuntimeError, match=r"1 manual-indexing record\(s\).*r1"):
+                await job
+        else:
+            await job
+
+    if "r1" in published:
+        data_store.compare_and_set_indexing_status.assert_awaited_once_with(
+            ["r1"], off, ProgressStatus.QUEUED.value
+        )
+    else:
+        data_store.compare_and_set_indexing_status.assert_not_awaited()
+    assert graph.get_records_by_status.await_count == 2
+    assert JOB_LOCK_KEY not in redis.store
 
 
 @pytest.mark.asyncio

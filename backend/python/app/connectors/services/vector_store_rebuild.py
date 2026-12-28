@@ -153,6 +153,36 @@ async def _parked_record_has_index(graph_provider: IGraphDBProvider, record_id: 
     return bool(doc) and is_searchable_record(doc)
 
 
+async def _queue_published_parked(
+    data_store_provider: Any,  # noqa: ANN401
+    logger: Logger,
+    record_ids: list[str],
+    published_ids: list[str],
+) -> list[str]:
+    """Mark the published AUTO_INDEX_OFF records QUEUED and return the ones that were not published.
+
+    The publish only promotes NOT_STARTED, and a parked record is never reset to it: without
+    QUEUED the busy gate would let a cleanup start while its event is still waiting. The write
+    is a compare-and-swap, so a status the consumer has already written stays. An unpublished
+    one stays parked, where nothing sends it again; one deleted meanwhile is not a failure.
+    """
+    published = set(published_ids)
+    sent = [record_id for record_id in record_ids if record_id in published]
+    if sent:
+        try:
+            await data_store_provider.compare_and_set_indexing_status(
+                sent, ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
+            )
+        except Exception:
+            # The events are on the topic; a status write must not stop the rest of the job.
+            logger.exception("Failed to mark %d manual-indexing record(s) QUEUED", len(sent))
+    unsent = [record_id for record_id in record_ids if record_id not in published]
+    if not unsent:
+        return []
+    existing = await data_store_provider.get_existing_record_keys(unsent)
+    return [record_id for record_id in unsent if record_id in existing]
+
+
 class VectorStoreRebuildConflictError(Exception):
     """Indexing or sync work is still outstanding, so a rebuild would race it."""
 
@@ -436,6 +466,7 @@ async def start_vector_store_reindex(
         page_size = _page_size()
         exclude_statuses = [ProgressStatus.IN_PROGRESS.value]
         seen_vrids: set[str] = set()
+        unpublished_parked: list[str] = []
         for org_id, connector_id in apps:
             # Reset this app as we reach it rather than resetting every org
             # upfront: nothing consumes NOT_STARTED on its own, so a job that
@@ -486,11 +517,26 @@ async def start_vector_store_reindex(
                         seen_vrids.add(vrid)
                     deduplicated.append(r)
                 if deduplicated:
-                    await processor.reindex_existing_records(
+                    published_ids = await processor.reindex_existing_records(
                         deduplicated, vector_db_only=True
                     )
+                    # An internal record gets no event by design.
+                    parked_ids = [
+                        r.id for r in deduplicated
+                        if r.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value and not r.is_internal
+                    ]
+                    if parked_ids:
+                        unpublished_parked += await _queue_published_parked(
+                            data_store_provider, logger, parked_ids, published_ids
+                        )
                 if fetched_count < page_size:
                     break
+        # Raised after every connector had its turn, so one refused send does not leave the rest unpublished.
+        if unpublished_parked:
+            raise RuntimeError(
+                f"The reindex could not publish {len(unpublished_parked)} manual-indexing record(s) "
+                f"that had a search copy ({', '.join(unpublished_parked[:5])}); run the reindex again"
+            )
     except Exception:
         logger.exception("Vector-store reindex failed")
         raise
