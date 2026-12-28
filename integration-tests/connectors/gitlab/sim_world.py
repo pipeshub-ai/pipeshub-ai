@@ -51,6 +51,7 @@ import pytest
 import pytest_asyncio
 import requests
 from app.config.constants.arangodb import AppStatus
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 from pipeshub_client import (  # type: ignore[import-not-found]
     PipeshubClient,
     PipeshubClientError,
@@ -149,9 +150,10 @@ class Scope:
 
 
 def norm(external_id: str) -> str:
-    """An upload's external id is its API path whatever host the connector put in front of it."""
+    """An upload's external id is its API path whatever host the connector put in front of it. A merge request is named
+    by its id alone: the instance numbers its issues and merge requests from one counter, so no two share one here."""
     m = _UPLOAD.search(external_id)
-    return m.group(0) if m else external_id
+    return m.group(0) if m else external_id.removeprefix(merge_request_key(""))
 
 
 def _keeps_file(path: str) -> bool:

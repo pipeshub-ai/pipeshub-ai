@@ -94,6 +94,7 @@ from .deletion_index import (
     touch,
 )
 from .deletion_state import DeletionStateStore, LoadedState, StateTooLarge
+from .item_keys import issue_key, merge_request_key
 from .runtime import CallPolicy, CallsStopped, call_policy
 
 if TYPE_CHECKING:
@@ -121,12 +122,13 @@ class WorkItemKind:
     iid_arg: str
     group_suffixes: tuple[str, ...]
     gql: str                    # the kind as the data source's GraphQL reads name it
+    key: Callable[[int | str], str]     # the key of the record of the item with this id
 
 
 ISSUES = WorkItemKind("issue", RecordType.TICKET.value, "list_issues", "get_issue", "issue_iid",
-                      ("-work-items", "-confidential-work-items"), "issues")
+                      ("-work-items", "-confidential-work-items"), "issues", issue_key)
 MERGE_REQUESTS = WorkItemKind("merge request", RecordType.PULL_REQUEST.value, "list_merge_requests",
-                              "get_merge_request", "mr_iid", ("-merge-requests",), "merge_requests")
+                              "get_merge_request", "mr_iid", ("-merge-requests",), "merge_requests", merge_request_key)
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -376,15 +378,15 @@ class DeletedWorkItems:
             try:
                 async with c.data_store_provider.transaction() as tx_store:
                     stored = await tx_store.get_records_by_external_ids(
-                        c.connector_id, [str(i.id) for i in batch], RecordVisibility.LIVE)
+                        c.connector_id, [self.kind.key(i.id) for i in batch], RecordVisibility.LIVE)
             except Exception as e:
                 log_skipped_part(self.logger, e, "Could not look up %ss that left the Modified filter: %s",
                                  self.kind.label, type(e).__name__)
                 not_removed += batch
                 continue
             for item in batch:
-                record = stored.get(str(item.id))
-                # GitLab numbers issues and merge requests apart: the id may belong to one of the other kind.
+                record = stored.get(self.kind.key(item.id))
+                # An older version stores a merge request under the key of the issue with its id.
                 if record is None or str(getattr(record.record_type, "value", record.record_type)) != self.kind.record_type:
                     continue
                 try:

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from gitlab.v4.objects import Project
 
-from app.config.constants.arangodb import Connectors, PermissionModel
+from app.config.constants.arangodb import PermissionModel
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError, listed
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.ee.permission_sync.gitlab import GitLabProjectsPermissionsMixin
@@ -23,6 +23,7 @@ from app.utils import error_class
 from app.utils.error_class import log_skipped_part
 
 from .features import ISSUES, MERGE_REQUESTS, REPOSITORY, ProjectFeatures
+from .item_keys import LAST_SYNC, last_sync
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
@@ -66,21 +67,11 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
 
     async def sync_all_projects(self) -> None:
         """Sync all project record groups, issues, MRs, and code repos."""
-        from app.connectors.core.base.sync_point.sync_point import generate_record_sync_point_key
         from app.utils.time_conversion import get_epoch_timestamp_in_ms
-        from .models import GitlabLiterals
 
         current_timestamp = get_epoch_timestamp_in_ms()
-        gitlab_record_group_sync_key = generate_record_sync_point_key(
-            Connectors.GITLAB.value,
-            GitlabLiterals.RECORD_GROUP.value,
-            GitlabLiterals.GLOBAL.value,
-        )
         await self._sync_projects()
-        await self.c.record_sync_point.update_sync_point(
-            gitlab_record_group_sync_key,
-            {GitlabLiterals.LAST_SYNC_TIME.value: current_timestamp},
-        )
+        await self.c.record_sync_point.update_sync_point(LAST_SYNC, last_sync(current_timestamp))
 
     async def _sync_projects(self) -> None:
         """Sync each project: members, issues, MRs, and code repository."""

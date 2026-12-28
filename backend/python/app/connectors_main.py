@@ -2110,6 +2110,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         await _start_services_after_resume(app_container, graph_provider, data_store, logger)
 
+        # Before the longer steps below: it decides who can open what a connector that does not sync has stored.
+        try:
+            from app.migrations.gitlab_item_keys_migration import (
+                run_gitlab_item_keys_at_startup,
+            )
+
+            app.state.gitlab_item_keys_task = spawn_detached(
+                run_gitlab_item_keys_at_startup(
+                    graph_provider, data_store, app_container.config_service(), logger,
+                    redis_config=await MessagingUtils._get_redis_config(app_container),
+                ),
+                name="gitlab_item_keys",
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "migration.gitlab_item_keys.failed", e, include_error_text=False)
+
         # After the drain: once a licence key is entered, it queues the full sync that lifts each limited connector;
         # when the licence lapses, it limits the connectors that copy access.
         from app.connectors.core.sync.licence_lift import watch_licence
@@ -2366,7 +2382,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task", "link_reconcile_task",
         "late_write_sweep_task", "deletion_log_trim_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
-        "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task",
+        "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task", "gitlab_item_keys_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():

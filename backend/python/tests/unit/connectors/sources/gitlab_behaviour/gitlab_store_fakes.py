@@ -21,6 +21,7 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
 )
+from app.services.graph_db.conditions import holds
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -28,6 +29,10 @@ if TYPE_CHECKING:
     from gitlab_server_fake import FakeGitLab
 
     from app.models.entities import AppUser, AppUserGroup, Record, RecordGroup
+    from app.services.graph_db.conditions import Cond, EdgeSpec
+
+# The collection of each kind's type documents.
+DETAILS = {"TICKET": "tickets", "PULL_REQUEST": "prs"}
 
 
 def principal(permission: Permission) -> str:
@@ -47,6 +52,8 @@ class FakeRecordsDb:
         self.creators: dict[str, str] = {"creator-1": "owner@example.com"}
         self.org_user_emails: set[str] | None = None
         self.records: dict[str, Record] = {}
+        # The type documents of each record by its id. A write adds its kind's and removes none, as on every store.
+        self.details: dict[str, set[str]] = {}
         self.record_permissions: dict[str, list[Permission]] = {}
         self.record_groups: dict[str, RecordGroup] = {}
         self.record_group_permissions: dict[str, list[Permission]] = {}
@@ -293,6 +300,7 @@ class FakeRecordsDb:
                 if record.source_updated_at is None:
                     record.source_updated_at = existing.source_updated_at
             self.records[record.external_record_id] = record
+            self.details.setdefault(record.id, set()).add(DETAILS.get(str(getattr(record.record_type, "value", record.record_type)), "files"))
             self._draw_parent_edge(record, existing)
             self._write_permissions(record, permissions or [], existing is not None)
             self._saw("records", record.external_record_id)
@@ -402,10 +410,15 @@ class FakeRecordsDb:
         self.edges = {e for e in self.edges if record_id not in e}
         self.deleted.append(record_id)
 
-    async def on_records_deleted_cascade(self, record_ids: list[str], connector_id: str, **_: object) -> dict[str, Any]:
-        """The batch delete: each record as ``on_record_deleted`` removes it (children are kept, as with cascade_children=False)."""
+    async def on_records_deleted_cascade(
+        self, record_ids: list[str], connector_id: str, cascade_children: bool = True, **_: object,
+    ) -> dict[str, Any]:
+        """The batch delete: each record as ``on_record_deleted`` removes it, and its children unless ``cascade_children=False``."""
         for record_id in record_ids:
+            children = [child for parent, child in sorted(self.edges) if parent == record_id] if cascade_children else []
             await self.on_record_deleted(record_id)
+            for child in children:
+                await self.on_record_deleted(child)
         return {"success": True, "deleted_records": [{"record_id": r} for r in record_ids], "failed_records": []}
 
     async def on_record_group_deleted(self, external_group_id: str, connector_id: str, **_: object) -> bool:
@@ -569,6 +582,8 @@ class FakeDataStore:
 
     def __init__(self, db: FakeRecordsDb) -> None:
         self.db = db
+        db.data_store_provider = self
+        self.graph_provider = self
         self.fail_reads = False
         self.edge_reads = 0
 
@@ -627,16 +642,48 @@ class FakeDataStore:
         *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         wanted = set(values)
-        if collection == "tickets":
-            # Ticket documents by key: the author and assignee ids the issue write stored.
+        if collection in DETAILS.values():
+            # Type documents by key. A ticket's hold the author and assignee ids the issue write stored.
             assert field == "_key"
             return [{"_key": r.id, "reporter_source_id": getattr(r, "reporter_source_id", None),
                      "assignee_source_id": list(getattr(r, "assignee_source_id", None) or [])}
-                    for r in self.db.records.values() if r.id in wanted]
+                    for r in self.db.records.values() if r.id in wanted and collection in self.db.details.get(r.id, ())]
         found = [n for n in await self.get_nodes_by_filters(collection, {}, None) if n.get(field) in wanted]
         if return_fields:
             found = [{f: n.get("id" if f == "_key" else f) for f in return_fields} for n in found]
         return found
+
+    async def get_documents_paginated(
+        self, collection: str, skip: int = 0, limit: int = 50, filters: dict[str, Any] | None = None, sort_field: str | None = None,
+        *, after_key: str | None = None, return_fields: list[str] | None = None, raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
+        assert sort_field == "_key" and not skip
+        nodes = sorted(await self.get_nodes_by_filters(collection, filters or {}), key=lambda n: n["id"])
+        page = [n for n in nodes if after_key is None or n["id"] > after_key][:limit]
+        return [{f: n.get("id" if f == "_key" else f) for f in return_fields or n} for n in page]
+
+    async def update_nodes_if(
+        self, collection: str, updates_by_key: dict[str, dict[str, Any]], conditions: list[Cond],
+    ) -> list[str]:
+        nodes = {n["id"]: n for n in await self.get_nodes_by_filters(collection, {})}
+        written = [key for key in updates_by_key if key in nodes and all(holds(c, nodes[key]) for c in conditions)]
+        for key in written:
+            record = self.db.record_by_id(key)
+            for name, value in updates_by_key[key].items():
+                if name == "externalParentId":
+                    record.parent_external_record_id = value
+                    continue
+                assert name == "externalRecordId"
+                for by_key in (self.db.records, self.db.record_permissions):
+                    if record.external_record_id in by_key:
+                        by_key[value] = by_key.pop(record.external_record_id)
+                record.external_record_id = value
+        return written
+
+    async def keys_with_edges(self, collection: str, keys: list[str], *, match: tuple[EdgeSpec, ...]) -> set[str]:
+        """Those of the records with a permission of their own."""
+        assert collection == "records" and [(m.collection, m.direction) for m in match] == [("permission", "in")]
+        return {r.id for ext, r in self.db.records.items() if r.id in keys and self.db.record_permissions.get(ext)}
 
     async def get_edges_to_node(self, node_id: str, edge_collection: str, *, raise_on_error: bool = False) -> list[dict]:
         """A record's own permission edges, their ends named as Neo4j names them (no ``_from``)."""

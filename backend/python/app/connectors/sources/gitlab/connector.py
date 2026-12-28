@@ -103,8 +103,10 @@ from .constants import (
     INIT_USER_TIMEOUT_S,
 )
 from .deleted_work_items import ISSUES, MERGE_REQUESTS, DeletedWorkItems, DeletionChecks
+from .deletion_index import book_of
 from .filters import FiltersHelper
 from .issues import IssuesSync
+from .item_keys import ItemKeys
 from .listing import UpdateOrderedListing
 from .merge_requests import MergeRequestsSync
 from .projects import ProjectsSync
@@ -614,6 +616,7 @@ class GitLabConnector(BaseConnector):
         await self.drop_authenticator_link_if_listed()
         try:
             await self.repos.cancel_timestamp_backfill()
+            await self.bring_item_keys_in_line()
             self.sync_problems = []
             self.planned_pauses = set()
             self.deletion_checks.clear()
@@ -646,6 +649,12 @@ class GitLabConnector(BaseConnector):
                 # Only a walk that stopped on purpose and continues next run: the run is incomplete, but nothing went wrong.
                 self.logger.warning("GitLab sync paused: %s", e)
             raise
+
+    async def bring_item_keys_in_line(self) -> None:
+        """Before issues or merge requests are written (``ItemKeys``). First in a sync: it needs nothing from GitLab."""
+        keys = ItemKeys(self.data_entities_processor, self.connector_id, self.record_sync_point, self.logger)
+        if await keys.bring_in_line():
+            book_of(self).items.clear()     # the deletion check read what is stored before this
 
     async def run_incremental_sync(self) -> None:
         """Incremental sync delegates to the same full sync (GitLab handles deltas via checkpoints)."""

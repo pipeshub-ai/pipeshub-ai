@@ -45,6 +45,7 @@ from app.utils.error_class import log_skipped_part
 
 from .common.utils import parse_item_id_from_url
 from .deleted_work_items import listed_iids
+from .item_keys import ItemKeys, issue_key
 from .listing import LeftWindow
 from .work_periods import iteration_name
 from .models import GitlabLiterals, RecordUpdate
@@ -247,9 +248,8 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
         """Map a single GitLab work-item to a TicketRecord RecordUpdate."""
         c = self.c
         try:
-            existing_record = await c.data_entities_processor.get_record_by_external_id(
-                c.connector_id, str(issue.id)
-            )
+            existing_record = await ItemKeys(
+                c.data_entities_processor, c.connector_id, c.record_sync_point, self.logger).stored_issue(issue.id)
             is_new = existing_record is None
             is_updated = False
             metadata_changed = False
@@ -290,7 +290,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             ticket_record = TicketRecord(
                 id=existing_record.id if existing_record else str(uuid.uuid4()),
                 record_name=issue.title,
-                external_record_id=str(issue.id),
+                external_record_id=issue_key(issue.id),
                 record_type=RecordType.TICKET.value,
                 connector_name=c.connector_name,
                 connector_id=c.connector_id,
@@ -348,7 +348,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
                 permissions_changed=personal or is_confidential or group_changed or bool(exceptions),
                 old_permissions=[],
                 new_permissions=exceptions,
-                external_record_id=str(issue.id),
+                external_record_id=issue_key(issue.id),
             )
         except Exception as e:
             log_skipped_part(self.logger, e, "Error processing issue/task/incident to ticket: %s", e)
