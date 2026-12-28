@@ -62,6 +62,7 @@ from app.services.graph_db.common.inheritance_walk import (
     Read,
     StatementTooLarge,
     WalkBounds,
+    read_by_ids_or_pages,
     read_pages,
     walk_inheritance,
 )
@@ -542,7 +543,7 @@ from app.utils import error_class
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_config import env_int, env_seconds
 from app.utils.env_utils import env_bool
-from app.utils.logging_fields import log_event, shown_id
+from app.utils.logging_fields import log_event, log_once, shown_id
 from app.utils.request_deadline import seconds_left
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
@@ -1440,6 +1441,41 @@ _CYPHER_WALK_CHILD_PAGE = (
 )
 # What a page of ``_CYPHER_WALK_CHILD_PAGE`` says of its candidates, before its results.
 _WALK_PAGE_COUNTED = "min(kh_count) AS count, min(kh_last) AS last, "
+# The ids of the children of ``$pid``, for a parent with more of them than a statement holds, read once instead of in pages: the side with
+# fewer edges (the side ``_CYPHER_WALK_CHILD_PAGE`` takes), no test and no property, so a child costs one store read and 29-33 B; every
+# test is made by ``_CYPHER_WALK_BY_ID``, from the child. The partitioned form reads the ids ``id(r) % $k = $j``, for a parent whose ids
+# would not fit (``_ENUMERATION_ID_BYTES``). ``id()`` is deprecated, but ``elementId`` is a string of 165 B a child, which 4M children refuse.
+def _walk_child_ids(part: str) -> str:
+    return (
+        "MATCH (p) WHERE elementId(p) = $pid "
+        "WITH p, COUNT { (p)<-[:INHERIT_PERMISSIONS]-() } <= COUNT { (p)-[:NODE_RELATION]->() } AS kh_up "
+        "CALL (p, kh_up) { "
+        f"WITH p, kh_up WHERE kh_up MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) {part}RETURN r "
+        "UNION ALL "
+        f"WITH p, kh_up WHERE NOT kh_up MATCH (p)-[:NODE_RELATION]->(r) {part}RETURN r }} "
+        "RETURN collect(id(r)) AS ids"
+    )
+
+
+_CYPHER_WALK_CHILD_IDS = _walk_child_ids("")
+_CYPHER_WALK_CHILD_IDS_PART = _walk_child_ids("WHERE id(r) % $k = $j ")
+# The children of ``$pid`` among ``$nids``, which may name any node (an id is reused once its node is deleted): the rule is read only of a node
+# with the inheritance edge to ``p``, or a node of another kind (a non-boolean ``isDeleted``) would fail the walk. Each test of a child, from the
+# child: both edges (so the side the ids came from does not matter), the rule, and the hierarchy type.
+_CYPHER_WALK_BY_ID = (
+    "UNWIND $nids AS kh_nid MATCH (r) WHERE id(r) = kh_nid "
+    f"AND CASE WHEN EXISTS {{ (r)-[:INHERIT_PERMISSIONS]->(p) }} THEN {_WALK_RULE} ELSE false END "
+    f"AND EXISTS {{ (p)-[kh_wh:NODE_RELATION]->(r) WHERE {_WALK_HIERARCHY} }} "
+    "WITH r, r.isDeleted AS kh_del, r.virtualRecordId AS kh_v, r.id AS kh_i "
+    "WITH r, kh_del, kh_v, kh_i, COUNT { (r)<-[:INHERIT_PERMISSIONS]-() } AS d "
+)
+_WALK_IDS_SYNTAX_ERROR = "Neo.ClientError.Statement.SyntaxError"  # what a server without ``id()`` answers: the one failure that means "not there"
+
+
+class _IdsUnavailable(Exception):
+    """The server does not know ``id()``."""
+
+
 # One such hop read from the child up, for a read pinned to given records: it must keep exactly the records the walk down reaches, so a
 # child the walk does not go on to (no hierarchy edge beside the inheritance edge, deleted, or a rule that stops inheritance) ends the climb.
 _CYPHER_WALK_UP_HOP = (
@@ -11143,6 +11179,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     _ENUMERATION_ROW_BYTES: ClassVar[int] = 440
     _ENUMERATION_DATED_ROW_BYTES: ClassVar[int] = 560
     _ENUMERATION_PAGE_BYTES: ClassVar[int] = 540
+    # What an id costs the ids statement in the transaction (``collect`` doubles its list, so up to 32.8 B just past a power of two), with 10 %: a
+    # parent whose ids exceed the cap is read in partitions.
+    _ENUMERATION_ID_BYTES: ClassVar[int] = 37
+    # A paged parent is read as its ids and then its children by id; false (a test, or a server that answered the ids statement with a syntax
+    # error, remembered here) reads it in pages.
+    _walk_ids_read: ClassVar[bool] = True
 
     async def _transaction_cap(self) -> int:
         """The server's per-transaction memory cap in bytes (0: none, or not readable right now): one reader, ``transaction_memory_cap``."""
@@ -11403,16 +11445,19 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             carried = carried_of("r.virtualRecordId", "r.id")
             sorted_out = "WITH r, COUNT { (r)<-[:INHERIT_PERMISSIONS]-() } AS d " + sorted_out_of("r.isDeleted", "r.virtualRecordId", "r.id")
 
-            async def read(query: str, bound: dict[str, object]) -> Read:
+            async def execute(query: str, bound: dict[str, object], *expected: str) -> list[dict[str, Any]]:
                 try:
                     # A refusal for memory is an answer the walk expects (it reads the same children in smaller statements):
-                    # logged at debug, not as a failed query.
-                    with expecting("Neo.TransientError.General.MemoryPoolOutOfMemoryError"):
-                        result = await self.client.execute_query(query, parameters={**parameters, **bound}, plain=True)
+                    # logged at debug, not as a failed query. So is any other code the caller names.
+                    with expecting("Neo.TransientError.General.MemoryPoolOutOfMemoryError", *expected):
+                        return await self.client.execute_query(query, parameters={**parameters, **bound}, plain=True)
                 except Exception as refused:
                     if "MemoryPoolOutOfMemoryError" in str(refused) or "MemoryLimitExceeded" in str(refused):
                         raise StatementTooLarge from refused
                     raise
+
+            async def read(query: str, bound: dict[str, object]) -> Read:
+                result = await execute(query, bound)
                 row = result[0] if result else {}
                 return Read(
                     inner=[Node(n[0], bool(n[1]), int(n[2]), tuple(n[3:])) for n in row.get("inner") or []],
@@ -11622,11 +11667,42 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 if budget["over"] and len(found) < limit:
                     raise ReadBudgetExceeded()
             else:
-                found = await walk_inheritance(
-                    seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH,
-                    bounds=await self._walk_bounds(self._ENUMERATION_DATED_ROW_BYTES if with_dates else None, self._ENUMERATION_PAGE_BYTES)
-                    if seeds else self._enumeration_bounds,
-                )
+                bounds = (await self._walk_bounds(self._ENUMERATION_DATED_ROW_BYTES if with_dates else None, self._ENUMERATION_PAGE_BYTES)
+                          if seeds else self._enumeration_bounds)
+                by_id = f"MATCH (p) WHERE elementId(p) = $pid {_CYPHER_WALK_BY_ID}" + sorted_out_of("kh_del", "kh_v", "kh_i")
+
+                async def ids_of(parent: str, parts: int, part: int) -> list[int]:
+                    try:
+                        rows = await execute(_CYPHER_WALK_CHILD_IDS if parts == 1 else _CYPHER_WALK_CHILD_IDS_PART,
+                                             {"pid": parent, "k": parts, "j": part}, _WALK_IDS_SYNTAX_ERROR)
+                    except Exception as failed:
+                        if getattr(failed, "code", None) == _WALK_IDS_SYNTAX_ERROR:
+                            raise _IdsUnavailable from failed
+                        raise
+                    return rows[0]["ids"] if rows else []
+
+                async def read_parent(parent: str, degree: int, take: Callable[[Read], None]) -> None:
+                    """A parent with more children than a statement holds: its ids, then its children by id; the pages on a server without ``id()`` or when its ids are refused."""
+                    page = bounds.paged_page or bounds.child_page
+
+                    async def in_pages() -> None:
+                        await read_pages(lambda after, size: read_children([parent], after, size), page, take)
+
+                    if self._walk_ids_read:
+                        try:
+                            cap = await self._transaction_cap()
+                            parts = max(1, -(-degree * self._ENUMERATION_ID_BYTES // cap)) if cap else 1
+                            await read_by_ids_or_pages(lambda k, j: ids_of(parent, k, j), parts, degree,
+                                                       lambda chunk: read(by_id, {"pid": parent, "nids": chunk}), bounds.child_page, take, in_pages)
+                            return
+                        except _IdsUnavailable:
+                            self._walk_ids_read = False  # this client's server: the next paged parent goes straight to pages
+                            if log_once("graph.walk.ids_unavailable"):
+                                log_event(self.logger, "graph.walk.ids_unavailable", level=logging.WARNING)
+                    await in_pages()
+
+                found = await walk_inheritance(seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH, bounds=bounds,
+                                               read_parent=read_parent)
                 if declared_scope:
                     found = [*found, *await self._declared_members(declared_scope, matches, carried, parameters, limit if with_dates else None)]
 

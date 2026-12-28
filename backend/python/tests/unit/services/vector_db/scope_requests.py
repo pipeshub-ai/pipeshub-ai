@@ -58,13 +58,36 @@ def _qdrant() -> tuple[Any, AsyncMock]:
     return svc, client
 
 
+def answering_words(client: AsyncMock) -> AsyncMock:
+    """``client`` also analyses text (its lower-cased words) and answers the count of each query word (1 of 10 points) and of the points searched that hold any. ``client.search``
+    stays the mock a test reads or replaces, without the counts."""
+    async def analyze(index: str, body: dict[str, Any]) -> dict[str, Any]:
+        return {"tokens": [{"token": word} for word in body["text"].lower().split()]}
+
+    async def search(index: str, body: dict[str, Any]) -> Any:  # noqa: ANN401
+        if body["size"] == 0 and "aggs" not in body:
+            return {"_shards": {"failed": 0}, "hits": {"total": {"value": 1}}}
+        if "aggs" not in body:
+            return await answered.search(index=index, body=body)
+        client.counted.append(body)
+        return {"_shards": {"failed": 0}, "hits": {"total": {"value": 10}},
+                "aggregations": {"words": {"buckets": {name: {"doc_count": 1} for name in body["aggs"]["words"]["filters"]["filters"]}}}}
+
+    answered, client.counted = client, []
+    client.indices.analyze = AsyncMock(side_effect=analyze)
+    wire = MagicMock(wraps=client)
+    wire.search, wire.indices, wire.transport, wire.cluster = search, client.indices, client.transport, client.cluster
+    return wire
+
+
 def _opensearch() -> tuple[Any, AsyncMock]:
     svc = OpenSearchService(OpenSearchConfig(host="localhost", port=9200, username="a", password="b", use_ssl=False, verify_certs=False,
                                              ssl_show_warn=False, timeout=300))
     client = AsyncMock()
     client.search = AsyncMock(return_value={"hits": {"hits": []}})
     client.transport = AsyncMock()
-    svc.client = client
+    client.indices.get_mapping = AsyncMock(return_value={"col": {"mappings": {"properties": {"page_content": {"fields": {"stemmed": {}}}}}}})
+    svc.client = answering_words(client)
     svc._ensure_rrf_pipeline = AsyncMock()                      # type: ignore[method-assign]
     return svc, client
 

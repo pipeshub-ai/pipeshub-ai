@@ -9,7 +9,7 @@ import {
   setSemanticSearchRepository,
 } from '../../../../src/libs/repositories/semantic-search'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
-import { IAMServiceCommand } from '../../../../src/libs/commands/iam/iam.service.command'
+import { getUserRepository } from '../../../../src/libs/repositories/user'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { apiRecord, apiStoredRecords } from '../../../../src/modules/enterprise_search/utils/internal-record-fields'
 import { oid } from './chat-test-harness'
@@ -217,7 +217,9 @@ describe('records in search responses and history carry no internal field', () =
 
   it('PATCH /search/:id/share returns none from a stored copy', async () => {
     aiAnswers({})
-    sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any)
+    sinon.stub(getUserRepository(), 'listLiveByIds').callsFake(async (_orgId: string, ids: string[]) =>
+      ids.map((_id) => ({ _id })) as never,
+    )
     useRepository({
       findVisible: async () => savedSearch() as any,
       setSharing: async () => ({ ...savedSearch(), isShared: true, toJSON() { return { ...savedSearch(), isShared: true } } }) as any,
