@@ -314,6 +314,19 @@ class GenerationalCatalogStore:
     async def load_scope(self, org_id: str, scope: str) -> tuple[AttributeDefinition, ...]:
         return await self._load_scope_from(org_id, scope, await self._pointer(org_id, scope))
 
+    async def stored_chunks(self, org_id: str, scope: str) -> dict[str, int]:
+        """Each key's values chunk in the generation the scope's pointer names; empty for a scope no v2 save wrote. Read
+        even when a v1-only build wrote the scope since: that build stores no chunk, so the generation still holds the
+        placement the next save must keep. A store failure or a generation with missing pages raises."""
+        for _ in range(2):
+            pointer = await self._pointer(org_id, scope)
+            if pointer is None:
+                return {}
+            loaded = await self._read_generation(org_id, scope, pointer)
+            if loaded is not None:
+                return {d.key: d.values_chunk for d in loaded if d.values_chunk > 0}
+        raise CatalogUnreadable(f"catalog scope {scope} has a generation with missing pages")
+
     async def _load_scope_from(self, org_id: str, scope: str,
                                pointer: dict[str, Any] | None) -> tuple[AttributeDefinition, ...]:
         for attempt in range(2):
