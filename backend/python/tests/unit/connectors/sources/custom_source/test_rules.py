@@ -924,6 +924,14 @@ def test_a_late_retry_cannot_win_after_a_restore(gone: MemoryWriter) -> None:
     refused(nothing_changed(gone, lambda: gone.push(item("i", 9, "old"))), "stale_version")
 
 
+def test_after_a_restore_from_an_older_copy_the_next_content_needs_a_version_above_the_stored_one(gone: MemoryWriter) -> None:
+    saved(gone.push(back(1, title="from the backup")))
+    assert gone.rows[("item", "i")].version == 10
+    refused(nothing_changed(gone, lambda: gone.push(item("i", 10, "newer"))), "version_conflict")
+    saved(gone.push(item("i", 11, "newer")))
+    assert gone.links[("item", "i")].title == "newer"
+
+
 def test_a_late_restore_cannot_undo_a_newer_delete(gone: MemoryWriter) -> None:
     restore = back()
     saved(gone.push(restore))
