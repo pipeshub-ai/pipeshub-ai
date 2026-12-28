@@ -53,22 +53,10 @@ def _is_chat(item: Mapping[str, Any]) -> bool:
     return isinstance(kind, str) and kind.strip().lower() == "chat"
 
 
-def sources_read(
-    *,
-    records: Mapping[str, Any] | None = None,
-    final_results: Iterable[Any] | None = None,
-    tool_records: Iterable[Any] | None = None,
-    known_record_ids: Iterable[Any] | None = None,
-    counted_record_ids: Iterable[str] = (),
-) -> dict[str, Any] | None:
-    """The `sourcesRead` an answer carries; None when its tools read no record."""
+def _shown(items: Iterable[Any]) -> tuple[set[str], bool]:
+    """The records of the entries a tool returned, and whether each entry names its own."""
     ids: set[str] = set()
     complete = True
-    items: list[Any] = []
-    if records:
-        items.extend(records.values())
-    items.extend(final_results or ())
-    items.extend(tool_records or ())
     for item in items:
         # A record the search could not fetch is held as None: nothing of it reached the model.
         if item is None:
@@ -90,6 +78,19 @@ def sources_read(
             complete = False
         else:
             ids.add(record_id)
+    return ids, complete
+
+
+def sources_read(
+    *,
+    records: Mapping[str, Any] | None = None,
+    final_results: Iterable[Any] | None = None,
+    tool_records: Iterable[Any] | None = None,
+    known_record_ids: Iterable[Any] | None = None,
+    counted_record_ids: Iterable[str] = (),
+) -> dict[str, Any] | None:
+    """The `sourcesRead` an answer carries; None when its tools read no record."""
+    ids, complete = _shown([*(records or {}).values(), *(final_results or ()), *(tool_records or ())])
     for known in known_record_ids or ():
         if isinstance(known, str) and known:
             ids.add(known)
@@ -106,11 +107,16 @@ def sources_read(
 
 
 def only_counted(state: Mapping[str, Any]) -> set[str]:
-    """The records the run's results counted (``remember_counted``) and did not surface or name, without the files that
-    came with the question: the model was given those."""
+    """The records the run's results counted (``remember_counted``) and did not return, surface or name, without the files
+    that came with the question: the model was given those."""
+    records = state.get("virtual_record_id_to_result")
+    returned, _ = _shown([
+        *(records.values() if isinstance(records, Mapping) else ()),
+        *(_list(state.get("final_results")) or ()), *(_list(state.get("tool_records")) or ()),
+    ])
     shown = {i for key in ("known_record_ids", NAMED_STATE_KEY) for i in state.get(key) or ()}
     files = {a.get("recordId") for a in state.get("attachments") or () if isinstance(a, Mapping)}
-    return {str(i) for i in state.get(COUNTED_STATE_KEY) or ()} - shown - files
+    return {str(i) for i in state.get(COUNTED_STATE_KEY) or ()} - returned - shown - files
 
 
 def sources_read_of_state(state: Mapping[str, Any] | None) -> dict[str, Any] | None:

@@ -169,10 +169,9 @@ async def execute_search_by_entities(
         linking, scope, match_all=match_all, notes=notes, shortener=shortener,
         record_query=knowledge_graph_policy_in(state).record_query,
     )
-    # The preamble says how many records each name is in, and spells the name as some of them do.
     counted = {key for name in scope.per_name for key in name.record_ids}
     remember_counted(state, counted)
-    remember_named(state, counted & linking.spelled_from)
+    remember_named(state, _told_beyond_counts(linking, scope, counted))
     if not scope.virtual_record_ids or any(names_look_alikes(result) for result in linking.results):
         note_unnamed(state)
     _log(linking, scope, started)
@@ -199,6 +198,16 @@ async def execute_search_by_entities(
         if vrid not in shown_before and vrid in in_scope and isinstance(record, dict)
     ])
     return result
+
+
+def _told_beyond_counts(linking: Linking, scope: RecordScope, counted: set[str]) -> set[str]:
+    """Those of ``counted`` the preamble says more of than how many they are: a record its names are spelled from, and
+    one of each count, which holds for no record once the last of them is gone. A learned alias says two names are one
+    thing because some record wrote both, and the graph does not say which: any of them."""
+    if any(c.source is CandidateSource.ALIAS for result in linking.results for c in result.accepted):
+        return counted
+    counts = [*(name.record_ids for name in scope.per_name), scope.record_ids]
+    return (counted & linking.spelled_from) | {ids[0] for ids in counts if ids}
 
 
 def _name_accepted(state: ChatState, linking: Linking) -> None:

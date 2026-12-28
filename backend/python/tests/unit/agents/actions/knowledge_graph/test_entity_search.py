@@ -202,18 +202,42 @@ async def test_every_record_a_name_is_counted_in_is_listed_whatever_the_passages
 
 
 @pytest.mark.asyncio
-async def test_a_record_that_alone_spells_a_name_is_read_not_counted(wired: dict[str, Any]) -> None:
-    """The result shows the name as one record spells it, which the count alone does not say."""
-    alias = Candidate("e-long", "organization", "Acme Holdings", CandidateSource.ALIAS, ({"_key": "r2"},), False)
-    wired["linking"] = _linking(_result("Acme", LinkStatus.MATCHED, accepted=[_candidate("e-acme", "Acme"), alias]))
+@pytest.mark.parametrize(("source", "counted"), [(CandidateSource.PREFIX, ["r3", "r4"]), (CandidateSource.ALIAS, None)])
+async def test_a_record_that_may_alone_hold_what_the_result_says_is_read_not_counted(
+    wired: dict[str, Any], source: CandidateSource, counted: list[str] | None,
+) -> None:
+    """r2 alone spells the longer name. That two names are one thing by a learned alias, any record of them may have said."""
+    longer = Candidate("e-long", "organization", "Acme Holdings", source, ({"_key": "r2"},), False)
+    wired["linking"] = _linking(_result("Acme", LinkStatus.MATCHED, accepted=[_candidate("e-acme", "Acme"), longer]))
     ids = ["r1", "r2", "r3", "r4"]
     wired["scope"] = RecordScope(per_name=[NameRecords("Acme", ids, True)], record_ids=ids, virtual_record_ids=["v1", "v2"])
     state = _state()
 
     result = await entity_search.execute_search_by_entities(state, mentions=["Acme"])
 
-    assert "Acme Holdings" in result
-    assert (sources_read_of_state(state) or {})["counted"] == ["r3", "r4"]
+    assert "Acme Holdings" in result and ("learned alias" in result) is (counted is None)
+    read = sources_read_of_state(state) or {}
+    assert (read["recordIds"], read["complete"], read.get("counted")) == (ids, True, counted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("together", [["both"], ["both", "r4"]])
+async def test_a_record_of_those_that_hold_every_name_is_read(wired: dict[str, Any], together: list[str]) -> None:
+    wired["linking"] = _linking(
+        _result("Acme", LinkStatus.MATCHED, accepted=[_candidate("e-acme", "Acme")]),
+        _result("Globex", LinkStatus.MATCHED, accepted=[_candidate("e-globex", "Globex")]),
+    )
+    ids = ["r1", "r4", "both"]
+    wired["scope"] = RecordScope(
+        per_name=[NameRecords("Acme", ids, True), NameRecords("Globex", ids, True)],
+        record_ids=together, virtual_record_ids=["v"], together=dict.fromkeys(together, (SAME_RECORD, -1)),
+    )
+    state = _state()
+
+    result = await entity_search.execute_search_by_entities(state, mentions=["Acme", "Globex"], match="all")
+
+    assert f"Together: {len(together)} readable record(s) searched." in result
+    assert (sources_read_of_state(state) or {})["counted"] == ["r4"]
 
 
 @pytest.mark.asyncio
@@ -226,8 +250,6 @@ async def test_the_only_record_of_a_count_is_read(wired: dict[str, Any]) -> None
     await entity_search.execute_search_by_entities(state, mentions=["Acme"])
 
     assert sources_read_of_state(state) == {"recordIds": ["r1"], "complete": True}
-
-
 
 
 @pytest.mark.asyncio

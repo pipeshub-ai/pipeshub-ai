@@ -5267,7 +5267,7 @@ export class PgConversationRepository
           sources_read: unknown;
           sources_given: unknown;
         }>(
-          `/* pipeshub:conversation.rows_naming_records_reading */ SELECT DISTINCT m.id, m.session_id,
+          `/* pipeshub:conversation.rows_naming_records_reading */ SELECT m.id, m.session_id,
             m.harness->'sourcesRead' AS sources_read, m.harness->'sourcesGiven' AS sources_given
           FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages m
             ON m.org_id = $1 AND m.harness ? 'sourcesRead'
