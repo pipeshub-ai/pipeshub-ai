@@ -3798,7 +3798,7 @@ class RetrievalService:
     async def _readable_unindexed(
         self, user_key: str | None, org_id: str, vids: set[str], connector_ids: frozenset[str] | None, scopes: Sequence[SelectionScope],
     ) -> set[str]:
-        """Those of ``vids``, dropped from a search, that the user may read once they are indexed. None when the check cannot answer."""
+        """Those of ``vids``, dropped from a search, that the user may read once they are indexed. Empty when the check cannot answer."""
         try:
             readable = (await search_trace.watch_check(self.graph_provider.check_access(
                 user_key or "", org_id, virtual_record_ids=vids, connector_ids=connector_ids, scopes=scopes,
@@ -4005,7 +4005,10 @@ class RetrievalService:
                         if plan.compare_kept is not None and not searches_without_unindexed:
                             plan.compare_kept()
                         return without
-                    break  # it found less, or the graph went down in between: what the first search admitted stands
+                    # It leaves out nothing the first search admitted, so finding less means it failed in part: that says nothing
+                    # about the user's share either. What the first search admitted stands.
+                    plan.narrow_shortfall = False
+                    break
 
             if not self._should_requery(
                 attempt=attempt,

@@ -410,6 +410,29 @@ class TestWhenTheContainerSearchStands:
             assert len(_vrids(page)) == (fails == "finds_less")
             assert page["status"] == (mod.Status.SUCCESS if fails == "finds_less" else mod.Status.EMPTY_RESPONSE).value
 
+    async def test_a_further_search_that_is_not_served_does_not_move_the_user(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """It lost hits the first search had, and what it did find is mostly denied: no evidence of a narrow share."""
+        corpus = _corpus(6, records=400)
+        first = list(dict.fromkeys(p.payload["metadata"]["virtualRecordId"] for p in corpus.points[1:]))
+        waiting = frozenset(first[3:60])
+        store = _FakeStore(list(corpus.points))
+        lossy = _FakeStore([p for p in corpus.points if p.payload["metadata"]["virtualRecordId"] not in first[1:3]])
+        query = store.query_nearest_points
+
+        async def finds_less(collection_name: str, requests: list[HybridSearchRequest]) -> list[list[SearchResult]]:
+            further = any(r.filter.must_not for r in requests)
+            return await (lossy.query_nearest_points if further else query)(collection_name, requests)
+
+        monkeypatch.setattr(store, "query_nearest_points", finds_less)
+        service = _service(store, _graph(_Access(set(first[:3]), set(first[:3]), unindexed=waiting)))
+
+        page = await _search(service, 10)
+
+        assert lossy.requests
+        assert _vrids(page) == set(first[:3])
+        assert True not in store.used_record_ids()
+        assert not mod.narrow_access_memo._entries
+
     async def test_a_page_larger_than_the_fetch_cap_is_filled_past_files_being_indexed(self) -> None:
         corpus = _corpus(6, records=1500)
         limit = mod._OVERFETCH_ABSOLUTE_CAP + 100
