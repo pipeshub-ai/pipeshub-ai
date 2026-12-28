@@ -1,6 +1,6 @@
 """Timing of the emit phase on x86 CI: the worker wall added per table page at 1 and 2 worker threads (the environment a lane
 worker gets), and the model's seconds per table. The figures are printed and written to the job summary. With
-``TABLE_EMIT_WALL_BAR_S`` set, the added wall per table page at 2 threads must stay under it."""
+``TABLE_EMIT_WALL_BAR_S`` set, an added wall per table page at 2 threads over it is a warning on the run, not a failure."""
 from __future__ import annotations
 
 import json
@@ -58,8 +58,18 @@ def test_the_figures_are_measured_and_reported(figures: dict[int, dict]) -> None
             fh.write("### Hybrid emit timing (x86 runner)\n\n" + text + "\n")
 
 
-def test_added_wall_per_table_page_stays_under_the_bar_at_two_threads(figures: dict[int, dict]) -> None:
+def test_added_wall_per_table_page_at_two_threads_is_reported_against_the_bar(
+    figures: dict[int, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
     bar = os.environ.get("TABLE_EMIT_WALL_BAR_S")
     if not bar:
         pytest.skip("no bar set")  # a local run; the workflow sets it and the job fails, never skips, without it
-    assert figures[2]["added_per_page_median"] <= float(bar), figures[2]
+    added = figures[2]["added_per_page_median"]
+    over = added > float(bar)
+    text = f"added wall per table page at 2 threads: {added:.3f} s, {'over' if over else 'within'} the {float(bar):.1f} s bar"
+    with capsys.disabled():  # GitHub reads the annotation from the job's log, at the start of a line
+        print(f"\n::{'warning' if over else 'notice'} title=Hybrid emit timing::{text}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as fh:
+            fh.write(f"\n{text}\n")

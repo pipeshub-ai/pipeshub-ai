@@ -24,6 +24,7 @@ deployment/docker-compose/docker-compose.yml the pipeshub-migrate job; every ser
 deployment/docker-compose/docker-compose.postgres-only.yml the migration image for the maintenance workers, which wait for pipeshub-migrate and are stopped while it runs
 deployment/e2e/pg_migrate.sh the end-to-end lane's one-shot job, before the app starts, on a fresh database
 deployment/native/launcher/src/launcher.ts the native launcher migrates on start, before it starts any service
+scripts/pg_graph_it_local.sh runs scripts/prepare_pg_test_db.sh in the migration image, on a throwaway PostgreSQL container of its own
 scripts/prepare_pg_test_db.sh prepares a test database
 scripts/release_artifacts.py publishes only: lists the image among the released ones, never runs it against a database
 END

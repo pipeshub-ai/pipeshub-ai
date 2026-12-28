@@ -303,6 +303,7 @@ function TooFewSeats({ count, people }: { count: number; people: number }) {
 /** Plan and users, then the buyer's email and its code, then the browser goes to the payment page. */
 export function BuyFlow({ boughtBefore, people }: { boughtBefore: boolean; people: number }) {
   const { t, i18n } = useTranslation();
+  const errorText = useErrorText();
   const [open, setOpen] = useState(false);
   const [plan, setPlan] = useState<Plan>('business_annual');
   // Until the admin types a count, the fewest it can be, so the total shows at once. Read late, or again, it follows.
@@ -317,11 +318,14 @@ export function BuyFlow({ boughtBefore, people }: { boughtBefore: boolean; peopl
 
   // Read again each time the form opens and every 5 minutes while it is, so an offer that ends drops out.
   // Without prices the form still sells: Stripe's page shows the amount.
-  const { data: prices } = useSWR<PlansView>(open ? [SWR_NS.licensePlans] : null, fetchPlans, {
+  const { data: prices, error: refusal } = useSWR<PlansView>(open ? [SWR_NS.licensePlans] : null, fetchPlans, {
     revalidateOnMount: true,
     refreshInterval: 300_000,
     shouldRetryOnError: false,
   });
+
+  // The server has no web address set, so nothing can be bought yet.
+  const noAddress = procurementReason(refusal) === 'no_address';
 
   const price = prices?.plans.find((p) => p.id === plan);
   // For a first purchase only: billing gives an install that has paid before the full price.
@@ -388,6 +392,7 @@ export function BuyFlow({ boughtBefore, people }: { boughtBefore: boolean; peopl
               </Callout.Text>
             </Callout.Root>
           )}
+          <ErrorCallout text={noAddress ? errorText(refusal) : null} />
           <EmailCode
             emailLabel={t('workspace.license.procurement.billingEmailLabel')}
             start={(email) => LicenseApi.startEmailCheck(email)}
@@ -405,7 +410,7 @@ export function BuyFlow({ boughtBefore, people }: { boughtBefore: boolean; peopl
             }}
             verifyLabel={t('workspace.license.procurement.continueToPayment')}
             onCancel={() => setOpen(false)}
-            ready={validSeats}
+            ready={validSeats && !noAddress}
           />
         </Flex>
       ) : (
