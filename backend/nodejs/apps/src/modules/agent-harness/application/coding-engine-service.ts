@@ -323,6 +323,7 @@ export class CodingEngineService {
               ? 'action_needed'
               : 'ok',
         models: models.get(profile.engine.kind) ?? 'unknown',
+        untrusted: broker?.untrusted.has(ref) === true,
       };
     });
     return deriveSetup(

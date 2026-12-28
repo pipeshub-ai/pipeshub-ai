@@ -200,6 +200,24 @@ readiness_not_ready() {
  {"id": "labs", "state": "action_needed", "fix": {"kind": "app_link", "value": "/workspace/labs"}}]}}
 EOF
 }
+# opencode and codex ready; acp-opencode and acp-gemini signed by no key here, acp-goose without its image (args: ready 1|0).
+readiness_acp() {
+  local ready=true engines='["opencode", "codex"]' codex=ok
+  [[ "$1" == 1 ]] || { ready=false; engines='[]'; codex=action_needed; }
+  cat <<EOF
+{"orgId": "o1", "setup": {"ready": $ready, "readyEngines": $engines, "checks": [
+ {"id": "engine_sandbox", "state": "ok"}, {"id": "engine_runs", "state": "ok"},
+ {"id": "isolation", "state": "ok", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "ok"}, {"kind": "acp-opencode", "state": "ok"}, {"kind": "acp-gemini", "state": "ok"}, {"kind": "acp-goose", "state": "ok"}]},
+ {"id": "images", "state": "action_needed", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "$codex"}, {"kind": "acp-opencode", "state": "action_needed"}, {"kind": "acp-gemini", "state": "action_needed"}, {"kind": "acp-goose", "state": "action_needed"}],
+  "fix": {"kind": "server_command", "value": "./install.sh --enable-engines"}},
+ {"id": "models", "state": "ok", "engines": [{"kind": "opencode", "state": "ok"}, {"kind": "codex", "state": "ok"}]},
+ {"id": "labs", "state": "ok"}]},
+ "engines": [{"kind": "opencode", "available": true}, {"kind": "codex", "available": true},
+  {"kind": "acp-opencode", "available": false, "reason": {"code": "ENGINE_UNAVAILABLE", "reasonCode": "engine_profile_untrusted"}},
+  {"kind": "acp-gemini", "available": false, "reason": {"code": "ENGINE_UNAVAILABLE", "reasonCode": "engine_profile_untrusted"}},
+  {"kind": "acp-goose", "available": false, "reason": {"code": "ENGINE_UNAVAILABLE"}}]}
+EOF
+}
 readiness_unknown() {
   cat <<'EOF'
 {"orgId": "o1", "setup": {"ready": false, "readyEngines": [], "checks": [
@@ -1645,6 +1663,90 @@ eq "unread checks are ?, never ok" "$(doctor_lines)" \
  ✓ Engine images opencode 1.0.0
  ? Model access could not be read
  ? Labs: Agent harness could not be read"
+
+echo "== EN-40b --doctor names the ACP engines --enable-engines cannot set up, and how =="
+new_install doctor-acp repo
+readiness_acp 1 >"$STATE/doctor.json"
+run_install --doctor
+eq "another engine ready: exits 0" "$RC" "0"
+eq "an unsigned profile and an image the installer never builds are lines of their own, not a failure" "$(doctor_lines)" \
+" ✓ Sandbox broker and egress proxy ready
+ ✓ Engine runs on
+ ✓ gVisor installed
+ ✓ Engine images opencode 1.0.0, codex 2.0.0
+ ✓ Model access ok
+ ✓ Labs: Agent harness on
+ – ACP engine profiles not signed for this install: acp-opencode, acp-gemini → dev only: PIPESHUB_ACP_PROFILES_UNSIGNED=true in .env, then ./install.sh (see $GUIDE#acp-engines-on-a-source-build)
+ – ACP engine images not built by this installer: acp-goose → $ROOT/deployment/sandbox-images/engine-build.sh acp-goose"
+lacks "--enable-engines is not offered for them" "$OUT" "acp-goose → ./install.sh --enable-engines"
+contains "and the verdict" "$OUT" "Coding engines are ready: opencode, codex"
+readiness_acp 0 >"$STATE/doctor.json"
+RUN_ENV=(DOCTOR_RC=1)
+run_install --doctor
+RUN_ENV=()
+eq "no engine ready: exits 1" "$RC" "1"
+eq "the same lines fail, and a native image keeps --enable-engines" "$(doctor_lines | grep -E 'Engine images|ACP')" \
+" ✗ Engine images missing: codex → ./install.sh --enable-engines
+ ✗ ACP engine profiles not signed for this install: acp-opencode, acp-gemini → dev only: PIPESHUB_ACP_PROFILES_UNSIGNED=true in .env, then ./install.sh (see $GUIDE#acp-engines-on-a-source-build)
+ ✗ ACP engine images not built by this installer: acp-goose → $ROOT/deployment/sandbox-images/engine-build.sh acp-goose"
+new_install doctor-acp-curl curl
+readiness_acp 1 >"$STATE/doctor.json"
+run_install --doctor
+contains "a curl install, which has no build files, gets the guide" "$(doctor_lines)" \
+" – ACP engine images not built by this installer: acp-goose → see $GUIDE#acp-engines-on-a-source-build"
+# Edits the readiness answer in place. args: python statements on `doc` (the JSON) and `check(id)`.
+edit_readiness() {
+  "$HOST_PYTHON" - "$STATE/doctor.json" "$1" <<'PYEOF'
+import json, sys
+path, code = sys.argv[1], sys.argv[2]
+doc = json.load(open(path))
+def check(cid):
+    return next(c for c in doc["setup"]["checks"] if c["id"] == cid)
+exec(code)
+json.dump(doc, open(path, "w"))
+PYEOF
+}
+new_install doctor-acp-more repo
+readiness_acp 1 >"$STATE/doctor.json"
+edit_readiness '
+for c in ("isolation", "models"):
+    check(c)["state"] = "action_needed"
+    check(c)["fix"] = {"kind": "server_command", "value": "./install.sh --install-gvisor"} if c == "isolation" else {"kind": "app_link", "value": "/workspace/ai-models"}
+    check(c)["engines"] = [{"kind": k, "state": "action_needed" if k == "acp-gemini" else "ok"} for k in ("opencode", "codex", "acp-gemini")]
+'
+run_install --doctor
+contains "what else an ACP engine lacks still shows, not failing an install with an engine ready" "$(doctor_lines)" \
+" – gVisor not installed for acp-gemini → ./install.sh --install-gvisor
+ ✓ Engine images opencode 1.0.0, codex 2.0.0
+ – Model access the configured models reach no engine for acp-gemini → open /workspace/ai-models in PipesHub"
+readiness_acp 1 >"$STATE/doctor.json"
+edit_readiness '
+next(e for e in doc["engines"] if e["kind"] == "acp-goose")["reason"] = {"code": "ENGINE_ISOLATION_UNAVAILABLE"}
+'
+run_install --doctor
+contains "an engine the list gives another reason for keeps the images line, not a build it may not need" "$(doctor_lines)" \
+" ✗ Engine images missing: acp-goose → ./install.sh --enable-engines"
+lacks "and no build line" "$OUT" "not built by this installer"
+readiness_acp 1 >"$STATE/doctor.json"
+edit_readiness '
+check("engine_sandbox")["state"] = "action_needed"
+check("images")["reasonCode"] = "needs_engine_sandbox"
+check("images").pop("fix")
+'
+run_install --doctor
+lacks "images waiting on the engine sandbox split off no ACP line" "$OUT" "ACP engine"
+readiness_acp 1 >"$STATE/doctor.json"
+"$HOST_PYTHON" - "$APP_IMAGE_FS/app/python/harness_engines/allowlist.json" <<'PYEOF'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+doc["engines"].append({"kind": "acp-goose", "version": "1.0.0", "image": "pxh-goose-tools:1.0.0-ph1"})
+json.dump(doc, open(sys.argv[1], "w"))
+PYEOF
+RUN_ENV=(HARNESS_ENGINE_IMAGE_REGISTRY="registry.example/pxh/")
+run_install --doctor
+RUN_ENV=()
+contains "with a registry, the build is tagged with the name the worker runs" "$(doctor_lines)" \
+" – ACP engine images not built by this installer: acp-goose → $ROOT/deployment/sandbox-images/engine-build.sh acp-goose --tag registry.example/pxh/pxh-goose-tools:1.0.0-ph1"
 
 echo "== EN-41 --doctor without a running app, an install or Docker's answer =="
 new_install doctor-down repo

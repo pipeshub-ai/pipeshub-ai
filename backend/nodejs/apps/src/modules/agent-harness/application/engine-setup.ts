@@ -36,6 +36,8 @@ export const INSTALL_GVISOR_COMMAND = './install.sh --install-gvisor';
 export const RECONFIGURE_COMMAND = './install.sh --reconfigure';
 export const AI_MODELS_PAGE = '/workspace/ai-models';
 export const LABS_PAGE = '/workspace/labs';
+/** What an admin does for an ACP engine whose profile no key this deployment trusts signed: no installer flag does it. */
+export const ACP_PROFILES_GUIDE_URL = `${ADMIN_GUIDE_URL}#acp-engines-on-a-source-build`;
 
 const doc = (value: string): SetupFix => ({ kind: 'doc_link', value });
 const app = (value: string): SetupFix => ({ kind: 'app_link', value });
@@ -110,6 +112,8 @@ export interface SetupReadings {
     isolation: SetupState;
     images: SetupState;
     models: SetupState;
+    /** Its profile is signed by no key this deployment trusts (the broker's enginesUntrusted), whatever its image. */
+    untrusted?: boolean;
   }>;
 }
 
@@ -208,10 +212,20 @@ function checkOf(
     kind: engine.kind,
     state: engine[key],
   }));
-  return {
+  const check = {
     ...withFix(id, worst(engines.map((e) => e.state)), viewer),
     engines,
   };
+  // --enable-engines builds images and trusts no profile: offered for an untrusted engine alone, it would send the
+  // admin back to the command they just ran.
+  const failing = readings.engines.filter(
+    (engine) => engine[key] === 'action_needed',
+  );
+  return key === 'images' &&
+    failing.length > 0 &&
+    failing.every((engine) => engine.untrusted === true)
+    ? { ...check, fix: doc(ACP_PROFILES_GUIDE_URL) }
+    : check;
 }
 
 /**

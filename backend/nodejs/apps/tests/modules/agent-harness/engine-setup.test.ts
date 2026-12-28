@@ -11,6 +11,7 @@ import { HttpEngineAvailability } from '../../../src/modules/agent-harness/adapt
 import { CodingEngineService } from '../../../src/modules/agent-harness/application/coding-engine-service';
 import {
   ADMIN_GUIDE_URL,
+  ACP_PROFILES_GUIDE_URL,
   AI_MODELS_PAGE,
   deriveSetup,
   RECONFIGURE_COMMAND,
@@ -262,6 +263,53 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
       expect(down.engines?.every((e) => e.state === 'unknown')).to.equal(true);
     });
 
+    it('ES-35 images: engines failing only on an untrusted profile get the ACP guide, not --enable-engines, which trusts none', async () => {
+      const ceilings = await acpOnly();
+      const untrusted = check(
+        await setupOf({ ceilings, broker: { untrusted: ACP } }),
+        'images',
+      );
+      expect(untrusted.state).to.equal('action_needed');
+      expect(untrusted.fix).to.deep.equal({
+        kind: 'doc_link',
+        value: ACP_PROFILES_GUIDE_URL,
+      });
+      // Missing their images too, they still need trust first: the guide says how to build them after.
+      const both = check(
+        await setupOf({ ceilings, broker: { untrusted: ACP, missing: ACP } }),
+        'images',
+      );
+      expect(both.fix?.value).to.equal(ACP_PROFILES_GUIDE_URL);
+      // One engine whose image alone is missing keeps the installer's command, which builds it.
+      const [native] = NATIVE;
+      const nativeAndAcp = new FakeEngineCeilings();
+      await nativeAndAcp.write(
+        'org-1',
+        { engines: [...NATIVE, ...ACP] },
+        'p_admin',
+      );
+      const mixed = check(
+        await setupOf({
+          ceilings: nativeAndAcp,
+          broker: { missing: [native!], untrusted: ACP },
+        }),
+        'images',
+      );
+      const failing = (mixed.engines ?? [])
+        .filter((engine) => engine.state === 'action_needed')
+        .map((engine) => engine.kind);
+      expect(failing).to.have.members([native!, ...ACP]);
+      expect(mixed.fix).to.deep.equal({
+        kind: 'server_command',
+        value: ENABLE_ENGINES_COMMAND,
+      });
+      const member = check(
+        await setupOf({ ceilings, broker: { untrusted: ACP } }, MEMBER),
+        'images',
+      );
+      expect(member.fix?.value).to.equal(ACP_PROFILES_GUIDE_URL);
+    });
+
     it('ES-6 models: a vendor rule refusing an engine is action_needed with the AI models page; unreadable models are unknown', async () => {
       const [first] = NATIVE;
       const models = check(
@@ -392,7 +440,11 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
   describe('a re-check that skips the cache', () => {
     const health = (modes: string[]) =>
       new Response(
-        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '', gvisorRelease: GVISOR_MIN_RELEASE } }),
+        JSON.stringify({
+          ok: true,
+          modes,
+          detail: { enginesUnavailable: '', gvisorRelease: GVISOR_MIN_RELEASE },
+        }),
         { status: 200 },
       );
 
@@ -479,7 +531,11 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
   describe('the broker client behind fresh', () => {
     const health = (modes: string[]) =>
       new Response(
-        JSON.stringify({ ok: true, modes, detail: { enginesUnavailable: '', gvisorRelease: GVISOR_MIN_RELEASE } }),
+        JSON.stringify({
+          ok: true,
+          modes,
+          detail: { enginesUnavailable: '', gvisorRelease: GVISOR_MIN_RELEASE },
+        }),
         { status: 200 },
       );
     const client = (fetchImpl: sinon.SinonStub) =>

@@ -3710,14 +3710,19 @@ engines_check_broker_after_launch() {
 # (MARK ok, fail, unknown or skip), "ready 0|1 ENGINES" and "reason TEXT" (the CLI's own one-line error). Its first line
 # is "pxh-doctor 1", so compose's own failure is never read as the CLI's exit code. Exit: 0 ready, 1 not ready, 3 the
 # app could not be asked, 4 no readiness CLI in this image (a release before it), 5 an answer it cannot read.
-# A fix is shown as a server command only when this installer takes it; any other points to the admin guide.
+# A fix is shown as a server command only when this installer takes it; any other points to the admin guide. The one
+# exception is the second argument, engine-build.sh's path from a checkout ("-" without one), for the ACP images this
+# installer never builds, tagged under the third, HARNESS_ENGINE_IMAGE_REGISTRY (blank: none), as the worker runs them.
 ENGINES_DOCTOR_PY='
-import json, os, subprocess, sys
+import json, os, shlex, subprocess, sys
 print("pxh-doctor\t1", flush=True)
-allowlist, cli = sys.argv[1], sys.argv[2:]
+allowlist, builder, registry, cli = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 if not os.path.isfile(cli[1]):
     sys.exit(4)
 GUIDE = "https://github.com/pipeshub-ai/pipeshub-ai/blob/main/docs/agent-harness-v2/guides/admin-guide.md"
+ACP_GUIDE = GUIDE + "#acp-engines-on-a-source-build"
+# The engines whose image --enable-engines builds (acp-opencode runs on the opencode image); Claude Code has its own line.
+BUILT_HERE = ("opencode", "codex", "acp-opencode")
 COMMANDS = ("./install.sh --enable-engines", "./install.sh --install-gvisor", "./install.sh --add-claude-code")
 def clean(text):
     return "".join(ch for ch in str(text) if ch.isprintable() and ch != "\t")[:300] or "-"
@@ -3739,11 +3744,12 @@ try:
     ready_engines = ", ".join(clean(kind) for kind in setup["readyEngines"])
 except (ValueError, KeyError, TypeError):
     sys.exit(5)
-versions = {}
+versions, run_images = {}, {}
 try:
     with open(allowlist) as handle:
         for entry in json.load(handle).get("engines", []):
             versions.setdefault(entry.get("kind"), entry.get("version"))
+            run_images.setdefault(entry.get("kind"), entry.get("image"))
 except (OSError, ValueError, AttributeError):
     pass
 views = {e.get("kind"): e for e in (answer.get("engines") or []) if isinstance(e, dict)}
@@ -3774,6 +3780,30 @@ claude = [e for e in (images.get("engines") or []) if e.get("kind") == "claude_c
 # Claude Code is built from a claude binary the admin supplies, never by this installer: while its image is missing it
 # has its own line, and the other lines speak for the engines the installer can set up.
 skip = ("claude_code",) if claude and claude[0].get("state") == "action_needed" else ()
+# An engine failing images only because no key here signed its profile, or one whose image this installer never builds,
+# is not fixed by --enable-engines: each group gets its own line and its own fix, instead of a command that changes nothing.
+# Only a cause the engine list states splits one off: while images waits on the engine sandbox its failures say nothing
+# of images, and an engine listed with another reason, or not listed, keeps the images line.
+def reason_of(kind):
+    return (views.get(kind) or {}).get("reason") or {}
+blocked = images.get("reasonCode") == "needs_engine_sandbox"
+failing_images = [] if blocked else [e.get("kind") for e in (images.get("engines") or []) if e.get("state") == "action_needed" and e.get("kind") not in skip]
+untrusted = [k for k in failing_images if reason_of(k).get("reasonCode") == "engine_profile_untrusted"]
+unbuilt = [k for k in failing_images if k not in BUILT_HERE and reason_of(k).get("code") == "ENGINE_UNAVAILABLE" and not reason_of(k).get("reasonCode")]
+aside = tuple(untrusted) + tuple(unbuilt)
+def build_how():
+    if builder == "-":
+        return "see " + ACP_GUIDE
+    commands = []
+    for kind in unbuilt:
+        command = shlex.quote(builder) + " " + shlex.quote(kind)
+        if registry:
+            # The worker runs {registry}/{image}, not the name the build gives by default.
+            if not run_images.get(kind):
+                return "see " + ACP_GUIDE
+            command += " --tag " + shlex.quote(registry + "/" + run_images[kind])
+        commands.append(command)
+    return "; ".join(commands)
 if not any(check.get("engines") for check in checks.values()):
     emit("fail", "Engine profile", "allows no coding engine", "see " + GUIDE)
 for cid in ("engine_sandbox", "engine_runs", "isolation", "images", "models", "labs"):
@@ -3782,13 +3812,15 @@ for cid in ("engine_sandbox", "engine_runs", "isolation", "images", "models", "l
     if check is None:
         emit("unknown", label, "not reported by this PipesHub version")
         continue
-    state, listed = check.get("state"), None
+    state, listed, failing_kinds = check.get("state"), None, []
     if "engines" in check:
-        listed = [e for e in check.get("engines") or [] if e.get("kind") not in skip]
+        # Only images leaves the engines above out: what else they lack (gVisor, model access) is not fixed with them.
+        listed = [e for e in check.get("engines") or [] if e.get("kind") not in (skip + aside if cid == "images" else skip)]
         if not listed:
             continue
         state = worst([e.get("state") for e in listed])
-        failing = ", ".join(clean(e.get("kind")) for e in listed if e.get("state") == "action_needed")
+        failing_kinds = [e.get("kind") for e in listed if e.get("state") == "action_needed"]
+        failing = ", ".join(clean(kind) for kind in failing_kinds)
         if cid == "images":
             ok_word = ", ".join(clean(e.get("kind")) + (" " + clean(versions[e.get("kind")]) if versions.get(e.get("kind")) else "") for e in listed)
             bad_word += ": " + failing
@@ -3797,10 +3829,19 @@ for cid in ("engine_sandbox", "engine_runs", "isolation", "images", "models", "l
     if state == "ok":
         emit("ok", label, ok_word)
     elif state == "action_needed":
-        emit("fail", label, bad_word, fix(check))
+        # Failing only for engines one may add, it does not fail an install with an engine ready.
+        emit("skip" if ready and set(failing_kinds) <= set(aside) and failing_kinds else "fail", label, bad_word, fix(check))
     else:
         emit("unknown", label, unknown_word)
-if skip:
+# With an engine ready these are engines one may add, not a setup that failed.
+optional = "skip" if ready else "fail"
+if untrusted:
+    emit(optional, "ACP engine profiles", "not signed for this install: " + ", ".join(clean(k) for k in untrusted),
+         "dev only: PIPESHUB_ACP_PROFILES_UNSIGNED=true in .env, then ./install.sh (see " + ACP_GUIDE + ")")
+if unbuilt:
+    emit(optional, "ACP engine images", "not built by this installer: " + ", ".join(clean(k) for k in unbuilt),
+         build_how())
+if "claude_code" in skip:
     version = (views.get("claude_code") or {}).get("version") or versions.get("claude_code")
     emit("skip", "Claude Code", "needs your own claude binary" + (" " + clean(version) if version else ""), "./install.sh --add-claude-code")
 print("\t".join(("ready", "1" if ready else "0", ready_engines or "-")))
@@ -3823,7 +3864,11 @@ engines_doctor_line() { # args: mark label text fix("-": none)
 # One line per readiness check, with its fix. args: seconds to keep asking an app that does not answer yet (0: once).
 # Returns 0 ready, 1 not ready, 2 not asked (the app not running, too old, or not answering).
 engines_doctor() { # args: wait_secs
-  local wait="${1:-0}" started=$SECONDS out rc cid kind mark label text how ready="" ready_engines="" reason=""
+  local wait="${1:-0}" started=$SECONDS out rc cid kind mark label text how ready="" ready_engines="" reason="" builder="-" root
+  # How an ACP image the installer does not build is built: from a checkout only (a curl install has no build files),
+  # by its absolute path, as the doctor runs from the repository root or from here.
+  root="$(engines_repo_root)"
+  [[ -z "$root" ]] || builder="$root/deployment/sandbox-images/engine-build.sh"
   if [[ "$(env_unquoted AGENT_HARNESS_WORKER_ENABLED true)" == false ]]; then
     engines_doctor_line fail "Agent harness" "off" "PIPESHUB_AGENT_HARNESS=on ./install.sh --upgrade --enable-engines"
     warn "Coding engines are not ready: they run in the agent harness, which is off on this install."
@@ -3840,7 +3885,7 @@ engines_doctor() { # args: wait_secs
   while :; do
     rc=0
     out="$(engines_compose exec -T -w /app/backend pipeshub-ai \
-      python3 -I -c "$ENGINES_DOCTOR_PY" "$ENGINES_IMAGE_ALLOWLIST" node "$ENGINES_DOCTOR_CLI" 2>/dev/null)" || rc=$?
+      python3 -I -c "$ENGINES_DOCTOR_PY" "$ENGINES_IMAGE_ALLOWLIST" "$builder" "$(engines_registry)" node "$ENGINES_DOCTOR_CLI" 2>/dev/null)" || rc=$?
     [[ "$out" == "pxh-doctor"$'\t'"1"* ]] || rc=255
     if (( rc == 3 || rc == 255 )) && (( SECONDS - started < wait )); then sleep 5; continue; fi
     break
