@@ -108,7 +108,7 @@ def test_own_fields_go_back_to_the_source_and_to_nobody_else(world: World) -> No
     world.push.everything()
     indexed(client, *(e.id for e in named))
     world.answers.finds("dana", named[0])
-    found = {f"the first {len(named)} hits for {what}": dana.search(what, api=api, limit=len(named)).text
+    found = {f"the first {len(named)} hits for {what}{' by the public API' if api else ''}": dana.search(what, api=api, limit=len(named)).text
              for what in (value, f"{label} {value}") for api in (False, True)}
     found |= {question: dana.ask(question).said for question in (
         f"Which notes mention {value}?", f"List every record whose {label} is {value}.")}

@@ -24,7 +24,8 @@ def ms(kind: str, value: object) -> int | None:
         if not re.fullmatch(r"P(?=.)(\d+Y)?(\d+M)?(\d+W)?(\d+D)?(T(?=.)(\d+H)?(\d+M)?(\d+(\.\d{1,3})?S)?)?", value):
             return None
         days, _, clock = value[1:].partition("T")
-        return round(sum(float(n) * PART[u] for n, u in re.findall(r"([\d.]+)([A-Zhms])", days + clock.lower())))
+        total = sum(float(n) * PART[u] for n, u in re.findall(r"([\d.]+)([A-Zhms])", days + clock.lower()))
+        return round(total) if math.isfinite(total) else None
     try:
         if kind == "DATE":
             found = dt.datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=dt.UTC)
