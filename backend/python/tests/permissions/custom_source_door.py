@@ -139,6 +139,9 @@ async def answers(provider, world: World, ns: Namespace, viewer: str, apps: set[
     out["search"] = _ids(ns, listed.values())
     # Search names one record for each virtual id: which ids it lists is the answer, the record it names for one may differ.
     out["search_vrids"] = _ids(ns, listed.keys())
+    # Every record the walks reach, of which search names the smallest of each virtual id, "whoever can open it".
+    copies = await provider.get_accessible_virtual_record_copies(user, ns.org)
+    out["search_copies"] = _ids(ns, [record for ids in copies.values() for record in ids])
     filtered, _ = await provider.record_filter_readable(
         user, ns.org, connector_ids=[ns.id(a) for a in sorted(apps)], filters=None, time_range=None, ceiling=1000)
     out["record_filter"] = _ids(ns, filtered)
@@ -161,7 +164,17 @@ async def answers(provider, world: World, ns: Namespace, viewer: str, apps: set[
     return out
 
 
-def _closed_findings(world: World, apps: set[str], got: dict, twin: dict) -> list[str]:
+def _unread_names(world: World, got: dict, twin: dict, *, exact: bool) -> list[str]:
+    """The records search names that the viewer may not read. A store whose list is ``exact`` names none, and none names one of an
+    app-level connector. Otherwise the list is what retrieval then checks record by record, and only the very records that the walks of
+    the world without a custom source reach for this viewer may be among them."""
+    whole = {n.id for n in world.nodes if n.kind == "app" and n.model == "APP_LEVEL"}
+    listed = set() if exact else twin["search_copies"] - {n.id for n in world.nodes if n.connector in whole}
+    unread = got["search"] - got["check"] - listed
+    return [f"search: names {sorted(unread)}, which the viewer may not read"] if unread else []
+
+
+def _closed_findings(world: World, apps: set[str], got: dict, twin: dict, *, exact: bool = True) -> list[str]:
     hidden = belonging(world, apps)
     records: dict[str, set[str]] = {}       # virtual id -> the records that have it
     for n in world.nodes:
@@ -176,8 +189,7 @@ def _closed_findings(world: World, apps: set[str], got: dict, twin: dict) -> lis
         if leaked := seen & hidden:
             found.append(f"{reader}: leaks {sorted(leaked)}")
         if reader == "search":              # its records may differ from the twin's: they are judged by search_vrids
-            if unread := seen - got["check"]:
-                found.append(f"{reader}: names {sorted(unread)}, which the viewer may not read")
+            found += _unread_names(world, got, twin, exact=exact)
             continue
         lost = twin[reader] - hidden - seen
         if reader == "search_vrids":        # one that a closed record shares stays only through a record still open here
@@ -190,9 +202,11 @@ def _closed_findings(world: World, apps: set[str], got: dict, twin: dict) -> lis
 
 
 async def door_findings(
-        provider, world: World, custom_ns: Namespace, twin_ns: Namespace, states: tuple[str, ...] = STATES) -> list[str]:
+        provider, world: World, custom_ns: Namespace, twin_ns: Namespace, states: tuple[str, ...] = STATES, *,
+        exact: bool = True) -> list[str]:
     """Every disagreement over every viewer and door state. ``custom_ns`` holds ``as_custom(world, ...)``, ``twin_ns`` the
-    world as it is; the caller has linked both to their orgs and binds nothing that the provider needs per call."""
+    world as it is; the caller has linked both to their orgs and binds nothing that the provider needs per call. ``exact``: see
+    ``_unread_names``."""
     apps = source_apps(world)
     custom = as_custom(world, apps)
     found: list[str] = []
@@ -205,10 +219,9 @@ async def door_findings(
             twin = twins[viewer]
             if state == "open":
                 bad = [f"{r}: {sorted(got[r])} not {sorted(twin[r])}" for r in got if got[r] != twin[r] and r != "search"]
-                if unread := got["search"] - got["check"]:
-                    bad.append(f"search: names {sorted(unread)}, which the viewer may not read")
+                bad += _unread_names(world, got, twin, exact=exact)
             else:
-                bad = _closed_findings(world, apps, got, twin)
+                bad = _closed_findings(world, apps, got, twin, exact=exact)
             found += [f"{state} {viewer} {b}" for b in bad]
     # A node that names no account is closed even where the two empty values are equal (``userId`` is never stored null).
     for viewer in world.users():

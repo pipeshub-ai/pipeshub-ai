@@ -37,7 +37,8 @@ async def _compare(layer, world: World, states: tuple[str, ...] = door.STATES) -
     custom = door.as_custom(world, door.source_apps(world))
     ns, twin_ns = await _load(layer, custom), await _load(layer, world)
     try:
-        return await door.door_findings(door.InOrg(layer._provider, [ns, twin_ns]), world, ns, twin_ns, states)
+        return await door.door_findings(door.InOrg(layer._provider, [ns, twin_ns]), world, ns, twin_ns, states,
+                                       exact=layer.name != "neo4j")
     finally:
         await layer.release([custom, world])
 
