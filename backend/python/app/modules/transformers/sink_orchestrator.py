@@ -1299,7 +1299,7 @@ class SinkOrchestrator(Transformer):
         same = same_content_conditions(record.id, record.connector_name, getattr(record, "external_revision_id", None))
         if ctx.settings.get("skip_blob"):
             # The stored blocks say nothing about a text pushed since: they finish the item only while they are of its own.
-            same = [*same, *(Cond(INDEXED_REVISION, NULL_OR_EQ, c.value) for c in same)]
+            same = [*same, *(Cond(INDEXED_REVISION, NULL_OR_EQ, c.value) for c in same if c.field == "externalRevisionId")]
         text_unchanged = False
         if swap is not None:
             # A replacement copy: the record moves to it in this write, only while it still names the old one.
