@@ -118,6 +118,7 @@ ToolKind = Literal["records", "none", "public", "opaque"]
 _GENERATING = frozenset(
     {Connectors.CODING_SANDBOX.value, Connectors.DATABASE_SANDBOX.value, Connectors.IMAGE_GENERATION.value}
 )
+_SKILLS_LIST: Final = "/skills_list"
 _TERMINAL = frozenset({"run.completed", "run.failed", "run.cancelled"})
 
 
@@ -999,6 +1000,7 @@ class SessionSourceLedger:
         # The flow rule's memory facts (memory v2 I12): a session any of whose runs was given memory reads as private.
         self._principals: dict[str, str] = {}
         self._memory: set[str] = set()
+        self._skills_listed = False
 
     def apply(self, events: Sequence[JournalEvent]) -> None:
         self.provenance.apply(events)
@@ -1023,6 +1025,8 @@ class SessionSourceLedger:
                 slots = event.data.get("slots")
                 if isinstance(slots, dict) and gave_passages(slots.get(PACKET_SLOT)):
                     self._memory.add(self._memory_source(run))
+            elif event.type == "tool.intent":
+                self._skills_listed = self._skills_listed or str(event.data.get("toolId")).endswith(_SKILLS_LIST)
             elif event.type == "run.spec_pinned":
                 if _pins_history(event.data.get("spec")):
                     self._pinned.add(run)
@@ -1035,6 +1039,10 @@ class SessionSourceLedger:
                     _ = self._titled.setdefault(source, described)
                 if _gave_memory(event.data.get("skillLabels"), looked_up=True):
                     self._memory.add(self._memory_source(run))
+
+    def skills_were_listed(self, run_id: str) -> bool:
+        """Whether a run of the session listed the skills so far, or, for a child, its parent may have."""
+        return self._skills_listed or self._parent_unseen(run_id)
 
     def label_for(self, run_id: str) -> TurnLabel:
         """The run's context: what its model may hold, which the flow rule, a classification and a child it asks for

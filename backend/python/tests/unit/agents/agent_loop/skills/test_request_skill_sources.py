@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from app.agent_loop_lib.modules.providers.skills.base import SkillCandidate
+from app.agent_loop_lib.modules.providers.skills.base import SkillCandidate, SkillStatus
 from app.agent_loop_lib.modules.providers.skills.bundle import SkillBundleResolver
 from app.agent_loop_lib.modules.providers.skills.loader import (
     parse_skill_md,
@@ -39,10 +39,13 @@ from app.agents.agent_loop.skills.provenance import (
 )
 from app.agents.agent_loop.skills.scoped_manager import ScopedSkillManager
 from app.agents.agent_loop.skills.semantic_index import SemanticSkillIndex
-from app.harness.labels import MAX_LABEL_SOURCES
+from app.agents.agent_loop.skills_wiring import _listed_in
+from app.harness.assembly.assembler import _ListedSkills
+from app.harness.labels import MAX_LABEL_SOURCES, SessionSourceLedger
 from app.harness.supply_chain.skills import with_imported_source
 from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
 from app.modules.agents.qna.chat_state import DEFAULT_AGENT_SYSTEM_PROMPT
+from harness_core.testing.contracts.durable_ports import journal_event
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
 
 ORG, NAME = "org-1", "refund-help"
@@ -525,3 +528,44 @@ async def test_a_listed_label_is_the_one_of_the_text_that_is_there(monkeypatch: 
 
 def _never(*_: object, **__: object) -> None:
     raise AssertionError("parsed again")
+
+
+async def _with_a_disabled_one(graph: FakeGraphProvider) -> None:
+    """A skill the catalog leaves out and a list by status shows."""
+    await _seen_skill(graph, "a run's")
+    text = graph._col("agentSkills")[f"{ORG}_{NAME}"]["content"]
+    await GraphSkillStore(graph, ORG, "u1").update_skill(NAME, text, status=SkillStatus.DISABLED)
+
+
+@pytest.mark.parametrize("listed", [True, False])
+async def test_a_list_from_before_a_restart_counts_for_what_is_saved_after_it(listed: bool) -> None:
+    graph, state = FakeGraphProvider(), _state()
+    await _with_a_disabled_one(graph)
+    manager = await _manager_of(graph, state)
+    assert manager.catalog_snapshot() == []
+    sessions = SessionSourceLedger()
+    call = "pipeshub@skills/skills_list" if listed else "pipeshub@skills/skill_search"
+    sessions.apply([journal_event(1, "tool.intent", {"invocationId": "i1", "toolId": call})])
+    await _ListedSkills(SimpleNamespace(manager=manager), sessions, "run-1").restore([])  # type: ignore[arg-type]
+    label = RequestSkillProvenance(state)().label
+    assert label is not None
+    assert [s["recordId"] for s in label["sources"]] == (["rec-1"] if listed else [])
+
+
+async def test_a_list_that_cannot_be_read_again_is_not_known() -> None:
+    class Down:
+        async def list_skills(self) -> None:
+            raise RuntimeError("no answer")
+
+    state = _state()
+    await LedgerSkillManager(Down(), SkillOrigins(), state=state).count_listed()
+    assert _whole(state) is False
+
+
+@pytest.mark.parametrize(("turns", "listed"), [
+    (None, False), ([{"role": "user_query", "content": "q"}], False),
+    ([{"role": "bot_response", "tool_results": [{"tool_name": "load_skill"}, "?"]}], False),
+    ([{"role": "bot_response", "tool_results": [{"tool_name": "skills_list"}]}], True),
+])
+def test_an_earlier_turn_that_listed_the_skills_is_seen(turns: list[dict[str, Any]] | None, listed: bool) -> None:
+    assert _listed_in(turns) is listed

@@ -23,6 +23,7 @@ the catalog for a log line without telling the ledger, since no model is given i
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any, Final
 
 from app.agent_loop_lib.modules.providers.skills.base import SkillInUseError
@@ -36,6 +37,7 @@ from app.modules.agents.privacy.ledger import (
     note_closed_skill,
     note_skills,
 )
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, MutableMapping
@@ -50,6 +52,8 @@ if TYPE_CHECKING:
     )
 
 __all__ = ["LedgerSkillManager", "SkillOrigins"]
+
+logger = logging.getLogger(__name__)
 
 
 _RESTRICTS: Final[dict[SkillOrigin, int]] = {
@@ -122,6 +126,16 @@ class LedgerSkillManager:
         for label in (label for name in names for label in self._origins.labels(name)):
             if label is not None and not is_source_free(label) and label not in self._shown_labels:
                 self._shown_labels.append(label)
+
+    async def count_listed(self) -> None:
+        """An earlier attempt or turn listed the skills, and the model still holds the list: it may name some that the
+        catalog doesn't (a disabled one). One that is gone since can't be found."""
+        try:
+            listed = [m.name for m in await self._manager.list_skills()]
+        except Exception as exc:
+            log_failure(logger, "skills.listing_unreadable", exc, include_error_text=False)
+            listed = [""]  # no skill's name: not known
+        self._keep_labels(listed)
 
     def _given(self, name: str) -> None:
         """The run was handed the skill's body or a file of it, not only its name and description."""

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app.agent_loop_lib.core.messages import ToolCall
+from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 from tests.contracts import golden_support as gs
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
@@ -176,3 +177,19 @@ async def test_a_run_given_a_projects_instructions_saves_a_skill_whose_sources_a
     _ = await _run(SAVE, projectInstructions="Refunds take 30 days.")
     read = await _run(LOAD)
     assert (read["recordIds"], read["complete"]) == ([], False)
+
+
+@pytest.mark.parametrize("listed", [True, False])
+async def test_a_follow_up_counts_the_skills_an_earlier_turn_listed(skills: FakeGraphProvider, listed: bool) -> None:
+    """The catalog leaves a disabled skill out; the list the chat holds from its earlier turn doesn't."""
+    _ = await _run(SAVE, reads=True)
+    text = skills._col("agentSkills")[f"{gs.ORG_ID}_refund-help"]["content"]
+    await GraphSkillStore(skills, gs.ORG_ID, gs.USER_ID).update_skill("refund-help", text, status=SkillStatus.DISABLED)
+    earlier = [
+        {"role": "user_query", "content": "Which skills are off?"},
+        {"role": "bot_response", "content": "One.", "tool_results": [
+            {"tool_name": "skills_list" if listed else "skill_search", "tool_id": "t1", "status": "success", "result": "30 days"}]},
+    ]
+    _ = await _run(_second(SAVE), previousConversations=earlier, sourcesGiven={"recordIds": [], "complete": True})
+    read = await _run(_second(LOAD))
+    assert (read["recordIds"], read["complete"]) == ([RECORD] if listed else [], True)
