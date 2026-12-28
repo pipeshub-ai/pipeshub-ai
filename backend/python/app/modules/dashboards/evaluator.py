@@ -22,6 +22,8 @@ from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import spawn_in_request
 from app.modules.dashboards.contract import (
     Definition,
+    DefinitionRefused,
+    Refusal,
     TileNotRunnable,
     TileRef,
     query_keys,
@@ -49,6 +51,7 @@ from app.modules.dashboards.limits import (
 from app.modules.dashboards.plan import (
     PageMarkRefused,
     QueryRun,
+    named_apps,
     plan_runs,
     without_places,
 )
@@ -105,7 +108,8 @@ class AskedWrongly(ValueError):
 @dataclass(frozen=True)
 class Asked:
     """What one request asks for. ``follow_up``: only the tiles that were too slow, given more time. ``by_person``: the
-    person asked for it themselves, so a query that was hushed is run. ``dashboard`` only binds page marks."""
+    person asked for it themselves, so a query that was hushed is run. ``dashboard`` only binds page marks. ``draft``: it is
+    being written, so what cannot be counted for its author is refused and not only said."""
 
     definition: Definition
     tiles: tuple[TileRef, ...]
@@ -113,6 +117,7 @@ class Asked:
     dashboard: str | None = None
     follow_up: bool = False
     by_person: bool = False
+    draft: bool = False
     # The runs it takes, without the page marks, which only the viewer can open.
     runs: tuple[QueryRun, ...] = field(init=False)
     # The one query of it that names something by its key.
@@ -197,8 +202,8 @@ async def answer(
 ) -> Answer:
     """The answer to ``asked``, whose request began at ``started`` (``clock.monotonic``). The caller calls its ``sent``
     after sending it, whatever became of the sending. Raises OverLimit and LimitsUnavailable, AskedWrongly for a page mark
-    that was not made for this person, dashboard, tile and query, and EntityAccessError when page marks cannot be made or
-    read now."""
+    that was not made for this person, dashboard, tile and query, DefinitionRefused for a draft (``Asked.draft``), and
+    EntityAccessError when page marks cannot be made or read now."""
     seconds = asked.seconds
     held = await _taken(limits.take(
         org_id, user_id, runs=len(asked.runs), keyed=asked.keyed is not None, seconds=seconds),
@@ -219,23 +224,25 @@ async def answer(
 
 async def answer_description(
     definition: Definition, viewer_of: Callable[[], Awaitable[Viewer]], limits: Limits, *, org_id: str, user_id: str,
-    started: float,
+    started: float, draft: bool = False,
 ) -> Answer:
     """What each tile of ``definition`` counts, in words with the names this viewer may see, and how its tiles are to be
     asked for. When a key names nothing the viewer is shown, the answer waits as that of such a query does. Raises
-    NamesUnread beside what ``answer`` raises."""
+    NamesUnread beside what ``answer`` raises, and DefinitionRefused for a draft whose author cannot be counted it."""
     until = started + KEYED_SECONDS
     held = await _taken(limits.take(org_id, user_id, runs=1, keyed=False, seconds=KEYED_SECONDS), until)
     try:
         with _untold(names_a_key(definition)):
-            body = await _described(definition, viewer_of, until)
+            body = await _described(definition, viewer_of, until, draft=draft)
     except BaseException:
         await held.release()
         raise
     return Answer(body, held, limits)
 
 
-async def _described(definition: Definition, viewer_of: Callable[[], Awaitable[Viewer]], until: float) -> dict[str, Any]:
+async def _described(
+    definition: Definition, viewer_of: Callable[[], Awaitable[Viewer]], until: float, *, draft: bool,
+) -> dict[str, Any]:
     viewer = await _in_time(viewer_of(), until)
     if viewer is None:
         raise NamesUnread
@@ -244,10 +251,17 @@ async def _described(definition: Definition, viewer_of: Callable[[], Awaitable[V
     # A viewer for whom nothing can be counted is told why, tile by tile, as they are when they ask for the numbers.
     if viewer.unsupported is None:
         names = await describe(viewer, (k for query in queries.values() for k in query_keys(query)), until)
+    both = {name for name, query in queries.items() if _names_both(viewer, query, names)}
+    if draft and both:
+        if None in names.of.values():
+            await asyncio.sleep(max(0.0, until - clock.monotonic()))
+        raise _refused_draft(definition, min(both))
     tiles = []
     for place, listed in enumerate(definition.data["tiles"]):
         ref = listed.get("id", place)
         why = "newer_version" if ref in definition.unsupported else viewer.unsupported
+        if why is None and definition.tile(ref).get("query") in both:
+            why = "collection_and_folder"
         if why is not None:
             tiles.append({"tile": ref, "status": "unsupported", "reason": why})
             continue
@@ -339,6 +353,9 @@ class _Page:
             names, keys, outcomes, hush = await self._keyed(viewer, runs, anchor)
         elif runs:
             outcomes = await self._run_all(viewer, source, runs)
+        both = names is not None and _names_both(viewer, asked.definition.data["queries"][str(asked.keyed)], names)
+        if both:
+            cannot = dict.fromkeys(cannot, "collection_and_folder")
         results = await self._decided(viewer, source, runs, outcomes, names, keys, cannot)
         sources, more = await self._sources(viewer, outcomes, results)
         for ref, result in results.items():
@@ -348,11 +365,14 @@ class _Page:
         body = self._body(viewer, results, self._named) | ({"sources": sources} if sources else {}) | ({"moreSources": more} if more else {})
         if not any(r.reason == "nothing_visible" for r in results.values()):
             hush = None
-        if asked.keyed is not None and runs and (not _found_something(outcomes) or not _all_places_shown(names)):
+        if asked.keyed is not None and runs and (
+                not (both or _found_something(outcomes)) or not _all_places_shown(names)):
             # The last step but the log, so that nothing done for this answer moves the time it is sent at, and that no line
             # is written at a time which tells when the work was done.
             await asyncio.sleep(max(0.0, self._until - clock.monotonic()))
         self._tell(results, outcomes)
+        if both and asked.draft:
+            raise _refused_draft(asked.definition, str(asked.keyed))
         return body, hush
 
     async def _run_all(self, viewer: Viewer, source: TileSource, runs: Sequence[QueryRun]) -> list[RunOutcome]:
@@ -409,7 +429,7 @@ class _Page:
         where = without_places(query["where"], lambda key: seen.of.get(key) is not None)
         keys: Keys = "others"
         outcomes, hush = [RunOutcome("timed_out")] * len(runs), None
-        if where is not None:
+        if where is not None and not _names_both(viewer, {"where": where}, seen):
             left = {**query, "where": where}
             keys, what = _keys(left, seen), _what(viewer, definition, left)
             if keys != "others" or not await self._left_alone(what):
@@ -576,6 +596,20 @@ def _refused(asked: Asked, ref: TileRef) -> TileResult | None:
 
 def _found_something(outcomes: Iterable[RunOutcome]) -> bool:
     return any(o.result is not None and o.result.total for o in outcomes)
+
+
+def _names_both(viewer: Viewer, query: Mapping[str, Any], names: Names) -> bool:
+    """Whether ``query`` names an app and a container inside one, and the viewer is shown both. One question to the record
+    query asks for either."""
+    if viewer.context is None:
+        return False
+    where = without_places(query["where"], lambda key: names.of.get(key) is not None)
+    return where is not None and named_apps({"where": where}, viewer.context.app_ids)[1]
+
+
+def _refused_draft(definition: Definition, query: str) -> DefinitionRefused:
+    place = next(n for n, c in enumerate(definition.data["queries"][query]["where"]) if "container" in c)
+    return DefinitionRefused(Refusal("misplaced", f"queries.{query}.where[{place}].container"))
 
 
 def _all_places_shown(names: Names | None) -> bool:

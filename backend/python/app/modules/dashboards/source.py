@@ -15,7 +15,7 @@ from app.modules.dashboards.generated.enums import (
     NUMBER_FIELDS,
 )
 from app.modules.dashboards.limits import ENGINE_MARGIN_SECONDS
-from app.modules.dashboards.plan import QueryRun, to_record_query
+from app.modules.dashboards.plan import QueryRun, named_apps, to_record_query
 from app.modules.dashboards.result import HoldsRole, RunOutcome
 from app.modules.retrieval.entity_permissions import admit
 from app.modules.retrieval.record_fields import FIELDS, Store
@@ -100,13 +100,14 @@ class RecordsSource:
 
     async def run(self, viewer: Viewer, run: QueryRun, deadline: float) -> RunOutcome:
         try:
-            query = to_record_query(self._definition, run, self._anchor)
+            asked = self._definition.data["queries"][run.query]
+            apps, _ = named_apps(asked, _access(viewer).app_ids)
+            query = to_record_query(self._definition, run, self._anchor, in_apps=bool(apps))
             for condition in walk_conditions(query.where):
                 if isinstance(condition, PersonCondition) and condition.person.name == SELF_ID:
                     condition.person.ids = [SELF_ID]
             # How much a query with a key read, and in what time, is told nowhere.
-            told = not query_keys(self._definition.data["queries"][run.query])
-            result = await self._ask(viewer, query, deadline, told=told)
+            result = await self._ask(viewer, query, deadline, told=not query_keys(asked), apps=apps or None)
             if result.rows:
                 result.rows = await _rows_shown(viewer, [str(r["record_id"]) for r in result.rows], deadline)
         except (QueryNotRunnable, ConditionNotRunnable):
@@ -128,12 +129,12 @@ class RecordsSource:
             return "yes"
         return "no" if held.checked_all and not held.unjudged else "unknown"
 
-    async def _ask(self, viewer: Viewer, query: RecordQuery, deadline: float, *, told: bool) -> RecordQueryResult:
+    async def _ask(self, viewer: Viewer, query: RecordQuery, deadline: float, *, told: bool, apps: frozenset[str] | None = None) -> RecordQueryResult:
         return await run_record_query(
             _Rows(viewer.graph), _access(viewer), query,  # type: ignore[arg-type]
             user_id=viewer.user_id, anchor=self._anchor,
             people_and_companies=viewer.policy is not None and viewer.policy.people_and_companies,
-            deadline_seconds=max(0.0, deadline - ENGINE_MARGIN_SECONDS - clock.monotonic()), closing_line=told,
+            deadline_seconds=max(0.0, deadline - ENGINE_MARGIN_SECONDS - clock.monotonic()), closing_line=told, apps=apps,
             pointers=False)  # none of its notes is said
 
 

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from app.modules.dashboards.contract import DefinitionRefused
 from tests.unit.modules.dashboards import served
 from tests.unit.modules.retrieval.record_query_reference import world as w
+from tests.unit.modules.retrieval.record_query_reference.tiles import APPS
 
 if TYPE_CHECKING:
     import random
@@ -40,7 +41,7 @@ def _key(rng: random.Random, records: list[w.Record]) -> dict[str, Any]:
         ids = rng.sample([*sorted(w.EMAILS), "nobody-1"], rng.choice((1, 1, 2)))
         return {"person": {"role": rng.choice(("assignee", "assignee", "reporter", "involved")), "ids": ids}}
     if kind == "container":
-        return {"field": "container", "in": rng.sample([*sorted(w.CONTAINERS), "no-such"], rng.choice((1, 1, 2)))}
+        return {"field": "container", "in": rng.sample([*sorted(w.CONTAINERS), *APPS, "no-such"], rng.choice((1, 1, 2)))}
     tickets = [r.id for r in records if r.kind == "TICKET"] + ["r-none"]
     above = [r.parent for r in records if r.parent] or tickets
     drawn = [rng.choice(rng.choice((tickets, above))) for _ in range(rng.choice((1, 2)))]

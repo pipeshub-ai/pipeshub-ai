@@ -37,10 +37,12 @@ from app.models.entities import (
 )
 from app.modules.dashboards import availability, evaluator
 from app.modules.dashboards.contract import Definition, read_stored
+from app.modules.dashboards.describe import NamesUnread
 from app.modules.dashboards.evaluator import Asked, answer, answer_description
 from app.modules.dashboards.limits import Limits
 from app.modules.dashboards.viewer import Viewer
 from app.modules.demo_data import access as demo
+from app.modules.retrieval import entity_permissions
 from app.modules.retrieval.record_query.role_carriers import (
     PAGE_SIZE,
     stop_role_carrier_backfills,
@@ -52,6 +54,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.eventually import until
 from tests.unit.modules.dashboards import served
 from tests.unit.modules.dashboards.test_tiles_against_reference import (
     said_by_a_dashboard,
@@ -137,6 +140,7 @@ async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         # server gets as long as it needs, and nothing waits for the time to be up.
         monkeypatch.setattr(evaluator, "KEYED_SECONDS", 120.0)
         monkeypatch.setattr(evaluator, "ANSWER_SECONDS", 120.0)
+        monkeypatch.setattr(entity_permissions, "ACCESS_RESOLVE_CAP_SECONDS", 120.0)
         monkeypatch.setattr(evaluator, "asyncio", types.SimpleNamespace(**{**vars(asyncio), "sleep": _at_once}))
         demo.clear_caches()
         with clock.use_clock(int(w.NOW.timestamp() * 1000)):
@@ -308,6 +312,56 @@ async def test_a_container_of_an_app_that_opens_as_a_whole_is_shown(store: IGrap
             names.append(world.said(got.body)["names"][0]["name"])
     # The last is of the sample data, which is off.
     assert names == ["Container c-app", None, None]
+
+
+async def test_a_source_named_as_a_whole_is_counted(store: IGraphDBProvider) -> None:
+    """As a collection is: by whoever can open it, and of one whose records open one by one only those."""
+    records = [*tickets("whole", 3, app=w.APP_LEVEL_APP, container="c-app"), *tickets("team", 2),
+               *tickets("closed", 4, container="c-break", direct=frozenset(), inherits=True)]
+    async with written(store, records) as world:
+        said = []
+        for asker in (w.ADMIN, w.RESTRICTED):
+            for ids in ([w.APP_LEVEL_APP], [w.RECORD_LEVEL_APP], [w.APP_LEVEL_APP, w.RECORD_LEVEL_APP], [w.APP_LEVEL_APP, "c-team"]):
+                definition = world.asked(served.definition(
+                    [{"type": "number", "title": "a", "width": "half", "query": "q"}], {"q": ({"field": "container", "in": ids},)}))
+                got = await answer(
+                    Asked(definition, ("t1",)), lambda asker=asker: world.viewer(t.Request(asker)), Limits(served.Leases()),
+                    org_id=world.org, user_id=world.id(asker), started=clock.monotonic())
+                (tile,) = got.body["tiles"]
+                said.append(tile["reason"] or tile["value"])
+    # The other one cannot open the first source: it is left out, alone and beside what they can.
+    assert said == [3, 6, 9, "collection_and_folder", "nothing_visible", 2, 2, 2]
+
+
+@pytest.mark.neo4j_only
+async def test_a_dashboard_opens_again_after_the_store_dropped_its_plans(
+    store: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its answer has less time than the store needs to plan what it reads. The plans are then made behind it, so it opens
+    after a few looks, not never."""
+    held = [w.person_on(w.ASSIGNEE, w.COLLEAGUE)]
+    records = tickets("team", 3, people=held)
+    async with written(store, records) as world:
+        definition = world.asked(served.definition(
+            [{"type": "number", "title": "a", "width": "half", "query": "q"}],
+            {"q": ({"person": {"role": "assignee", "ids": [w.COLLEAGUE]}}, {"field": "container", "in": ["c-team"]},
+                   {"field": "parent", "in": [records[0].id]})}))
+
+        async def opens() -> bool:
+            demo.clear_caches()
+            try:
+                got = await answer_description(
+                    definition, lambda: world.viewer(t.Request(w.ADMIN)), Limits(served.Leases()), org_id=world.org,
+                    user_id=world.id(w.ADMIN), started=clock.monotonic())
+            except NamesUnread:
+                return False
+            return all(name["name"] for name in got.body["names"])
+
+        assert await opens()
+        monkeypatch.setattr(evaluator, "KEYED_SECONDS", 1.5)
+        monkeypatch.setattr(type(store), "_KH_BEHIND_EVERY_S", 1.0)
+        await store.client.execute_query("CALL db.clearQueryCaches()")
+        assert await until(opens, timeout=240), "the dashboard stayed shut"
 
 
 async def test_names_are_those_the_person_may_see(store: IGraphDBProvider) -> None:

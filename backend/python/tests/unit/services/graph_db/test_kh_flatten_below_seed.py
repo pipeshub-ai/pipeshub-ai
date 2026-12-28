@@ -28,7 +28,7 @@ async def _sent(*, seeds: list[str], declared: list[str], flatten: bool = True) 
     provider._kh_v3_cross = AsyncMock(return_value=[])
     sent: list[tuple[str, dict]] = []
 
-    async def run(query: str, parameters: dict, txn_id: str | None, *, timeout: float | None = None) -> list:
+    async def run(query: str, parameters: dict, txn_id: str | None, *, timeout: float | None = None, behind: bool = False) -> list:
         sent.append((query, parameters))
         return []
 

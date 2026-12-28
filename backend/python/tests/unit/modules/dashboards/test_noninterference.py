@@ -49,6 +49,7 @@ def _not_shown(records: list[w.Record], who: str) -> dict[tuple[str, str], str]:
     openable = w.readable_ids(records, who)
     seen = {a for r in records if r.id in openable for p in r.people for a in w.same_person(p["id"])} | w.same_person(who)
     hidden = [("container", c) for c in w.CONTAINERS if not w.reaches_container(c, who)]
+    hidden += [("container", app) for app in w.APP_LEVEL_APPS if app not in w.APP_GRANTS[who]]
     hidden += [("parent", r.id) for r in records if r.id not in openable]
     hidden += [("person", p) for p in w.EMAILS if p not in seen]
     return {(kind, key): f"{n:x}".rjust(len(key), "0") for n, (kind, key) in enumerate(hidden)}

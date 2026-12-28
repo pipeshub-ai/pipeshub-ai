@@ -38,7 +38,7 @@ A request carries the definition. It says what to count and nothing about who co
 
 | When | Status, reason | Value |
 | --- | --- | --- |
-| switched off, people not allowed, the store cannot answer, a limit to folders, an unknown part | unsupported | none |
+| switched off, people not allowed, the store cannot answer, a limit to folders, a whole source and a container in one condition, an unknown part | unsupported | none |
 | what the person may open could not be read | failed, `unavailable` | none |
 | the query names another person, or no container or parent it names is shown to the viewer, and nothing was found, whatever the run did | partial, `nothing_visible`; `unfinished` where the list of what they may open was itself cut | none |
 | the run gave no result | failed, `too_slow`, `unavailable`, `too_broad` | none |
@@ -60,11 +60,15 @@ A request carries the definition. It says what to count and nothing about who co
 
 **A place in the limits is kept until the answer was sent.** `Answer.sent` gives it back, as the response's background task, so that a request beside it is treated alike whatever the run did. Taking it is a part of the answer's time (`evaluator._taken`), and a claim that fails or is given up gives back all it took, also what the store took without answering (`Limits._hold` notes a claim before it asks).
 
+**A collection is an app, not a container.** So is any other source as a whole. An id of one that the viewer can open (`EntityAccessContext.app_ids`, `app_names`) counts what lies in it: `source.py` hands it to the record query as its limit to apps (`plan.named_apps`). An app they cannot open goes the way of every id that names nothing. A condition that names an app and a container, both shown to this viewer, is two questions: the tile says `collection_and_folder`, and a draft is refused (`misplaced`). Both depend on who looks, so the contract cannot say it.
+
 **An outage is not a zero, and not "nothing you can open" for the viewer's own access.** `Viewer.context` is None, `RunOutcome("failed")` or `NamesUnread`: none of them reads as absence. With `NamesUnread` nothing is run, since which places take part is not known. Where another person is named, an outage of that one run does read as nothing, on purpose.
 
 **A `Viewer` is made by `of_request` or `of_run`, once for each answer, and never kept.** Neither takes anything from a body. A setting that cannot be read (sample data, a limit) stops the answer, it is not skipped: a number shows nobody what is in it.
 
 **A read that fails raises.** Before you call a function that reads for somebody else too, look at what it gives when the store is down. Several give an empty list, which is right for a search and a wrong number here; ask them for the error (`raise_on_error=True`), or add that form, as `excluded_demo_connector_ids` has it. `test_outage.py` fails every read of the store in turn, but only as this suite's store fails: teach it the lenient form of a new read.
+
+**A cold store is slow once, not for good.** An answer has 3 or 8 seconds, and Neo4j without a plan can need longer for one statement. What an answer waits for must be a read that the store plans behind a caller who gave up; see the [graph guide](../../services/graph_db/AGENTS.md).
 
 **One clock reading an answer.** `Viewer.now_ms` is the only one; every relative date and every tile reads it.
 

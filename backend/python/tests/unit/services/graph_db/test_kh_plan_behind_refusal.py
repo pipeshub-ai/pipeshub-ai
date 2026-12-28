@@ -240,3 +240,36 @@ async def test_a_check_given_up_from_outside_is_planned_behind_too() -> None:
         await asyncio.wait_for(p._kh_run(STATEMENTS[0], {"user_key": "alice"}, None, timeout=5.0), LIMIT)
 
     assert await until(lambda: bool(planned_behind(store))), "a check ended from outside started no planning"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("behind", [True, False])
+async def test_a_statement_whose_caller_gives_up_from_outside_comes_back(behind: bool) -> None:
+    """Who somebody is and what they reach is read without a limit of its own, by answers that have a few seconds. Any other
+    statement that is given up is not planned for that: it may be a listing somebody left."""
+    store = Store()
+    p = provider(store)
+
+    async def asked() -> bool:
+        try:
+            await asyncio.wait_for(p._kh_run(STATEMENTS[0], {"user_key": "alice"}, None, behind=behind), LIMIT)
+        except TimeoutError:
+            return False
+        return True
+
+    assert await settle(asked())
+    store.cached.clear()
+    assert not await settle(asked())
+    await planning_ended(p)
+    assert await settle(asked()) is behind
+    assert bool(planned_behind(store)) is behind
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["get_entity_access_context", "get_knowledge_hub_access_v3"])
+async def test_who_somebody_is_is_such_a_statement(read: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = provider(Store())
+    asked = AsyncMock(return_value=[])
+    monkeypatch.setattr(p, "_kh_query", asked)
+    await getattr(p, read)("alice", "org")
+    assert asked.await_args.kwargs["behind"] is True

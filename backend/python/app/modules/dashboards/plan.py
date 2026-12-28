@@ -23,7 +23,7 @@ from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.paging import decode_cursor
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Collection, Iterable, Mapping
 
     from app.modules.retrieval.record_query.relative_time import TimeAnchor
 
@@ -98,12 +98,14 @@ def _page(tile: Mapping[str, Any], mark: str | None) -> Page | None:
     return Page(tile["sort"], tile["rows"], mark)
 
 
-def to_record_query(definition: Definition, run: QueryRun, anchor: TimeAnchor) -> RecordQuery:
+def to_record_query(definition: Definition, run: QueryRun, anchor: TimeAnchor, *, in_apps: bool = False) -> RecordQuery:
     """``run`` as the record query takes it, every date read at ``anchor``. The person looking is still ``me``: who that
-    is belongs to whoever runs it."""
+    is belongs to whoever runs it. ``in_apps``: its container condition names whole apps (``named_apps``), which the
+    record query takes beside the question and not in it, so that condition is left out."""
     week = definition.data["weekStartsOn"]
     asked: dict[str, Any] = {
-        "where": [_condition(c, anchor, week) for c in definition.data["queries"][run.query]["where"]],
+        "where": [_condition(c, anchor, week) for c in definition.data["queries"][run.query]["where"]
+                  if not (in_apps and "container" in c)],
         "limit": 0,
     }
     if run.measure is not None:
@@ -126,6 +128,13 @@ def without_places(where: Iterable[Mapping[str, Any]], shown: Callable[[QueryKey
     if isinstance(left, bool):
         return [] if left else None
     return left["all_of"]
+
+
+def named_apps(query: Mapping[str, Any], apps: Collection[str]) -> tuple[frozenset[str], bool]:
+    """Those of ``apps`` that ``query`` names as a container, and whether it names another container beside them: one
+    question asks for whole apps or for containers inside them, not for either."""
+    ids = {i for c in query["where"] for i in c.get("container", {}).get("ids", ())}
+    return frozenset(ids & {*apps}), bool(ids & {*apps}) and not ids <= {*apps}
 
 
 def _kept(condition: Mapping[str, Any], shown: Callable[[QueryKey], bool]) -> Json | bool:
@@ -162,4 +171,4 @@ def _condition(condition: Mapping[str, Any], anchor: TimeAnchor, week: str) -> d
     return {head: [_condition(c, anchor, week) for c in value]}
 
 
-__all__ = ["GROUPS", "Page", "PageMarkRefused", "QueryRun", "TileNotRunnable", "plan_runs", "to_record_query", "without_places"]
+__all__ = ["GROUPS", "Page", "PageMarkRefused", "QueryRun", "TileNotRunnable", "named_apps", "plan_runs", "to_record_query", "without_places"]

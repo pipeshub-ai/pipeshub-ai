@@ -22,7 +22,8 @@ if TYPE_CHECKING:
 Status = Literal["ok", "partial", "failed", "unsupported"]
 Ended = Literal["finished", "timed_out", "failed", "too_broad"]
 # Why this answer cannot count a tile at all, for anyone in the same position; never says what a record holds.
-Unsupported = Literal["switched_off", "people_not_allowed", "store_cannot_answer", "limited_to_folders", "newer_version"]
+Unsupported = Literal["switched_off", "people_not_allowed", "store_cannot_answer", "limited_to_folders",
+                      "collection_and_folder", "newer_version"]
 Reason = Literal[
     "at_least", "source_unsettled",  # always with a value
     "nothing_visible", "unfinished", "undecided", "no_account_matched",  # never with one

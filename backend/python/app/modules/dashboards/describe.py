@@ -106,15 +106,18 @@ async def with_people(viewer: Viewer, seen: Names, deadline: float) -> Names:
 
 
 async def _containers(viewer: Viewer, context: EntityAccessContext, ids: list[str]) -> dict[str, str]:
+    # A collection, or any other source as a whole, is an app: which of them they can open is known already.
+    apps = {i: context.app_names.get(i, "") for i in ids if i in context.app_ids}
+    ids = [i for i in ids if i not in apps]
     if not ids:
-        return {}
+        return apps
     # The check, and not the containers listed in the context: those of an app that opens as a whole are not listed there.
     shown = await admitted_node_ids(viewer.graph, context, ids)
     # Asked also when none is shown: a hidden one, a missing one and a shown one cost the same.
     docs = await viewer.graph.get_nodes_by_field_in(
         CollectionNames.RECORD_GROUPS.value, "id", sorted(shown), return_fields=["id", "groupName", "connectorId"],
         raise_on_error=True)
-    return {str(d["id"]): str(d.get("groupName") or "") for d in docs if str(d.get("connectorId") or "") in context.app_ids}
+    return apps | {str(d["id"]): str(d.get("groupName") or "") for d in docs if str(d.get("connectorId") or "") in context.app_ids}
 
 
 async def _parents(viewer: Viewer, context: EntityAccessContext, ids: list[str], until: float) -> dict[str, str]:

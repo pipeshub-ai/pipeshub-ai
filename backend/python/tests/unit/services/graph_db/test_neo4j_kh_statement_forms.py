@@ -98,7 +98,7 @@ async def test_a_viewer_linked_to_no_source_account_runs_the_probe_without_the_a
     provider = Neo4jProvider.__new__(Neo4jProvider)
     sent: list[tuple[str, dict]] = []
 
-    async def run(query: str, parameters: dict, txn_id: str | None, *, timeout: float | None = None) -> list:
+    async def run(query: str, parameters: dict, txn_id: str | None, *, timeout: float | None = None, behind: bool = False) -> list:
         sent.append((query, parameters))
         return []
 

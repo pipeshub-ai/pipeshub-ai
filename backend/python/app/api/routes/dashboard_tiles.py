@@ -127,7 +127,8 @@ async def describe(request: Request, graph_provider: IGraphDBProvider = Depends(
         if names_a_key(definition):
             leave_out_duration(request)
         return await answer_description(
-            definition, who.viewer(_zone(body)), who.limits, org_id=who.org_id, user_id=who.user_id, started=started)
+            definition, who.viewer(_zone(body)), who.limits, org_id=who.org_id, user_id=who.user_id, started=started,
+            draft=body.get("draft", False))
 
     return await _answered(request, graph_provider, made)
 
@@ -217,7 +218,8 @@ def _asked(definition: Definition, body: dict[str, Any]) -> Asked:
                for m in marks) or len({m["tile"] for m in marks}) != len(marks):
         raise _Refused(400, "bad_request")
     return Asked(definition, tuple(tiles), {m["tile"]: m["mark"] for m in marks}, dashboard=dashboard,
-                 follow_up=body.get("followUp", False), by_person=body.get("askedByPerson", False))
+                 follow_up=body.get("followUp", False), by_person=body.get("askedByPerson", False),
+                 draft=body.get("draft", False))
 
 
 def _is_text(value: str) -> bool:
