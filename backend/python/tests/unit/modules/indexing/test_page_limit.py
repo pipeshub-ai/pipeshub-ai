@@ -794,5 +794,5 @@ async def test_a_file_over_the_limit_does_not_keep_the_index_of_a_text_pushed_be
         "hasIndexedCopy": True, "virtualRecordId": "v1", "externalRevisionId": "r2", "indexedRevisionId": indexed,
     }
     host = SimpleNamespace(stored_copy_is_of=AsyncMock(return_value=None))
-    doc = page_limit.LongDocument("r", snapshot, "org-1", b"%PDF", "rev", host)
+    doc = page_limit.LongDocument("r", snapshot, "org-1", b"%PDF", "rev", None, host=host)
     assert await page_limit._keep_eligible(doc) is kept

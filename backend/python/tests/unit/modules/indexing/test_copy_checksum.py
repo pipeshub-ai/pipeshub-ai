@@ -170,7 +170,7 @@ STORED_BY = {
 
 def test_every_place_that_writes_a_stored_copy_is_known() -> None:
     root, found, applies = Path(app.__file__).parent.parent, set(), set()
-    for path in _files():
+    for path in _files(*STORES, "blob_storage"):
         for function in ast.walk(ast.parse(path.read_bytes())):
             if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
@@ -230,13 +230,16 @@ KNOWN = {
     "app/services/messaging/kafka/handlers/record.py:_index_from_blob": "a rebuild: the id the record has",
     "app/api/routes/chatbot.py:_upload_chat_attachments": "a new id for each upload",
     "app/connectors/core/base/data_processor/data_source_entities_processor.py:_process_record_body": "the id the record already has",
-    "app/connectors/core/base/data_processor/data_source_entities_processor.py:on_records_moved": "the id the record already has",
+    "app/connectors/core/base/data_processor/data_source_entities_processor.py:_move_records": "the id the record already has",
     "app/modules/retrieval/retrieval_service.py:_build_container_clauses": READS,
     "app/modules/retrieval/selection_scope.py:should_clauses": READS,
     "app/utils/chat_helpers.py:enrich_virtual_record_id_to_result_with_fk_children": READS,
     "app/utils/fetch_full_record.py:resolve": READS,
     "app/utils/storage_move.py:post_move_tree": EVENT,
 }
+RELEASES = {"update_queued_duplicates_status", "taken_index_fields"}
+# What ``_writers`` looks for: a file that says none of these holds none.
+WRITER_NAMES = {"virtualRecordId", "virtual_record_id", *RELEASES}
 CALLED_AFTER_ASKING = {"_attach_to_finished_twin": "_reuse_finished_duplicate", "_repoint_twins": "finish"}
 
 
@@ -272,14 +275,16 @@ def _writers(path: Path) -> dict[str, bool]:
             continue
         nodes = list(ast.walk(function))
         calls = {_name(n) for n in nodes if isinstance(n, ast.Call)}
-        if calls & {"update_queued_duplicates_status", "taken_index_fields"} or any(_sets_the_id(n, writes=bool(calls & WRITES)) for n in nodes):
+        if calls & RELEASES or any(_sets_the_id(n, writes=bool(calls & WRITES)) for n in nodes):
             found[function.name] = "copy_is_of" in calls
     return found
 
 
-def _files() -> list[Path]:
-    root = Path(app.__file__).parent
-    return [path for path in sorted(root.rglob("*.py")) if path.relative_to(root).parts[0] != "ee"]
+def _files(*names: str) -> list[Path]:
+    """The files that say one of ``names``: parsing every file of the app takes a slow machine over a minute."""
+    root, wanted = Path(app.__file__).parent, [name.encode() for name in names]
+    paths = [path for path in sorted(root.rglob("*.py")) if path.relative_to(root).parts[0] != "ee"]
+    return [path for path in paths if any(name in text for text in [path.read_bytes()] for name in wanted)]
 
 
 @pytest.mark.parametrize("statement", [
@@ -293,7 +298,7 @@ def test_each_way_to_write_the_id_is_seen(tmp_path: Path, statement: str) -> Non
 
 def test_every_place_that_hands_over_a_copy_asks() -> None:
     root = Path(app.__file__).parent.parent
-    found = {f"{path.relative_to(root)}:{name}": asks for path in _files() for name, asks in _writers(path).items()}
+    found = {f"{path.relative_to(root)}:{name}": asks for path in _files(*WRITER_NAMES) for name, asks in _writers(path).items()}
     unknown = sorted(set(found) - set(KNOWN))
     assert not unknown, f"writes a record's virtualRecordId: ask copy_is_of first, or say in KNOWN why it need not: {unknown}"
     assert sorted(set(KNOWN) - set(found)) == [], "no longer there: take it out of KNOWN"
@@ -302,7 +307,7 @@ def test_every_place_that_hands_over_a_copy_asks() -> None:
 
 def test_the_writes_after_the_question_have_no_other_caller() -> None:
     callers: dict[str, set[str]] = {name: set() for name in CALLED_AFTER_ASKING}
-    for path in _files():
+    for path in _files(*CALLED_AFTER_ASKING):
         for function in ast.walk(ast.parse(path.read_bytes())):
             if isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
                 for name in callers.keys() & {_name(n) for n in ast.walk(function) if isinstance(n, ast.Call)}:

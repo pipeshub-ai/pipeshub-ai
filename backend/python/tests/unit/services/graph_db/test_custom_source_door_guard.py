@@ -193,6 +193,8 @@ NAMES_THE_LIMIT = {
     "connectors/core/constants.py::<module>": "names of two fields that say why a limit was kept, for the connector's card",
     "connectors/core/registry/connector_registry.py::_shown_action_items":
         "shows on the connector's card, to whoever has the card already, why its limit was kept",
+    "connectors/core/sync/first_sync_watch.py::_creator_reaches":
+        "under CREATOR asks the creator's own app list, which weighs the door; only words the notification",
     "connectors/core/sync/first_sync_watch.py::_mark_ready":
         "who is told that a first sync is done: under CREATOR the creator alone. A custom source has no sync",
     "connectors/core/sync/full_sync_coverage.py::<module>": "name of a count kept while a sync runs; not the limit itself",

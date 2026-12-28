@@ -48,6 +48,7 @@ SITES: dict[tuple[str, str, str], str] = {
     ("modules/indexing/pdf_page_limit_audit.py", "_note", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/indexing/replaced_content.py", "remove_from_search", "update_node_fields_if"): NO_RUN_FIELDS,  # AUTO_INDEX_OFF: no run is owed
     # A custom source's end: the status and its failure stamp are its callers'.
+    ("modules/indexing/replaced_content.py", "write_while_read", "update_node_fields_if"): CAS,
     ("modules/indexing/replaced_content.py", "write_end", "update_node_fields_if"): CAS,
     ("modules/indexing/replaced_content.py", "clean_up_replaced_copy", "update_node_fields_if"): NO_RUN_FIELDS,  # the status is only a condition
     ("modules/indexing/duplicate_reconcile.py", "_retry_one", "update_node_fields_if_match"): NO_RUN_FIELDS,
