@@ -279,7 +279,6 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["mark_people_merged", "move_merged_person_relations", "delete_merged_person"], "none"),
     # a note on stored permission edges (principal ids the reaper may remove), set on trash and cleared on restore: no caller payload
     **dict.fromkeys(["stash_external_memberships", "restore_external_memberships"], "none"),
-    "backfill_role_carriers": "none",            # notes on a connector which record and role pairs its stored edges bring
     **dict.fromkeys([
         "backfill_block_name_folded", "backfill_code_path_scope", "backfill_indexed_copy_flags", "batch_delete_edges", "copy_document_relationships", "delete_all_edges_for_node",
         "delete_blocks_for_records", "delete_edges_between_collections", "delete_edges_by_relationship_types", "delete_edges_by_source_keys",
