@@ -842,13 +842,27 @@ class TestBoto3Errors:
             assert MessageErrorClassifier.classify_by_exception(context_only) == MessageErrorType.TERMINAL
 
     def test_boto_client_config_errors_are_terminal(self) -> None:
-        """PartialCredentialsError and ParamValidationError cannot succeed on redelivery."""
-        from botocore.exceptions import ParamValidationError, PartialCredentialsError
+        """Local botocore configuration and parameter validation errors stay terminal bare and wrapped."""
+        from botocore.exceptions import (
+            NoRegionError,
+            ParamValidationError,
+            PartialCredentialsError,
+            ProfileNotFound,
+        )
 
-        partial = PartialCredentialsError(provider="env", cred_var="AWS_SECRET_ACCESS_KEY")
-        invalid_param = ParamValidationError(report="Invalid type for parameter Bucket")
-        assert MessageErrorClassifier.classify_by_exception(partial) == MessageErrorType.TERMINAL
-        assert MessageErrorClassifier.classify_by_exception(invalid_param) == MessageErrorType.TERMINAL
+        for err in (
+            PartialCredentialsError(provider="env", cred_var="AWS_SECRET_ACCESS_KEY"),
+            ParamValidationError(report="Invalid type for parameter Bucket"),
+            ProfileNotFound(profile="missing"),
+            NoRegionError(),
+        ):
+            assert MessageErrorClassifier.classify_by_exception(err) == MessageErrorType.TERMINAL
+            assert (
+                MessageErrorClassifier.classify_by_exception(
+                    raised_from(DocumentProcessingError("Failed to process document"), err)
+                )
+                == MessageErrorType.TERMINAL
+            )
 
     def test_boto_http_client_transport_errors_are_transient(self) -> None:
         """ConnectionClosedError, ReadTimeoutError and ConnectTimeoutError retry even under Processor catch-all."""
@@ -871,9 +885,9 @@ class TestBoto3Errors:
                 == MessageErrorType.TRANSIENT
             )
 
-    @pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504])
+    @pytest.mark.parametrize("status", [408, 409, 429, 500, 501, 502, 503, 504, 505, 520])
     def test_boto_client_error_outage_statuses_under_processor_catch_all(self, status: int) -> None:
-        """AWS ClientError with 408/429/500/502/503/504 stays transient both bare and under Processor catch-all."""
+        """AWS ClientError with 408/409/429/500/501/502/503/504/505/520 stays transient both bare and under Processor catch-all."""
         from botocore.exceptions import ClientError
 
         exc = ClientError(

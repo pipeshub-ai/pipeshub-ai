@@ -106,7 +106,6 @@ _AWS_RETRYABLE_ERROR_CODES = frozenset({
     "TooManyRequestsException",
     "TransactionInProgressException",
 })
-_AWS_OUTAGE_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 
 
 def extract_status_code(exc: Exception) -> Optional[int]:
@@ -333,7 +332,8 @@ def _is_boto_outage(exc: Optional[BaseException]) -> bool:
     if isinstance(exc, ClientError):
         if _aws_client_error_code(exc) in _AWS_RETRYABLE_ERROR_CODES:
             return True
-        return extract_status_code(exc) in _AWS_OUTAGE_HTTP_STATUSES
+        status = extract_status_code(exc)
+        return status is not None and _is_retryable_status(status)
     return False
 
 
@@ -346,8 +346,10 @@ def _classify_boto_error(exc: Exception) -> Optional[str]:
             HTTPClientError,
             InvalidRegionError,
             NoCredentialsError,
+            NoRegionError,
             ParamValidationError,
             PartialCredentialsError,
+            ProfileNotFound,
             UnknownRegionError,
         )
         from botocore.exceptions import (
@@ -360,8 +362,10 @@ def _classify_boto_error(exc: Exception) -> Optional[str]:
         exc,
         (
             NoCredentialsError,
+            NoRegionError,
             PartialCredentialsError,
             ParamValidationError,
+            ProfileNotFound,
             InvalidRegionError,
             UnknownRegionError,
         ),
