@@ -23,6 +23,7 @@ PipesHub holds no record of it but one this connector put in the trash.
 It also finds the issues and projects a comment or project update was deleted from (``changed_discussions``).
 """
 
+import math
 from collections.abc import Callable, Iterable
 from logging import Logger
 from typing import Any
@@ -48,6 +49,8 @@ EXPENSIVE_PASS_INTERVAL_MS = 24 * 3600 * 1000
 SYNC_POINT_KEY = "reconciliation"
 DISCUSSION_SYNC_POINT_KEY = "discussion_reconciliation"
 SUB_ISSUES_SYNC_POINT_KEY = "sub_issues_of_restored"
+# So many issues and projects that name other comments than the listing are read again in a day.
+LEFT_OUT_READS_A_DAY = 500
 NOTHING_SAID = discussion.stamp(())
 
 
@@ -333,25 +336,40 @@ class SourceReconciler:
         with the stamp of the listing. One a record has gained since is found by its own ``updatedAt``
         (``_sync_comment_activity``); one deleted, only here.
 
+        An issue may name a comment that the listing leaves out, and the listing stays as it is when that one is deleted.
+        So such issues are read again without a difference, some every day (``_left_out_of_today``).
+
         A record indexed before stamps were kept takes the listing's: what is deleted from here on shows."""
         self._calls = 0
+        day = self._now() // EXPENSIVE_PASS_INTERVAL_MS
+        read_today = (await self._sync_point.read_sync_point(DISCUSSION_SYNC_POINT_KEY) or {}).get("left_out_day") == day
         listed = await self._listed_discussions()
         scope = sorted(set(team_ids))
         stored = [
             *await self._stored(RecordType.TICKET, scope), *await self._stored(RecordType.PROJECT, scope)]
         differing: list[tuple[Record, str]] = []
         unstamped: list[tuple[Record, str]] = []
+        left_out: list[tuple[Record, str]] = []
         for record in filter(in_scope, stored):
             said, known = listed.get(record.external_record_id, NOTHING_SAID), discussion.stamp_of(record.external_revision_id)
             if known is None and said != NOTHING_SAID:
                 unstamped.append((record, said))
             elif known is not None and known != said:
-                differing.append((record, said))
+                compared = discussion.listed_of(record.external_revision_id) == said
+                (left_out if compared else differing).append((record, said))
+        if not read_today:
+            differing += self._left_out_of_today(left_out, day)
         await self._take_as_listed(unstamped)
         await self._sync_point.update_sync_point(DISCUSSION_SYNC_POINT_KEY, {
             # Reading the stored records costs too, also where few of them were ever commented on.
-            "last_run": self._now(), "calls": max(self._calls, len(stored) // ID_PAGE)})
+            "last_run": self._now(), "calls": max(self._calls, len(stored) // ID_PAGE), "left_out_day": day})
         return differing
+
+    @staticmethod
+    def _left_out_of_today(records: list[tuple[Record, str]], day: int) -> list[tuple[Record, str]]:
+        """At most ``LEFT_OUT_READS_A_DAY`` of these, on every day others, so that each has its turn."""
+        turns = max(1, math.ceil(len(records) / LEFT_OUT_READS_A_DAY))
+        return sorted(records, key=lambda item: item[0].external_record_id)[day % turns::turns]
 
     async def _listed_discussions(self) -> dict[str, str]:
         """The stamp of what Linear lists as said on each issue and project, by its id."""
@@ -372,14 +390,15 @@ class SourceReconciler:
         return {item_id: discussion.stamp(entries) for item_id, entries in said.items()}
 
     async def settle_discussions(self, read_again: list[tuple[Record, str]]) -> None:
-        """After these were read again: one that still says the same names other comments than the listing does. It takes
-        the listing's stamp, or every pass would read it again."""
+        """After these were read again: one that still says the same names other comments than the listing does. It notes
+        the listing's stamp beside its own, or every pass would read it again."""
         stored = await self._processor.get_records_by_external_ids(
             self._connector_id, [record.external_record_id for record, _ in read_again])
         await self._take_as_listed([
             (record, said) for record, said in read_again
             if (now := stored.get(record.external_record_id)) is not None
             and now.external_revision_id == record.external_revision_id
+            and discussion.listed_of(record.external_revision_id) != said
         ])
 
     async def _take_as_listed(self, records: list[tuple[Record, str]]) -> None:

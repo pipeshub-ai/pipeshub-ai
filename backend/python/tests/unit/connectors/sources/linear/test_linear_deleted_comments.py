@@ -15,6 +15,8 @@ from app.connectors.sources.linear import source_reconciler
 from app.connectors.sources.linear.connector import file_record_id
 from app.connectors.sources.linear.discussion import (
     as_listed,
+    kept,
+    listed_of,
     said_on,
     stamp_of,
     with_stamp,
@@ -212,6 +214,80 @@ async def test_an_issue_that_names_other_comments_than_the_listing_is_read_again
     assert (await world.index(), world.calls("issues")) == ([], 0)
 
 
+def _the_listing_leaves_out(w: LinearWorld, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    listing = w.ws._root_comments
+
+    def without_it(args: dict[str, Any]) -> dict[str, Any]:
+        page = listing(args)
+        return {**page, "nodes": [n for n in page["nodes"] if n["body"] != body]}
+
+    monkeypatch.setattr(w.ws, "_root_comments", without_it)
+
+
+async def test_a_deleted_comment_the_listing_left_out_is_gone_within_a_day(
+    world: LinearWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the issue itself named it, so the listing stays as it was: such an issue is read again once a day."""
+    issue, delete = _one_of_two_comments(world)
+    _the_listing_leaves_out(world, monkeypatch, SECRET)
+    await world.sync()
+    await world.index()
+    await world.sync()
+    world.restart()
+    await world.sync()
+    assert (await world.index(), world.calls("issues")) == ([], 0), "nor does a restart have it read again"
+    assert SECRET in world.indexed[issue.id]
+
+    delete()
+    world.ws.tick(DAY)
+    await world.sync()
+
+    assert await world.index() == [issue.id]
+    assert SECRET not in world.indexed[issue.id] and "noted" in world.indexed[issue.id]
+    for _ in range(2):
+        world.ws.tick(DAY)
+        await world.sync()
+        assert (await world.index(), world.calls("issues")) == ([], 0), "the issue and the listing name the same now"
+
+
+async def test_of_many_issues_the_listing_leaves_a_comment_out_of_some_are_read_a_day_and_each_has_its_turn(
+    world: LinearWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.connectors.sources.linear.source_reconciler.LEFT_OUT_READS_A_DAY", 2)
+    of = [_one_of_two_comments(world) for _ in range(5)]
+    _the_listing_leaves_out(world, monkeypatch, SECRET)
+    await world.sync()
+    await world.index()
+    await world.sync()
+    for _, delete in of:
+        delete()
+
+    gone: list[str] = []
+    for _ in range(3):
+        world.ws.tick(DAY)
+        await world.sync()
+        gone += (today := await world.index())
+        assert 1 <= len(today) <= 2
+        await world.sync()
+        assert await world.index() == [], "once a day"
+
+    assert sorted(gone) == sorted(issue.id for issue, _ in of)
+    assert not any(SECRET in world.indexed[issue.id] for issue, _ in of)
+
+
+async def test_a_full_sync_does_not_index_an_issue_again_for_a_comment_the_listing_leaves_out(
+    world: LinearWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _one_of_two_comments(world)
+    _the_listing_leaves_out(world, monkeypatch, SECRET)
+    await world.sync()
+    await world.index()
+    await world.sync()
+
+    await world.full_sync()
+    assert await world.index() == []
+
+
 async def test_an_issue_the_date_filter_leaves_out_is_not_read(world: LinearWorld) -> None:
     issue, delete = _one_of_two_comments(world)
     await world.sync()
@@ -318,10 +394,18 @@ def test_the_stamp_needs_every_list_read_to_its_end() -> None:
     assert with_stamp(None, {"comments": comments}) is None
 
 
-def test_the_listing_s_stamp_takes_the_place_of_the_record_s_own() -> None:
-    own = with_stamp("5", {"comments": {"nodes": []}})
-    assert stamp_of("5") is stamp_of("5:aaaa:bbbb") is stamp_of(None) is None
-    assert as_listed(own, "0" * 16) == as_listed("5", "0" * 16) == f"5:c~{'0' * 16}" != own
+def test_the_listing_s_stamp_stands_beside_the_text_s_own() -> None:
+    listed, later = "0" * 16, "1" * 16
+    assert stamp_of("5") is stamp_of("5:aaaa:bbbb") is stamp_of("5:caaa:bbbb") is stamp_of(None) is None
     # A project's revision goes on with what its links and grants are compared by.
-    assert as_listed(f"{own}:aaaa:bbbb", "0" * 16) == as_listed("5:aaaa:bbbb", "0" * 16) == f"5:c~{'0' * 16}:aaaa:bbbb"
-    assert stamp_of(as_listed(own, "0" * 16)) == "0" * 16
+    for rest in ("", ":aaaa:bbbb"):
+        own = with_stamp("5", {"comments": {"nodes": []}}) + rest
+        assert as_listed(f"5{rest}", listed) == as_listed(f"5:c~{later}{rest}", listed) == f"5:c~{listed}{rest}"
+        assert as_listed(own, listed) == as_listed(as_listed(own, later), listed) == f"5:c={stamp_of(own)}~{listed}{rest}"
+        assert (stamp_of(as_listed(own, listed)), listed_of(as_listed(own, listed)), listed_of(own)) == (stamp_of(own), listed, None)
+        assert (stamp_of(f"5:c~{listed}{rest}"), listed_of(f"5:c~{listed}{rest}")) == (listed, listed)
+
+        # Read again, it keeps the listing it was compared with for as long as it says the same.
+        assert kept(as_listed(own, listed), own) == as_listed(own, listed)
+        for stored, read in ((as_listed(own, listed), f"6{own[1:]}"), (f"5:c~{listed}{rest}", own), (own, own), (None, own), (own, None)):
+            assert kept(stored, read) == read

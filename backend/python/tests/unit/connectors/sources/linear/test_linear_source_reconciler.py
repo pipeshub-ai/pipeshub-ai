@@ -679,7 +679,8 @@ class TestChangedDiscussions:
         env.processor.batch_update_nodes.assert_not_awaited()
         # An archived issue's comments may be archived with it: they are asked for too.
         assert env.linear.asked("commentActivity") == [{"includeArchived": True, "first": 250}]
-        assert env.sync_point.store[DISCUSSION_SYNC_POINT_KEY] == {"last_run": NOW, "calls": 2}
+        assert env.sync_point.store[DISCUSSION_SYNC_POINT_KEY] == {
+            "last_run": NOW, "calls": 2, "left_out_day": NOW // source_reconciler.EXPENSIVE_PASS_INTERVAL_MS}
 
     @pytest.mark.asyncio
     async def test_records_that_cannot_be_compared_are_left_alone(self) -> None:

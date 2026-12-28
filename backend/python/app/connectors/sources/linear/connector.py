@@ -121,7 +121,7 @@ from app.connectors.sources.linear.cycles import (
     sync_team_cycles,
 )
 from app.connectors.sources.linear.declaration import LINEAR_DECLARATION
-from app.connectors.sources.linear.discussion import stamp_of, with_stamp
+from app.connectors.sources.linear.discussion import kept, stamp_of, with_stamp
 from app.connectors.sources.linear.listing_checkpoint import (
     ListingCheckpoint,
     ListingRun,
@@ -4185,7 +4185,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         weburl = issue_data.get("url")
 
         # updatedAt, so placeholders (None) will trigger update, and the comments, which change without touching it
-        external_revision_id = with_stamp(str(updated_at) if updated_at else None, issue_data)
+        external_revision_id = kept(
+            getattr(existing_record, "external_revision_id", None), with_stamp(str(updated_at) if updated_at else None, issue_data))
 
         estimate = issue_data.get("estimate")
         cycle = issue_data.get("cycle") or {}
@@ -4376,6 +4377,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         children_stamp = self._project_children_stamp(project_data)
         if external_revision_id and children_stamp:
             external_revision_id = f"{external_revision_id}:{children_stamp}"
+        external_revision_id = kept(getattr(existing_record, "external_revision_id", None), external_revision_id)
 
         # Create ProjectRecord
         project = ProjectRecord(
