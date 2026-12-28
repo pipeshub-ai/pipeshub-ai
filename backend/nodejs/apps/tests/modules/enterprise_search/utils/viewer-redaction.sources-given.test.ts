@@ -769,6 +769,11 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       expect(await page(DANA, settled(), rows)).to.deep.equal([undefined])
       expect(await page(CAROL, known, [ask(1), answer(2, { ...LISTS, labelVer: 'v2' })])).to.deep.equal([undefined])
       expect(labels.callCount).to.equal(2)
+      // A row that says no version, as a turn's frame has them, goes by the label as it is.
+      for (const [names, seen] of [[label('rec-1'), LOST], [label(), undefined]] as const) {
+        store([ask(1), answer(2, { ...LISTS, labelVer: 'v2', label: names })])
+        expect(await page(CAROL, settled(), [ask(1), answer(2, LISTS)])).to.deep.equal([seen])
+      }
     })
 
     it('only what an answer in hand counts is asked: not what the ones before a whole label name', async () => {

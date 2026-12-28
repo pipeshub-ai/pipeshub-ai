@@ -2277,7 +2277,11 @@ const namedByLabelsOf = async <M extends ViewerMessage>(
         const labels = await held.labels;
         for (const { m, seq } of rows) {
           const { labelVer } = m as { labelVer?: string };
-          if (labels.find((own) => own.seq === seq)?.labelVer === labelVer) {
+          // One that says no version (stored before there were any, or shaped for a frame) goes by the label as it is.
+          if (
+            labelVer === undefined ||
+            labels.find((own) => own.seq === seq)?.labelVer === labelVer
+          ) {
             out.set(m, { seq, labels });
             continue;
           }
