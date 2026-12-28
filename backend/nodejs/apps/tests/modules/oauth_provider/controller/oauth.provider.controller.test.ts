@@ -305,6 +305,9 @@ describe('OAuthProviderController', () => {
           mockAuthCodeService,
           new ScopeValidatorService(),
           passThroughDcr(),
+          {} as any,
+          {} as any,
+          {} as any,
         )
         mockOAuthAppService.getAppByClientId.resolves({
           orgId: 'o1', name: 'App', allowedScopes: ['offline_access', 'kb:read', 'conversation:chat'],
@@ -341,6 +344,9 @@ describe('OAuthProviderController', () => {
         mockAuthCodeService,
         new ScopeValidatorService(),
         passThroughDcr(),
+        {} as any,
+        {} as any,
+        {} as any,
       )
       mockOAuthAppService.getAppByClientId.resolves({
         orgId: 'o1', name: 'App', allowedScopes: [...allowedScopes],
@@ -369,6 +375,9 @@ describe('OAuthProviderController', () => {
         mockAuthCodeService,
         new ScopeValidatorService(),
         passThroughDcr(),
+        {} as any,
+        {} as any,
+        {} as any,
       )
       mockOAuthAppService.getAppByClientId.resolves({
         orgId: 'o1', name: 'App', allowedScopes: ['config:write'],
