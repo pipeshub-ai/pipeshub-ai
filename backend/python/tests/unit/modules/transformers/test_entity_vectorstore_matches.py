@@ -720,3 +720,17 @@ async def test_comparing_names_reuses_the_query_vector_the_search_computed() -> 
     assert await store.dense_similarities("acme", ["Acme", "Globex"]) == [1.0, 0.0]
     store._dense_embeddings.embed_query.assert_not_called()
     store._embed.assert_awaited_once_with(["Acme", "Globex"])
+
+
+@pytest.mark.asyncio
+async def test_the_words_of_a_file_name_are_told_apart_at_its_underscores() -> None:
+    """The word search takes an underscore for a letter: names and queries go to it with spaces, and with the joined word that points
+    stored before have. The dense model sees them as they are."""
+    store, words = _make_store(), []
+    store._sparse_embedder = MagicMock(embed_documents=AsyncMock(side_effect=lambda texts: words.extend(texts) or [None] * len(texts)))
+    record = EntityRecord.for_record("r1", "Protocol_Harbor_77", "org-1", None, None)
+    await store._embed_entities([record])
+    await store._query_vectors("harbor_77")
+    await store._query_vectors("Harbor plan.pdf")
+    assert words == ["Protocol Harbor 77 Protocol_Harbor_77", "harbor 77 harbor_77", "Harbor plan.pdf"]
+    store._dense_embeddings.embed_documents.assert_called_once_with(["Protocol_Harbor_77"])

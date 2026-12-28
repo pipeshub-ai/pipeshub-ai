@@ -8,6 +8,7 @@ logged once, and ended by the pause wall with a reason that names the budget.
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 import httpx
 import openai
@@ -16,13 +17,22 @@ from google.genai import errors as genai_errors
 
 from app.config.constants.arangodb import ProgressStatus
 from app.exceptions.indexing_exceptions import VectorStoreError
+from app.modules.entity_resolution.lookup import run_lookup
 from app.modules.pipeline.models import StageOutcome, StageResult
 from app.modules.pipeline.stages.classify import ClassifyStage as RealClassifyStage
 from app.modules.pipeline.worker import StageFailed, StagePaused
 from app.modules.transformers.document_extraction import _call_failed
 from app.services.extraction.client import ExtractionBudgetRefusedError
+from app.services.llm_gateway import wire
+from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
 from app.services.messaging.error_classifier import is_budget_refusal
 from tests.support import stage_worker_harness as hs
+from tests.support.vectorstore_world import make_vectorstore
+from tests.unit.modules.pipeline.test_classify_stage import _IO
+
+if TYPE_CHECKING:
+    from app.models.blocks import SemanticMetadata
+    from app.modules.pipeline.models import StageJob
 
 BODY = {"type": "budget_exceeded", "message": "model_config * on gemini budget exceeded: 100.0048 >= 100.0000 dollars"}
 
@@ -201,3 +211,52 @@ async def test_a_bug_raised_while_handling_a_refusal_is_not_parked_as_a_spent_bu
         with pytest.raises(KeyError):
             await h.deliver(job)
         assert h.handler.outcomes("classify")["error"] == 1
+
+
+class _SaveThatEmbeds(_IO):
+    """A save whose embedding request the model gateway answers with 402 until the budget is back."""
+
+    def __init__(self, embedded: str) -> None:
+        super().__init__()
+        self.embedded, self.refused, self.requests = embedded, True, 0
+        self.store = make_vectorstore()
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        wire.admit_request()
+        wire.note_request_sent()
+        self.requests += 1
+        wire.note_response(402 if self.refused else 200)
+        if self.refused:
+            raise _store_failure().__cause__
+        return [[0.1] for _ in texts]
+
+    async def save(self, job: StageJob, record_ids: list[str], metadata: SemanticMetadata) -> None:
+        if self.embedded == "names":
+            await run_lookup(
+                lambda: EmbeddingGateway().call(lambda: self.aembed_documents(["name"])),
+                lookup="candidates", logger=logging.getLogger("t"),
+            )
+        else:
+            await self.store._embed_once(
+                ["summary"], attempt_timeout=5, gate=None, gateway=EmbeddingGateway(), witness_out=None, embedder=self,
+                service_name="openAI",
+            )
+        await super().save(job, record_ids, metadata)
+
+
+@pytest.mark.parametrize("embedded", ["names", "summary"])
+async def test_a_save_whose_embedding_is_refused_for_budget_spends_no_send_and_completes_when_the_budget_is_back(
+    fleet, monkeypatch: pytest.MonkeyPatch, embedded: str
+) -> None:
+    h, job, io, stage = hs.BudgetHarness(fleet), hs.make_job(), _SaveThatEmbeds(embedded), RealClassifyStage()
+    monkeypatch.setattr(h.stage, "run", lambda job, _io: stage.run(job, io))
+    h.seed(job)
+    for run in range(1, 9):  # well past the sends a job may fail
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+        assert h.state(job).status is ProgressStatus.PAUSED and "model budget" in (h.state(job).reason or "")
+        assert io.requests == run and (await h.pause_state(job)).sends == 0
+
+    io.refused = False
+    await h.deliver(job)
+    assert h.state(job).status is ProgressStatus.COMPLETED and len(io.saved) == 1

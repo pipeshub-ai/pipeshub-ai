@@ -32,6 +32,8 @@ services:
     image: apache/kafka:3.9.1@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed
     labels: *e2e-labels
     restart: "no"
+    # The base file's entrypoint ends in the Confluent image's start script; this image starts by its own.
+    entrypoint: !reset null
     depends_on: !reset {}
     volumes: !reset []
     environment: !override
@@ -56,7 +58,7 @@ services:
       interval: 5s
       timeout: 10s
       retries: 30
-      start_period: 10s
+      start_period: 600s
 
   # The base file's TLS etcd (SEC-D-06) with its data in /tmp; etcd-tls (docker-compose.e2e.yml) writes the certificates.
   etcd:
