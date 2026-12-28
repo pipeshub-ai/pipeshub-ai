@@ -121,7 +121,6 @@ class SecretKeyDelivery(unittest.TestCase):
         for tag in ("1.0.0", "1.0.0-slim", "1.1.0", "1.2.0-slim", "1.3.0", "1.3.0-slim", "v1.3.0", "1.3.9"):
             with self.subTest(tag=tag):
                 self.assertEqual(self.delivery("--set", f"image.tag={tag}"), "variable")
-        self.assertEqual(self.delivery(), "variable")
 
     def test_a_moving_or_custom_tag_or_a_digest_gets_the_variable(self) -> None:
         for args in (["--set", "image.tag=slim"], ["--set", "image.tag=latest"], ["--set", "image.tag=main-abc123"],
@@ -130,7 +129,8 @@ class SecretKeyDelivery(unittest.TestCase):
                 self.assertEqual(self.delivery(*args), "variable")
 
     def test_an_image_that_reads_the_file_gets_the_file(self) -> None:
-        for args in (["--set", "image.tag=1.4.0"], ["--set", "image.tag=1.4.0-slim"], ["--set", "image.tag=2.0.0-rc.1"],
+        # No tag: the chart's own release.
+        for args in ([], ["--set", "image.tag=1.4.0"], ["--set", "image.tag=1.4.0-slim"], ["--set", "image.tag=2.0.0-rc.1"],
                      ["--set", "image.tag=main-abc123", "--set", "image.capabilities=secret-key-file"]):
             with self.subTest(args=args):
                 self.assertEqual(self.delivery(*args), "file")
@@ -992,7 +992,10 @@ def identity(rendered: list[dict[str, Any]]) -> dict[str, Any]:
             spec = d["spec"]["template"]["spec"]
             refs = sorted({ref(e["valueFrom"]) for c in [*(spec.get("initContainers") or []), *spec["containers"]]
                            for e in c.get("env", []) if "secretKeyRef" in e.get("valueFrom", {})
-                           and not e["valueFrom"]["secretKeyRef"].get("optional")})
+                           and not e["valueFrom"]["secretKeyRef"].get("optional")}
+                          # A key a release moved from a variable to a file is still read from the same Secret.
+                          | {(v["secret"]["secretName"], item["key"]) for v in spec.get("volumes", [])
+                             for item in v.get("secret", {}).get("items", []) if not v["secret"].get("optional")})
             out[key] = {
                 "selector": d["spec"]["selector"],
                 "claims": d["spec"].get("volumeClaimTemplates"),
