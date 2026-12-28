@@ -192,6 +192,9 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
           ? null
           : oid(opts.overTokenIdentityUserId);
     }
+    if (opts?.overClientSecretEncrypted !== undefined) {
+      over.clientSecretEncrypted = { $eq: opts.overClientSecretEncrypted };
+    }
     if (Object.keys(over).length > 0) {
       app.$where = over;
     }

@@ -1132,17 +1132,22 @@ export class OAuthAppService {
     isAdmin = false,
   ): Promise<OAuthAppWithSecret> {
     const repo = getOAuthAppRepository();
-    let asJudged: UpdateOwnedOptions | undefined;
+    const current = await repo.findOwned(orgId, userId, appId);
+    if (!current) {
+      throw new NotFoundError('OAuth app not found');
+    }
+    // Written only over the secret read here: a rotation that lands meanwhile (removing or deactivating the creator
+    // replaces the secret of their client_credentials apps) is not overwritten by one this call would hand back.
+    let asJudged: UpdateOwnedOptions = {
+      overClientSecretEncrypted: current.clientSecretEncrypted,
+    };
     if (!isAdmin) {
-      const current = await repo.findOwned(orgId, userId, appId);
-      if (!current) {
-        throw new NotFoundError('OAuth app not found');
-      }
       if (actsAsServiceAccount(current)) {
         throw new ForbiddenError(ADMIN_ACCESS_REQUIRED_MESSAGE);
       }
       // Refused if an administrator binds it or adds the grant before the save.
       asJudged = {
+        ...asJudged,
         overTokenIdentityUserId:
           current.tokenIdentityUserId !== undefined
             ? idOf(current.tokenIdentityUserId)

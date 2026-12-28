@@ -105035,6 +105035,7 @@ paths:
       description: Deletes the schedule and its firing records; runs it already started keep their conversations. Its user; allowed while the Labs flag is off. A schedule made in chat (`origin`) leaves a tombstone of ids only, which nothing lists or counts, so the approval that made it cannot make it again.
       security:
         - bearerAuth: []
+        - oauth2: [agent:execute]
       parameters:
         - { name: scheduleId, in: path, required: true, schema: { type: string } }
         - { name: revision, in: query, required: false, description: "ADR-SCH-03 D5: the revision its person was shown, checked in the store's own delete: a schedule another change moved on is never removed (`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`, 409)", schema: { type: integer, minimum: 0 } }

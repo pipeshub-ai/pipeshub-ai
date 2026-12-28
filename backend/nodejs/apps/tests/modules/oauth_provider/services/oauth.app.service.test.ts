@@ -1253,6 +1253,7 @@ describe('OAuthAppService', () => {
       expect((app as any).$where).to.deep.equal({
         allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
         tokenIdentityUserId: null,
+        clientSecretEncrypted: { $eq: 'old-encrypted' },
       })
     })
 
@@ -1317,6 +1318,31 @@ describe('OAuthAppService', () => {
       expect(mockEncryptionService.encrypt.called).to.be.true
       expect(mockApp.save.calledOnce).to.be.true
       expect(mockOAuthTokenService.revokeAllTokensForApp.calledOnceWithExactly('cid')).to.be.true
+    })
+
+    it('writes the new secret only over the one it read, for an administrator too', async () => {
+      const mockApp: Record<string, unknown> = {
+        _id: new Types.ObjectId(fakeAppId),
+        slug: 'test',
+        clientId: 'cid',
+        clientSecretEncrypted: 'old-encrypted',
+        name: 'Test',
+        redirectUris: [],
+        allowedGrantTypes: [],
+        allowedScopes: [],
+        status: OAuthAppStatus.ACTIVE,
+        isConfidential: true,
+        accessTokenLifetime: 3600,
+        refreshTokenLifetime: 2592000,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        save: sinon.stub().resolves(),
+      }
+      sinon.stub(OAuthApp, 'findOne').resolves(mockApp as any)
+
+      await service.regenerateSecret(fakeAppId, fakeOrgId, fakeUserId, true)
+      // A rotation that replaced the secret meanwhile makes the save miss, not overwrite it.
+      expect((mockApp.$where as Record<string, unknown>).clientSecretEncrypted).to.deep.equal({ $eq: 'old-encrypted' })
     })
 
     it('keeps the new secret, never the old one, and returns none when revocation fails', async () => {

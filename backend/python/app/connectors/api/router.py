@@ -99,6 +99,7 @@ from app.api.scope_family import (
     REINDEX,
     app_family,
     ids_outside_family,
+    origins_for_family,
     refuse_node_outside_family,
     refuse_uncovered_family,
 )
@@ -3505,7 +3506,6 @@ async def knowledge_graph_navigate(
             node_id = resolved.matches[0].id
     if node_id:
         await refuse_outside_connection(request, graph_provider, org_id, user_id, node_id)
-        await refuse_node_outside_family(request.state.user, graph_provider, node_id, READ)
     # Inside an admitted node every row is inside too; the root spans every
     # app, so it is bounded before paging, or a page could come back empty.
     root_apps = None
@@ -3518,8 +3518,6 @@ async def knowledge_graph_navigate(
             request, graph_provider, org_id, user_id, page=page, limit=limit, node_types=node_types,
             created_at=created_at, updated_at=updated_at,
         )
-        hidden = await ids_outside_family(request.state.user, graph_provider, [row.id for row in view.rows], READ)
-        view.rows = [row for row in view.rows if row.id not in hidden]
         return {**view.model_dump(), "text": render_navigation_view(view, page)}
     if node_id is None and limit_sources is not None:
         # The catalog leaves collections out, so the apps the limit names are
@@ -3560,6 +3558,9 @@ async def knowledge_graph_navigate(
             app_names={c.id: c.name for c in catalog.connectors},
             cursor=cursor,
             thread_within=inside_connection,
+            # The root lists collections and connectors together: a token whose scopes name one family is listed,
+            # paged and counted from that family's apps alone. Below the root every row is of the node's family.
+            origins=origins_for_family(request.state.user, READ) if node_id is None else None,
         )
     except (SecretUnavailable, HTTPException):  # HTTPException: ``inside_connection`` could not be answered
         raise
@@ -3576,6 +3577,9 @@ async def knowledge_graph_navigate(
             detail="Failed to navigate knowledge graph",
         ) from e
 
+    if node_id and view.current is not None:
+        # Asked only of a node the caller could open: one they cannot answers as missing, whatever its family.
+        await refuse_node_outside_family(request.state.user, graph_provider, node_id, READ)
     shown = [row.id for row in [*view.rows, *view.related, *view.breadcrumbs]]
     outside = await ids_outside_connection(request, graph_provider, org_id, user_id, shown)
     # The root lists collections and connectors together, and a record links to others of either: each row is shown only
@@ -3643,6 +3647,9 @@ async def _named_root_view(
         if (not node_types or node.node_type in node_types)
         and _in_range(node.created_at, created_at) and _in_range(node.updated_at, updated_at)
     ]
+    # Before paging, so the page, its total and has_next count only what a token of one family may see.
+    hidden = await ids_outside_family(request.state.user, graph_provider, [row.id for row in rows], READ)
+    rows = [row for row in rows if row.id not in hidden]
     start = (page - 1) * limit
     return NavigationView(
         current=None, breadcrumbs=[], rows=rows[start:start + limit], related=[],

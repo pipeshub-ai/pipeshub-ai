@@ -7,7 +7,7 @@ covers `run_chat_stream()` itself in depth.  This file is the seam between
 the route layer and that package.
 """
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -27,13 +27,16 @@ class TestGenerateChatStreamViaAgentLoop:
         request.app.container.logger.return_value = MagicMock()
         return request
 
-    async def test_a_token_without_skill_write_is_told_apart(self):
-        from app.api.routes.chatbot import ChatQuery, _generate_chat_stream_via_agent_loop
+    async def test_a_token_without_skill_write_is_told_apart(self) -> None:
+        from app.api.routes.chatbot import (
+            ChatQuery,
+            _generate_chat_stream_via_agent_loop,
+        )
 
         request = self._mock_request({})
         request.state.user.update(isOAuth=True, oauthScopes=["conversation:chat"])
 
-        async def _fake_run_chat_stream(*args, **kwargs):
+        async def _fake_run_chat_stream(*args: object, **kwargs: object) -> AsyncIterator[str]:
             yield "event: complete\ndata: {}\n\n"
 
         with (

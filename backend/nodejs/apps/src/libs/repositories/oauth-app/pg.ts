@@ -363,6 +363,9 @@ export class PgOAuthAppRepository implements OAuthAppRepository, Importable {
       if (opts?.overTokenIdentityUserId !== undefined) {
         stale += ` AND token_identity_user_id IS NOT DISTINCT FROM ${p.add(opts.overTokenIdentityUserId)}::text`;
       }
+      if (opts?.overClientSecretEncrypted !== undefined) {
+        stale += ` AND client_secret_encrypted = ${p.add(opts.overClientSecretEncrypted)}::text`;
+      }
       const { rows } = await k.query<AppRow>(
         fill(
           `/* pipeshub:oauth.app_update_owned */ UPDATE oauth.apps SET @{M0} WHERE @{M1}@{M2} RETURNING @{M3}`,
