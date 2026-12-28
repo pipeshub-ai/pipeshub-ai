@@ -1510,7 +1510,8 @@ export class MongoUserRepository implements UserRepository {
       kind: user.kind,
       pushHold: user.pushHold,
       pushAddress: user.pushAddress,
-      updatedAt: user.get('updatedAt') as Date | undefined,
+      // as it was read; a row without it matches only one that has none stored
+      updatedAt: (user as { updatedAt?: Date }).updatedAt,
     };
     Object.assign(user, fields);
     const leaves = isPerson(before) && user.isDeleted === true;

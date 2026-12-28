@@ -6,6 +6,7 @@
  */
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
+import { inEveryProcess } from '../../../libs/services/api-processes';
 import {
   getActivityRepository,
   type AccountChange,
@@ -27,8 +28,19 @@ export const startFirstPass = (): void => {
   firstPass = { looked: new Set(), asked: new Set() };
 };
 
+/**
+ * Only the first API process of a container runs the pass, so it tells the others. It says so again after each later look, which is
+ * what a process that started again hears.
+ */
+const tellPassEnded = inEveryProcess<null>(
+  'first-pass-of-older-changes',
+  () => {
+    firstPass = null;
+  },
+);
+
 export const endFirstPass = (): void => {
-  firstPass = null;
+  tellPassEnded(null);
 };
 
 /** Also when it failed: what it could not settle stays on hold, account by account. */
@@ -53,8 +65,12 @@ const passAhead = (orgId: string): typeof firstPass =>
  */
 export async function requireChangesLooked(orgId: string): Promise<void> {
   if (!passAhead(orgId)) return;
-  if ((await getActivityRepository().openChanges(orgId, null, 1)).length === 0)
-    return noteLooked(orgId);
+  if (
+    (await getActivityRepository().openChanges(orgId, null, 1)).length === 0
+  ) {
+    noteLooked(orgId);
+    return;
+  }
   // The pass may have looked at it, or ended, meanwhile.
   const pass = passAhead(orgId);
   if (!pass) return;

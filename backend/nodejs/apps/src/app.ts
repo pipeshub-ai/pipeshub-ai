@@ -305,7 +305,6 @@ import { createMCPRouter } from './modules/mcp/routes/mcp.routes';
 import { mcpJsonBodyParser } from './modules/mcp/middlewares/mcp-body.middleware';
 import { createIngestDoor, pushCaller } from './modules/custom_source/routes';
 import { createCredentialRouter } from './modules/custom_source/credential.routes';
-import { TokenScopes } from './libs/enums/token-scopes.enum';
 import { createAdminRouter } from './modules/custom_source/admin.routes';
 import { getOAuthAppRepository } from './libs/repositories/oauth-app';
 import { getUserRepository } from './libs/repositories/user';

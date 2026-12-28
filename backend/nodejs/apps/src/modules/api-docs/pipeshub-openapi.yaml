@@ -37261,6 +37261,8 @@ components:
               checkoutId:
                 type: string
                 pattern: '^chk_[A-Za-z0-9_-]{8,64}$'
+# The API counts `requestsInFlight*`, `uploadRequestsInFlight` and `readingPlaces*` in each of its own processes: with
+# NODEJS_WORKERS=n, or n replicas, up to n times each of those numbers run at once across the install.
 x-ingest-limits:
   requestBytes: 8388608
   urgentRequestBytes: 1048576
@@ -76584,6 +76586,8 @@ paths:
           $ref: '#/components/responses/IngestAdminRefused'
         '404':
           $ref: '#/components/responses/IngestAdminNotFound'
+        '409':
+          description: The source is being deleted or is locked. Nothing changed.
         '429':
           $ref: '#/components/responses/IngestTooManyRequests'
         '502':

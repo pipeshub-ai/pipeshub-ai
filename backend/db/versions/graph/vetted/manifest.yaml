@@ -1372,7 +1372,7 @@ functions:
         SELECT n.id, n.doc FROM m JOIN graph.nodes n ON n.org_id = v_org AND n.coll = 'mails' AND n.id = m.id ORDER BY n.id;
 
 
-# ---- the records search cannot find (graph_0053) ----------------------------------------------------------------------------------------
+# ---- the records search cannot find (graph_0056) ----------------------------------------------------------------------------------------
 # One page of a connector's records at one such status after an id, in id order, with the caller's other equality filters (partial index
 # nodes_record_unsearchable). The statuses are the index's.
   - name: graph.records_by_status_page
