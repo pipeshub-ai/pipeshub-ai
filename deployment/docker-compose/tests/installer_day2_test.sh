@@ -117,10 +117,10 @@ case " $* " in
   *" ps "*"-a "*|*" ps -a "*) echo "pipeshub-ai  Up" ;;
   *" config -q "*) exit 0 ;;
   *" config --services "*) printf 'pipeshub-ai\nredis\n'; exit 0 ;;
-  *" config --images ") printf 'pipeshubai/pipeshub-ai:%s\nexample/built:1\nexample/off:1\nredis:7\nmongo:8\n' "${IMAGE_TAG:-latest}"; exit 0 ;;
+  *" config --images ") printf 'pipeshubai/pipeshub-ai:%s\nexample/built:1\nexample/off:1\nexample/scaled:1\nredis:7\nmongo:8\n' "${IMAGE_TAG:-latest}"; exit 0 ;;
   *" config --images "*) exit 0 ;;
-  *" config "*) printf 'services:\n  pipeshub-ai:\n    image: pipeshubai/pipeshub-ai:%s\n  redis:\n    image: redis:7\n  mongodb:\n    image: mongo:8\n' "${IMAGE_TAG:-latest}"
-    printf '  off:\n    deploy:\n      replicas: 0\n    image: example/off:1\n  local:\n    image: example/built:1\n    pull_policy: build\n'; [[ -n "${PLANT:-}" ]] && cat "$PLANT"; exit 0 ;;
+  *" config "*) printf 'services:\n  pipeshub-ai:\n    image: pipeshubai/pipeshub-ai:%s\n    x-note:\n      replicas: 0\n  redis:\n    image: redis:7\n  mongodb:\n    image: mongo:8\n' "${IMAGE_TAG:-latest}"
+    printf '  off:\n    deploy:\n      replicas: 0\n    image: example/off:1\n  scaled:\n    image: example/scaled:1\n    scale: 0\n  local:\n    image: example/built:1\n    pull_policy: build\n'; [[ -n "${PLANT:-}" ]] && cat "$PLANT"; exit 0 ;;
   *" logs "*) [[ -n "${PLANT:-}" ]] && cat "$PLANT"; echo "log line for ${!#}"; exit 0 ;;
   *" exec "*python3*) [[ "${HEALTHY:-0}" == 1 ]]; exit ;;
   # ORG_EXISTS=1: the app answers that the first organisation was created.
@@ -214,6 +214,7 @@ check_exact "a clone: the run fails" "$rc" 1
 check "naming every missing image" "$out" "pipeshubai/pipeshub-ai:9.9.9"
 refute "but not one this host builds" "$out" "example/built"
 refute "nor one of a service scaled to 0" "$out" "example/off"
+refute "in the short form too" "$out" "example/scaled"
 check_exact ".env and the files are as they were" "$(files_of "$work")" "$before"
 refute "nothing is started, stopped or recreated" "$(cat "$DOCKER_LOG")" " up "
 work="$TMP_ROOT/pull-fails-third"; new_install "$work"; before="$(files_of "$work")"

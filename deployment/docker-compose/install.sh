@@ -4747,7 +4747,8 @@ pull_before_change() {
     /^[^ ]/ { in_services = ($0 == "services:") }
     in_services && /^  [^ ]/ { if (image != "" && !skip) print image; skip = 0; image = "" }
     in_services && /^    image: / { image = $2 }
-    in_services && (/^    pull_policy: build$/ || /^      replicas: 0$/) { skip = 1 }
+    in_services && /^    [^ ]/ { in_deploy = ($0 == "    deploy:") }
+    in_services && (/^    (pull_policy: build|scale: 0)$/ || (in_deploy && /^      replicas: 0$/)) { skip = 1 }
     END { if (image != "" && !skip) print image }')" \
     || die "Docker Compose cannot read the new version's configuration (output above). Nothing was changed."
   for image in $(printf '%s\n' $images | sort -u); do
