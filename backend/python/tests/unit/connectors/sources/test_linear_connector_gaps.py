@@ -4,6 +4,7 @@ from uuid import uuid4
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import logging
 import pytest
 from fastapi import HTTPException
 
@@ -32,23 +33,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.graphql.response import GraphQLError, GraphQLResponse
-
-
-def _memory_sync_point() -> MagicMock:
-    """An in-memory stand-in for SyncPoint: what is written is what is read back."""
-    store = {}
-
-    async def read(key) -> dict:
-        return dict(store.get(key) or {})
-
-    async def update(key, data) -> None:
-        store[key] = dict(data)
-
-    sync_point = MagicMock()
-    sync_point.store = store
-    sync_point.read_sync_point = AsyncMock(side_effect=read)
-    sync_point.update_sync_point = AsyncMock(side_effect=update)
-    return sync_point
+from tests.support.memory_sync_point import memory_sync_point
 
 
 def _use_memory_state(connector) -> None:
@@ -58,7 +43,7 @@ def _use_memory_state(connector) -> None:
         "issues_sync_point", "attachments_sync_point", "documents_sync_point",
         "projects_sync_point", "deletion_sync_point", "reconcile_sync_point",
     ):
-        setattr(connector, name, _memory_sync_point())
+        setattr(connector, name, memory_sync_point())
     connector._reconciler._sync_point = connector.reconcile_sync_point
     connector._sleep = AsyncMock()
     connector._api._sleep = connector._sleep
@@ -2216,7 +2201,8 @@ class TestDeletionSyncExtended:
         with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(side_effect=RuntimeError("api down"))):
             await conn._sync_deleted_issues([(rg, perms)])
 
-        conn.logger.error.assert_called()
+        assert [c.args[0] for c in conn.logger.log.call_args_list] == [logging.WARNING]  # noted: the run ends partial
+        conn.logger.error.assert_not_called()
         conn.notify.assert_awaited_once()
         assert conn.deletion_sync_point.store["trashed_issues"] == {"last_sync_time": 1704067200000}
 

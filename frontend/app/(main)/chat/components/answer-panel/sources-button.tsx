@@ -63,7 +63,10 @@ export function SourcesButton({
           marks={connectors.map((connector) => ({
             key: connector,
             label: getConnectorConfig(connector).label,
-            logo: <ConnectorIcon type={connector} size={12} />,
+            // Files sent with the chat come from no app: a paperclip, not the generic database mark.
+            logo: /^attachments?$/i.test(connector)
+              ? <MaterialIcon name="attach_file" size={12} color="var(--text-secondary)" />
+              : <ConnectorIcon type={connector} size={12} />,
           }))}
         />
       ) : (

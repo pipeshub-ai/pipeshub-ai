@@ -184,15 +184,16 @@ export function SkillPageLayout({
       )}
 
       {/* ── Content ── */}
-      {isLoading ? (
-        <Flex direction="column" gap="5" style={{ width: '100%' }}>{skills.length === 0 && <ShimmerBar width={224} height={32} radius="var(--radius-2)" />}<CardGridSkeleton variant="skill" columns={{ initial: '1', sm: '2', md: '3', lg: '4' }}  label={t('workspace.skills.loading')} /></Flex>
+      {/* A refresh keeps the skills already shown; the skeleton is only for a page with none yet. */}
+      {isLoading && skills.length === 0 ? (
+        <Flex direction="column" gap="5" style={{ width: '100%' }}><ShimmerBar width={224} height={32} radius="var(--radius-2)" /><CardGridSkeleton variant="skill" columns={{ initial: '1', sm: '2', md: '3', lg: '4' }}  label={t('workspace.skills.loading')} /></Flex>
       ) : error && skills.length === 0 ? (
         <Flex direction="column" align="center" justify="center" gap="3" style={{ width: '100%', flex: 1, paddingTop: 80 }}>
           <MaterialIcon name="error_outline" size={48} color="var(--gray-11)" />
           <Text size="2" style={{ color: 'var(--red-11)', textAlign: 'center' }}>
             {error}
           </Text>
-          <Button size="2" variant="soft" onClick={onRefresh}>
+          <Button size="2" variant="soft" color="gray" onClick={onRefresh}>
             {t('action.tryAgain')}
           </Button>
         </Flex>
@@ -234,33 +235,10 @@ function PillButton({
   onClick: () => void;
   badge?: number;
 }) {
-  const [isHovered, setIsHovered] = useState(false);
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        appearance: 'none',
-        margin: 0,
-        font: 'inherit',
-        outline: 'none',
-        border: '1px solid var(--gray-a4)',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 6,
-        height: 'var(--space-6)',
-        padding: '0 12px',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--gray-a3)' : 'transparent',
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
-        position: 'relative',
-      }}
-    >
-      <MaterialIcon name={icon} size={16} color="var(--slate-11)" />
-      <span style={{ fontSize: 14, fontWeight: 500, color: 'var(--slate-11)' }}>{label}</span>
+    <Button type="button" size="2" variant="outline" color="gray" className="touch-hit" onClick={onClick}>
+      <MaterialIcon name={icon} size={16} color="currentColor" />
+      {label}
       {!!badge && (
         <span
           style={{
@@ -271,7 +249,7 @@ function PillButton({
             padding: '0 5px',
             backgroundColor: 'var(--amber-9)',
             color: 'white',
-            fontSize: 11,
+            fontSize: 12,
             fontWeight: 600,
             display: 'flex',
             alignItems: 'center',
@@ -281,7 +259,7 @@ function PillButton({
           {badge}
         </span>
       )}
-    </button>
+    </Button>
   );
 }
 
@@ -298,34 +276,11 @@ function ImportButton({ onClick }: { onClick: () => void }) {
 
 function CreateSkillButton({ onClick }: { onClick: () => void }) {
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
-
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        appearance: 'none',
-        margin: 0,
-        font: 'inherit',
-        outline: 'none',
-        border: 'none',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 6,
-        height: 'var(--space-6)',
-        padding: '0 12px',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--accent-10)' : 'var(--accent-9)',
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
-      }}
-    >
-      <MaterialIcon name="add" size={16} color="white" />
-      <span style={{ fontSize: 14, fontWeight: 500, color: 'white' }}>{t('workspace.skills.createSkill')}</span>
-    </button>
+    <Button type="button" size="2" className="touch-hit" onClick={onClick}>
+      <MaterialIcon name="add" size={16} color="currentColor" />
+      {t('workspace.skills.createSkill')}
+    </Button>
   );
 }
 

@@ -30,7 +30,8 @@ pytest -m linear_sim connectors/linear
 
 The suite needs the docker CLI (`linear_front` checks where the Linear names resolve inside the PipesHub container and
 that both clients verify the front's certificate; name the container with `LINEAR_SIM_APP_CONTAINER` when several stacks
-run). The live suite of this folder (marker `linear`) is unchanged; `conftest.py` only imports this suite's fixtures.
+run). The live suite of this folder (marker `linear`) runs against a real workspace, by hand only: pick `linear` in
+*Run workflow* on `integration-tests.yml`. `conftest.py` only imports this suite's fixtures.
 
 The suite needs a simulator that has per-operation faults (`PUT /_sim/linear/op-faults`): every GraphQL request is
 `POST /graphql`, so the core's fault rules (method, path, route) cannot tell one operation from another.
@@ -62,16 +63,18 @@ Scope of a sync: issues of the synced teams that are not trashed (an archived is
 of those teams, the teams' cycles that are not archived, links, documents, and files linked from issue, comment and project text on the upload host (images are
 inlined, not records).
 
+`linear_sim_records_test.py` asks what the comparison does not: whether each stored record holds what Linear's own answer
+calls for, field by field (`LinearExpected`, as in the live suite). `linear_sim_scenario_matrix_test.py` runs the shared
+scenario matrix on the simulator, so search, vectors, stored copies and the trash are checked too.
+
 Faults name a GraphQL operation (`op_fault("issues", 403, after_n=1)`); the operations a first sync sends are listed in
 `linear_sim_sync_test.py` (`SYNC_OPERATIONS`) and SYNC-008 fails when the sync sends another. A fault that never fired fails
 its test.
 
-## Known gaps (strict)
+## A run that read only part
 
-| What | Where |
-|---|---|
-| A team whose issues could not be read (403) does not fail the run: it is reported by a notification and the run is `succeeded` | `connector.py:946-960`; FAIL-004 asserts the gap and fails once it is fixed; safety (nothing lost, nobody gains, the next sync equals the source) holds and is asserted by FAIL-003 |
-| `_run_step` steps (comments, reconciliation) that fail leave the run `succeeded` too | `connector.py:1050-1065` (`_run_step`) |
+A team whose issues could not be read (403) does not stop the run: it is reported by a notification and the run ends
+`partial`, never `succeeded` (FAIL-004). Nothing is lost, nobody gains, and the next sync equals the source (FAIL-003).
 
 ## Not covered
 

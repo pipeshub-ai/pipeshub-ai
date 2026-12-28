@@ -9,6 +9,8 @@ import { useChatStore } from '@/chat/store';
 import { NotificationsApi, type NotificationListItem } from '../api';
 import { useNotificationStore } from '../store';
 import { useReadOpenedChatNotices } from '../read-with-chat';
+import { AT_START_FRESH_MS, keepUnreadAtStart, resetCatchUp } from '../catch-up';
+import { clearSessionCache } from '@/lib/api/session-cache';
 
 const row = (id: string, type: string, payload: Record<string, unknown>): NotificationListItem => ({ _id: id, type, payload, status: 'unread' });
 const UNREAD = [
@@ -29,6 +31,7 @@ const show = (hasLoaded: boolean) =>
 
 beforeEach(() => {
   pathname = '/chat/';
+  resetCatchUp();
   list.mockReset().mockResolvedValue({ notifications: UNREAD, cursor: null, hasMore: false });
   markRead.mockReset().mockResolvedValue(UNREAD[0]);
   getStats.mockReset().mockReturnValue(new Promise(() => {}));
@@ -86,6 +89,78 @@ describe('opening a chat reads its notices', () => {
     renderHook(() => useReadOpenedChatNotices());
     show(true);
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+  });
+
+  describe('the chat the app opens on goes by the unread page the first connect reads', () => {
+    const page = (notifications: NotificationListItem[], more: { hasMore: boolean; cursor: string } | null = null) =>
+      ({ notifications, hasMore: false, cursor: null, ...more });
+    const marked = () => markRead.mock.calls.map(([id]) => id);
+    /** No list of them on screen, as on any page just opened. */
+    const justOpened = () => useNotificationStore.setState({ notifications: [], unreadCount: 0, statsLoaded: false });
+
+    it('and asks for nothing more, also while that page is on its way', async () => {
+      justOpened();
+      let answer: (rows: NotificationListItem[]) => void = () => {};
+      keepUnreadAtStart(new Promise((resolve) => (answer = (rows) => resolve(page(rows)))));
+      renderHook(() => useReadOpenedChatNotices());
+      show(true);
+      await act(async () => answer(UNREAD));
+      await waitFor(() => expect(marked()).toEqual(['shared', 'extra']));
+      expect(list).not.toHaveBeenCalled();
+    });
+
+    it('with what came live since, and without what was read here since', async () => {
+      keepUnreadAtStart(Promise.resolve(page(UNREAD)));
+      const live = row('live', 'chatShared', { conversationId: 'c1' });
+      useNotificationStore.setState({ notifications: [live, { ...UNREAD[0], status: 'read' }] });
+      renderHook(() => useReadOpenedChatNotices());
+      show(true);
+      await waitFor(() => expect(marked().sort()).toEqual(['extra', 'live']));
+      expect(list).not.toHaveBeenCalled();
+    });
+
+    it('asks only for the rest of the hundred when that page did not hold them all', async () => {
+      justOpened();
+      keepUnreadAtStart(Promise.resolve(page(UNREAD.slice(0, 2), { hasMore: true, cursor: 'after-2' })));
+      list.mockResolvedValue(page(UNREAD.slice(2)));
+      renderHook(() => useReadOpenedChatNotices());
+      show(true);
+      await waitFor(() => expect(marked()).toEqual(['shared', 'extra']));
+      expect(list.mock.calls).toEqual([[{ status: 'unread', limit: 98, cursor: 'after-2' }, { suppressErrorToast: true }]]);
+    });
+
+    it.each([
+      ['that read failed', () => keepUnreadAtStart(Promise.reject(new Error('busy')))],
+      ['it is older than a minute', () => {
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        keepUnreadAtStart(Promise.resolve(page([])));
+        return () => now.mockReturnValue(1_000_000 + AT_START_FRESH_MS);
+      }],
+      ['it was read for another session', () => {
+        keepUnreadAtStart(Promise.resolve(page([])));
+        return () => clearSessionCache();
+      }],
+    ])('asks for them itself when %s', async (_why, keep) => {
+      const later = keep();
+      await act(async () => {});
+      later?.();
+      useNotificationStore.setState({ notifications: UNREAD, unreadCount: 4, statsLoaded: false });
+      renderHook(() => useReadOpenedChatNotices());
+      show(true);
+      await waitFor(() => expect(marked()).toEqual(['shared', 'extra']));
+      expect(list).toHaveBeenCalledWith({ status: 'unread', limit: 100 }, { suppressErrorToast: true });
+      vi.mocked(Date.now).mockRestore?.();
+    });
+
+    it('is gone by once: the next chat opened asks', async () => {
+      justOpened();
+      keepUnreadAtStart(Promise.resolve(page(UNREAD)));
+      renderHook(() => useReadOpenedChatNotices());
+      show(true);
+      await waitFor(() => expect(marked()).toEqual(['shared', 'extra']));
+      act(() => useChatStore.setState({ activeSlotId: 's2', slots: { s2: { convId: 'c2', hasLoaded: true } } } as never));
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    });
   });
 
   it('a mark the server refuses leaves the notice unread', async () => {

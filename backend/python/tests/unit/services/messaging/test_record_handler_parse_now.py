@@ -92,6 +92,7 @@ class Harness:
         graph.update_node = AsyncMock(return_value=True)
         graph.write_attempt_start = attempt_start_via(graph)
         graph.update_node_fields_if = conditional_write_via(graph)
+        graph.update_node_fields_if_match = conditional_write_via(graph)
         self.access = InMemoryRecordAccess().user("user-1", "org-1").record("rec-1", "org-1")
         if access:
             self.access.grant("rec-1", user="user-1")
@@ -233,8 +234,12 @@ class TestRechecksBeforeParsing:
     async def test_a_status_that_is_not_parsed_on_demand_is_dropped(self, status: str) -> None:
         await self._assert_dropped(Harness(_record(indexingStatus=status)), marked=True)
 
-    async def test_a_removed_connector_writes_nothing(self) -> None:
-        await self._assert_dropped(Harness(_record(), connector={}))
+    async def test_a_removed_connector_writes_only_the_failed_marker(self) -> None:
+        """No run will write the marker the reader waits for, so it is told at once; the record's status is not written."""
+        harness = Harness(_record(), connector={})
+        await self._assert_dropped(harness, marked=True)
+        (marker,) = harness.writes()
+        assert marker["parseNowReason"] == record_module.CONNECTOR_REMOVED
 
 
 @pytest.mark.asyncio

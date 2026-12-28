@@ -12,10 +12,10 @@ import { useChatStore } from '@/chat/store';
 import type { SearchResultItem, SearchResultMetadata } from '@/chat/types';
 import { SearchResultsView } from '../search-results-view';
 
-const { search } = vi.hoisted(() => ({ search: vi.fn() }));
+const { search, cardExtras } = vi.hoisted(() => ({ search: vi.fn(), cardExtras: vi.fn((_props: { recordId: string; response?: unknown }) => null) }));
 
 vi.mock('@/chat/api', () => ({ ChatApi: { search } }));
-vi.mock('@/config', () => ({ SearchResultsExtras: () => null, useSearchFilterRowExtras: () => ({ controls: null, active: false }) }));
+vi.mock('@/config', () => ({ SearchResultCardExtras: cardExtras, SearchResultsExtras: () => null, useSearchFilterRowExtras: () => ({ controls: null, active: false }) }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
 vi.mock('../../message-area/response-tabs/citations/use-citation-actions', () => ({
   useCitationActions: () => ({ onPreview: vi.fn() }),
@@ -227,6 +227,25 @@ describe('SearchResultsView narrowing', () => {
     expect(cards()[0].textContent).toBe('Doc 0');
   });
 
+  it("a card's extra line gets the card's record and the answer it came in, also after searching everything", async () => {
+    setResults(fifty());
+    const first = { searchResults: [] };
+    act(() => {
+      useChatStore.setState({ searchResponseMeta: { searchResponse: first } as never });
+    });
+    const everything = { searchResults: [hit(100, { author: PRIYA })] };
+    search.mockResolvedValueOnce({ searchResponse: everything });
+    renderView();
+    expect(cardExtras.mock.lastCall?.[0]).toEqual({ recordId: 'rec-9', response: first });
+    await pickAuthor('Priya Shah');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Search everything with these filters' }));
+    });
+    const last = cardExtras.mock.lastCall?.[0];
+    expect(last?.recordId).toBe('rec-100');
+    expect(last?.response).toBe(everything);
+  });
+
   it("the first search's notices give way to the answer from searching everything", async () => {
     setResults(fifty());
     act(() => {
@@ -243,6 +262,18 @@ describe('SearchResultsView narrowing', () => {
     expect(screen.queryByText(degraded)).toBeNull();
   });
 
+  it('an answer with results storage left incomplete shows the incomplete note', () => {
+    setResults(fifty());
+    act(() => {
+      useChatStore.setState({
+        searchResponseMeta: { searchResponse: { searchResults: fifty(), storageIncomplete: true } } as never,
+      });
+    });
+    renderView();
+    expect(screen.getByText(i18n.t('chat.searchDegraded'))).toBeTruthy();
+    expect(cards().length).toBeGreaterThan(0);
+  });
+
   it('a source outside the search scope asks nothing and shows the empty result; the scope is never widened', async () => {
     setResults(fifty());
     useChatStore.setState((s) => ({ settings: { ...s.settings, filters: { apps: ['sp-1'], kb: [] } } }));
@@ -256,6 +287,23 @@ describe('SearchResultsView narrowing', () => {
     expect(search).not.toHaveBeenCalled();
     expect(screen.getByTestId('narrowing-count').textContent).toBe('0 results from searching everything with these filters');
     expect(screen.getByText('No results match these filters')).toBeTruthy();
+  });
+
+  it('with none of the picked sources left to open, asks nothing and says so', async () => {
+    setResults(fifty());
+    const { settings, collectionMetaCache } = useChatStore.getState();
+    useChatStore.setState({
+      settings: { ...settings, filters: { apps: ['lost'], kb: [] } },
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } },
+    });
+    renderView();
+    await pickAuthor('Priya Shah');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Search everything with these filters' }));
+    });
+    expect(search).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toContain("You can't open any of the sources this chat is limited to.");
+    useChatStore.setState({ settings, collectionMetaCache });
   });
 
   it('when searching everything finds nothing, the count says 0 and the empty state no longer offers it', async () => {

@@ -43,6 +43,7 @@ from app.sources.client.gitlab.gitlab import (
 )
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 
 from .constants import (
     GITLAB_CLOUD_URL,
@@ -132,10 +133,10 @@ def _with_signal(response: GitLabResponse, signal: RateLimitSignal | None) -> Gi
 class _RateLimitWaits:
     """The rate-limit waits of one logical call: at most ``cap`` seconds in all."""
 
-    def __init__(self, runtime: "RuntimeHelper", label: str) -> None:
+    def __init__(self, runtime: "RuntimeHelper", label: str, cap: float | None = None) -> None:
         self.rt = runtime
         self.label = label
-        self.cap = (
+        self.cap = cap if cap is not None else (
             _GITLAB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS if get_run_sync_id() is not None
             else _GITLAB_RATE_LIMIT_MAX_WAIT_SECONDS
         )
@@ -561,7 +562,7 @@ class RuntimeHelper:
         try:
             return await asyncio.wait_for(coro, timeout=budget)
         except asyncio.TimeoutError:
-            self.logger.error(
+            self.logger.warning(
                 "GitLab op %s exceeded %.0fs wall-clock budget; abandoning the "
                 "in-flight worker and returning success=False. "
                 "Increase the budget or narrow sync_filters if this fires under normal load.",
@@ -582,6 +583,7 @@ class RuntimeHelper:
         timeout: float | None = None,
         op_label: str | None = None,
         flag_rate_limit: bool = True,
+        max_rate_limit_wait: float | None = None,
     ) -> GitLabResponse:
         """Run a GitLab data-source op; on a 401-style failure, refresh the OAuth
         token once and retry; on a rate limit, wait as long as GitLab asks and send it again.
@@ -589,7 +591,7 @@ class RuntimeHelper:
         ``timeout`` applies independently to each attempt — a stuck first call
         that triggers a refresh-and-retry still gets the full budget on retry. A
         rate-limit wait is not an attempt: it runs here, on the event loop, and
-        counts against ``_RateLimitWaits.cap`` (longer inside a sync run) instead.
+        counts against ``_RateLimitWaits.cap`` (longer inside a sync run, ``max_rate_limit_wait`` when given) instead.
         A 429 that outlasts that cap marks the run rate-limited, so it sends no notice for what the limit cut off.
         ``flag_rate_limit=False`` leaves that mark alone: the deleted-item check handles a 429 itself
         and must not silence the run's notices.
@@ -598,7 +600,7 @@ class RuntimeHelper:
         """
         if _CALL_POLICY.get() is not None:
             return await self._call_with_auth_retry(op, timeout=timeout, op_label=op_label, flag_rate_limit=False)
-        waits = _RateLimitWaits(self, op_label or getattr(op, "__name__", "<gitlab op>"))
+        waits = _RateLimitWaits(self, op_label or getattr(op, "__name__", "<gitlab op>"), max_rate_limit_wait)
         while True:
             await waits.hold()
             response = await self._call_with_auth_retry(
@@ -654,6 +656,7 @@ class RuntimeHelper:
         *args: Any,
         _gitlab_timeout: float | None = None,
         _flag_rate_limit: bool = True,
+        _max_rate_limit_wait: float | None = None,
         **kwargs: Any,
     ) -> GitLabResponse:
         """Run a synchronous ``GitLabDataSource`` method with OAuth retry on 401.
@@ -671,6 +674,7 @@ class RuntimeHelper:
             timeout=_gitlab_timeout,
             op_label=getattr(method, "__name__", None),
             flag_rate_limit=_flag_rate_limit,
+            max_rate_limit_wait=_max_rate_limit_wait,
         )
 
     async def ds_call_async(
@@ -752,7 +756,7 @@ class RuntimeHelper:
                     timeout=_GITLAB_PAGE_BATCH_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError:
-                self.logger.error(
+                self.logger.warning(
                     "%s: page batch exceeded %.0fs wall-clock budget after %s items; "
                     "abandoning the worker thread. Increase the budget or narrow sync_filters.",
                     progress_label,
@@ -769,7 +773,7 @@ class RuntimeHelper:
             if signal is not None:
                 self._note_window(signal.remaining, signal.reset_in)
             if items:
-                self.logger.info("%s: fetched %s so far", progress_label, len(items))
+                self.logger.debug("%s: fetched %s so far", progress_label, len(items))
             status = getattr(err, "response_code", None)
             limited = err is not None and (
                 status == _TOO_MANY
@@ -779,18 +783,12 @@ class RuntimeHelper:
             if limited and await waits.after_refusal(signal.wait if signal is not None else None) is None:
                 continue
             if err is not None:
-                self.logger.error(
-                    "%s: error after %s items: %s",
-                    progress_label,
-                    len(items),
-                    err,
-                    exc_info=err,
-                )
+                log_skipped_part(self.logger, err, "%s: error after %s items: %s", progress_label, len(items), err)
                 if getattr(err, "response_code", None) == HttpStatusCode.TOO_MANY_REQUESTS.value:
                     self.c.run_state.rate_limited = True
                 return GitLabResponse(success=False, data=items, error=str(err))
             if done:
                 break
 
-        self.logger.info("%s: complete, total=%s", progress_label, len(items))
+        self.logger.debug("%s: complete, total=%s", progress_label, len(items))
         return GitLabResponse(success=True, data=items)

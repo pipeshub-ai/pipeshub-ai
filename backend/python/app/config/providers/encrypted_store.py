@@ -80,7 +80,8 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         self.logger.debug("Initialized EncryptionService")
 
         # Determine store type from environment
-        store_type_str = os.getenv("KV_STORE_TYPE", "redis").lower()
+        # blank is unset, as the Node API reads it: it must not send one half of the app to etcd
+        store_type_str = (os.getenv("KV_STORE_TYPE") or "redis").lower()
         self.logger.debug("KV_STORE_TYPE: %s", store_type_str)
 
         self.logger.debug("Creating key-value store...")
@@ -407,6 +408,9 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         """Write ``value`` (encrypted as :meth:`create_key` does) only if the stored bytes are still ``expected_raw``."""
         value_json = json.dumps(value, cls=_DatetimeSafeEncoder)
         store_value = _Ciphertext(self.cipher.encrypt(key, value_json)) if writes_encrypted(key, value) else value_json
+        if not (writes_encrypted(key, value) or value is None or isinstance(value, str)):
+            # Plain: handed over decoded, as create_key does. Redis and PostgreSQL encode value_json a second time.
+            store_value = json.loads(value_json)
         fence = self._fence(key)
         if fence is not None:
             return await fence.cas(self.store, key, expected_raw, store_value)

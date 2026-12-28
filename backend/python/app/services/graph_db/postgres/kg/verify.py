@@ -226,7 +226,7 @@ async def verify_app(tx: Tx, org: str, app_id: str) -> Result:
 async def _check_marks(tx: Tx, org: str, app_sk: int, after: tuple[int, int, str], page: int, res: Result) -> tuple[int, int, str] | None:
     """One page of the connector's grants: a placement mark their rows no longer give (``grant_marks.unsafe``) would leave a chain-top off the browse. A mark not written
     yet leaves nothing out, so only these differ. Where the next page goes on, or None after the last."""
-    rows = await tx.fetch(grant_marks.BY_APP, org, app_sk, *after, page)
+    rows = await grant_marks.app_page(tx, org, app_sk, after, page)
     res.note_all("changed", [f"m|{r['principal_sk']}|{r['node_sk']}|{r['gtype']} (marks {r['parent_held']}, {r['node_group']}; rows give {r['want_held']}, {r['want_group']})"
                              for r in rows if grant_marks.unsafe(r)])
     return (rows[-1]["node_sk"], rows[-1]["principal_sk"], rows[-1]["gtype"]) if len(rows) == page else None
@@ -245,7 +245,7 @@ async def verify_principals(tx: Tx, org: str) -> Result:
             break
         after = rows[-1]["id"]
         focus = {("users", r["id"]) for r in rows}
-        snap = await snapshot(tx, org, focus, alloc, closure_only=True)
+        snap = await snapshot(tx, org, focus, alloc, members=focus)
         if lacking := sorted(k for k in snap.nodes if k not in snap.sk):
             res.note_all("missing", [f"k|{k[0]}:{k[1]} (no node key)" for k in lacking[:LIMIT]])
         try:
@@ -294,17 +294,21 @@ class Cursor:
     res: Result = field(default_factory=Result)
 
 
-GHOSTS = """/* pipeshub:kg.verify_chunk_ghosts */ SELECT g.sk, g.coll, g.id, g.key_sk, x.found IS NULL AS ghost
-    FROM (SELECT r.sk, r.coll, r.id, k.sk AS key_sk, CASE r.coll WHEN 1 THEN 'apps' WHEN 2 THEN 'recordGroups' ELSE 'records' END AS ncoll
-          FROM (SELECT * FROM kg.records WHERE org_id = $1 AND app_sk = $2 AND (app_sk, sk) > ($2, $3) ORDER BY app_sk, sk LIMIT $4) r
-          LEFT JOIN kg.node_keys k ON k.org_id = r.org_id AND k.coll = r.coll AND k.id = r.id) g
-    LEFT JOIN LATERAL (SELECT 1 AS found FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = g.ncoll AND n.id = g.id AND (n.coll = 'apps' OR n.doc->>'connectorId' = $5) LIMIT 1) x ON true
-    ORDER BY g.sk"""
-GRANT_GHOSTS = """/* pipeshub:kg.verify_chunk_grants */ SELECT g.principal_sk, g.node_sk, g.gtype, x.found IS NULL AS ghost
-    FROM (SELECT principal_sk, node_sk, gtype FROM kg.scope_members WHERE org_id = $1 AND app_sk = $2 AND (app_sk, node_sk, principal_sk, gtype) > ($2, $3, $4, $5)
-          ORDER BY app_sk, node_sk, principal_sk, gtype LIMIT $6) g
-    LEFT JOIN LATERAL (SELECT 1 AS found FROM kg.records r WHERE r.org_id = $1 AND r.sk = g.node_sk LIMIT 1) x ON true
-    ORDER BY g.node_sk, g.principal_sk, g.gtype"""
+# Under reader.seeks, each page a range of its index in the index's order and each row's key, node and record a seek, whatever the statistics say: on an org they did not know yet, the
+# planner read the connector's records by records_id bounded on the org alone, and all of the org's keys for every one of them.
+GHOSTS = """/* pipeshub:kg.verify_chunk_ghosts */ SELECT r.sk, r.coll, r.id, k.sk AS key_sk, x.found IS NULL AS ghost
+    FROM (SELECT * FROM kg.records r WHERE r.org_id = $1 AND (r.app_sk, r.sk) > ($2, $3) AND r.app_sk <= $2 ORDER BY r.app_sk, r.sk LIMIT $4) r
+    LEFT JOIN LATERAL (SELECT * FROM (SELECT k.sk, k.id FROM kg.node_keys k WHERE k.org_id = $1 AND k.coll = r.coll AND k.id >= r.id ORDER BY k.coll, k.id LIMIT 1) k
+      WHERE k.id = r.id OFFSET 0) k ON true
+    LEFT JOIN LATERAL (SELECT 1 AS found FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = CASE r.coll WHEN 1 THEN 'apps' WHEN 2 THEN 'recordGroups' ELSE 'records' END AND n.id = r.id
+      AND (n.coll = 'apps' OR n.doc->>'connectorId' = $5) LIMIT 1) x ON true
+    ORDER BY r.app_sk, r.sk"""
+# The index of a connector's grants orders them by node only, so the grants of one node are sorted: ``seeks(ties=True)``.
+GRANT_GHOSTS = """/* pipeshub:kg.verify_chunk_grants */ SELECT g.principal_sk, g.node_sk, g.gtype, r.sk IS NULL AS ghost
+    FROM (SELECT * FROM kg.scope_members m WHERE m.org_id = $1 AND (m.app_sk, m.node_sk, m.principal_sk, m.gtype) > ($2, $3, $4, $5) AND m.app_sk <= $2
+          ORDER BY m.app_sk, m.node_sk, m.principal_sk, m.gtype LIMIT $6) g
+    LEFT JOIN LATERAL (SELECT * FROM (SELECT r.sk FROM kg.records r WHERE r.org_id = $1 AND r.sk >= g.node_sk ORDER BY r.sk LIMIT 1) r WHERE r.sk = g.node_sk OFFSET 0) r ON true
+    ORDER BY g.app_sk, g.node_sk, g.principal_sk, g.gtype"""
 
 
 async def verify_chunk(tx: Tx, org: str, app_id: str, cur: Cursor, *, page: int | None = None) -> bool:
@@ -335,7 +339,8 @@ async def verify_chunk(tx: Tx, org: str, app_id: str, cur: Cursor, *, page: int 
     if app_sk is None:
         return True
     if cur.phase == "ghosts":
-        rows = await tx.fetch(GHOSTS, org, app_sk, cur.sk_after, page, app_id)
+        async with seeks(tx):
+            rows = await tx.fetch(GHOSTS, org, app_sk, cur.sk_after, page, app_id)
         if not rows:
             cur.phase = "grants"
             return False
@@ -349,7 +354,8 @@ async def verify_chunk(tx: Tx, org: str, app_id: str, cur: Cursor, *, page: int 
             return True
         cur.marks_after = nxt
         return False
-    rows = await tx.fetch(GRANT_GHOSTS, org, app_sk, *cur.grant_after, page)
+    async with seeks(tx, ties=True):
+        rows = await tx.fetch(GRANT_GHOSTS, org, app_sk, *cur.grant_after, page)
     if not rows:
         cur.phase = "marks"
         return False

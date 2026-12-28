@@ -9,6 +9,9 @@ const filterItemSchema = new Schema(
     extension: String,
     mimeType: String,
     mentioned: Boolean,
+    picked: Boolean,
+    // In a copy of another person's question: a source its copier could not open, kept without its name and id.
+    redacted: Boolean,
   },
   { _id: false },
 );
@@ -30,6 +33,10 @@ export const appliedFiltersSchema = new Schema(
     recordGroups: bucket,
     records: bucket,
     recordsExact: bucket,
+    // No default: only a project chat's question says whether its sources were narrowed.
+    narrowed: Boolean,
+    // No default: only a question limited by something not stored here says so.
+    limitedFurther: Boolean,
     // No default: a turn that picked no people keeps the stored shape it always had.
     people: {
       type: [

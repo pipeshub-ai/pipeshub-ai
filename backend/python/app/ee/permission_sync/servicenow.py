@@ -435,7 +435,7 @@ class ServiceNowPermissionsMixin:
             ):
                 self._sync_read_incomplete = True  # kept, not seen: a full sync must not unlink it
                 continue
-            self.logger.info(f"Removing {'role' if is_role else 'group'} {group.source_user_group_id}, deleted or inactive in ServiceNow")
+            self.logger.debug(f"Removing {'role' if is_role else 'group'} {group.source_user_group_id}, deleted or inactive in ServiceNow")
             await self.data_entities_processor.on_user_group_deleted(group.source_user_group_id, self.connector_id)
 
     async def _sync_org_memberships(self, org_groups: list[AppUserGroup]) -> None:
@@ -584,10 +584,10 @@ class ServiceNowPermissionsMixin:
         query = None
         if last_sync_time:
             since = self._delta_since(last_sync_time)
-            self.logger.info(f"Delta sync: fetching {entity_type} updated after {since}")
+            self.logger.debug(f"Delta sync: fetching {entity_type} updated after {since}")
             query = f"{ServiceNowFields.SYS_UPDATED_ON}>{since}"
         else:
-            self.logger.info(f"Full sync: fetching all {entity_type}")
+            self.logger.debug(f"Full sync: fetching all {entity_type}")
 
         total_synced = 0
         latest_update_time = None
@@ -660,22 +660,31 @@ class ServiceNowPermissionsMixin:
 
     async def _load_kb_criteria(self) -> None:
         """Every knowledge base's criteria ids, one listing per mtom table, and their user_criteria
-        rows in one read, instead of five reads per knowledge base. A failed read leaves each
-        knowledge base to read its own (_fetch_kb_permissions_from_criteria); a run stop raises."""
+        rows in one read, instead of five reads per knowledge base. A failed read, or a listing an
+        ACL cut short, leaves each knowledge base to read its own
+        (_fetch_kb_permissions_from_criteria); a run stop raises."""
         if await self._copies_no_source_access():
             return
         try:
             by_kb: dict[str, dict[str, list[str]]] = defaultdict(lambda: {key: [] for key, _ in _KB_MTOM})
             for key, table in _KB_MTOM:
+                listing = _Listing()
                 async for rows in self._iter_table(
                     table, None, [ServiceNowFields.KB_KNOWLEDGE_BASE, ServiceNowFields.USER_CRITERIA],
-                    page=ServiceNowDefaults.ID_PAGE_SIZE,
+                    page=ServiceNowDefaults.ID_PAGE_SIZE, listing=listing,
                 ):
                     for r in rows:
                         if r.get(ServiceNowFields.KB_KNOWLEDGE_BASE) and r.get(ServiceNowFields.USER_CRITERIA):
                             by_kb[str(r.get(ServiceNowFields.KB_KNOWLEDGE_BASE))][key].append(
                                 str(r.get(ServiceNowFields.USER_CRITERIA))
                             )
+                if listing.partial:
+                    # The listing does not say whose rows are hidden; each knowledge base's own read does.
+                    self.logger.warning(
+                        "Some knowledge base criteria rows are hidden from this account; reading them one knowledge base at a time",
+                        extra={"table": table},
+                    )
+                    return
             self._kb_mtom = dict(by_kb)
             await self._fetch_user_criteria(sorted({c for kinds in by_kb.values() for ids in kinds.values() for c in ids}))
         except ServiceNowAPIError as e:

@@ -26,6 +26,9 @@ from tests.support.fake_record_graph import FakeRecordGraph
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+# 1,440 sweeps a test: 30 to 40 seconds with CI's coverage on, and more on a busy runner.
+pytestmark = pytest.mark.timeout(240)
+
 MINUTE_MS = 60 * 1000
 HOUR_MS = 60 * MINUTE_MS
 START_MS = 1_800_000_000_000

@@ -6,7 +6,7 @@ import { ENTERPRISE_GLIMPSES } from '@/app/(main)/workspace/components/enterpris
 
 /**
  * Settings pages only the Enterprise Edition has, each listed locked in the sidebar where
- * `section` says: right under People, or in the Usage & credits or Security section. Groups and
+ * `section` says: right under People, or in the Integrations, Usage & credits or Security section. Groups and
  * Tenants keep the routes the Enterprise Edition uses, which `config-pages` hands to its own
  * pages; the rest live under /workspace/enterprise/ because the Enterprise Edition owns
  * /workspace/usage and the others.
@@ -53,6 +53,19 @@ export const ENTERPRISE_FEATURES = {
       'workspace.enterprise.scim.benefits.providers',
       'workspace.enterprise.scim.benefits.offboarding',
       'workspace.enterprise.scim.benefits.noManualWork',
+    ],
+  },
+  webhooks: {
+    section: 'integrations',
+    icon: 'webhook',
+    route: '/workspace/enterprise/webhooks',
+    labelKey: 'workspace.sidebar.nav.webhooks',
+    headingKey: 'workspace.enterprise.webhooks.heading',
+    messageKey: 'workspace.enterprise.webhooks.message',
+    benefitKeys: [
+      'workspace.enterprise.webhooks.benefits.endpoints',
+      'workspace.enterprise.webhooks.benefits.events',
+      'workspace.enterprise.webhooks.benefits.delivery',
     ],
   },
   // One page for the Enterprise usage, credits, billing and credit settings pages.
@@ -142,6 +155,10 @@ export function TenantsPlaceholderPage() {
 
 export function ScimPlaceholderPage() {
   return <EnterpriseFeaturePage feature="scim" />;
+}
+
+export function WebhooksPlaceholderPage() {
+  return <EnterpriseFeaturePage feature="webhooks" />;
 }
 
 export function UsagePlaceholderPage() {

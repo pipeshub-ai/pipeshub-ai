@@ -7,6 +7,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { UserGroups } from '../../../src/modules/user_management/schema/userGroup.schema';
 import { MongoGroupRepository } from '../../../src/libs/repositories/group/mongo';
+import { MongoTx } from '../../../src/libs/repositories/mongo';
 import { BUILT_IN_GROUP_TYPES } from '../../../src/libs/repositories/group/types';
 
 describe('MongoGroupRepository: the purge clock of a deleted group', () => {
@@ -28,6 +29,13 @@ describe('MongoGroupRepository: the purge clock of a deleted group', () => {
     expect(update.firstCall.args[2]).to.equal(undefined);
     expect(deletedGroupWrite()!.args[2]).to.deep.equal({ timestamps: false });
     expect(deletedGroupWrite()!.args[1]).to.deep.equal({ $pull: { users: 'u1' } });
+  });
+
+  it('removeFromAll writes both in the transaction it is given', async () => {
+    const session = {} as never;
+    await repo.removeFromAll('o1', 'u1', undefined, new MongoTx(session));
+    expect(update.args.map((a) => (a[2] as { session?: unknown }).session === session)).to.deep.equal([true, true]);
+    expect(deletedGroupWrite()!.args[2]).to.include({ timestamps: false });
   });
 
   it('addMemberToGroups still reaches deleted groups, without touching updatedAt', async () => {

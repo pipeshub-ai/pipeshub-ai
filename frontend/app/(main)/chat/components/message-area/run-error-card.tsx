@@ -13,6 +13,7 @@ interface RunErrorCardProps {
   body?: React.ReactNode;
   retryLabel?: string;
   onRetry?: () => void;
+  retryDisabled?: boolean;
   role?: 'status' | 'alert';
   testId?: string;
   retryTestId?: string;
@@ -30,6 +31,7 @@ export function RunErrorCard({
   body,
   retryLabel,
   onRetry,
+  retryDisabled = false,
   role = 'status',
   testId,
   retryTestId,
@@ -76,6 +78,7 @@ export function RunErrorCard({
           variant="soft"
           color={isError ? 'red' : 'gray'}
           data-testid={retryTestId}
+          disabled={retryDisabled}
           onClick={onRetry}
           style={{ flexShrink: 0, cursor: 'pointer', alignSelf: 'center' }}
         >

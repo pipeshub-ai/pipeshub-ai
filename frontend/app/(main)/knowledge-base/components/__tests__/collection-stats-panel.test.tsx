@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { act, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 
 // These tests are about other behaviour; group permissions grant everything.
@@ -76,6 +76,33 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+describe('CollectionStatsPanel: work in progress', () => {
+  const withIndexing = (counts: Record<string, number>) => {
+    const data = stats();
+    data.stats.indexingStatus = counts as unknown as typeof data.stats.indexingStatus;
+    return data;
+  };
+
+  it('keeps the numbers current while files are queued, and stops when none is', async () => {
+    vi.useFakeTimers();
+    try {
+      openWith(withIndexing({ QUEUED: 3, COMPLETED: 2 }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(getCollectionStats).toHaveBeenCalledTimes(1);
+
+      getCollectionStats.mockResolvedValue({ success: true, data: withIndexing({ QUEUED: 0, COMPLETED: 5 }) });
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(getCollectionStats).toHaveBeenCalledTimes(2);
+      expect(useKnowledgeBaseStore.getState().collectionStats['kb-1']?.stats.indexingStatus.COMPLETED).toBe(5);
+
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      expect(getCollectionStats).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('CollectionStatsPanel: entity extraction retry', () => {

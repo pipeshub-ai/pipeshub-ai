@@ -4,7 +4,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/re
 import '@/lib/__tests__/test-i18n';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { clearSessionCache } from '@/lib/api/session-cache';
-import { agentDetail, installBrowserShims, knowledgeBase, model, renderInTheme, toolset } from './agent-builder-harness';
+import { agentDetail, installBrowserShims, knowledgeBase, model, openPaletteSections, renderInTheme, toolset } from './agent-builder-harness';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -131,6 +131,7 @@ describe('the agent builder on a phone', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Add to canvas' }));
     const sheet = await screen.findByRole('dialog', { name: 'Palette' });
+    openPaletteSections();
     const row = (await within(sheet).findByText('Team Jira')).closest('.agent-builder-sidebar-category-row') as HTMLElement;
     fireEvent.click(within(row).getByRole('button', { name: 'Add to canvas' }));
 

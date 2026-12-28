@@ -77,7 +77,8 @@ mongo_eval() { # service-container mongosh with root credentials
 # ── the real installer functions, run in isolation ───────────────────────────
 extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
 definitions=""
-for fn in volume_exists mongo_container_ids mongo_counts_js mongo_probe_name \
+for fn in external_store_override project_has_mongodb \
+          volume_exists mongo_container_ids mongo_counts_js mongo_probe_name \
           stop_mongo_probe start_mongo_probe migrate_mongo_to_replset; do
   definition="$(extract_fn "$fn" "$installer")"
   [[ -n "$definition" ]] || { echo "install.sh no longer defines ${fn}()" >&2; exit 1; }

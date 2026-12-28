@@ -69,3 +69,21 @@ async def test_the_constraint_is_checked_once_per_label() -> None:
     await p.create_node_if_absent("k1", "teams", {"name": "t"})
     await p.create_node_if_absent("k2", "teams", {"name": "u"})
     assert p.client.execute_query.await_count == 3
+
+
+@pytest.mark.parametrize("method", ["create_node_if_absent", "ensure_nodes"])
+def test_a_create_if_absent_bumps_a_record_only_when_it_created_it(monkeypatch: pytest.MonkeyPatch, method: str) -> None:
+    """A MERGE that found the record wrote nothing: bumping its attrRev and changedAt would announce a change no reader can see,
+    as no write that changes nothing does on ArangoDB or PostgreSQL."""
+    import inspect
+
+    from app.services.graph_db import attr_rev
+    from app.services.graph_db.neo4j import neo4j_provider as np
+
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+    assert "n:Record AND created THEN" in np._cypher_kh_node_state("n", created="created")
+    assert "n:Record AND created THEN" in np._cypher_kh_state_for("n", "Record", {"recordName"}, created="created")
+    assert "n:Record AND created THEN" in np._cypher_kh_state_for("n", "Record", {"indexingStatus"}, created="created")
+    source = inspect.getsource(getattr(Neo4jProvider, method))
+    calls = [line for line in source.splitlines() if "_cypher_kh_node_state(" in line or "_cypher_kh_state_for(" in line]
+    assert calls and all('created="created"' in line for line in calls)

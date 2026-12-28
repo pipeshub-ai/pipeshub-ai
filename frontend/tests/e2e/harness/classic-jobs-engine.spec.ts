@@ -256,6 +256,10 @@ test("BGUI-10: a hand-off that loaded the PDF skill first: the job's Brief is it
   await shoot(page, 'bgui10-brief-started-desktop-light');
 });
 
+/** The link in the window a citation chip opens, for the page of `site`. */
+const citationLink = (page: Page, site: string) =>
+  page.locator('[data-radix-popper-content-wrapper]').filter({ hasText: `${site}.com` }).getByRole('link', { name: /open in/i });
+
 test("BGUI-12: an engine job's reply in its panel names each page it cites, links it, and its timeline carries the answer's citations", async ({ page, apiContext }) => {
   const scenario = engineCited(tag());
   const { agentKey, conversationId } = await sendJobTurn(page, l, scenario);
@@ -279,17 +283,15 @@ test("BGUI-12: an engine job's reply in its panel names each page it cites, link
   await expect(reply).toContainText('Purple Cap', { timeout: 60_000 });
   for (const [i, cited] of ENGINE_CITED_PAGES.entries()) {
     await expect(reply).toContainText(new RegExp(`${cited.site}\\s*${i + 1}`));
-    await expect(reply.locator(`a[href="${cited.url}"]`).first()).toBeAttached();
+    await reply.getByRole('button', { name: `Citation ${i + 1}: ${cited.site}` }).click();
+    await expect(citationLink(page, cited.site)).toHaveAttribute('href', cited.url);
   }
   await expect(reply).not.toContainText('](http');
   await shoot(page, 'bgui12-engine-reply-desktop-light');
-  await reply.locator('.citation-number-circle').first().click();
-  const popover = page.locator('[data-radix-popper-content-wrapper]').filter({ hasText: 'iplt20.com' });
-  await expect(popover.getByRole('link', { name: /open in/i })).toHaveAttribute('href', ENGINE_CITED_PAGES[0].url);
   await shoot(page, 'bgui12-engine-popover-desktop-light');
 });
 
-test("BGUI-13: the chat's own answer, repeating an engine job's links, names each page and links it; its tabs count them", async ({ page, apiContext }) => {
+test("BGUI-13: the chat's own answer, repeating an engine job's links, names each page and links it; its sources list them", async ({ page, apiContext }) => {
   const scenario = engineCited(tag());
   const { agentKey, conversationId } = await sendJobTurn(page, l, scenario);
   const { turnRunId } = await handedOffJob(apiContext, agentKey, conversationId);
@@ -308,19 +310,23 @@ test("BGUI-13: the chat's own answer, repeating an engine job's links, names eac
   await expect(answer).toContainText('Purple Cap', { timeout: 60_000 });
   for (const [i, cited] of ENGINE_CITED_PAGES.entries()) {
     await expect(answer).toContainText(new RegExp(`${cited.site}\\s*${i + 1}`));
-    await expect(answer.locator(`a[href="${cited.url}"]`).first()).toBeAttached();
+    await answer.getByRole('button', { name: `Citation ${i + 1}: ${cited.site}` }).click();
+    await expect(citationLink(page, cited.site)).toHaveAttribute('href', cited.url);
   }
   await expect(answer).not.toContainText('](http');
-  const tabs = page.getByRole('tablist', { name: 'Answer views' }).last();
-  await expect(tabs.getByRole('tab', { name: /sources/i })).toContainText('2');
-  await answer.locator('.citation-number-circle').first().click();
-  const popover = page.locator('[data-radix-popper-content-wrapper]').filter({ hasText: 'iplt20.com' });
-  await expect(popover.getByRole('link', { name: /open in/i })).toHaveAttribute('href', ENGINE_CITED_PAGES[0].url);
   await shoot(page, 'bgui13-answer-popover-desktop-light');
   await page.keyboard.press('Escape');
+  // On a desktop the column beside the chat lists the answer's sources; a phone keeps them in the answer's own tabs.
+  await page.getByTestId('answer-sources').last().click();
+  const column = page.getByTestId('answer-side-panel');
+  for (const cited of ENGINE_CITED_PAGES) await expect(column).toContainText(cited.site);
 
   for (const look of LOOKS) {
     await useLook(page, look);
+    if (look.viewport.width <= 428) {
+      const tabs = page.getByRole('tablist', { name: 'Answer views' }).last();
+      await expect(tabs.getByRole('tab', { name: /sources/i })).toContainText('2', { timeout: 30_000 });
+    }
     const shown = page.getByTestId('chat-answer').last();
     await expect(shown).toContainText(new RegExp(`${ENGINE_CITED_PAGES[1].site}\\s*2`), { timeout: 30_000 });
     await shown.scrollIntoViewIfNeeded();

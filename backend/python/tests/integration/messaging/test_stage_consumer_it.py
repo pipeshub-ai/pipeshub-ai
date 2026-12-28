@@ -1,9 +1,10 @@
 """Pipeline stage consumers on real Redis Streams and Kafka brokers (INT-RACE-01, INT-BP-02, INT-DLQ-01).
 
 What a fake broker cannot show: a duplicated job redelivered to a real consumer, the
-stage's own admission limit on a real consumer, and the difference between a paused
+stage's own admission limit on a real consumer, the difference between a paused
 job (requeued without an attempt) and a failing one (dead-lettered after
-MAX_DELIVERY_ATTEMPTS). Consumers are built by MessagingFactory, as in production.
+MAX_DELIVERY_ATTEMPTS), and the time a real broker gives a job that waited past the
+signature age. Consumers are built by MessagingFactory, as in production.
 
 Requires:
   docker compose -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml up -d
@@ -20,8 +21,10 @@ from typing import Any, ClassVar
 import pytest
 
 from app.config.constants.arangodb import ProgressStatus
+from app.core.envelope import max_age_seconds, sign_message
+from app.core.org_context import for_org
 from app.modules.pipeline import worker as pipeline_worker
-from app.modules.pipeline.coordinator import Coordinator
+from app.modules.pipeline.coordinator import STAGE_JOB_EVENT, Coordinator
 from app.modules.pipeline.models import (
     HeadlineField,
     Priority,
@@ -49,6 +52,7 @@ from app.services.messaging.config import (
     messaging_env,
 )
 from app.services.messaging.consumer_concurrency import StageAdmission
+from app.services.messaging.kafka.admin import KafkaAdmin
 from app.services.messaging.kafka.config.kafka_config import (
     KafkaConsumerConfig,
     KafkaProducerConfig,
@@ -66,7 +70,6 @@ from app.services.messaging.worker_loop import WorkerLoop
 from app.services.resource_governor.models import ParseTier
 from tests.integration.messaging.conftest import (
     DRAIN_TIMEOUT_SECONDS,
-    create_kafka_topic,
     delete_kafka_topic,
 )
 from tests.unit.modules.pipeline.fakes import (
@@ -187,10 +190,10 @@ async def kafka_rig(kafka_available, redis_available, unique_suffix, monkeypatch
     monkeypatch.setattr(kafka_indexing_consumer, "_compute_retry_backoff_seconds", lambda _count: _BACKOFF_S)
     monkeypatch.setattr(pipeline_worker, "compute_retry_backoff_seconds", lambda _count: _BACKOFF_S)
     topic = f"pipeline.classify.{unique_suffix}"
-    await create_kafka_topic(kafka_available, topic, 1)
-    producer = KafkaMessagingProducer(
-        _LOGGER, KafkaProducerConfig(bootstrap_servers=[kafka_available], client_id=f"stage-it-{unique_suffix}")
-    )
+    producer_config = KafkaProducerConfig(bootstrap_servers=[kafka_available], client_id=f"stage-it-{unique_suffix}")
+    # As the indexing service creates its stage topics at start-up.
+    await KafkaAdmin(_LOGGER, producer_config, partitions=1).ensure_topics_exist([topic])
+    producer = KafkaMessagingProducer(_LOGGER, producer_config)
     await producer.initialize()
     retry_manager = await _retry_manager(*redis_available)
     config = KafkaConsumerConfig(
@@ -325,3 +328,28 @@ async def test_a_failing_job_is_dead_lettered_and_its_stage_failed(rig: _Rig) ->
 
     assert runtime.stage.runs == messaging_env.max_delivery_attempts
     assert runtime.headlines.writes[-1][2] is ProgressStatus.FAILED
+
+
+async def test_a_job_that_waited_past_the_signature_age_runs_and_a_copy_written_later_does_not(
+    rig: _Rig, signing: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    monkeypatch.setenv("ENVELOPE_MAX_AGE_SECONDS", "2")
+    runtime = _runtime(rig, _Stage())
+    job = StageJob.for_view(_view("vr-copied"), stage="classify", stage_version=1, priority=Priority.BULK, trigger="embed")
+    with for_org("org-1", job="it"):
+        await runtime.coordinator.on_external_done("embed", _view("vr-waited"), priority=Priority.BULK, trigger="it")
+        copied = sign_message(rig.topic, {"eventType": STAGE_JOB_EVENT, "payload": job.model_dump(mode="json", by_alias=True)})
+    assert "ctx" in copied, "the producers sign"
+    # Until both envelopes are past the age (issuedAt is in whole seconds), not a moment longer.
+    await asyncio.sleep(copied["ctx"]["issuedAt"] + max_age_seconds() + 1 - time.time())
+    # An envelope that is already signed goes out as it is: signed longer than the age before the broker takes it.
+    assert await rig.producer.send_message(rig.topic, copied, key="conn-1")
+    with for_org("org-1", job="it"):
+        await runtime.coordinator.on_external_done("embed", _view("vr-fresh"), priority=Priority.BULK, trigger="it")
+
+    # One at a time and in order: once the last one has run, the two before it were read.
+    await _consume(rig, runtime, limit=1, until=lambda: _status(runtime, "vr-fresh") is ProgressStatus.COMPLETED)
+
+    assert _status(runtime, "vr-waited") is ProgressStatus.COMPLETED
+    assert _status(runtime, "vr-copied") is None and runtime.stage.runs == 2

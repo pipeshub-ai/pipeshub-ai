@@ -1,6 +1,6 @@
 """Setting and clearing a connector's access limit (``AccessLimit``) through the processor.
 
-One write puts ``accessLimit`` and ``permissionModel`` on the app document, and three things make it seen: the connector's
+One write puts ``accessLimit``, and for ORG ``permissionModel``, on the app document, and three things make it seen: the connector's
 structure generation moves in the same transaction, the knowledge-hub scope stamps are marked changed, and the search
 cache's access lists are dropped once the write has ended. A write that fails raises.
 
@@ -42,7 +42,7 @@ _NOTIFY = (
 @pytest.fixture(autouse=True)
 def _scope_fields_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The structure generation is kept only while the scope fields are on."""
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 @pytest.fixture
@@ -97,15 +97,17 @@ def _refreshed_after(order: list, ended: str) -> None:
     assert ("drop", CONNECTOR, ORG) in order
 
 
-@pytest.mark.parametrize("limit", list(AccessLimit))
-async def test_setting_a_limit_writes_it_with_app_level_in_one_write(order: list, limit: AccessLimit) -> None:
+@pytest.mark.parametrize(("limit", "fields"), [
+    # CREATOR leaves the model: written app-level, the connector would open records the creator had no grant on.
+    (AccessLimit.CREATOR, {"accessLimit": "CREATOR"}),
+    (AccessLimit.ORG, {"accessLimit": "ORG", "permissionModel": "APP_LEVEL"}),
+])
+async def test_setting_a_limit_is_one_write(order: list, limit: AccessLimit, fields: dict) -> None:
     provider = _provider(order)
 
     await _processor(provider).set_access_limit(CONNECTOR, limit)
 
-    provider.update_node.assert_awaited_once_with(
-        CONNECTOR, APPS, {"accessLimit": limit.value, "permissionModel": "APP_LEVEL"}, transaction="t",
-    )
+    provider.update_node.assert_awaited_once_with(CONNECTOR, APPS, fields, transaction="t")
     provider.begin_transaction.assert_awaited_once()
     assert provider.begin_transaction.await_args.kwargs["explicit"] is True
     # the write, then the generation in the same transaction, then the commit, then what runs after it
@@ -121,10 +123,36 @@ async def test_clearing_removes_the_limit_and_puts_the_types_model_back(order: l
     await _processor(provider).clear_access_limit(CONNECTOR, model)
 
     provider.update_node.assert_awaited_once_with(
-        CONNECTOR, APPS, {"accessLimit": None, "permissionModel": model.value}, transaction="t",
+        CONNECTOR, APPS, {"accessLimit": None, "accessLimitKept": None, "accessLimitHeldBy": None, "permissionModel": model.value}, transaction="t",
     )
     assert [step[0] for step in order] == ["write", "bump", "commit", "mark", "drop"]
     _refreshed_after(order, "commit")
+
+
+@pytest.mark.parametrize("applied", [True, False], ids=["still_limited", "limit_changed"])
+async def test_a_limited_connectors_model_is_put_right_only_under_the_limit_it_was_read_with(order: list, applied: bool) -> None:
+    provider = _provider(order)
+    provider.update_node_fields_if_match = AsyncMock(return_value=applied)
+
+    assert await _processor(provider).set_model_under_limit(CONNECTOR, "CREATOR", PermissionModel.RECORD_LEVEL) is applied
+
+    provider.update_node_fields_if_match.assert_awaited_once_with(
+        CONNECTOR, APPS, {"permissionModel": "RECORD_LEVEL"}, {"accessLimit": "CREATOR"}, transaction="t",
+    )
+    provider.update_node.assert_not_awaited()
+    assert [step[0] for step in order] == ["bump", "commit", "mark", "drop"]
+    _refreshed_after(order, "commit")
+
+
+async def test_a_model_that_could_not_be_put_right_raises_and_is_refreshed(order: list) -> None:
+    provider = _provider(order)
+    provider.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("the store is down"))
+
+    with pytest.raises(RuntimeError, match="the store is down"):
+        await _processor(provider).set_model_under_limit(CONNECTOR, "CREATOR", PermissionModel.RECORD_LEVEL)
+
+    provider.commit_transaction.assert_not_awaited()
+    _refreshed_after(order, "rollback")
 
 
 async def test_what_the_helpers_write_passes_the_app_schema() -> None:
@@ -197,7 +225,7 @@ async def test_stamps_that_cannot_be_marked_raise_and_the_cache_is_still_dropped
 async def test_with_the_scope_fields_off_there_is_no_generation_to_move(order: list, monkeypatch: pytest.MonkeyPatch) -> None:
     """Like every structural write: no stamp exists while the scope fields are off, so nothing is bumped. The write and the
     other two refreshes are the same."""
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     monkeypatch.delenv("ACL_FILTER_MODE", raising=False)
     provider = _provider(order)
 

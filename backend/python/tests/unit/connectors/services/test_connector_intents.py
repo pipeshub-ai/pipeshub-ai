@@ -1,12 +1,16 @@
 """Every delete request has an entry of its own, and settling an intent removes what was read and nothing else."""
 
+import asyncio
+from unittest.mock import AsyncMock
+
 import pytest
 
+from app.connectors.services import connector_intents
 from app.connectors.services.connector_intents import (
     KEYS,
     ConnectorIntentStore,
-    held_by_another_org,
 )
+from app.services.graph_db.common.utils import NOBODYS_ORG, held_by_another_org
 
 from .test_late_write_sweep import Config
 
@@ -69,6 +73,59 @@ async def test_a_clear_deletes_only_the_entries_that_were_read() -> None:
     assert config.kv == newer and await pending(config) == [("org-a", 2), ("org-b", 3)]
 
 
+@pytest.mark.parametrize("repeated", [False, True], ids=["", "the client repeats a write itself"])
+async def test_an_intent_reported_as_not_recorded_does_not_arrive_later(repeated: bool) -> None:
+    """The store answers the write only after the caller was told that nothing is recorded."""
+    config, sent, kept_for = Config(), [], []
+    create = config.create_config_if_absent
+
+    async def slow(key: str, value: object, *, ttl_seconds: int | None = None, **_: object) -> bool:
+        if not sent:
+            sent.append((key, value))
+            raise ConnectionError("no answer")
+        kept_for.append(ttl_seconds)
+        return await create(key, value) and not repeated
+
+    config.create_config_if_absent = slow
+    with pytest.raises(RefusedError):
+        await record(config)
+
+    assert not await create(*sent[0]) and await pending(config) == []
+    assert kept_for == [3600], "what keeps it out goes by itself"
+
+
+@pytest.mark.parametrize("error", [ConnectionError("no answer"), ValueError("what was stored cannot be read back")])
+async def test_an_intent_that_is_stored_is_recorded_whatever_the_store_says_after(error: Exception) -> None:
+    config, errors = Config(), [error]
+    create = config.create_config_if_absent
+
+    async def stores_and_raises(key: str, value: object, **_: object) -> bool:
+        created = await create(key, value)
+        if errors:
+            raise errors.pop()
+        return created
+
+    config.create_config_if_absent = stores_and_raises
+    await record(config)
+    assert await pending(config) == [("org-a", 1)]
+
+
+async def test_a_store_that_never_answers_is_not_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connector_intents, "_SETTLE_SECONDS", 0.01)
+    config, answers = Config(), [ConnectionError("no answer")]
+
+    async def silent(*_: object, **__: object) -> bool:
+        if answers:
+            raise answers.pop()
+        await asyncio.Event().wait()
+        return True
+
+    config.create_config_if_absent = silent
+    with pytest.raises(RefusedError) as refused:
+        await asyncio.wait_for(record(config), 5)
+    assert isinstance(refused.value.__cause__, connector_intents.IntentWriteUnanswered)
+
+
 async def test_a_delete_recorded_during_a_reschedule_is_not_replaced() -> None:
     config = Config()
     await record(config, at=1)
@@ -78,6 +135,19 @@ async def test_a_delete_recorded_during_a_reschedule_is_not_replaced() -> None:
     assert sorted(v["requestedAt"] for v in config.kv.values()) == [1, 2]  # type: ignore[index]
     assert (await read(config)).get("nextAttemptAt") is None  # the newer delete is not held back
     assert await STORE.clear(config, await read(config)) and config.kv == {}
+
+
+async def test_the_attempts_of_a_request_saved_in_parts_are_counted_on_one_entry() -> None:
+    """A store lists its keys in any order: an attempt counted on one entry and read from another would start the backoff again."""
+    config = Config()
+    for part in ("g1", "g2", "g3"):
+        await record(config, at=1, recordGroupIds=[part])
+    for attempt in range(1, 7):
+        config.kv = dict(sorted(config.kv.items(), reverse=attempt % 2 == 0))
+        assert await STORE.reschedule(config, await read(config), next_attempt_at=100 + attempt)
+        intent = await read(config)
+        assert (intent["attempts"], intent["nextAttemptAt"]) == (attempt, 100 + attempt)
+    assert sorted(intent["recordGroupIds"]) == ["g1", "g2", "g3"]
 
 
 async def test_a_retried_delete_is_one_intent_with_the_groups_of_every_attempt() -> None:
@@ -228,11 +298,23 @@ async def test_a_malformed_group_list_does_not_stop_the_listing() -> None:
     assert {i["orgId"] for i in await STORE.list(config)} == {"org-a", "org-b"}
 
 
-@pytest.mark.parametrize(("app", "other"), [
-    ({"orgId": "org-b"}, True), ({"orgId": "org-a"}, False), ({"orgId": None}, False), ({}, False),
+@pytest.mark.parametrize(("app", "links", "other"), [
+    ({"orgId": "org-b"}, ["org-a"], True), ({"orgId": NOBODYS_ORG}, ["org-a"], True), ({"orgId": "org-a"}, ["org-b"], False),
+    *(({"orgId": blank}, links, other) for blank in (None, "") for links, other in (
+        ([], False), (["org-a"], False), (["org-a", "org-a"], False), (["org-a", "org-b"], True), (["org-b"], True),
+    )),
 ])
-def test_an_app_with_no_org_is_not_another_orgs(app: dict, other: bool) -> None:
-    assert held_by_another_org(app, "org-a") is other
+async def test_an_app_that_names_no_org_is_another_orgs_when_another_org_links_it(app: dict, links: list[str], other: bool) -> None:
+    for edges in ([{"from_id": org} for org in links], [{"_from": f"organizations/{org}"} for org in links]):
+        graph = AsyncMock(get_edges_to_node=AsyncMock(return_value=edges))
+        assert await held_by_another_org(graph, "c1", app, "org-a") is other
+
+
+async def test_links_that_cannot_be_read_raise() -> None:
+    graph = AsyncMock(get_edges_to_node=AsyncMock(side_effect=RuntimeError("down")))
+    with pytest.raises(RuntimeError):
+        await held_by_another_org(graph, "c1", {}, "org-a")
+    assert graph.get_edges_to_node.await_args.kwargs == {"raise_on_error": True}
 
 
 async def test_a_malformed_request_time_does_not_stop_the_listing() -> None:

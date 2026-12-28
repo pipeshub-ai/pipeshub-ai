@@ -212,6 +212,15 @@ async def _toolset_scope(
     return (TOOLSET_SCOPE_ORG, True)
 
 
+async def held_sign_in(
+    config_service: ConfigurationService, instance_id: str | None, executing_user_id: str, *, agent_owned: bool,
+) -> dict[str, Any]:
+    """Stands in for the sign-in record of an instance whose credential the turn already holds (CPD-10), which is not
+    read. An owner that can't be read counts as the person themselves: a tool they blocked must stay blocked."""
+    scope, _ = await _toolset_scope(config_service, instance_id, executing_user_id, agent_owned=agent_owned)
+    return {"isAuthenticated": True, **({} if scope == TOOLSET_SCOPE_ORG else {"scope": TOOLSET_SCOPE_PERSONAL})}
+
+
 async def _toolset_readiness(
     named_toolsets: Sequence[Mapping[str, Any]],
     *,
@@ -230,7 +239,7 @@ async def _toolset_readiness(
         lookup_key = toolset.get("instanceId")
         # The turn's resolution already holds this credential ready for the caller (CPD-10): no read.
         if lookup_key in bound:
-            return toolset, {"isAuthenticated": True}
+            return toolset, await held_sign_in(config_service, lookup_key, credential_owner, agent_owned=agent_owned)
         # `get_assistant_agent` already read the executing user's config for each instance.
         prefetched = prefetched_auth.get(lookup_key) if prefetched_auth is not None and not agent_owned else None
         if prefetched is not None:
@@ -259,7 +268,9 @@ async def _toolset_readiness(
         )
         if config and config.get("isAuthenticated", False):
             # A reference only: the record is resolved by handle when a client is created (P2.4a).
-            toolset_configs[instance_id] = toolset_reference(instance_id, credential_owner)
+            toolset_configs[instance_id] = toolset_reference(
+                instance_id, credential_owner, personal=config.get("scope") == TOOLSET_SCOPE_PERSONAL,
+            )
             configured.append(toolset)
             continue
         if config:

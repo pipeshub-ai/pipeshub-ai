@@ -64,6 +64,7 @@ from app.models.entities import (
 from app.models.work_state import StateCategory
 from app.sources.external.github.github_async import GhObject
 from app.utils import error_class
+from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import datetime_to_epoch_ms
 
@@ -355,7 +356,7 @@ class IssuesSync:
                 per_page=ISSUE_PAGE_SIZE, page=page, after=cursor,
             )
             if not issues_res.success:
-                self.logger.error(
+                self.logger.warning(
                     "Error fetching issues for %s (page %s): %s; not advancing the checkpoint "
                     "so this page is retried next sync.", repo.full_name, page, issues_res.error,
                 )
@@ -419,7 +420,7 @@ class IssuesSync:
                 # has no next link. Asking for a page number now would be refused.
                 break
             if next_cursor is not None and next_cursor == cursor:
-                self.logger.error(
+                self.logger.warning(
                     "GitHub returned the same issues cursor twice for %s (page %s); stopping "
                     "without advancing the checkpoint.", repo.full_name, page,
                 )
@@ -665,7 +666,7 @@ class IssuesSync:
                 old_permissions=[], new_permissions=[], external_record_id=external_id,
             )
         except Exception as e:
-            self.logger.error("Error processing issue #%s to ticket: %s", getattr(issue, "number", "?"), e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error processing issue #%s to ticket: %s", getattr(issue, "number", "?"), e)
             return None
 
     async def _related_from_dependencies(
@@ -796,7 +797,7 @@ class IssuesSync:
         try:
             await c.data_entities_processor.on_new_records(batch_sent)
         except Exception as e:
-            self.logger.error("Error processing batch of GitHub issue/PR records: %s", e, exc_info=True)
+            log_skipped_part(self.logger, e, "Error processing batch of GitHub issue/PR records: %s", e)
             return False
 
         for record_update in batch_records:
@@ -962,12 +963,12 @@ class IssuesSync:
         repo_id, number = parsed
         repo_res = await c.runtime.get_repo_by_id(repo_id)
         if not repo_res.success or not repo_res.data:
-            self.logger.error("Failed to resolve repo id=%s for reindex %s: %s", repo_id, record.id, repo_res.error)
+            self.logger.warning("Failed to resolve repo id=%s for reindex %s: %s", repo_id, record.id, repo_res.error)
             return None
         repo = repo_res.data
         issue_res = await c.runtime.ds_call(c.data_source.get_issue, repo.owner.login, repo.name, number)
         if not issue_res.success or not issue_res.data:
-            self.logger.error("Failed to fetch GitHub issue for reindex %s: %s", record.id, issue_res.error)
+            self.logger.warning("Failed to fetch GitHub issue for reindex %s: %s", record.id, issue_res.error)
             return None
         try:
             here = await self._confirmed_here(repo_id, repo, issue_res.data, number)

@@ -4,7 +4,8 @@ const VECTOR_DB_MEMORY_URL = '/api/v1/health/vector-db/memory';
 
 /** Response of GET /api/v1/health/vector-db/memory. */
 export interface VectorDbMemoryReport {
-  status: 'ok' | 'insufficient' | 'unknown' | 'unsupported';
+  /** layout_cold: the index fits, but part of what every search reads is kept on disk. */
+  status: 'ok' | 'insufficient' | 'layout_cold' | 'unknown' | 'unsupported';
   neededBytes?: number;
   availableBytes?: number | null;
   availableSource?: 'configured' | 'host' | null;

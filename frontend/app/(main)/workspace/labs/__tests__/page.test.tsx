@@ -126,6 +126,7 @@ vi.mock('@/config', async (importOriginal) => ({
 }));
 
 vi.mock('../api', () => ({
+  MAX_FILE_SIZE_LIMIT_MB: 1024,
   bytesToMb: (bytes: number) => Math.round(bytes / (1024 * 1024)),
   mbToBytes: (mb: number) => mb * 1024 * 1024,
   LabsApi: {
@@ -318,6 +319,40 @@ describe('LabsPage load failures', () => {
         false, // an ordinary save, not the replacement of unreadable settings
       ),
     );
+  });
+});
+
+describe('LabsPage upload limit check', () => {
+  // 1 GB is the largest the API takes; 100000 bytes shows as 0 MB, which this form would refuse if it were typed.
+  it.each([1024 * 1024 * 1024, 100000])('saves a flag while the stored limit is %i bytes', async (bytes) => {
+    vi.mocked(LabsApi.saveSettings).mockReset().mockResolvedValue([]);
+    vi.mocked(LabsApi.getSettings).mockResolvedValue({ fileUploadMaxSizeBytes: bytes, featureFlags: {} });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'Enable Projects' }));
+    fireEvent.click(screen.getByText('save-bar'));
+
+    await waitFor(() =>
+      expect(LabsApi.saveSettings).toHaveBeenCalledWith(
+        { featureFlags: { ENABLE_PROJECTS: true }, expected: { featureFlags: { ENABLE_PROJECTS: false } } },
+        false,
+      ),
+    );
+  });
+
+  it.each([
+    ['1.7', 'fileSizeWhole'],
+    ['1025', 'fileSizeMax'],
+    ['0', 'fileSizeMin'],
+  ] as const)('refuses %s and saves nothing', async (typed, error) => {
+    vi.mocked(LabsApi.saveSettings).mockReset();
+    renderPage();
+
+    fireEvent.change(await screen.findByRole('spinbutton'), { target: { value: typed } });
+    fireEvent.click(screen.getByText('save-bar'));
+
+    expect(await screen.findByText(en.workspace.labs.errors[error])).toBeTruthy();
+    expect(LabsApi.saveSettings).not.toHaveBeenCalled();
   });
 });
 

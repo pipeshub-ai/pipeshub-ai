@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { deriveInstanceSetupStatus } from '../instance-status';
+import type { ConnectorConfig } from '../../../types';
 
 const base = {
   isConfigured: true,
@@ -33,6 +34,26 @@ describe('deriveInstanceSetupStatus – desktop presence', () => {
   it('lets an incomplete configuration win over presence', () => {
     const view = deriveInstanceSetupStatus({ ...base, isConfigured: false, desktopOnline: false });
     expect(view.key).toBe('not_configured');
+  });
+});
+
+describe('deriveInstanceSetupStatus – before the first sync', () => {
+  const off = { ...base, type: 'Web', isActive: false, supportsSync: true };
+  const config = (sync: object) => ({ authType: 'NONE', config: { auth: {}, sync, filters: {} } }) as unknown as ConnectorConfig;
+
+  it('does not call settings complete that no sync has used', () => {
+    expect(deriveInstanceSetupStatus(off, config({ selectedStrategy: 'MANUAL' })).key).toBe('not_tried');
+    expect(deriveInstanceSetupStatus(off).key).toBe('not_tried');
+  });
+
+  it('is incomplete while the sync settings were never saved', () => {
+    expect(deriveInstanceSetupStatus(off, config({})).key).toBe('not_configured');
+  });
+
+  it('is ready once a sync ran, while sync is on, and for a connector that does not sync', () => {
+    expect(deriveInstanceSetupStatus({ ...off, lastSyncFinishedAtTimestamp: 1 }, config({})).key).toBe('ready');
+    expect(deriveInstanceSetupStatus({ ...off, isActive: true }, config({})).key).toBe('ready');
+    expect(deriveInstanceSetupStatus({ ...off, supportsSync: false }, config({})).key).toBe('ready');
   });
 });
 

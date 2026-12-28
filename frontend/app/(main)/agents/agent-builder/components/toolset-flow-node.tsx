@@ -333,7 +333,7 @@ export function ToolsetFlowNode({
                           style={{
                             marginTop: 1,
                             color: 'var(--agent-flow-text-muted)',
-                            fontSize: 11,
+                            fontSize: 12,
                             lineHeight: '15px',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',

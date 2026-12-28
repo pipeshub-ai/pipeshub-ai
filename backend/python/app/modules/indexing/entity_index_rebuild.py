@@ -13,7 +13,8 @@ projects what the graph already holds, with no extraction or LLM call:
   record reaches (and named-entity points of merged or non-embeddable kinds);
 - per org, every ``SWEEP_INTERVAL_MS``: a sweep deleting points whose node is
   gone, trashed (records), merged or belongs to another org (deleted records,
-  record groups, users and named entities, rejected stale winners);
+  record groups, users and named entities, rejected stale winners). Its end
+  queues the org's given-up passes, its connectors' and its own, once more;
 - per connector, once its projection is done: a payload-only backfill writing
   each record and record group point's facets (``entity_facets``) onto the
   points already there, with no embedding, until its ``entityFacetsState`` is
@@ -37,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import logging
 import os
 import re
 import threading
@@ -75,6 +77,9 @@ from app.services.graph_db.entity_index_queries import (
 )
 from app.services.messaging.record_titles import clean_record_title
 from app.services.messaging.utils import MessagingUtils
+from app.services.model_identity.call_context import ModelCallContext, bind_call_context
+from app.services.model_identity.principal import service_principal
+from app.services.model_identity.workload import Workload
 from app.utils.error_class import log_failure
 from app.utils.loop_share import LoopShare
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -109,7 +114,8 @@ MAX_ATTEMPTS = 3
 # database outage under backoff.
 MAX_TICK_ERRORS = 10
 STARTUP_GRACE_SECONDS = 60.0
-# Between ticks that did work, and while idle or not leader.
+# Between ticks that did work, and while idle or not leader. A tick that ended a
+# pass with failures is followed by a longer, growing wait (``_complete``).
 BUSY_INTERVAL_SECONDS = 2.0
 # Longest extra wait after a tick while indexing is busy (see LoopShare); the
 # leader lease outlasts it many times over.
@@ -350,6 +356,8 @@ class EntityIndexRebuilder:
         self.named_entities_enabled = named_entities_enabled or (
             lambda: platform_settings.is_named_entity_extraction_enabled(config_service, raise_on_error=True)
         )
+        # How long the loop waits after this tick before the pass it ended with failures runs again; 0 when none did.
+        self.retry_wait_seconds = 0.0
         self._cleanup_checked_at: int | None = None
         self._named_by_org: dict[str, bool] = {}
         self._named_read_at: int | None = None
@@ -383,17 +391,23 @@ class EntityIndexRebuilder:
     async def tick(self) -> str:
         """``not_leader``, ``idle``, ``entity_cleanup``, ``connector``,
         ``facets``, ``taxonomy``, ``sweep``, or ``settings`` (only orgs' settings were read, more are to come)."""
+        self.retry_wait_seconds = 0.0
         if not await self.lock.try_acquire():
             return "not_leader"
         if await self._reconcile_entity_cleanup():
             return "entity_cleanup"
-        # Holding the leader lock, this is the one place a collection another
-        # model wrote is dropped (see EntityVectorStore._ensure_initialized).
-        fingerprint = await self.store.embedding_fingerprint(recreate=True)
-        # Read every tick, after the line above may have recreated the
-        # collection: a collection without its stamp gets a new one, which no
-        # document has reached, so every pass runs again.
-        stamp = await self.store.collection_stamp()
+        # Both calls may load or check the shared embedding model with no org. Bound as the service's own work:
+        # unbound, that reads as a request that lost its org.
+        with bind_call_context(
+            ModelCallContext(principal=service_principal("entity-index-rebuild"), workload=Workload.SYSTEM)
+        ):
+            # Holding the leader lock, this is the one place a collection another
+            # model wrote is dropped (see EntityVectorStore._ensure_initialized).
+            fingerprint = await self.store.embedding_fingerprint(recreate=True)
+            # Read every tick, after the line above may have recreated the
+            # collection: a collection without its stamp gets a new one, which no
+            # document has reached, so every pass runs again.
+            stamp = await self.store.collection_stamp()
         marker = entity_index_marker(fingerprint, stamp, order=getattr(self.graph, "ENTITY_INDEX_PAGE_ORDER", ""))
 
         # The candidate is read across orgs; the rest of its work runs in the org that owns it.
@@ -891,10 +905,13 @@ class EntityIndexRebuilder:
                 EntityIndexState.ATTEMPTS: attempts,
                 EntityIndexState.FAILURES: 0,
             })
+            # At the busy interval every attempt of a short pass would be spent within seconds of one outage.
+            # MAX_ATTEMPTS keeps the longest wait inside the leader lease, so no other replica retries early.
+            self.retry_wait_seconds = IDLE_INTERVAL_SECONDS * _BACKOFF_FACTOR ** attempts
             return
-        # Recorded as done so the loop moves on, with the evidence kept: the
-        # failed entities are rewritten when their records are next indexed,
-        # since a point from another model never compares as unchanged.
+        # Recorded as done so the loop moves on, with the evidence kept. The
+        # org's next sweep queues the pass again (_requeue_given_up_passes);
+        # indexing a record also rewrites its entities.
         self.logger.error(
             "entity_index_rebuild: giving up after %d attempts with %d failure(s) | %s=%s",
             attempts, failures, run.collection, run.key,
@@ -1093,6 +1110,8 @@ class EntityIndexRebuilder:
                     EntityIndexState.SWEEP_OFFSET: None,
                     EntityIndexState.SWEEP_FAILURES: 0,
                 })
+                # Here too: a sweep that fails every time (a large org on Redis) never reaches the end below.
+                await self._requeue_given_up_passes(org_id, org)
             raise
         stale_keys = {(t, i) for t, ids in stale.items() for i in ids}
         deleted = sum((r.entity_type, r.entity_id) in stale_keys for r in refs)
@@ -1116,6 +1135,48 @@ class EntityIndexRebuilder:
             EntityIndexState.SWEEP_OFFSET: None,
             EntityIndexState.SWEEP_FAILURES: 0,
         })
+        await self._requeue_given_up_passes(org_id, org)
+
+    async def _requeue_given_up_passes(self, org_id: str, org: dict[str, Any]) -> None:
+        """Make the org's own given-up pass, and those of its connectors, due again. Called once the sweep's end is
+        stored, so a failure here costs them one interval and never holds the org's sweep."""
+        await self._requeue_if_given_up(org_id, _ORGS, org, org_id=org_id)
+        requeued = 0
+        try:
+            for app in await self.graph.get_org_apps(org_id, active_only=False, raise_on_error=True):
+                key = _key_of(app)
+                if not key or _stored_org(app) not in ("", org_id):
+                    continue
+                requeued += await self._requeue_if_given_up(key, _APPS, app, org_id=org_id, connector_id=key)
+        except Exception as e:
+            log_failure(
+                self.logger, "entity_index_rebuild.requeue_failed", e, level=logging.WARNING,
+                include_error_text=False, org_id=org_id,
+            )
+        if requeued:
+            self.logger.info(
+                "entity_index_rebuild: %d given-up connector pass(es) queued again | org=%s", requeued, org_id,
+            )
+
+    async def _requeue_if_given_up(self, key: str, collection: str, doc: dict[str, Any], **ids: str) -> bool:
+        """Reset ``doc``'s pass only while it is still the given-up one that was read: a new leader may have started
+        another meanwhile. True when it was reset; a failure is logged with ``ids``."""
+        update = _requeued_if_given_up(doc)
+        if not update:
+            return False
+        read = {
+            EntityIndexState.EXHAUSTED: True,
+            EntityIndexState.STATE: doc.get(EntityIndexState.STATE),
+            EntityIndexState.TARGET: doc.get(EntityIndexState.TARGET),
+        }
+        try:
+            return await self.graph.update_node_fields_if_match(key, collection, update, read)
+        except Exception as e:
+            log_failure(
+                self.logger, "entity_index_rebuild.requeue_failed", e, level=logging.WARNING,
+                include_error_text=False, **ids,
+            )
+            return False
 
     async def _scan(
         self, org_id: str, offset: str | None,
@@ -1182,6 +1243,19 @@ _FRESH_PROGRESS: dict[str, Any] = {
     EntityIndexState.EXHAUSTED: False,
 }
 
+# A given-up pass gets one more attempt per sweep interval, not a full budget: a document that fails every time
+# would otherwise hold the loop, which runs connectors first, for all its retries and backoffs every day.
+_ONE_MORE_ATTEMPT: dict[str, Any] = _FRESH_PROGRESS | {
+    EntityIndexState.STATE: None,
+    EntityIndexState.ATTEMPTS: MAX_ATTEMPTS - 1,
+    EntityIndexState.ERRORS: MAX_TICK_ERRORS - 1,
+}
+
+
+def _requeued_if_given_up(doc: dict[str, Any]) -> dict[str, Any]:
+    """The update that makes a given-up document due again; empty for any other."""
+    return dict(_ONE_MORE_ATTEMPT) if doc.get(EntityIndexState.EXHAUSTED) is True else {}
+
 
 def _org_due(state: object, swept: Any, marker: str, sweep_before: int) -> bool:  # noqa: ANN401
     return state != marker or swept is None or swept < sweep_before
@@ -1227,10 +1301,14 @@ async def resolve_entity_store(app_container: Any) -> EntityVectorStore | None: 
     return store
 
 
-async def _sleep_watching_model(store: EntityVectorStore | None, seconds: float) -> None:
+async def _sleep_watching_model(store: EntityVectorStore | None, seconds: float, since: object = None) -> None:
     """Sleep ``seconds``, returning early once the configured embedding model
-    changes, so the next tick runs the passes under the new marker."""
-    start = await store.embedding_config_version() if store is not None else None
+    changes, so the next tick runs the passes under the new marker. ``since``:
+    the version read before the tick, so a change during it or the pause after
+    it ends the sleep too; without one, the version now."""
+    start = since
+    if start is None and store is not None:
+        start = await store.embedding_config_version()
     remaining = seconds
     while remaining > 0:
         step = min(MODEL_CHECK_SECONDS, remaining)
@@ -1262,6 +1340,7 @@ async def run_entity_index_rebuild_loop(
     try:
         while True:
             interval = IDLE_INTERVAL_SECONDS
+            model = None
             try:
                 if lock is None:
                     redis_config = await MessagingUtils._get_redis_config(app_container)
@@ -1290,10 +1369,11 @@ async def run_entity_index_rebuild_loop(
                     logger.warning("entity_index_rebuild: entity store unavailable; skipping tick")
                 else:
                     pacer.begin()
+                    model = await rebuilder.store.embedding_config_version()
                     outcome = await rebuilder.tick()
                     backoff = 1
                     if outcome not in ("idle", "not_leader"):
-                        interval = BUSY_INTERVAL_SECONDS
+                        interval = rebuilder.retry_wait_seconds or BUSY_INTERVAL_SECONDS
                         await pacer.pause()
             except asyncio.CancelledError:
                 raise
@@ -1304,7 +1384,7 @@ async def run_entity_index_rebuild_loop(
                     lock = None
                 backoff = min(backoff * _BACKOFF_FACTOR, _MAX_BACKOFF_MULTIPLIER)
                 interval = IDLE_INTERVAL_SECONDS * backoff
-            await _sleep_watching_model(rebuilder.store if rebuilder else None, interval)
+            await _sleep_watching_model(rebuilder.store if rebuilder else None, interval, since=model)
     finally:
         if rebuilder is not None:
             rebuilder.close()

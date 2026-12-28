@@ -421,6 +421,15 @@ def _build_embedding_candidate(
     return None
 
 
+def built_in_embedding_candidate() -> _ProviderCandidate:
+    """The model that ships with the app, as the setup wizard and the installer save it."""
+    return _ProviderCandidate(
+        provider="default",
+        model_name=_BUILT_IN_EMBEDDING_MODEL_NAME,
+        configuration={"model": _BUILT_IN_EMBEDDING_MODEL_NAME},
+    )
+
+
 def _llm_provider_candidates(
     *,
     is_reasoning: bool,

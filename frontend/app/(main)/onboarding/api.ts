@@ -3,16 +3,13 @@ import { apiClient } from '@/lib/api';
 import { ORG_KEYS } from '@/app/(main)/workspace/general/api';
 import type {
   OrgProfileFormData,
-  StorageFormData,
   SmtpFormData,
   OnboardingStatus,
   OnboardingStatusResponse,
-  StorageConfigResponse,
   SmtpConfigResponse,
   OrgDetailsResponse,
   UserBackgroundSurveyResponse,
 } from './types';
-import { resolveS3Credentials } from './utils/s3-credentials';
 
 // ===============================
 // Onboarding Status Gate
@@ -70,75 +67,6 @@ export async function updateOrgProfile(data: OrgProfileFormData): Promise<void> 
     },
   });
   void mutate(ORG_KEYS.details);
-}
-
-// ===============================
-// Step 3 — Storage — OPTIONAL
-// ===============================
-
-/**
- * GET /api/v1/configurationManager/storageConfig
- */
-export async function getStorageConfig(): Promise<StorageConfigResponse> {
-  const { data } = await apiClient.get<StorageConfigResponse>(
-    '/api/v1/configurationManager/storageConfig'
-  );
-
-  // Backward compatibility for older API responses that used accessKeyId/region/bucketName.
-  const legacy = data as StorageConfigResponse & {
-    accessKeyId?: string;
-    secretAccessKey?: string;
-    region?: string;
-    bucketName?: string;
-  };
-
-  return {
-    ...data,
-    s3AccessKeyId: data.s3AccessKeyId ?? legacy.accessKeyId,
-    s3SecretAccessKey: data.s3SecretAccessKey ?? legacy.secretAccessKey,
-    s3Region: data.s3Region ?? legacy.region,
-    s3BucketName: data.s3BucketName ?? legacy.bucketName,
-  };
-}
-
-/**
- * POST /api/v1/configurationManager/storageConfig
- */
-export async function saveStorageConfig(
-  form: StorageFormData
-): Promise<{ message?: string }> {
-  const body: Record<string, unknown> = { storageType: form.providerType };
-
-  if (form.providerType === 's3') {
-    // Both keys omitted tells the API to use the instance IAM role; a half-filled
-    // pair is still sent so the API rejects it instead of silently switching mode.
-    const credentials = resolveS3Credentials({
-      accessKeyId: form.s3AccessKeyId,
-      secretAccessKey: form.s3SecretAccessKey,
-    });
-    if (credentials.kind !== 'iamRole') {
-      body.s3AccessKeyId = form.s3AccessKeyId?.trim() ?? '';
-      body.s3SecretAccessKey = form.s3SecretAccessKey?.trim() ?? '';
-    }
-    body.s3Region = form.s3Region;
-    body.s3BucketName = form.s3BucketName;
-  } else if (form.providerType === 'azureBlob') {
-    body.accountName = form.accountName;
-    body.accountKey = form.accountKey;
-    body.containerName = form.containerName;
-    if (form.endpointProtocol) body.endpointProtocol = form.endpointProtocol;
-    if (form.endpointSuffix) body.endpointSuffix = form.endpointSuffix;
-  } else {
-    // local
-    if (form.mountName) body.mountName = form.mountName;
-    if (form.baseUrl) body.baseUrl = form.baseUrl;
-  }
-
-  const { data } = await apiClient.post<{ message?: string }>(
-    '/api/v1/configurationManager/storageConfig',
-    body
-  );
-  return data ?? {};
 }
 
 // ===============================

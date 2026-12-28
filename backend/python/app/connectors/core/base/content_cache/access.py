@@ -149,6 +149,25 @@ def repo_lock(repo: Path) -> Iterator[None]:
         os.close(fd)
 
 
+@contextlib.contextmanager
+def _check_lock(directory: Path) -> Iterator[bool]:
+    """The connector's check lock (``flock``: between processes and between threads). Yields False when another check holds
+    it. Never waits: a waiting check would hold a thread, and what it would find is what the running one decides."""
+    fd = os.open(directory / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def _write_claim(path: Path) -> None:
     """The owner file, atomically, without an fsync: a claim only has to be seen by processes of this host while this one lives."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -195,28 +214,31 @@ class CacheAccess:
         directory = layout.connector_dir(self.cache, org_id, connector_id)
         # The directory exists before the first repository does, so a later run of another account finds the state.
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with self._exclusive(directory) as running:
+        with _check_lock(directory) as running:
             if not running:
                 return AccessCheck(False, contended=True)
             stored, settled = self._read_state(org_id, connector_id)
             state = self._stamp_path(org_id, connector_id)
             if stored == stamp and settled:
                 return AccessCheck(True)
-            if stored is None:  # nothing stored at all: the first look keeps what is there
+            if stored is None and not self._repos(directory):
+                # Nothing stored and nothing fetched. Repositories without a state are of an account nobody can name.
                 self._write(state, f"{stamp} {SETTLED}", "ascii")
                 return AccessCheck(True)
             # Unsettled first: a claim that lands while the scan runs reads this, not its own settled state.
             self._write(state, f"{stamp} {UNSETTLED}", "ascii")
             self.clear_leftovers(directory)
             busy: set[str] = set()
-            for repo in sorted(directory.iterdir()):
-                if not repo.is_dir() or repo.name.startswith("."):
-                    continue
+            for repo in self._repos(directory):
                 if not self._discard(repo):
                     busy.add(repo.name)
             if not busy:
                 self._write(state, f"{stamp} {SETTLED}", "ascii")
             return AccessCheck(not busy, frozenset(busy))
+
+    @staticmethod
+    def _repos(directory: Path) -> list[Path]:
+        return sorted(p for p in directory.iterdir() if p.is_dir() and not p.name.startswith("."))
 
     @staticmethod
     def clear_leftovers(directory: Path) -> None:
@@ -227,25 +249,6 @@ class CacheAccess:
                 with contextlib.suppress(OSError):
                     if time.time() - path.stat().st_mtime > STATE_LEFTOVER_S:
                         path.unlink()
-
-    @staticmethod
-    @contextlib.contextmanager
-    def _exclusive(directory: Path) -> Iterator[bool]:
-        """The connector's check lock (``flock``: between processes and between threads). Yields False when another check holds
-        it. Never waits: a waiting check would hold a thread, and what it would find is what the running one decides."""
-        fd = os.open(directory / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                yield False
-                return
-            try:
-                yield True
-            finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
 
     def _discard(self, repo: Path) -> bool:
         """Removes a repository nobody uses. The question and the removal happen under the repository's claim lock, so a claim

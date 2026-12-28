@@ -71,6 +71,7 @@ const fakeRepository = () => {
       return messages.map((m, i) => ({ ...m, _id: `m${String(i)}`, seq: 3 + i }));
     },
     findMessage: async () => rows[1],
+    findLive: async () => null,
     listMessages: async () => [...rows].reverse().map((dto) => ({ dto })),
     deleteMessages: async (ids: string[]) => {
       writes.push('deleteMessages');
@@ -105,7 +106,7 @@ describe('conversation write seam at run time: the durable MongoDB writer and hi
     const tx = null as never;
 
     await writer.appendUserTurn(ref, { query: 'q', chatMode: 'quick', attachments: [] }, tx);
-    expect(await writer.hasAnswer(ref, rows[1]!._id, tx)).to.equal(true);
+    expect(await writer.findAnswer(ref, rows[1]!._id, tx)).to.not.equal(null);
     expect(await writer.runSessionExists(run)).to.equal(true);
     expect(
       await writer.saveRunTranscript(

@@ -175,6 +175,18 @@ def build_max_values_conditions(max_values: Dict[str, int]) -> List[FieldConditi
     ]
 
 
+def build_range_conditions(ranges: Mapping[str, tuple[int | None, int | None]]) -> list[FieldCondition]:
+    """Closed-open ``[gte, lt)`` bounds on integer fields (epoch-ms times). Provider-independent, like an array-length bound."""
+    conditions = []
+    for key, (gte, lt) in ranges.items():
+        if (gte is None and lt is None) or any(v is not None and type(v) is not int for v in (gte, lt)):
+            raise ValueError(f"a range on '{key}' names an integer start, end or both")
+        if gte is not None and lt is not None and gte >= lt:
+            raise ValueError(f"a range on '{key}' is empty")
+        conditions.append(FieldCondition(key=canonical_filter_key(key), gte=gte, lt=lt))
+    return conditions
+
+
 def split_values_count_conditions(
     expr: FilterExpression,
 ) -> tuple[FilterExpression, List[tuple[str, int]]]:
@@ -228,6 +240,7 @@ def build_filter_expression(
     must_not: Optional[Dict[str, FilterValue]] = None,
     min_should_match: Optional[int] = None,
     max_values: Optional[Dict[str, int]] = None,
+    ranges: Optional[Mapping[str, tuple[int | None, int | None]]] = None,
     extra_kwargs: Optional[Dict[str, FilterValue]] = None,
     build_conditions: Callable[[Dict[str, FilterValue]], List[FieldCondition]],
 ) -> FilterExpression:
@@ -246,6 +259,8 @@ def build_filter_expression(
     max_values:
         ``{array_field: upper_bound}`` on how many values the field holds.
         Always added to MUST.
+    ranges:
+        ``{integer_field: (gte, lt)}``, closed-open, either end ``None`` for open. Always added to MUST.
     extra_kwargs:
         Additional ``**kwargs`` forwarded from the caller (routed by filter_mode).
     build_conditions:
@@ -288,6 +303,8 @@ def build_filter_expression(
     # as an alternative to one.
     if max_values:
         must_conds = must_conds + build_max_values_conditions(max_values)
+    if ranges:
+        must_conds = must_conds + build_range_conditions(ranges)
 
     return FilterExpression(
         must=must_conds,

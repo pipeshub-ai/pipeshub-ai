@@ -30,6 +30,7 @@ export function JitField({ providerName, checked, onCheckedChange }: JitFieldPro
           </Text>
         </Box>
         <Switch
+          aria-label={t('workspace.authentication.jit.title')}
           checked={checked}
           onCheckedChange={onCheckedChange}
           style={{ flexShrink: 0, marginLeft: 'var(--space-4)', cursor: 'pointer' }}

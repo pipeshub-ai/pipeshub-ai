@@ -281,7 +281,8 @@ class TestCreateOAuthApp(OAuthAppsTestBase):
         """A knowledgeLimit is stored and echoed in full; one naming over 50 ids is a 400."""
         source = str(uuid.uuid4())
         resp = self.oauth.create_app(
-            **_make_app_body(grant_types=["client_credentials"]),
+            **_make_app_body(grant_types=["authorization_code"]),
+            redirectUris=["http://localhost:3000/callback"],
             knowledgeLimit={"apps": [source.upper()]},
         )
         assert resp.status_code == 201, resp.text
@@ -300,7 +301,8 @@ class TestCreateOAuthApp(OAuthAppsTestBase):
             _delete_app(self.oauth, payload["app"]["id"])
 
         resp = self.oauth.create_app(
-            **_make_app_body(grant_types=["client_credentials"]),
+            **_make_app_body(grant_types=["authorization_code"]),
+            redirectUris=["http://localhost:3000/callback"],
             knowledgeLimit={"records": [str(uuid.uuid4()) for _ in range(51)]},
         )
         assert resp.status_code == 400, resp.text

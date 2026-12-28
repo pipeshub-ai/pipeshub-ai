@@ -7,6 +7,7 @@ vi.mock('@/lib/api', () => ({ apiClient: { get } }));
 import { useChatSpeechConfig } from '../use-chat-speech-config';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
+import { PAGE_OPENING, pageOpens } from '@/lib/utils/page-opening';
 
 const NO_SPEECH = { tts: null, stt: null };
 const WITH_TTS = { tts: { provider: 'openAI', model: 'tts-1' }, stt: null };
@@ -47,6 +48,24 @@ describe('useChatSpeechConfig cache', () => {
     expect(view.result.current).toBe(false);
     expect(get).toHaveBeenCalledTimes(1);
     expect(get).toHaveBeenCalledWith('/api/v1/chat/speech/capabilities', { suppressErrorToast: true });
+  });
+
+  it('waits while the page opens, unless a button looks different until it is known', async () => {
+    get.mockResolvedValue({ data: WITH_STT });
+    pageOpens();
+    const waits = renderHook(() => useChatSpeechConfig());
+    await settle(PAGE_OPENING.afterMs - 100);
+    expect(get).not.toHaveBeenCalled();
+    expect(waits.result.current).toMatchObject({ hasStt: false, checkFailed: false });
+
+    const shown = renderHook(() => useChatSpeechConfig({ shown: true }));
+    await settle();
+    expect(shown.result.current.hasStt).toBe(true);
+    expect(waits.result.current.hasStt).toBe(false);
+
+    await settle(PAGE_OPENING.spreadMs + 100);
+    expect(waits.result.current.hasStt).toBe(true);
+    expect(get).toHaveBeenCalledTimes(1);
   });
 
   it('a model write made while the composer is not shown refreshes it on its next mount', async () => {

@@ -25,6 +25,9 @@ import { ORG_DELETE_QUERY_SERVICE_PAGES } from '../../../../src/modules/user_man
 import { installOrgLifecycle, resetOrgLifecycle } from '../../../../src/libs/org-lifecycle';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 
+/** The setup token has its own tests (org-setup-token.http.test.ts); these sign-ups hold the right one. */
+const acceptingSetupToken = { verify: async () => undefined };
+
 describe('OrgController', () => {
   useTelemetryPlugin();
 
@@ -181,7 +184,7 @@ describe('OrgController', () => {
       expect(res.json.calledWith(sinon.match({ exists: false }))).to.be.true;
 
       // An address with no domain stops the create right after the check.
-      req.container = { get: sinon.stub() };
+      req.container = { get: sinon.stub().returns(acceptingSetupToken) };
       req.body = { contactEmail: 'invalid-email', adminFullName: 'Admin User', password: 'ValidPass1!' };
       const created = await controller.createOrg(req, res).then(
         () => null,
@@ -203,7 +206,7 @@ describe('OrgController', () => {
       expect(res.json.firstCall.args[0].exists).to.equal(false);
 
       // An address with no domain stops the create right after the check.
-      req.container = { get: sinon.stub() };
+      req.container = { get: sinon.stub().returns(acceptingSetupToken) };
       req.body = { contactEmail: 'invalid-email', adminFullName: 'Admin User', password: 'ValidPass1!' };
       const created = await controller.createOrg(req, res).then(
         () => null,
@@ -853,7 +856,7 @@ describe('OrgController', () => {
   describe('createOrg', () => {
     beforeEach(() => {
       req.container = {
-        get: sinon.stub(),
+        get: sinon.stub().returns(acceptingSetupToken),
       };
     });
 
@@ -1753,10 +1756,61 @@ describe('OrgController - additional coverage', () => {
       }
     })
 
+    const stored = () => {
+      const { logo, mimeType } = (OrgLogos.findOneAndUpdate as sinon.SinonStub).firstCall.args[1]
+      return { image: require('sharp')(Buffer.from(logo, 'base64')), mimeType }
+    }
+
+    it('keeps a see-through logo see-through', async () => {
+      const sharp = require('sharp')
+      const png = await sharp({
+        create: { width: 10, height: 10, channels: 4, background: { r: 0, g: 255, b: 0, alpha: 0 } },
+      }).png().toBuffer()
+      req.body = { fileBuffer: { buffer: png, mimetype: 'image/png' } }
+      sinon.stub(OrgLogos, 'findOneAndUpdate').resolves({} as any)
+
+      await controller.updateOrgLogo(req, res, next)
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      const { image, mimeType } = stored()
+      expect(mimeType).to.equal('image/webp')
+      expect((await image.ensureAlpha().raw().toBuffer())[3]).to.equal(0)
+    })
+
+    it('turns a logo as the camera says', async () => {
+      const sharp = require('sharp')
+      const sideways = await sharp({
+        create: { width: 20, height: 10, channels: 3, background: { r: 255, g: 0, b: 0 } },
+      }).withMetadata({ orientation: 6 }).jpeg().toBuffer()
+      req.body = { fileBuffer: { buffer: sideways, mimetype: 'image/jpeg' } }
+      sinon.stub(OrgLogos, 'findOneAndUpdate').resolves({} as any)
+
+      await controller.updateOrgLogo(req, res, next)
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false
+      const { width, height } = await stored().image.metadata()
+      expect([width, height]).to.deep.equal([10, 20])
+    })
+
+    it('refuses a damaged image with a 400 and stores nothing', async () => {
+      const sharp = require('sharp')
+      const png = await sharp({
+        create: { width: 10, height: 10, channels: 3, background: { r: 255, g: 0, b: 0 } },
+      }).png().toBuffer()
+      req.body = { fileBuffer: { buffer: png.subarray(0, 30), mimetype: 'image/png' } }
+      const update = sinon.stub(OrgLogos, 'findOneAndUpdate')
+
+      await controller.updateOrgLogo(req, res, next)
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
+      expect(next.firstCall.args[0].message).to.include("This image can't be read")
+      expect(update.called).to.be.false
+    })
+
     it('should handle PNG to JPEG conversion', async () => {
       const sharp = require('sharp')
       const pngBuffer = await sharp({
-        create: { width: 10, height: 10, channels: 4, background: { r: 0, g: 255, b: 0, alpha: 1 } },
+        create: { width: 10, height: 10, channels: 3, background: { r: 0, g: 255, b: 0 } },
       }).png().toBuffer()
 
       req.body = {

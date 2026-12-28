@@ -201,6 +201,10 @@ class NoopBackend(MetricsBackend):
         pass
 
 
+# Families for the install's own operators: the pusher leaves them out of what it sends, so their labels (model names,
+# routes) never leave the install.
+LOCAL_ONLY_PREFIXES = ("pipeshub_llm_cache_", "pipeshub_llm_call_gap_seconds")
+
 # One backend per process, owned by the telemetry layer. Chosen at import because
 # every metric module creates its instruments at import.
 METRICS_BACKEND: MetricsBackend = PrometheusBackend() if telemetry_enabled() else NoopBackend()

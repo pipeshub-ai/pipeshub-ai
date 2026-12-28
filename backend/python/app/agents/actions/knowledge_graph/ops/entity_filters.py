@@ -19,8 +19,12 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from app.agents.actions.knowledge_graph.location import LOCATION_GROUP_IDS_KEY
 from app.agents.actions.knowledge_graph.ops.scope import derive_scope
-from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_scope
+from app.agents.actions.knowledge_graph.ops.turn_people import (
+    turn_people_clauses,
+    turn_people_scope,
+)
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.agents.context.named_sources import nameable_source_ids
 from app.modules.demo_data.chat import excluded_app_ids
@@ -37,16 +41,15 @@ from app.modules.retrieval.entity_permissions import (
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
 from app.modules.retrieval.turn_filters import (
     TURN_DATES_NOTE,
-    cursor_offset,
+    token_user_id_of,
     turn_window,
-    unwindowed_cursor,
     window_cursor,
 )
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from app.modules.agents.qna.chat_state import ChatState
 
@@ -95,17 +98,6 @@ def dated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None
     return window_cursor(cursor, context.time_range)
 
 
-def offset_of(cursor: str | None) -> str | None:
-    """The offset part of a printed cursor, whatever dates it names."""
-    return cursor_offset(cursor)
-
-
-def undated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None:
-    """The offset a printed cursor holds, refused when it was issued under other dates than ``context``'s
-    (``unwindowed_cursor``)."""
-    return unwindowed_cursor(cursor, context.time_range)
-
-
 async def load_entity_access_context(
     state: "ChatState", source_ids: "Sequence[str] | None" = None, *, turn_dates: bool = False,
 ) -> EntityAccessContext:
@@ -115,7 +107,8 @@ async def load_entity_access_context(
     selection or bound that covers one only in part limits its records.
     ``source_ids`` replaces the apps and collections taken from the turn, for
     a search the model narrowed to some of them. The turn's people
-    (``turn_people``) limit its records as well.
+    (``turn_people``) limit its records as well. The access is read for each
+    tool call, never kept in ``state``.
 
     Its app names are only the sources the run may name (`nameable_source_ids`): an entity tool shows any other
     app without its name.
@@ -126,7 +119,6 @@ async def load_entity_access_context(
     filters = state.get("filters") or {}
     try:
         context = await get_entity_access_context(
-            state,
             state.get("graph_provider"),
             org_id=state.get("org_id", ""),
             user_id=knowledge_user_id_of(state),
@@ -140,11 +132,19 @@ async def load_entity_access_context(
         raise EntityAccessError("The conversation's limit is too large to check") from exc
     try:
         # The turn's people hold here as one more row scope, so no entity tool lists, counts or names a record outside them.
+        # The scope holds the records indexed by the time it was read, so an entity read can leave out a record by the
+        # turn's people that is not indexed yet (person edges are written at sync), as a read without the filter might
+        # show it. That only narrows. The tools that reach a record by id ask about such a record directly
+        # (``ids_by_turn_people``).
         people = await turn_people_scope(state)
     except PermissionVerificationUnavailableError as exc:
         raise EntityAccessError("The conversation's people filter could not be checked") from exc
     if people is not None:
-        context = replace(context, row_scopes=(*context.row_scopes, people))
+        context = replace(
+            context, row_scopes=(*context.row_scopes, people),
+            declared_limit=(*context.declared_limit, turn_people_clauses(state)),
+        )
+    context = replace(context, asked_by=token_user_id_of(state))
     window = turn_window(state) if turn_dates else None
     if window is not None:
         context = replace(context, time_range=window)
@@ -201,6 +201,20 @@ def remember_record_groups(state: dict[str, Any], group_ids: Sequence[str]) -> N
         if group_id:
             record_scoped.setdefault(group_id, RECORD_GROUP_ENTITY_TYPE)
     state[RECORD_SCOPED_ENTITY_CACHE_KEY] = record_scoped
+
+
+def remember_trail_groups(
+    state: dict[str, Any], results: Iterable[Mapping[str, Any]], records: Mapping[str, Any],
+) -> None:
+    """``remember_record_groups`` for the record groups the Location trails of
+    the rendered ``results`` showed. Read from the trail's own segments
+    (``LOCATION_GROUP_IDS_KEY``), never its text: a group's name is not an id."""
+    groups: list[str] = []
+    for entry in results:
+        record = records.get(entry.get("virtual_record_id") or "")
+        if isinstance(record, dict):
+            groups.extend(record.get(LOCATION_GROUP_IDS_KEY) or ())
+    remember_record_groups(state, groups)
 
 
 def merge_filter_groups(

@@ -77,7 +77,8 @@ render, so a reload, a new tab and an MCP OAuth, Slack link or agent-claim page 
 What `localStorage` keeps is `pipeshub_signed_in` = `userId:orgId`: not a credential. It lets a load with nobody signed
 in skip the request, and its `storage` events replace the old token events between tabs: removed → this tab signs out;
 another account → this tab reloads (as before); set while this tab is signed out → this tab restores. A refused restore
-removes the mark; an unreachable server keeps it for the next load.
+removes the mark; an answer that says nothing about the session (429, 408, 5xx, offline) keeps it, and the page asks
+again with the refresh's backoff behind its loading screen, never the sign-in page. The sign-in pages ask once.
 
 **D7. The migration runs once, on the first load of the new build.** If `jwt_refresh_token` is in `localStorage`, the
 page sends it as a bearer to `/refresh/token` with `x-pipeshub-session: cookie`: the server sets the cookie from it and
@@ -120,7 +121,11 @@ amendment 2026-11-14).** A copied cookie or a copied desktop token used to work 
 - **Grace, not a race.** The token just replaced is answered for 60 seconds with the family's current token: a second
   tab, a second desktop window, or a retry after an answer lost on the network. The web app and the desktop also hold
   a Web Lock (`pipeshub-session-refresh`) across tabs and windows for each refresh, so the second one normally sends
-  the replacement; the grace covers what the lock cannot (a browser without it, a lost answer).
+  the replacement; the grace covers what the lock cannot (a browser without it, a lost answer). So the page asks again
+  within that minute: 50 s after an attempt that may have been answered, whatever `Retry-After` says, and the next
+  cycle 15 s later (`lib/api/refresh-cycle.ts`). The access token is made before the refresh token is replaced, so a
+  failure between the two leaves the caller's token current. A person whose answers stay lost past the minute, or who
+  closes the page or the computer sleeps through it, signs in again.
 - **Reuse.** The replaced token after the grace, or any older token of the family, ends the family: whoever holds either
   token signs in again, `401` and the cookie cleared. The first detection is recorded as
   `identity.session_replayed` on the organisation's audit chain (the account and the family, no address, no token)

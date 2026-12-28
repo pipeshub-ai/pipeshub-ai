@@ -53,11 +53,11 @@ from msgraph.generated.teams.teams_request_builder import (  # type: ignore
 )
 
 from app.sources.client.microsoft.microsoft import MSGraphClient
+from app.utils.error_class import failure_reason
 from datetime import datetime, timedelta, timezone
 from msgraph.generated.chats.item.messages.messages_request_builder import (
     MessagesRequestBuilder,
 )
-from app.utils.error_class import error_text
 
 
 
@@ -344,22 +344,6 @@ class TeamsDataSource:
         logger.info("Teams client initialized with 727 methods")
 
     @staticmethod
-    def _safe_response_preview(response: object, limit: int = 1200) -> str:
-        """Create a bounded, non-throwing preview for logging."""
-        try:
-            if response is None:
-                return "None"
-            if isinstance(response, dict):
-                return json.dumps(response, default=str)[:limit]
-            if isinstance(response, (list, tuple)):
-                return json.dumps(response, default=str)[:limit]
-            if hasattr(response, "__dict__"):
-                return json.dumps(vars(response), default=str)[:limit]
-            return str(response)[:limit]
-        except Exception as e:
-            return f"<unserializable response: {e}>"
-
-    @staticmethod
     def _extract_collection_items(payload: Any) -> List[Any]:
         if payload is None:
             return []
@@ -429,9 +413,8 @@ class TeamsDataSource:
         """Handle Teams API response with comprehensive error handling."""
         try:
             logger.info(
-                "Teams API response received type=%s preview=%s",
+                "Teams API response received type=%s",
                 type(response).__name__ if response is not None else "None",
-                self._safe_response_preview(response),
             )
             if response is None:
                 return TeamsResponse(success=False, error="Empty response from Teams API")
@@ -461,7 +444,7 @@ class TeamsDataSource:
                 error=error_msg,
             )
         except Exception as e:
-            logger.error(f"Error handling Teams response: {error_text(e)}")
+            logger.error("Error handling Teams response: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def _get_user_by_id(self, user_id: str) -> Optional[User]:
@@ -788,7 +771,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_get_channels: {error_text(e)}")
+            logger.error("Error in teams_get_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_list_members(
@@ -843,7 +826,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).members.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_list_members: {error_text(e)}")
+            logger.error("Error in teams_list_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_list_channel_members(
@@ -870,7 +853,7 @@ class TeamsDataSource:
             )
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_list_channel_members: {error_text(e)}")
+            logger.error("Error in teams_list_channel_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_send_channel_message(
@@ -900,7 +883,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).messages.post(body=message_payload)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_send_channel_message: {error_text(e)}")
+            logger.error("Error in teams_send_channel_message: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_send_message_to_user(
@@ -918,10 +901,7 @@ class TeamsDataSource:
         instead of matching user_identifier against the first page of the directory.
         """
         try:
-            logger.info(
-                "teams_send_message_to_user: started user_identifier=%s",
-                user_identifier,
-            )
+            logger.info("teams_send_message_to_user: started")
 
             if not user_identifier or not user_identifier.strip():
                 return TeamsResponse(success=False, error="user_identifier is required")
@@ -953,16 +933,12 @@ class TeamsDataSource:
                         break
 
             if not target_user:
-                logger.warning(
-                    "teams_send_message_to_user: step_1_user_not_found user_identifier=%s",
-                    user_identifier,
-                )
+                logger.warning("teams_send_message_to_user: step_1_user_not_found")
                 return TeamsResponse(success=False, error="User not found")
 
             logger.info(
-                "teams_send_message_to_user: step_1_user_matched user_id=%s display_name=%s",
+                "teams_send_message_to_user: step_1_user_matched user_id=%s",
                 target_user.id,
-                target_user.display_name,
             )
 
             # -------------------------------------------
@@ -1077,7 +1053,7 @@ class TeamsDataSource:
             #     message="Teams direct message sent successfully",
             # )
         except Exception as e:
-            logger.error(f"Error in teams_send_message_to_user: {error_text(e)}")
+            logger.error("Error in teams_send_message_to_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_get_channel_messages(
@@ -1100,7 +1076,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).messages.get()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_get_channel_messages: {error_text(e)}")
+            logger.error("Error in teams_get_channel_messages: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_reply_to_channel_message(
@@ -1137,7 +1113,7 @@ class TeamsDataSource:
                 )
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_reply_to_channel_message: {error_text(e)}")
+            logger.error("Error in teams_reply_to_channel_message: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_send_message_to_multiple_channels(
@@ -1247,7 +1223,7 @@ class TeamsDataSource:
                         logger.debug(
                             "teams_update_channel_message: chat scan failed chat_id=%s error=%s",
                             chat.id,
-                            error_text(chat_scan_error),
+                            failure_reason(chat_scan_error),
                         )
                         continue
 
@@ -1282,9 +1258,8 @@ class TeamsDataSource:
                     .patch(body=patch_payload)
                 )
             logger.info(
-                "teams_update_channel_message: patch completed response_is_none=%s response_preview=%s",
+                "teams_update_channel_message: patch completed response_is_none=%s",
                 response is None,
-                self._safe_response_preview(response),
             )
             if response is None:
                 data = {
@@ -1299,7 +1274,7 @@ class TeamsDataSource:
                 return TeamsResponse(success=True, data=data, message="Message updated successfully")
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_update_channel_message: {error_text(e)}")
+            logger.error("Error in teams_update_channel_message: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_get_message_permalink(
@@ -1330,7 +1305,7 @@ class TeamsDataSource:
                 },
             )
         except Exception as e:
-            logger.error(f"Error in teams_get_message_permalink: {error_text(e)}")
+            logger.error("Error in teams_get_message_permalink: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_get_message_reactions(
@@ -1368,7 +1343,7 @@ class TeamsDataSource:
                 },
             )
         except Exception as e:
-            logger.error(f"Error in teams_get_message_reactions: {error_text(e)}")
+            logger.error("Error in teams_get_message_reactions: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_remove_message_reaction(
@@ -1410,7 +1385,7 @@ class TeamsDataSource:
                 )
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_remove_message_reaction: {error_text(e)}")
+            logger.error("Error in teams_remove_message_reaction: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_get_thread_replies(
@@ -1430,7 +1405,7 @@ class TeamsDataSource:
             )
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_get_thread_replies: {error_text(e)}")
+            logger.error("Error in teams_get_thread_replies: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -1449,8 +1424,7 @@ class TeamsDataSource:
         try:
             logger.info(
                 "teams_get_conversation_with_user: started "
-                "user_identifier=%s minutes=%s hours=%s days=%s top=%s",
-                user_identifier,
+                "minutes=%s hours=%s days=%s top=%s",
                 minutes,
                 hours,
                 days,
@@ -1480,15 +1454,11 @@ class TeamsDataSource:
                         break
 
             if not target_user:
-                logger.warning(
-                    "teams_get_conversation_with_user: step_1_user_not_found user_identifier=%s",
-                    user_identifier,
-                )
+                logger.warning("teams_get_conversation_with_user: step_1_user_not_found")
                 return TeamsResponse(success=False, error="User not found")
             logger.info(
-                "teams_get_conversation_with_user: step_1_user_matched user_id=%s display_name=%s",
+                "teams_get_conversation_with_user: step_1_user_matched user_id=%s",
                 target_user.id,
-                target_user.display_name,
             )
 
             # -------------------------------------------
@@ -1623,10 +1593,6 @@ class TeamsDataSource:
                 skipped_before_start_time,
                 skipped_missing_sender,
             )
-            logger.info(
-                "teams_get_conversation_with_user: step_5_filtered_results_preview=%s",
-                self._safe_response_preview(results),
-            )
 
             # -------------------------------------------
             # STEP 6: Sort chronologically
@@ -1656,10 +1622,6 @@ class TeamsDataSource:
                 chat_id,
                 target_user.id,
             )
-            logger.info(
-                "teams_get_conversation_with_user: final_results_preview=%s",
-                self._safe_response_preview(results),
-            )
             
 
             return TeamsResponse(
@@ -1676,7 +1638,7 @@ class TeamsDataSource:
 
         except Exception as e:
 
-            logger.error(f"Error in teams_get_conversation_with_user: {error_text(e)}")
+            logger.error("Error in teams_get_conversation_with_user: %s", failure_reason(e))
 
             return TeamsResponse(success=False, error=str(e))
     
@@ -1719,7 +1681,7 @@ class TeamsDataSource:
                 },
             )
         except Exception as e:
-            logger.error(f"Error in teams_get_user_channels: {error_text(e)}")
+            logger.error("Error in teams_get_user_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_search_messages(
@@ -1815,7 +1777,7 @@ class TeamsDataSource:
                 ) + ", so there may be more matches. Narrow the search to a team or a channel to cover it fully."
             return TeamsResponse(success=True, data=data)
         except Exception as e:
-            logger.error(f"Error in teams_search_messages: {error_text(e)}")
+            logger.error("Error in teams_search_messages: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_get_my_meetings(self, top: Optional[int] = 50) -> TeamsResponse:
@@ -1836,7 +1798,7 @@ class TeamsDataSource:
                 },
             )
         except Exception as e:
-            logger.error(f"Error in teams_get_my_meetings: {error_text(e)}")
+            logger.error("Error in teams_get_my_meetings: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_get_meetings(
@@ -1970,7 +1932,7 @@ class TeamsDataSource:
             )
 
         except Exception as e:
-            logger.error(f"Error in teams_get_meetings: {error_text(e)}")
+            logger.error("Error in teams_get_meetings: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
    
 
@@ -1998,7 +1960,7 @@ class TeamsDataSource:
                 },
             )
         except Exception as e:
-            logger.error(f"Error in teams_get_my_recurring_meetings: {error_text(e)}")
+            logger.error("Error in teams_get_my_recurring_meetings: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_get_my_meetings_for_given_period(
@@ -2041,7 +2003,7 @@ class TeamsDataSource:
                 },
             )
         except Exception as e:
-            logger.error(f"Error in teams_get_my_meetings_for_given_period: {error_text(e)}")
+            logger.error("Error in teams_get_my_meetings_for_given_period: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_get_my_recurring_meetings_for_given_period(
@@ -2084,7 +2046,7 @@ class TeamsDataSource:
                 },
             )
         except Exception as e:
-            logger.error(f"Error in teams_get_my_recurring_meetings_for_given_period: {error_text(e)}")
+            logger.error("Error in teams_get_my_recurring_meetings_for_given_period: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def me_list_online_meetings(
@@ -2471,7 +2433,7 @@ class TeamsDataSource:
                 },
             )
         except Exception as e:
-            logger.error(f"Error in teams_get_people_attended: {error_text(e)}")
+            logger.error("Error in teams_get_people_attended: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_get_people_invited(self, meeting_id: str) -> TeamsResponse:
@@ -2520,7 +2482,7 @@ class TeamsDataSource:
                 },
             )
         except Exception as e:
-            logger.error(f"Error in teams_get_people_invited: {error_text(e)}")
+            logger.error("Error in teams_get_people_invited: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_create_event(
@@ -2570,7 +2532,7 @@ class TeamsDataSource:
                 )
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_create_event: {error_text(e)}")
+            logger.error("Error in teams_create_event: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_create_channel_meeting(
@@ -2657,7 +2619,7 @@ class TeamsDataSource:
             )
 
         except Exception as e:
-            logger.error(f"Error in teams_create_channel_meeting: {error_text(e)}")
+            logger.error("Error in teams_create_channel_meeting: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def me_calendar_create_events(
@@ -2757,7 +2719,7 @@ class TeamsDataSource:
                 )
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_edit_event: {error_text(e)}")
+            logger.error("Error in teams_edit_event: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_add_message_reaction(
@@ -2816,7 +2778,7 @@ class TeamsDataSource:
                 )
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_add_message_reaction: {error_text(e)}")
+            logger.error("Error in teams_add_message_reaction: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
     # ------------------------------------------------------------------
     # Convenience methods used by Teams toolset actions
@@ -2828,7 +2790,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.get()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_list_joined_teams: {error_text(e)}")
+            logger.error("Error in me_list_joined_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def me_list_joined_team_channels(self, team_id: str) -> TeamsResponse:
@@ -2837,7 +2799,7 @@ class TeamsDataSource:
             response = await self._me_joined_team_item(team_id).channels.get()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_list_joined_team_channels: {error_text(e)}")
+            logger.error("Error in me_list_joined_team_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def me_list_joined_team_channel_messages(self, team_id: str, channel_id: str) -> TeamsResponse:
@@ -2846,7 +2808,7 @@ class TeamsDataSource:
             response = await self._me_joined_team_item(team_id).channels.by_channel_id(channel_id).messages.get()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_list_joined_team_channel_messages: {error_text(e)}")
+            logger.error("Error in me_list_joined_team_channel_messages: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def me_create_joined_team_channel_message(
@@ -2860,7 +2822,7 @@ class TeamsDataSource:
             response = await self._me_joined_team_item(team_id).channels.by_channel_id(channel_id).messages.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_create_joined_team_channel_message: {error_text(e)}")
+            logger.error("Error in me_create_joined_team_channel_message: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     async def teams_get_user(self, user_id: str) -> TeamsResponse:
@@ -2911,7 +2873,7 @@ class TeamsDataSource:
             return TeamsResponse(success=False, error="User retrieval failed: No data returned.")
 
         except Exception as e:
-            logger.error(f"Error in teams_get_user: {error_text(e)}")
+            logger.error("Error in teams_get_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))    
 
     async def teams_list_users(self, cursor_url: Optional[str] = None) -> TeamsResponse:
@@ -2937,7 +2899,7 @@ class TeamsDataSource:
 
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_list_users: {error_text(e)}")
+            logger.error("Error in teams_list_users: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     # ========== TEAMS OPERATIONS (95 methods) ==========
@@ -2958,7 +2920,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_delete_team: {error_text(e)}")
+            logger.error("Error in teams_team_delete_team: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3001,7 +2963,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_get_team: {error_text(e)}")
+            logger.error("Error in teams_team_get_team: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3021,7 +2983,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_update_team: {error_text(e)}")
+            logger.error("Error in teams_team_update_team: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3064,7 +3026,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).group.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_get_group: {error_text(e)}")
+            logger.error("Error in teams_get_group: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3084,7 +3046,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).installed_apps.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_create_installed_apps: {error_text(e)}")
+            logger.error("Error in teams_create_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3104,7 +3066,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_delete_installed_apps: {error_text(e)}")
+            logger.error("Error in teams_delete_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3148,7 +3110,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_get_installed_apps: {error_text(e)}")
+            logger.error("Error in teams_get_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3169,7 +3131,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_update_installed_apps: {error_text(e)}")
+            logger.error("Error in teams_update_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3213,7 +3175,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_installed_apps_get_teams_app: {error_text(e)}")
+            logger.error("Error in teams_installed_apps_get_teams_app: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3257,7 +3219,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app_definition.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_installed_apps_get_teams_app_definition: {error_text(e)}")
+            logger.error("Error in teams_installed_apps_get_teams_app_definition: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3278,7 +3240,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).upgrade.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_installed_apps_teams_app_installation_upgrade: {error_text(e)}")
+            logger.error("Error in teams_team_installed_apps_teams_app_installation_upgrade: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3298,7 +3260,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).operations.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_create_operations: {error_text(e)}")
+            logger.error("Error in teams_create_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3318,7 +3280,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).operations.by_operation_id(teamsAsyncOperation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_delete_operations: {error_text(e)}")
+            logger.error("Error in teams_delete_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3362,7 +3324,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).operations.by_operation_id(teamsAsyncOperation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_get_operations: {error_text(e)}")
+            logger.error("Error in teams_get_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3383,7 +3345,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).operations.by_operation_id(teamsAsyncOperation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_update_operations: {error_text(e)}")
+            logger.error("Error in teams_update_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3426,7 +3388,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).photo.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_get_photo: {error_text(e)}")
+            logger.error("Error in teams_get_photo: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3445,7 +3407,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_delete_primary_channel: {error_text(e)}")
+            logger.error("Error in teams_delete_primary_channel: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3488,7 +3450,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_get_primary_channel: {error_text(e)}")
+            logger.error("Error in teams_get_primary_channel: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3508,7 +3470,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_update_primary_channel: {error_text(e)}")
+            logger.error("Error in teams_update_primary_channel: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3528,7 +3490,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.all_members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_primary_channel_create_all_members: {error_text(e)}")
+            logger.error("Error in teams_primary_channel_create_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3548,7 +3510,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.all_members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_primary_channel_all_members_add: {error_text(e)}")
+            logger.error("Error in teams_team_primary_channel_all_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3568,7 +3530,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.all_members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_primary_channel_all_members_remove: {error_text(e)}")
+            logger.error("Error in teams_team_primary_channel_all_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3588,7 +3550,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.all_members.by_allMember_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_primary_channel_delete_all_members: {error_text(e)}")
+            logger.error("Error in teams_primary_channel_delete_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3609,7 +3571,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.all_members.by_allMember_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_primary_channel_update_all_members: {error_text(e)}")
+            logger.error("Error in teams_primary_channel_update_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3652,7 +3614,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.files_folder.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_primary_channel_get_files_folder: {error_text(e)}")
+            logger.error("Error in teams_primary_channel_get_files_folder: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3672,7 +3634,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_primary_channel_create_members: {error_text(e)}")
+            logger.error("Error in teams_primary_channel_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3692,7 +3654,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_primary_channel_members_add: {error_text(e)}")
+            logger.error("Error in teams_team_primary_channel_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3712,7 +3674,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_primary_channel_members_remove: {error_text(e)}")
+            logger.error("Error in teams_team_primary_channel_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3732,7 +3694,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_primary_channel_delete_members: {error_text(e)}")
+            logger.error("Error in teams_primary_channel_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3776,7 +3738,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_primary_channel_get_members: {error_text(e)}")
+            logger.error("Error in teams_primary_channel_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3797,7 +3759,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_primary_channel_update_members: {error_text(e)}")
+            logger.error("Error in teams_primary_channel_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3816,7 +3778,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.provision_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_primary_channel_provision_email: {error_text(e)}")
+            logger.error("Error in teams_team_primary_channel_provision_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3835,7 +3797,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.remove_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_primary_channel_remove_email: {error_text(e)}")
+            logger.error("Error in teams_team_primary_channel_remove_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3854,7 +3816,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_delete_schedule: {error_text(e)}")
+            logger.error("Error in teams_delete_schedule: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3897,7 +3859,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_get_schedule: {error_text(e)}")
+            logger.error("Error in teams_get_schedule: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3917,7 +3879,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.put(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_set_schedule: {error_text(e)}")
+            logger.error("Error in teams_set_schedule: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3937,7 +3899,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.day_notes.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_create_day_notes: {error_text(e)}")
+            logger.error("Error in teams_schedule_create_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -3957,7 +3919,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.day_notes.by_dayNote_id(dayNote_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_delete_day_notes: {error_text(e)}")
+            logger.error("Error in teams_schedule_delete_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4001,7 +3963,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.day_notes.by_dayNote_id(dayNote_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_get_day_notes: {error_text(e)}")
+            logger.error("Error in teams_schedule_get_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4022,7 +3984,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.day_notes.by_dayNote_id(dayNote_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_update_day_notes: {error_text(e)}")
+            logger.error("Error in teams_schedule_update_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4042,7 +4004,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.offer_shift_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_create_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_create_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4062,7 +4024,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.offer_shift_requests.by_offerShiftRequest_id(offerShiftRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_delete_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_delete_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4106,7 +4068,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.offer_shift_requests.by_offerShiftRequest_id(offerShiftRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_get_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_get_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4127,7 +4089,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.offer_shift_requests.by_offerShiftRequest_id(offerShiftRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_update_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_update_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4147,7 +4109,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.open_shift_change_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_create_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_create_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4167,7 +4129,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.open_shift_change_requests.by_openShiftChangeRequest_id(openShiftChangeRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_delete_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_delete_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4211,7 +4173,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.open_shift_change_requests.by_openShiftChangeRequest_id(openShiftChangeRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_get_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_get_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4232,7 +4194,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.open_shift_change_requests.by_openShiftChangeRequest_id(openShiftChangeRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_update_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_update_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4252,7 +4214,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.open_shifts.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_create_open_shifts: {error_text(e)}")
+            logger.error("Error in teams_schedule_create_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4272,7 +4234,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.open_shifts.by_openShift_id(openShift_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_delete_open_shifts: {error_text(e)}")
+            logger.error("Error in teams_schedule_delete_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4316,7 +4278,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.open_shifts.by_openShift_id(openShift_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_get_open_shifts: {error_text(e)}")
+            logger.error("Error in teams_schedule_get_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4337,7 +4299,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.open_shifts.by_openShift_id(openShift_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_update_open_shifts: {error_text(e)}")
+            logger.error("Error in teams_schedule_update_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4357,7 +4319,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.scheduling_groups.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_create_scheduling_groups: {error_text(e)}")
+            logger.error("Error in teams_schedule_create_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4377,7 +4339,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.scheduling_groups.by_schedulingGroup_id(schedulingGroup_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_delete_scheduling_groups: {error_text(e)}")
+            logger.error("Error in teams_schedule_delete_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4421,7 +4383,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.scheduling_groups.by_schedulingGroup_id(schedulingGroup_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_get_scheduling_groups: {error_text(e)}")
+            logger.error("Error in teams_schedule_get_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4442,7 +4404,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.scheduling_groups.by_schedulingGroup_id(schedulingGroup_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_update_scheduling_groups: {error_text(e)}")
+            logger.error("Error in teams_schedule_update_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4462,7 +4424,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.shifts.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_create_shifts: {error_text(e)}")
+            logger.error("Error in teams_schedule_create_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4482,7 +4444,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.shifts.by_shift_id(shift_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_delete_shifts: {error_text(e)}")
+            logger.error("Error in teams_schedule_delete_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4526,7 +4488,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.shifts.by_shift_id(shift_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_get_shifts: {error_text(e)}")
+            logger.error("Error in teams_schedule_get_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4547,7 +4509,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.shifts.by_shift_id(shift_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_update_shifts: {error_text(e)}")
+            logger.error("Error in teams_schedule_update_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4567,7 +4529,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.swap_shifts_change_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_create_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_create_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4587,7 +4549,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.swap_shifts_change_requests.by_swapShiftsChangeRequest_id(swapShiftsChangeRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_delete_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_delete_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4631,7 +4593,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.swap_shifts_change_requests.by_swapShiftsChangeRequest_id(swapShiftsChangeRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_get_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_get_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4652,7 +4614,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.swap_shifts_change_requests.by_swapShiftsChangeRequest_id(swapShiftsChangeRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_update_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_update_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4672,7 +4634,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_cards.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_create_time_cards: {error_text(e)}")
+            logger.error("Error in teams_schedule_create_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4692,7 +4654,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_cards.clock_in.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_schedule_time_cards_clock_in: {error_text(e)}")
+            logger.error("Error in teams_team_schedule_time_cards_clock_in: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4712,7 +4674,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_delete_time_cards: {error_text(e)}")
+            logger.error("Error in teams_schedule_delete_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4756,7 +4718,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_get_time_cards: {error_text(e)}")
+            logger.error("Error in teams_schedule_get_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4777,7 +4739,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_update_time_cards: {error_text(e)}")
+            logger.error("Error in teams_schedule_update_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4798,7 +4760,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).clock_out.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_schedule_time_cards_time_card_clock_out: {error_text(e)}")
+            logger.error("Error in teams_team_schedule_time_cards_time_card_clock_out: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4818,7 +4780,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).confirm.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_schedule_time_cards_time_card_confirm: {error_text(e)}")
+            logger.error("Error in teams_team_schedule_time_cards_time_card_confirm: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4839,7 +4801,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).end_break.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_schedule_time_cards_time_card_end_break: {error_text(e)}")
+            logger.error("Error in teams_team_schedule_time_cards_time_card_end_break: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4860,7 +4822,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).start_break.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_schedule_time_cards_time_card_start_break: {error_text(e)}")
+            logger.error("Error in teams_team_schedule_time_cards_time_card_start_break: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4880,7 +4842,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_off_reasons.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_create_time_off_reasons: {error_text(e)}")
+            logger.error("Error in teams_schedule_create_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4900,7 +4862,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_off_reasons.by_timeOffReason_id(timeOffReason_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_delete_time_off_reasons: {error_text(e)}")
+            logger.error("Error in teams_schedule_delete_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4944,7 +4906,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_off_reasons.by_timeOffReason_id(timeOffReason_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_get_time_off_reasons: {error_text(e)}")
+            logger.error("Error in teams_schedule_get_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4965,7 +4927,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_off_reasons.by_timeOffReason_id(timeOffReason_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_update_time_off_reasons: {error_text(e)}")
+            logger.error("Error in teams_schedule_update_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -4985,7 +4947,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_off_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_create_time_off_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_create_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5005,7 +4967,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_off_requests.by_timeOffRequest_id(timeOffRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_delete_time_off_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_delete_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5049,7 +5011,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_off_requests.by_timeOffRequest_id(timeOffRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_get_time_off_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_get_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5070,7 +5032,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.time_off_requests.by_timeOffRequest_id(timeOffRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_update_time_off_requests: {error_text(e)}")
+            logger.error("Error in teams_schedule_update_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5090,7 +5052,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.times_off.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_create_times_off: {error_text(e)}")
+            logger.error("Error in teams_schedule_create_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5110,7 +5072,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.times_off.by_timesOff_id(timeOff_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_delete_times_off: {error_text(e)}")
+            logger.error("Error in teams_schedule_delete_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5154,7 +5116,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.times_off.by_timesOff_id(timeOff_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_get_times_off: {error_text(e)}")
+            logger.error("Error in teams_schedule_get_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5175,7 +5137,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).schedule.times_off.by_timesOff_id(timeOff_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_schedule_update_times_off: {error_text(e)}")
+            logger.error("Error in teams_schedule_update_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5195,7 +5157,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).send_activity_notification.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_send_activity_notification: {error_text(e)}")
+            logger.error("Error in teams_team_send_activity_notification: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5215,7 +5177,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).tags.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_create_tags: {error_text(e)}")
+            logger.error("Error in teams_create_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5235,7 +5197,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).tags.by_tag_id(teamworkTag_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_delete_tags: {error_text(e)}")
+            logger.error("Error in teams_delete_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5279,7 +5241,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).tags.by_tag_id(teamworkTag_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_get_tags: {error_text(e)}")
+            logger.error("Error in teams_get_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5300,7 +5262,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).tags.by_tag_id(teamworkTag_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_update_tags: {error_text(e)}")
+            logger.error("Error in teams_update_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5321,7 +5283,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).tags.by_tag_id(teamworkTag_id).members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_tags_create_members: {error_text(e)}")
+            logger.error("Error in teams_tags_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5342,7 +5304,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).tags.by_tag_id(teamworkTag_id).members.by_membership_id(teamworkTagMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_tags_delete_members: {error_text(e)}")
+            logger.error("Error in teams_tags_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5387,7 +5349,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).tags.by_tag_id(teamworkTag_id).members.by_membership_id(teamworkTagMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_tags_get_members: {error_text(e)}")
+            logger.error("Error in teams_tags_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5409,7 +5371,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).tags.by_tag_id(teamworkTag_id).members.by_membership_id(teamworkTagMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_tags_update_members: {error_text(e)}")
+            logger.error("Error in teams_tags_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5452,7 +5414,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).template.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_get_template: {error_text(e)}")
+            logger.error("Error in teams_get_template: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     # ========== CHANNELS OPERATIONS (19 methods) ==========
@@ -5485,7 +5447,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.post(body=payload)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_create_channels: {error_text(e)}")
+            logger.error("Error in teams_create_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5505,7 +5467,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_delete_channels: {error_text(e)}")
+            logger.error("Error in teams_delete_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5529,7 +5491,7 @@ class TeamsDataSource:
                 return TeamsResponse(success=True, data={"team_id": team_id, "channel_id": channel_id})
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_update_channels: {error_text(e)}")
+            logger.error("Error in teams_update_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5550,7 +5512,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).all_members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_channels_create_all_members: {error_text(e)}")
+            logger.error("Error in teams_channels_create_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5571,7 +5533,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).all_members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_channels_channel_all_members_add: {error_text(e)}")
+            logger.error("Error in teams_team_channels_channel_all_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5592,7 +5554,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).all_members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_channels_channel_all_members_remove: {error_text(e)}")
+            logger.error("Error in teams_team_channels_channel_all_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5613,7 +5575,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).all_members.by_allMember_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_channels_delete_all_members: {error_text(e)}")
+            logger.error("Error in teams_channels_delete_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5635,7 +5597,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).all_members.by_allMember_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_channels_update_all_members: {error_text(e)}")
+            logger.error("Error in teams_channels_update_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5679,7 +5641,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).files_folder.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_channels_get_files_folder: {error_text(e)}")
+            logger.error("Error in teams_channels_get_files_folder: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5716,7 +5678,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).members.post(body=payload)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_channels_create_members: {error_text(e)}")
+            logger.error("Error in teams_channels_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5737,7 +5699,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_channels_channel_members_add: {error_text(e)}")
+            logger.error("Error in teams_team_channels_channel_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5758,7 +5720,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_channels_channel_members_remove: {error_text(e)}")
+            logger.error("Error in teams_team_channels_channel_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5803,7 +5765,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_channels_get_members: {error_text(e)}")
+            logger.error("Error in teams_channels_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5825,7 +5787,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_channels_update_members: {error_text(e)}")
+            logger.error("Error in teams_channels_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5845,7 +5807,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).provision_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_channels_channel_provision_email: {error_text(e)}")
+            logger.error("Error in teams_team_channels_channel_provision_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5865,7 +5827,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).remove_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_channels_channel_remove_email: {error_text(e)}")
+            logger.error("Error in teams_team_channels_channel_remove_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5886,7 +5848,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).tabs.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_channels_create_tabs: {error_text(e)}")
+            logger.error("Error in teams_channels_create_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5907,7 +5869,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_channels_delete_tabs: {error_text(e)}")
+            logger.error("Error in teams_channels_delete_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5952,7 +5914,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_channels_get_tabs: {error_text(e)}")
+            logger.error("Error in teams_channels_get_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     # ========== CHATS OPERATIONS (74 methods) ==========
@@ -5973,7 +5935,7 @@ class TeamsDataSource:
             response = await self.client.chats.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_chat_create_chat: {error_text(e)}")
+            logger.error("Error in chats_chat_create_chat: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -5993,7 +5955,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_chat_update_chat: {error_text(e)}")
+            logger.error("Error in chats_chat_update_chat: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6013,7 +5975,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).hide_for_user.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_chat_hide_for_user: {error_text(e)}")
+            logger.error("Error in chats_chat_hide_for_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6033,7 +5995,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).installed_apps.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_create_installed_apps: {error_text(e)}")
+            logger.error("Error in chats_create_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6053,7 +6015,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_delete_installed_apps: {error_text(e)}")
+            logger.error("Error in chats_delete_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6097,7 +6059,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_get_installed_apps: {error_text(e)}")
+            logger.error("Error in chats_get_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6118,7 +6080,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_update_installed_apps: {error_text(e)}")
+            logger.error("Error in chats_update_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6162,7 +6124,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_installed_apps_get_teams_app: {error_text(e)}")
+            logger.error("Error in chats_installed_apps_get_teams_app: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6206,7 +6168,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app_definition.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_installed_apps_get_teams_app_definition: {error_text(e)}")
+            logger.error("Error in chats_installed_apps_get_teams_app_definition: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6227,7 +6189,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).upgrade.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_chat_installed_apps_teams_app_installation_upgrade: {error_text(e)}")
+            logger.error("Error in chats_chat_installed_apps_teams_app_installation_upgrade: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6247,7 +6209,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).mark_chat_read_for_user.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_chat_mark_chat_read_for_user: {error_text(e)}")
+            logger.error("Error in chats_chat_mark_chat_read_for_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6267,7 +6229,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).mark_chat_unread_for_user.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_chat_mark_chat_unread_for_user: {error_text(e)}")
+            logger.error("Error in chats_chat_mark_chat_unread_for_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6287,7 +6249,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_create_members: {error_text(e)}")
+            logger.error("Error in chats_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6307,7 +6269,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_chat_members_add: {error_text(e)}")
+            logger.error("Error in chats_chat_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6327,7 +6289,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_chat_members_remove: {error_text(e)}")
+            logger.error("Error in chats_chat_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6347,7 +6309,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_delete_members: {error_text(e)}")
+            logger.error("Error in chats_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6391,7 +6353,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_get_members: {error_text(e)}")
+            logger.error("Error in chats_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6412,7 +6374,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_update_members: {error_text(e)}")
+            logger.error("Error in chats_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6432,7 +6394,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).send_activity_notification.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_chat_send_activity_notification: {error_text(e)}")
+            logger.error("Error in chats_chat_send_activity_notification: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6452,7 +6414,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).tabs.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_create_tabs: {error_text(e)}")
+            logger.error("Error in chats_create_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6472,7 +6434,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).tabs.by_tab_id(teamsTab_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_delete_tabs: {error_text(e)}")
+            logger.error("Error in chats_delete_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6516,7 +6478,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).tabs.by_tab_id(teamsTab_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_get_tabs: {error_text(e)}")
+            logger.error("Error in chats_get_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6536,7 +6498,7 @@ class TeamsDataSource:
             response = await self.client.chats.by_chat_id(chat_id).unhide_for_user.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in chats_chat_unhide_for_user: {error_text(e)}")
+            logger.error("Error in chats_chat_unhide_for_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6555,7 +6517,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_create_chats: {error_text(e)}")
+            logger.error("Error in me_create_chats: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6574,7 +6536,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_delete_chats: {error_text(e)}")
+            logger.error("Error in me_delete_chats: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6617,7 +6579,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_get_chats: {error_text(e)}")
+            logger.error("Error in me_get_chats: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6637,7 +6599,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_update_chats: {error_text(e)}")
+            logger.error("Error in me_update_chats: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6657,7 +6619,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).hide_for_user.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_chat_hide_for_user: {error_text(e)}")
+            logger.error("Error in me_chats_chat_hide_for_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6677,7 +6639,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).installed_apps.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_create_installed_apps: {error_text(e)}")
+            logger.error("Error in me_chats_create_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6697,7 +6659,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_delete_installed_apps: {error_text(e)}")
+            logger.error("Error in me_chats_delete_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6741,7 +6703,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_get_installed_apps: {error_text(e)}")
+            logger.error("Error in me_chats_get_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6762,7 +6724,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_update_installed_apps: {error_text(e)}")
+            logger.error("Error in me_chats_update_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6806,7 +6768,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_installed_apps_get_teams_app: {error_text(e)}")
+            logger.error("Error in me_chats_installed_apps_get_teams_app: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6850,7 +6812,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app_definition.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_installed_apps_get_teams_app_definition: {error_text(e)}")
+            logger.error("Error in me_chats_installed_apps_get_teams_app_definition: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6871,7 +6833,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).upgrade.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_chat_installed_apps_teams_app_installation_upgrade: {error_text(e)}")
+            logger.error("Error in me_chats_chat_installed_apps_teams_app_installation_upgrade: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6891,7 +6853,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).mark_chat_read_for_user.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_chat_mark_chat_read_for_user: {error_text(e)}")
+            logger.error("Error in me_chats_chat_mark_chat_read_for_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6911,7 +6873,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).mark_chat_unread_for_user.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_chat_mark_chat_unread_for_user: {error_text(e)}")
+            logger.error("Error in me_chats_chat_mark_chat_unread_for_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6931,7 +6893,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_create_members: {error_text(e)}")
+            logger.error("Error in me_chats_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6951,7 +6913,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_chat_members_add: {error_text(e)}")
+            logger.error("Error in me_chats_chat_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6971,7 +6933,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_chat_members_remove: {error_text(e)}")
+            logger.error("Error in me_chats_chat_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -6991,7 +6953,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_delete_members: {error_text(e)}")
+            logger.error("Error in me_chats_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7035,7 +6997,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_get_members: {error_text(e)}")
+            logger.error("Error in me_chats_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7056,7 +7018,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_update_members: {error_text(e)}")
+            logger.error("Error in me_chats_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7076,7 +7038,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).send_activity_notification.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_chat_send_activity_notification: {error_text(e)}")
+            logger.error("Error in me_chats_chat_send_activity_notification: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7096,7 +7058,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).tabs.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_create_tabs: {error_text(e)}")
+            logger.error("Error in me_chats_create_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7116,7 +7078,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).tabs.by_tab_id(teamsTab_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_delete_tabs: {error_text(e)}")
+            logger.error("Error in me_chats_delete_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7160,7 +7122,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).tabs.by_tab_id(teamsTab_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_get_tabs: {error_text(e)}")
+            logger.error("Error in me_chats_get_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7181,7 +7143,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).tabs.by_tab_id(teamsTab_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_update_tabs: {error_text(e)}")
+            logger.error("Error in me_chats_update_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7201,7 +7163,7 @@ class TeamsDataSource:
             response = await self.client.me.chats.by_chat_id(chat_id).unhide_for_user.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_chats_chat_unhide_for_user: {error_text(e)}")
+            logger.error("Error in me_chats_chat_unhide_for_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7221,7 +7183,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_create_chats: {error_text(e)}")
+            logger.error("Error in users_create_chats: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7241,7 +7203,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_delete_chats: {error_text(e)}")
+            logger.error("Error in users_delete_chats: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7262,7 +7224,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_update_chats: {error_text(e)}")
+            logger.error("Error in users_update_chats: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7283,7 +7245,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).hide_for_user.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_chats_chat_hide_for_user: {error_text(e)}")
+            logger.error("Error in users_user_chats_chat_hide_for_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7304,7 +7266,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).installed_apps.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_create_installed_apps: {error_text(e)}")
+            logger.error("Error in users_chats_create_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7325,7 +7287,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_delete_installed_apps: {error_text(e)}")
+            logger.error("Error in users_chats_delete_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7370,7 +7332,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_get_installed_apps: {error_text(e)}")
+            logger.error("Error in users_chats_get_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7392,7 +7354,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_update_installed_apps: {error_text(e)}")
+            logger.error("Error in users_chats_update_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7437,7 +7399,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_installed_apps_get_teams_app: {error_text(e)}")
+            logger.error("Error in users_chats_installed_apps_get_teams_app: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7482,7 +7444,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app_definition.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_installed_apps_get_teams_app_definition: {error_text(e)}")
+            logger.error("Error in users_chats_installed_apps_get_teams_app_definition: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7504,7 +7466,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).upgrade.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_chats_chat_installed_apps_teams_app_installation_upgrade: {error_text(e)}")
+            logger.error("Error in users_user_chats_chat_installed_apps_teams_app_installation_upgrade: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7525,7 +7487,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).mark_chat_read_for_user.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_chats_chat_mark_chat_read_for_user: {error_text(e)}")
+            logger.error("Error in users_user_chats_chat_mark_chat_read_for_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7546,7 +7508,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).mark_chat_unread_for_user.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_chats_chat_mark_chat_unread_for_user: {error_text(e)}")
+            logger.error("Error in users_user_chats_chat_mark_chat_unread_for_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7567,7 +7529,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_create_members: {error_text(e)}")
+            logger.error("Error in users_chats_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7588,7 +7550,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_chats_chat_members_add: {error_text(e)}")
+            logger.error("Error in users_user_chats_chat_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7609,7 +7571,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_chats_chat_members_remove: {error_text(e)}")
+            logger.error("Error in users_user_chats_chat_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7630,7 +7592,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_delete_members: {error_text(e)}")
+            logger.error("Error in users_chats_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7675,7 +7637,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_get_members: {error_text(e)}")
+            logger.error("Error in users_chats_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7697,7 +7659,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_update_members: {error_text(e)}")
+            logger.error("Error in users_chats_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7718,7 +7680,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).send_activity_notification.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_chats_chat_send_activity_notification: {error_text(e)}")
+            logger.error("Error in users_user_chats_chat_send_activity_notification: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7739,7 +7701,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).tabs.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_create_tabs: {error_text(e)}")
+            logger.error("Error in users_chats_create_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7760,7 +7722,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).tabs.by_tab_id(teamsTab_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_delete_tabs: {error_text(e)}")
+            logger.error("Error in users_chats_delete_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7805,7 +7767,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).tabs.by_tab_id(teamsTab_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_get_tabs: {error_text(e)}")
+            logger.error("Error in users_chats_get_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7827,7 +7789,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).tabs.by_tab_id(teamsTab_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_chats_update_tabs: {error_text(e)}")
+            logger.error("Error in users_chats_update_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7848,7 +7810,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).chats.by_chat_id(chat_id).unhide_for_user.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_chats_chat_unhide_for_user: {error_text(e)}")
+            logger.error("Error in users_user_chats_chat_unhide_for_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     # ========== MEMBERS OPERATIONS (6 methods) ==========
@@ -7886,7 +7848,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).members.post(body=payload)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_create_members: {error_text(e)}")
+            logger.error("Error in teams_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7906,7 +7868,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_members_add: {error_text(e)}")
+            logger.error("Error in teams_team_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7926,7 +7888,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_team_members_remove: {error_text(e)}")
+            logger.error("Error in teams_team_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7946,7 +7908,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_delete_members: {error_text(e)}")
+            logger.error("Error in teams_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -7990,7 +7952,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_get_members: {error_text(e)}")
+            logger.error("Error in teams_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8011,7 +7973,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_update_members: {error_text(e)}")
+            logger.error("Error in teams_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     # ========== APPS OPERATIONS (32 methods) ==========
@@ -8034,7 +7996,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).tabs.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_channels_create_tabs: {error_text(e)}")
+            logger.error("Error in groups_team_channels_create_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8055,7 +8017,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_channels_delete_tabs: {error_text(e)}")
+            logger.error("Error in groups_team_channels_delete_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8100,7 +8062,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_channels_get_tabs: {error_text(e)}")
+            logger.error("Error in groups_team_channels_get_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8122,7 +8084,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_channels_update_tabs: {error_text(e)}")
+            logger.error("Error in groups_team_channels_update_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8142,7 +8104,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.tabs.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_primary_channel_create_tabs: {error_text(e)}")
+            logger.error("Error in groups_team_primary_channel_create_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8162,7 +8124,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.tabs.by_tab_id(teamsTab_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_primary_channel_delete_tabs: {error_text(e)}")
+            logger.error("Error in groups_team_primary_channel_delete_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8206,7 +8168,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.tabs.by_tab_id(teamsTab_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_primary_channel_get_tabs: {error_text(e)}")
+            logger.error("Error in groups_team_primary_channel_get_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8227,7 +8189,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.tabs.by_tab_id(teamsTab_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_primary_channel_update_tabs: {error_text(e)}")
+            logger.error("Error in groups_team_primary_channel_update_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8248,7 +8210,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).tabs.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_channels_create_tabs: {error_text(e)}")
+            logger.error("Error in me_joined_teams_channels_create_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8269,7 +8231,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_channels_delete_tabs: {error_text(e)}")
+            logger.error("Error in me_joined_teams_channels_delete_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8314,7 +8276,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_channels_get_tabs: {error_text(e)}")
+            logger.error("Error in me_joined_teams_channels_get_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8336,7 +8298,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_channels_update_tabs: {error_text(e)}")
+            logger.error("Error in me_joined_teams_channels_update_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8356,7 +8318,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.tabs.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_primary_channel_create_tabs: {error_text(e)}")
+            logger.error("Error in me_joined_teams_primary_channel_create_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8376,7 +8338,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.tabs.by_tab_id(teamsTab_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_primary_channel_delete_tabs: {error_text(e)}")
+            logger.error("Error in me_joined_teams_primary_channel_delete_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8420,7 +8382,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.tabs.by_tab_id(teamsTab_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_primary_channel_get_tabs: {error_text(e)}")
+            logger.error("Error in me_joined_teams_primary_channel_get_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8441,7 +8403,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.tabs.by_tab_id(teamsTab_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_primary_channel_update_tabs: {error_text(e)}")
+            logger.error("Error in me_joined_teams_primary_channel_update_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8461,7 +8423,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.tabs.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_primary_channel_create_tabs: {error_text(e)}")
+            logger.error("Error in teams_primary_channel_create_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8481,7 +8443,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.tabs.by_tab_id(teamsTab_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_primary_channel_delete_tabs: {error_text(e)}")
+            logger.error("Error in teams_primary_channel_delete_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8525,7 +8487,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.tabs.by_tab_id(teamsTab_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_primary_channel_get_tabs: {error_text(e)}")
+            logger.error("Error in teams_primary_channel_get_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8546,7 +8508,7 @@ class TeamsDataSource:
             response = await self.client.teams.by_team_id(team_id).primary_channel.tabs.by_tab_id(teamsTab_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_primary_channel_update_tabs: {error_text(e)}")
+            logger.error("Error in teams_primary_channel_update_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8567,7 +8529,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).tabs.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_channels_create_tabs: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_channels_create_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8588,7 +8550,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_channels_delete_tabs: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_channels_delete_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8633,7 +8595,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_channels_get_tabs: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_channels_get_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8655,7 +8617,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_channels_update_tabs: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_channels_update_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8677,7 +8639,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).tabs.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_channels_create_tabs: {error_text(e)}")
+            logger.error("Error in users_joined_teams_channels_create_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8699,7 +8661,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_channels_delete_tabs: {error_text(e)}")
+            logger.error("Error in users_joined_teams_channels_delete_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8745,7 +8707,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_channels_get_tabs: {error_text(e)}")
+            logger.error("Error in users_joined_teams_channels_get_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8768,7 +8730,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).tabs.by_tab_id(teamsTab_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_channels_update_tabs: {error_text(e)}")
+            logger.error("Error in users_joined_teams_channels_update_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8789,7 +8751,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.tabs.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_primary_channel_create_tabs: {error_text(e)}")
+            logger.error("Error in users_joined_teams_primary_channel_create_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8810,7 +8772,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.tabs.by_tab_id(teamsTab_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_primary_channel_delete_tabs: {error_text(e)}")
+            logger.error("Error in users_joined_teams_primary_channel_delete_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8855,7 +8817,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.tabs.by_tab_id(teamsTab_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_primary_channel_get_tabs: {error_text(e)}")
+            logger.error("Error in users_joined_teams_primary_channel_get_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8877,7 +8839,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.tabs.by_tab_id(teamsTab_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_primary_channel_update_tabs: {error_text(e)}")
+            logger.error("Error in users_joined_teams_primary_channel_update_tabs: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     # ========== TEAMWORK OPERATIONS (66 methods) ==========
@@ -8898,7 +8860,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_delete_teamwork: {error_text(e)}")
+            logger.error("Error in me_delete_teamwork: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8940,7 +8902,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_get_teamwork: {error_text(e)}")
+            logger.error("Error in me_get_teamwork: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8959,7 +8921,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_update_teamwork: {error_text(e)}")
+            logger.error("Error in me_update_teamwork: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8978,7 +8940,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.associated_teams.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_teamwork_create_associated_teams: {error_text(e)}")
+            logger.error("Error in me_teamwork_create_associated_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -8997,7 +8959,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.associated_teams.by_associatedTeam_id(associatedTeamInfo_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_teamwork_delete_associated_teams: {error_text(e)}")
+            logger.error("Error in me_teamwork_delete_associated_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9017,7 +8979,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.associated_teams.by_associatedTeam_id(associatedTeamInfo_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_teamwork_update_associated_teams: {error_text(e)}")
+            logger.error("Error in me_teamwork_update_associated_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9060,7 +9022,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.associated_teams.by_associatedTeam_id(associatedTeamInfo_id).team.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_teamwork_associated_teams_get_team: {error_text(e)}")
+            logger.error("Error in me_teamwork_associated_teams_get_team: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9079,7 +9041,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.installed_apps.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_teamwork_create_installed_apps: {error_text(e)}")
+            logger.error("Error in me_teamwork_create_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9098,7 +9060,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.installed_apps.by_installed_app_id(userScopeTeamsAppInstallation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_teamwork_delete_installed_apps: {error_text(e)}")
+            logger.error("Error in me_teamwork_delete_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9141,7 +9103,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.installed_apps.by_installed_app_id(userScopeTeamsAppInstallation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_teamwork_get_installed_apps: {error_text(e)}")
+            logger.error("Error in me_teamwork_get_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9161,7 +9123,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.installed_apps.by_installed_app_id(userScopeTeamsAppInstallation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_teamwork_update_installed_apps: {error_text(e)}")
+            logger.error("Error in me_teamwork_update_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9204,7 +9166,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.installed_apps.by_installed_app_id(userScopeTeamsAppInstallation_id).chat.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_teamwork_installed_apps_get_chat: {error_text(e)}")
+            logger.error("Error in me_teamwork_installed_apps_get_chat: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9247,7 +9209,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.installed_apps.by_installed_app_id(userScopeTeamsAppInstallation_id).teams_app.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_teamwork_installed_apps_get_teams_app: {error_text(e)}")
+            logger.error("Error in me_teamwork_installed_apps_get_teams_app: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9290,7 +9252,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.installed_apps.by_installed_app_id(userScopeTeamsAppInstallation_id).teams_app_definition.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_teamwork_installed_apps_get_teams_app_definition: {error_text(e)}")
+            logger.error("Error in me_teamwork_installed_apps_get_teams_app_definition: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9309,7 +9271,7 @@ class TeamsDataSource:
             response = await self.client.me.teamwork.send_activity_notification.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_teamwork_send_activity_notification: {error_text(e)}")
+            logger.error("Error in me_teamwork_send_activity_notification: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9351,7 +9313,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_teamwork_get_teamwork: {error_text(e)}")
+            logger.error("Error in teamwork_teamwork_get_teamwork: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9370,7 +9332,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_teamwork_update_teamwork: {error_text(e)}")
+            logger.error("Error in teamwork_teamwork_update_teamwork: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9389,7 +9351,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_chats.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_create_deleted_chats: {error_text(e)}")
+            logger.error("Error in teamwork_create_deleted_chats: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9408,7 +9370,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_chats.by_deletedChat_id(deletedChat_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_delete_deleted_chats: {error_text(e)}")
+            logger.error("Error in teamwork_delete_deleted_chats: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9451,7 +9413,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_chats.by_deletedChat_id(deletedChat_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_get_deleted_chats: {error_text(e)}")
+            logger.error("Error in teamwork_get_deleted_chats: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9471,7 +9433,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_chats.by_deletedChat_id(deletedChat_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_update_deleted_chats: {error_text(e)}")
+            logger.error("Error in teamwork_update_deleted_chats: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9490,7 +9452,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_chats.by_deletedChat_id(deletedChat_id).undo_delete.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_chats_deleted_chat_undo_delete: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_chats_deleted_chat_undo_delete: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9509,7 +9471,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_create_deleted_teams: {error_text(e)}")
+            logger.error("Error in teamwork_create_deleted_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9528,7 +9490,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_delete_deleted_teams: {error_text(e)}")
+            logger.error("Error in teamwork_delete_deleted_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9571,7 +9533,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_get_deleted_teams: {error_text(e)}")
+            logger.error("Error in teamwork_get_deleted_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9591,7 +9553,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_update_deleted_teams: {error_text(e)}")
+            logger.error("Error in teamwork_update_deleted_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9611,7 +9573,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_create_channels: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_create_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9631,7 +9593,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_delete_channels: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_delete_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9652,7 +9614,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_update_channels: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_update_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9673,7 +9635,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).all_members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_channels_create_all_members: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_channels_create_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9694,7 +9656,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).all_members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_deleted_team_channels_channel_all_members_add: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_deleted_team_channels_channel_all_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9715,7 +9677,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).all_members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_deleted_team_channels_channel_all_members_remove: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_deleted_team_channels_channel_all_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9736,7 +9698,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).all_members.by_allMember_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_channels_delete_all_members: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_channels_delete_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9758,7 +9720,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).all_members.by_allMember_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_channels_update_all_members: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_channels_update_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9802,7 +9764,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).files_folder.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_channels_get_files_folder: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_channels_get_files_folder: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9823,7 +9785,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_channels_create_members: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_channels_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9844,7 +9806,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_deleted_team_channels_channel_members_add: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_deleted_team_channels_channel_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9865,7 +9827,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_deleted_team_channels_channel_members_remove: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_deleted_team_channels_channel_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9886,7 +9848,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_channels_delete_members: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_channels_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9931,7 +9893,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_channels_get_members: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_channels_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9953,7 +9915,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_channels_update_members: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_channels_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9973,7 +9935,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).provision_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_deleted_team_channels_channel_provision_email: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_deleted_team_channels_channel_provision_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -9993,7 +9955,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.deleted_teams.by_deletedTeam_id(deletedTeam_id).channels.by_channel_id(channel_id).remove_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_deleted_teams_deleted_team_channels_channel_remove_email: {error_text(e)}")
+            logger.error("Error in teamwork_deleted_teams_deleted_team_channels_channel_remove_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10012,7 +9974,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.send_activity_notification_to_recipients.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_send_activity_notification_to_recipients: {error_text(e)}")
+            logger.error("Error in teamwork_send_activity_notification_to_recipients: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10031,7 +9993,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.teams_app_settings.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_delete_teams_app_settings: {error_text(e)}")
+            logger.error("Error in teamwork_delete_teams_app_settings: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10073,7 +10035,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.teams_app_settings.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_get_teams_app_settings: {error_text(e)}")
+            logger.error("Error in teamwork_get_teams_app_settings: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10092,7 +10054,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.teams_app_settings.patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_update_teams_app_settings: {error_text(e)}")
+            logger.error("Error in teamwork_update_teams_app_settings: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10111,7 +10073,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.workforce_integrations.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_create_workforce_integrations: {error_text(e)}")
+            logger.error("Error in teamwork_create_workforce_integrations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10130,7 +10092,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.workforce_integrations.by_workforceIntegration_id(workforceIntegration_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_delete_workforce_integrations: {error_text(e)}")
+            logger.error("Error in teamwork_delete_workforce_integrations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10173,7 +10135,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.workforce_integrations.by_workforceIntegration_id(workforceIntegration_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_get_workforce_integrations: {error_text(e)}")
+            logger.error("Error in teamwork_get_workforce_integrations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10193,7 +10155,7 @@ class TeamsDataSource:
             response = await self.client.teamwork.workforce_integrations.by_workforceIntegration_id(workforceIntegration_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teamwork_update_workforce_integrations: {error_text(e)}")
+            logger.error("Error in teamwork_update_workforce_integrations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10212,7 +10174,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_delete_teamwork: {error_text(e)}")
+            logger.error("Error in users_delete_teamwork: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10255,7 +10217,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_get_teamwork: {error_text(e)}")
+            logger.error("Error in users_get_teamwork: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10275,7 +10237,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_update_teamwork: {error_text(e)}")
+            logger.error("Error in users_update_teamwork: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10295,7 +10257,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.associated_teams.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_teamwork_create_associated_teams: {error_text(e)}")
+            logger.error("Error in users_teamwork_create_associated_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10315,7 +10277,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.associated_teams.by_associatedTeam_id(associatedTeamInfo_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_teamwork_delete_associated_teams: {error_text(e)}")
+            logger.error("Error in users_teamwork_delete_associated_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10336,7 +10298,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.associated_teams.by_associatedTeam_id(associatedTeamInfo_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_teamwork_update_associated_teams: {error_text(e)}")
+            logger.error("Error in users_teamwork_update_associated_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10380,7 +10342,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.associated_teams.by_associatedTeam_id(associatedTeamInfo_id).team.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_teamwork_associated_teams_get_team: {error_text(e)}")
+            logger.error("Error in users_teamwork_associated_teams_get_team: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10400,7 +10362,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.installed_apps.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_teamwork_create_installed_apps: {error_text(e)}")
+            logger.error("Error in users_teamwork_create_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10420,7 +10382,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.installed_apps.by_installed_app_id(userScopeTeamsAppInstallation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_teamwork_delete_installed_apps: {error_text(e)}")
+            logger.error("Error in users_teamwork_delete_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10464,7 +10426,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.installed_apps.by_installed_app_id(userScopeTeamsAppInstallation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_teamwork_get_installed_apps: {error_text(e)}")
+            logger.error("Error in users_teamwork_get_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10485,7 +10447,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.installed_apps.by_installed_app_id(userScopeTeamsAppInstallation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_teamwork_update_installed_apps: {error_text(e)}")
+            logger.error("Error in users_teamwork_update_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10529,7 +10491,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.installed_apps.by_installed_app_id(userScopeTeamsAppInstallation_id).chat.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_teamwork_installed_apps_get_chat: {error_text(e)}")
+            logger.error("Error in users_teamwork_installed_apps_get_chat: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10573,7 +10535,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.installed_apps.by_installed_app_id(userScopeTeamsAppInstallation_id).teams_app.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_teamwork_installed_apps_get_teams_app: {error_text(e)}")
+            logger.error("Error in users_teamwork_installed_apps_get_teams_app: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10617,7 +10579,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.installed_apps.by_installed_app_id(userScopeTeamsAppInstallation_id).teams_app_definition.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_teamwork_installed_apps_get_teams_app_definition: {error_text(e)}")
+            logger.error("Error in users_teamwork_installed_apps_get_teams_app_definition: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10637,7 +10599,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).teamwork.send_activity_notification.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_teamwork_send_activity_notification: {error_text(e)}")
+            logger.error("Error in users_user_teamwork_send_activity_notification: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
     # ========== GENERAL OPERATIONS (435 methods) ==========
@@ -10658,7 +10620,7 @@ class TeamsDataSource:
             response = await self.client.app_catalogs.teams_apps.by_teamsApp_id(teamsApp_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in app_catalogs_delete_teams_apps: {error_text(e)}")
+            logger.error("Error in app_catalogs_delete_teams_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10701,7 +10663,7 @@ class TeamsDataSource:
             response = await self.client.app_catalogs.teams_apps.by_teamsApp_id(teamsApp_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in app_catalogs_get_teams_apps: {error_text(e)}")
+            logger.error("Error in app_catalogs_get_teams_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10721,7 +10683,7 @@ class TeamsDataSource:
             response = await self.client.app_catalogs.teams_apps.by_teamsApp_id(teamsApp_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in app_catalogs_update_teams_apps: {error_text(e)}")
+            logger.error("Error in app_catalogs_update_teams_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10741,7 +10703,7 @@ class TeamsDataSource:
             response = await self.client.app_catalogs.teams_apps.by_teamsApp_id(teamsApp_id).app_definitions.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in app_catalogs_teams_apps_create_app_definitions: {error_text(e)}")
+            logger.error("Error in app_catalogs_teams_apps_create_app_definitions: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10761,7 +10723,7 @@ class TeamsDataSource:
             response = await self.client.app_catalogs.teams_apps.by_teamsApp_id(teamsApp_id).app_definitions.by_appDefinition_id(teamsAppDefinition_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in app_catalogs_teams_apps_delete_app_definitions: {error_text(e)}")
+            logger.error("Error in app_catalogs_teams_apps_delete_app_definitions: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10805,7 +10767,7 @@ class TeamsDataSource:
             response = await self.client.app_catalogs.teams_apps.by_teamsApp_id(teamsApp_id).app_definitions.by_appDefinition_id(teamsAppDefinition_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in app_catalogs_teams_apps_get_app_definitions: {error_text(e)}")
+            logger.error("Error in app_catalogs_teams_apps_get_app_definitions: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10825,7 +10787,7 @@ class TeamsDataSource:
             response = await self.client.app_catalogs.teams_apps.by_teamsApp_id(teamsApp_id).app_definitions.by_appDefinition_id(teamsAppDefinition_id).bot.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in app_catalogs_teams_apps_app_definitions_delete_bot: {error_text(e)}")
+            logger.error("Error in app_catalogs_teams_apps_app_definitions_delete_bot: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10869,7 +10831,7 @@ class TeamsDataSource:
             response = await self.client.app_catalogs.teams_apps.by_teamsApp_id(teamsApp_id).app_definitions.by_appDefinition_id(teamsAppDefinition_id).bot.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in app_catalogs_teams_apps_app_definitions_get_bot: {error_text(e)}")
+            logger.error("Error in app_catalogs_teams_apps_app_definitions_get_bot: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10890,7 +10852,7 @@ class TeamsDataSource:
             response = await self.client.app_catalogs.teams_apps.by_teamsApp_id(teamsApp_id).app_definitions.by_appDefinition_id(teamsAppDefinition_id).bot.patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in app_catalogs_teams_apps_app_definitions_update_bot: {error_text(e)}")
+            logger.error("Error in app_catalogs_teams_apps_app_definitions_update_bot: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10910,7 +10872,7 @@ class TeamsDataSource:
             response = await self.client.contracts.by_contract_id(contract_id).check_member_objects.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in contracts_contract_check_member_objects: {error_text(e)}")
+            logger.error("Error in contracts_contract_check_member_objects: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10930,7 +10892,7 @@ class TeamsDataSource:
             response = await self.client.directory.deleted_items.by_deletedItem_id(directoryObject_id).check_member_objects.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in directory_deleted_items_directory_object_check_member_objects: {error_text(e)}")
+            logger.error("Error in directory_deleted_items_directory_object_check_member_objects: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10950,7 +10912,7 @@ class TeamsDataSource:
             response = await self.client.directory_role_templates.by_directoryRoleTemplate_id(directoryRoleTemplate_id).check_member_objects.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in directory_role_templates_directory_role_template_check_member_objects: {error_text(e)}")
+            logger.error("Error in directory_role_templates_directory_role_template_check_member_objects: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -10970,7 +10932,7 @@ class TeamsDataSource:
             response = await self.client.directory_roles.by_directoryRole_id(directoryRole_id).check_member_objects.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in directory_roles_directory_role_check_member_objects: {error_text(e)}")
+            logger.error("Error in directory_roles_directory_role_check_member_objects: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11014,7 +10976,7 @@ class TeamsDataSource:
             response = await self.client.directory_roles.by_directoryRole_id(directoryRole_id).members.by_membership_id(directoryObject_id).graph_group.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in directory_roles_get_members_as_group: {error_text(e)}")
+            logger.error("Error in directory_roles_get_members_as_group: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11058,7 +11020,7 @@ class TeamsDataSource:
             response = await self.client.directory_roles.by_directoryRole_id(directoryRole_id).members.by_membership_id(directoryObject_id).graph_service_principal.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in directory_roles_get_members_as_service_principal: {error_text(e)}")
+            logger.error("Error in directory_roles_get_members_as_service_principal: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11102,7 +11064,7 @@ class TeamsDataSource:
             response = await self.client.directory_roles.by_directoryRole_id(directoryRole_id).members.by_membership_id(directoryObject_id).graph_user.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in directory_roles_get_members_as_user: {error_text(e)}")
+            logger.error("Error in directory_roles_get_members_as_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11122,7 +11084,7 @@ class TeamsDataSource:
             response = await self.client.directory_roles.by_directoryRole_id(directoryRole_id).scoped_members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in directory_roles_create_scoped_members: {error_text(e)}")
+            logger.error("Error in directory_roles_create_scoped_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11142,7 +11104,7 @@ class TeamsDataSource:
             response = await self.client.directory_roles.by_directoryRole_id(directoryRole_id).scoped_members.by_scopedMember_id(scopedRoleMembership_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in directory_roles_delete_scoped_members: {error_text(e)}")
+            logger.error("Error in directory_roles_delete_scoped_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11163,7 +11125,7 @@ class TeamsDataSource:
             response = await self.client.directory_roles.by_directoryRole_id(directoryRole_id).scoped_members.by_scopedMember_id(scopedRoleMembership_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in directory_roles_update_scoped_members: {error_text(e)}")
+            logger.error("Error in directory_roles_update_scoped_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11183,7 +11145,7 @@ class TeamsDataSource:
             response = await self.client.education.classes.by_classe_id(educationClass_id).members.dollar_ref.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in education_classes_create_ref_members: {error_text(e)}")
+            logger.error("Error in education_classes_create_ref_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11202,7 +11164,7 @@ class TeamsDataSource:
             response = await self.client.education.classes.by_classe_id(educationClass_id).members.dollar_ref.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in education_classes_delete_ref_members: {error_text(e)}")
+            logger.error("Error in education_classes_delete_ref_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11222,7 +11184,7 @@ class TeamsDataSource:
             response = await self.client.education.classes.by_classe_id(educationClass_id).members.by_membership_id(educationUser_id).dollar_ref.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in education_classes_members_delete_ref_education_user: {error_text(e)}")
+            logger.error("Error in education_classes_members_delete_ref_education_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11242,7 +11204,7 @@ class TeamsDataSource:
             response = await self.client.group_setting_templates.by_groupSettingTemplate_id(groupSettingTemplate_id).check_member_objects.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in group_setting_templates_group_setting_template_check_member_objects: {error_text(e)}")
+            logger.error("Error in group_setting_templates_group_setting_template_check_member_objects: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11262,7 +11224,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).check_member_objects.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_check_member_objects: {error_text(e)}")
+            logger.error("Error in groups_group_check_member_objects: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11306,7 +11268,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).member_of.by_memberOf_id(directoryObject_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_get_member_of: {error_text(e)}")
+            logger.error("Error in groups_get_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11325,7 +11287,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).members.dollar_ref.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_delete_ref_members: {error_text(e)}")
+            logger.error("Error in groups_delete_ref_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11345,7 +11307,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).members.by_membership_id(directoryObject_id).dollar_ref.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_members_delete_ref_directory_object: {error_text(e)}")
+            logger.error("Error in groups_members_delete_ref_directory_object: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11389,7 +11351,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).members.by_membership_id(directoryObject_id).graph_group.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_get_members_as_group: {error_text(e)}")
+            logger.error("Error in groups_get_members_as_group: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11433,7 +11395,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).members.by_membership_id(directoryObject_id).graph_service_principal.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_get_members_as_service_principal: {error_text(e)}")
+            logger.error("Error in groups_get_members_as_service_principal: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11477,7 +11439,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).members_with_license_errors.by_membersWithLicenseError_id(directoryObject_id).graph_group.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_get_members_with_license_errors_as_group: {error_text(e)}")
+            logger.error("Error in groups_get_members_with_license_errors_as_group: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11521,7 +11483,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).members_with_license_errors.by_membersWithLicenseError_id(directoryObject_id).graph_service_principal.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_get_members_with_license_errors_as_service_principal: {error_text(e)}")
+            logger.error("Error in groups_get_members_with_license_errors_as_service_principal: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11565,7 +11527,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).members_with_license_errors.by_membersWithLicenseError_id(directoryObject_id).graph_user.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_get_members_with_license_errors_as_user: {error_text(e)}")
+            logger.error("Error in groups_get_members_with_license_errors_as_user: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11584,7 +11546,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_delete_team: {error_text(e)}")
+            logger.error("Error in groups_delete_team: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11627,7 +11589,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_get_team: {error_text(e)}")
+            logger.error("Error in groups_get_team: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11647,7 +11609,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.put(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_set_team: {error_text(e)}")
+            logger.error("Error in groups_set_team: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11667,7 +11629,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_create_channels: {error_text(e)}")
+            logger.error("Error in groups_team_create_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11687,7 +11649,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_delete_channels: {error_text(e)}")
+            logger.error("Error in groups_team_delete_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11708,7 +11670,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_update_channels: {error_text(e)}")
+            logger.error("Error in groups_team_update_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11729,7 +11691,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).all_members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_channels_create_all_members: {error_text(e)}")
+            logger.error("Error in groups_team_channels_create_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11750,7 +11712,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).all_members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_channels_channel_all_members_add: {error_text(e)}")
+            logger.error("Error in groups_group_team_channels_channel_all_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11771,7 +11733,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).all_members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_channels_channel_all_members_remove: {error_text(e)}")
+            logger.error("Error in groups_group_team_channels_channel_all_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11792,7 +11754,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).all_members.by_allMember_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_channels_delete_all_members: {error_text(e)}")
+            logger.error("Error in groups_team_channels_delete_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11814,7 +11776,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).all_members.by_allMember_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_channels_update_all_members: {error_text(e)}")
+            logger.error("Error in groups_team_channels_update_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11858,7 +11820,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).files_folder.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_channels_get_files_folder: {error_text(e)}")
+            logger.error("Error in groups_team_channels_get_files_folder: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11879,7 +11841,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_channels_create_members: {error_text(e)}")
+            logger.error("Error in groups_team_channels_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11900,7 +11862,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_channels_channel_members_add: {error_text(e)}")
+            logger.error("Error in groups_group_team_channels_channel_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11921,7 +11883,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_channels_channel_members_remove: {error_text(e)}")
+            logger.error("Error in groups_group_team_channels_channel_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11942,7 +11904,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_channels_delete_members: {error_text(e)}")
+            logger.error("Error in groups_team_channels_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -11987,7 +11949,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_channels_get_members: {error_text(e)}")
+            logger.error("Error in groups_team_channels_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12009,7 +11971,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_channels_update_members: {error_text(e)}")
+            logger.error("Error in groups_team_channels_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12029,7 +11991,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).provision_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_channels_channel_provision_email: {error_text(e)}")
+            logger.error("Error in groups_group_team_channels_channel_provision_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12049,7 +12011,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.channels.by_channel_id(channel_id).remove_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_channels_channel_remove_email: {error_text(e)}")
+            logger.error("Error in groups_group_team_channels_channel_remove_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12092,7 +12054,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.group.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_get_group: {error_text(e)}")
+            logger.error("Error in groups_team_get_group: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12112,7 +12074,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.installed_apps.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_create_installed_apps: {error_text(e)}")
+            logger.error("Error in groups_team_create_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12132,7 +12094,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.installed_apps.by_installed_app_id(teamsAppInstallation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_delete_installed_apps: {error_text(e)}")
+            logger.error("Error in groups_team_delete_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12176,7 +12138,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.installed_apps.by_installed_app_id(teamsAppInstallation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_get_installed_apps: {error_text(e)}")
+            logger.error("Error in groups_team_get_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12197,7 +12159,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.installed_apps.by_installed_app_id(teamsAppInstallation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_update_installed_apps: {error_text(e)}")
+            logger.error("Error in groups_team_update_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12241,7 +12203,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_installed_apps_get_teams_app: {error_text(e)}")
+            logger.error("Error in groups_team_installed_apps_get_teams_app: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12285,7 +12247,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app_definition.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_installed_apps_get_teams_app_definition: {error_text(e)}")
+            logger.error("Error in groups_team_installed_apps_get_teams_app_definition: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12306,7 +12268,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.installed_apps.by_installed_app_id(teamsAppInstallation_id).upgrade.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_installed_apps_teams_app_installation_upgrade: {error_text(e)}")
+            logger.error("Error in groups_group_team_installed_apps_teams_app_installation_upgrade: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12326,7 +12288,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_create_members: {error_text(e)}")
+            logger.error("Error in groups_team_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12346,7 +12308,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_members_add: {error_text(e)}")
+            logger.error("Error in groups_group_team_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12366,7 +12328,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_members_remove: {error_text(e)}")
+            logger.error("Error in groups_group_team_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12386,7 +12348,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_delete_members: {error_text(e)}")
+            logger.error("Error in groups_team_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12430,7 +12392,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_get_members: {error_text(e)}")
+            logger.error("Error in groups_team_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12451,7 +12413,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_update_members: {error_text(e)}")
+            logger.error("Error in groups_team_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12471,7 +12433,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.operations.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_create_operations: {error_text(e)}")
+            logger.error("Error in groups_team_create_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12491,7 +12453,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.operations.by_operation_id(teamsAsyncOperation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_delete_operations: {error_text(e)}")
+            logger.error("Error in groups_team_delete_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12535,7 +12497,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.operations.by_operation_id(teamsAsyncOperation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_get_operations: {error_text(e)}")
+            logger.error("Error in groups_team_get_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12556,7 +12518,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.operations.by_operation_id(teamsAsyncOperation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_update_operations: {error_text(e)}")
+            logger.error("Error in groups_team_update_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12599,7 +12561,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.photo.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_get_photo: {error_text(e)}")
+            logger.error("Error in groups_team_get_photo: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12619,7 +12581,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.photo.patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_update_photo: {error_text(e)}")
+            logger.error("Error in groups_team_update_photo: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12638,7 +12600,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_delete_primary_channel: {error_text(e)}")
+            logger.error("Error in groups_team_delete_primary_channel: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12681,7 +12643,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_get_primary_channel: {error_text(e)}")
+            logger.error("Error in groups_team_get_primary_channel: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12701,7 +12663,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_update_primary_channel: {error_text(e)}")
+            logger.error("Error in groups_team_update_primary_channel: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12721,7 +12683,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.all_members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_primary_channel_create_all_members: {error_text(e)}")
+            logger.error("Error in groups_team_primary_channel_create_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12741,7 +12703,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.all_members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_primary_channel_all_members_add: {error_text(e)}")
+            logger.error("Error in groups_group_team_primary_channel_all_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12761,7 +12723,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.all_members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_primary_channel_all_members_remove: {error_text(e)}")
+            logger.error("Error in groups_group_team_primary_channel_all_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12781,7 +12743,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.all_members.by_allMember_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_primary_channel_delete_all_members: {error_text(e)}")
+            logger.error("Error in groups_team_primary_channel_delete_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12802,7 +12764,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.all_members.by_allMember_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_primary_channel_update_all_members: {error_text(e)}")
+            logger.error("Error in groups_team_primary_channel_update_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12845,7 +12807,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.files_folder.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_primary_channel_get_files_folder: {error_text(e)}")
+            logger.error("Error in groups_team_primary_channel_get_files_folder: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12865,7 +12827,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_primary_channel_create_members: {error_text(e)}")
+            logger.error("Error in groups_team_primary_channel_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12885,7 +12847,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_primary_channel_members_add: {error_text(e)}")
+            logger.error("Error in groups_group_team_primary_channel_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12905,7 +12867,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_primary_channel_members_remove: {error_text(e)}")
+            logger.error("Error in groups_group_team_primary_channel_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12925,7 +12887,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_primary_channel_delete_members: {error_text(e)}")
+            logger.error("Error in groups_team_primary_channel_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12969,7 +12931,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_primary_channel_get_members: {error_text(e)}")
+            logger.error("Error in groups_team_primary_channel_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -12990,7 +12952,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_primary_channel_update_members: {error_text(e)}")
+            logger.error("Error in groups_team_primary_channel_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13009,7 +12971,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.provision_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_primary_channel_provision_email: {error_text(e)}")
+            logger.error("Error in groups_group_team_primary_channel_provision_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13028,7 +12990,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.primary_channel.remove_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_primary_channel_remove_email: {error_text(e)}")
+            logger.error("Error in groups_group_team_primary_channel_remove_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13047,7 +13009,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_delete_schedule: {error_text(e)}")
+            logger.error("Error in groups_team_delete_schedule: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13090,7 +13052,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_get_schedule: {error_text(e)}")
+            logger.error("Error in groups_team_get_schedule: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13110,7 +13072,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.put(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_set_schedule: {error_text(e)}")
+            logger.error("Error in groups_team_set_schedule: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13130,7 +13092,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.day_notes.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_create_day_notes: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_create_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13150,7 +13112,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.day_notes.by_dayNote_id(dayNote_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_delete_day_notes: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_delete_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13194,7 +13156,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.day_notes.by_dayNote_id(dayNote_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_get_day_notes: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_get_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13215,7 +13177,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.day_notes.by_dayNote_id(dayNote_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_update_day_notes: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_update_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13235,7 +13197,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.offer_shift_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_create_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_create_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13255,7 +13217,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.offer_shift_requests.by_offerShiftRequest_id(offerShiftRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_delete_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_delete_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13299,7 +13261,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.offer_shift_requests.by_offerShiftRequest_id(offerShiftRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_get_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_get_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13320,7 +13282,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.offer_shift_requests.by_offerShiftRequest_id(offerShiftRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_update_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_update_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13340,7 +13302,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.open_shift_change_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_create_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_create_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13360,7 +13322,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.open_shift_change_requests.by_openShiftChangeRequest_id(openShiftChangeRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_delete_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_delete_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13404,7 +13366,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.open_shift_change_requests.by_openShiftChangeRequest_id(openShiftChangeRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_get_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_get_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13425,7 +13387,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.open_shift_change_requests.by_openShiftChangeRequest_id(openShiftChangeRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_update_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_update_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13445,7 +13407,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.open_shifts.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_create_open_shifts: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_create_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13465,7 +13427,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.open_shifts.by_openShift_id(openShift_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_delete_open_shifts: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_delete_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13509,7 +13471,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.open_shifts.by_openShift_id(openShift_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_get_open_shifts: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_get_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13530,7 +13492,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.open_shifts.by_openShift_id(openShift_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_update_open_shifts: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_update_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13550,7 +13512,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.scheduling_groups.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_create_scheduling_groups: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_create_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13570,7 +13532,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.scheduling_groups.by_schedulingGroup_id(schedulingGroup_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_delete_scheduling_groups: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_delete_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13614,7 +13576,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.scheduling_groups.by_schedulingGroup_id(schedulingGroup_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_get_scheduling_groups: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_get_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13635,7 +13597,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.scheduling_groups.by_schedulingGroup_id(schedulingGroup_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_update_scheduling_groups: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_update_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13655,7 +13617,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.shifts.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_create_shifts: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_create_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13675,7 +13637,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.shifts.by_shift_id(shift_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_delete_shifts: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_delete_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13719,7 +13681,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.shifts.by_shift_id(shift_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_get_shifts: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_get_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13740,7 +13702,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.shifts.by_shift_id(shift_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_update_shifts: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_update_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13760,7 +13722,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.swap_shifts_change_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_create_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_create_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13780,7 +13742,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.swap_shifts_change_requests.by_swapShiftsChangeRequest_id(swapShiftsChangeRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_delete_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_delete_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13824,7 +13786,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.swap_shifts_change_requests.by_swapShiftsChangeRequest_id(swapShiftsChangeRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_get_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_get_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13845,7 +13807,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.swap_shifts_change_requests.by_swapShiftsChangeRequest_id(swapShiftsChangeRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_update_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_update_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13865,7 +13827,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_cards.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_create_time_cards: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_create_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13885,7 +13847,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_cards.clock_in.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_schedule_time_cards_clock_in: {error_text(e)}")
+            logger.error("Error in groups_group_team_schedule_time_cards_clock_in: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13905,7 +13867,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_cards.by_timeCard_id(timeCard_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_delete_time_cards: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_delete_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13949,7 +13911,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_cards.by_timeCard_id(timeCard_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_get_time_cards: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_get_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13970,7 +13932,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_cards.by_timeCard_id(timeCard_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_update_time_cards: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_update_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -13991,7 +13953,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_cards.by_timeCard_id(timeCard_id).clock_out.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_schedule_time_cards_time_card_clock_out: {error_text(e)}")
+            logger.error("Error in groups_group_team_schedule_time_cards_time_card_clock_out: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14011,7 +13973,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_cards.by_timeCard_id(timeCard_id).confirm.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_schedule_time_cards_time_card_confirm: {error_text(e)}")
+            logger.error("Error in groups_group_team_schedule_time_cards_time_card_confirm: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14032,7 +13994,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_cards.by_timeCard_id(timeCard_id).end_break.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_schedule_time_cards_time_card_end_break: {error_text(e)}")
+            logger.error("Error in groups_group_team_schedule_time_cards_time_card_end_break: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14053,7 +14015,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_cards.by_timeCard_id(timeCard_id).start_break.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_schedule_time_cards_time_card_start_break: {error_text(e)}")
+            logger.error("Error in groups_group_team_schedule_time_cards_time_card_start_break: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14073,7 +14035,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_off_reasons.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_create_time_off_reasons: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_create_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14093,7 +14055,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_off_reasons.by_timeOffReason_id(timeOffReason_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_delete_time_off_reasons: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_delete_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14137,7 +14099,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_off_reasons.by_timeOffReason_id(timeOffReason_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_get_time_off_reasons: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_get_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14158,7 +14120,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_off_reasons.by_timeOffReason_id(timeOffReason_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_update_time_off_reasons: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_update_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14178,7 +14140,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_off_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_create_time_off_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_create_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14198,7 +14160,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_off_requests.by_timeOffRequest_id(timeOffRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_delete_time_off_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_delete_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14242,7 +14204,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_off_requests.by_timeOffRequest_id(timeOffRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_get_time_off_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_get_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14263,7 +14225,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.time_off_requests.by_timeOffRequest_id(timeOffRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_update_time_off_requests: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_update_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14283,7 +14245,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.times_off.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_create_times_off: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_create_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14303,7 +14265,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.times_off.by_timesOff_id(timeOff_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_delete_times_off: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_delete_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14347,7 +14309,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.times_off.by_timesOff_id(timeOff_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_get_times_off: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_get_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14368,7 +14330,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.schedule.times_off.by_timesOff_id(timeOff_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_schedule_update_times_off: {error_text(e)}")
+            logger.error("Error in groups_team_schedule_update_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14388,7 +14350,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.send_activity_notification.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_group_team_send_activity_notification: {error_text(e)}")
+            logger.error("Error in groups_group_team_send_activity_notification: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14408,7 +14370,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.tags.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_create_tags: {error_text(e)}")
+            logger.error("Error in groups_team_create_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14428,7 +14390,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.tags.by_tag_id(teamworkTag_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_delete_tags: {error_text(e)}")
+            logger.error("Error in groups_team_delete_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14472,7 +14434,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.tags.by_tag_id(teamworkTag_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_get_tags: {error_text(e)}")
+            logger.error("Error in groups_team_get_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14493,7 +14455,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.tags.by_tag_id(teamworkTag_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_update_tags: {error_text(e)}")
+            logger.error("Error in groups_team_update_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14514,7 +14476,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.tags.by_tag_id(teamworkTag_id).members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_tags_create_members: {error_text(e)}")
+            logger.error("Error in groups_team_tags_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14535,7 +14497,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.tags.by_tag_id(teamworkTag_id).members.by_membership_id(teamworkTagMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_tags_delete_members: {error_text(e)}")
+            logger.error("Error in groups_team_tags_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14580,7 +14542,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.tags.by_tag_id(teamworkTag_id).members.by_membership_id(teamworkTagMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_tags_get_members: {error_text(e)}")
+            logger.error("Error in groups_team_tags_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14602,7 +14564,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.tags.by_tag_id(teamworkTag_id).members.by_membership_id(teamworkTagMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_tags_update_members: {error_text(e)}")
+            logger.error("Error in groups_team_tags_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14645,7 +14607,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).team.template.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_team_get_template: {error_text(e)}")
+            logger.error("Error in groups_team_get_template: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14689,7 +14651,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).transitive_member_of.by_transitiveMemberOf_id(directoryObject_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_get_transitive_member_of: {error_text(e)}")
+            logger.error("Error in groups_get_transitive_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14733,7 +14695,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).transitive_member_of.by_transitiveMemberOf_id(directoryObject_id).graph_group.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_get_transitive_member_of_as_group: {error_text(e)}")
+            logger.error("Error in groups_get_transitive_member_of_as_group: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14777,7 +14739,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).transitive_members.by_transitiveMember_id(directoryObject_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_get_transitive_members: {error_text(e)}")
+            logger.error("Error in groups_get_transitive_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14821,7 +14783,7 @@ class TeamsDataSource:
             response = await self.client.groups.by_group_id(group_id).transitive_members.by_transitiveMember_id(directoryObject_id).graph_service_principal.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in groups_get_transitive_members_as_service_principal: {error_text(e)}")
+            logger.error("Error in groups_get_transitive_members_as_service_principal: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14840,7 +14802,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_create_joined_teams: {error_text(e)}")
+            logger.error("Error in me_create_joined_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14859,7 +14821,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_delete_joined_teams: {error_text(e)}")
+            logger.error("Error in me_delete_joined_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14902,7 +14864,7 @@ class TeamsDataSource:
             response = await self._me_joined_team_item(team_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_get_joined_teams: {error_text(e)}")
+            logger.error("Error in me_get_joined_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14922,7 +14884,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_update_joined_teams: {error_text(e)}")
+            logger.error("Error in me_update_joined_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14942,7 +14904,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_create_channels: {error_text(e)}")
+            logger.error("Error in me_joined_teams_create_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14962,7 +14924,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_delete_channels: {error_text(e)}")
+            logger.error("Error in me_joined_teams_delete_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -14983,7 +14945,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_update_channels: {error_text(e)}")
+            logger.error("Error in me_joined_teams_update_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15004,7 +14966,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).all_members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_channels_create_all_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_channels_create_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15025,7 +14987,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).all_members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_channels_channel_all_members_add: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_channels_channel_all_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15046,7 +15008,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).all_members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_channels_channel_all_members_remove: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_channels_channel_all_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15067,7 +15029,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).all_members.by_allMember_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_channels_delete_all_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_channels_delete_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15089,7 +15051,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).all_members.by_allMember_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_channels_update_all_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_channels_update_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15133,7 +15095,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).files_folder.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_channels_get_files_folder: {error_text(e)}")
+            logger.error("Error in me_joined_teams_channels_get_files_folder: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15170,7 +15132,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).members.post(body=payload)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_channels_create_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_channels_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15191,7 +15153,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_channels_channel_members_add: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_channels_channel_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15212,7 +15174,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_channels_channel_members_remove: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_channels_channel_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15233,7 +15195,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_channels_delete_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_channels_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15278,7 +15240,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_channels_get_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_channels_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15300,7 +15262,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_channels_update_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_channels_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15320,7 +15282,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).provision_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_channels_channel_provision_email: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_channels_channel_provision_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15340,7 +15302,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).remove_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_channels_channel_remove_email: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_channels_channel_remove_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15383,7 +15345,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).group.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_get_group: {error_text(e)}")
+            logger.error("Error in me_joined_teams_get_group: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15403,7 +15365,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).installed_apps.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_create_installed_apps: {error_text(e)}")
+            logger.error("Error in me_joined_teams_create_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15423,7 +15385,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_delete_installed_apps: {error_text(e)}")
+            logger.error("Error in me_joined_teams_delete_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15467,7 +15429,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_get_installed_apps: {error_text(e)}")
+            logger.error("Error in me_joined_teams_get_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15488,7 +15450,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_update_installed_apps: {error_text(e)}")
+            logger.error("Error in me_joined_teams_update_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15532,7 +15494,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_installed_apps_get_teams_app: {error_text(e)}")
+            logger.error("Error in me_joined_teams_installed_apps_get_teams_app: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15576,7 +15538,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app_definition.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_installed_apps_get_teams_app_definition: {error_text(e)}")
+            logger.error("Error in me_joined_teams_installed_apps_get_teams_app_definition: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15597,7 +15559,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).upgrade.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_installed_apps_teams_app_installation_upgrade: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_installed_apps_teams_app_installation_upgrade: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15637,12 +15599,12 @@ class TeamsDataSource:
                 # Fall back to the stable team-members endpoint used elsewhere.
                 logger.warning(
                     "me_joined_teams_create_members fallback to /teams/{team-id}/members due to joinedTeams builder mismatch: %s",
-                    error_text(joined_team_error),
+                    failure_reason(joined_team_error),
                 )
                 response = await self.client.teams.by_team_id(team_id).members.post(body=payload)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_create_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15662,7 +15624,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_members_add: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15682,7 +15644,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_members_remove: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15702,7 +15664,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_delete_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15746,7 +15708,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_get_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15767,7 +15729,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_update_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15787,7 +15749,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).operations.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_create_operations: {error_text(e)}")
+            logger.error("Error in me_joined_teams_create_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15807,7 +15769,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).operations.by_operation_id(teamsAsyncOperation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_delete_operations: {error_text(e)}")
+            logger.error("Error in me_joined_teams_delete_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15851,7 +15813,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).operations.by_operation_id(teamsAsyncOperation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_get_operations: {error_text(e)}")
+            logger.error("Error in me_joined_teams_get_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15872,7 +15834,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).operations.by_operation_id(teamsAsyncOperation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_update_operations: {error_text(e)}")
+            logger.error("Error in me_joined_teams_update_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15915,7 +15877,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).photo.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_get_photo: {error_text(e)}")
+            logger.error("Error in me_joined_teams_get_photo: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15935,7 +15897,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).photo.patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_update_photo: {error_text(e)}")
+            logger.error("Error in me_joined_teams_update_photo: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15954,7 +15916,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_delete_primary_channel: {error_text(e)}")
+            logger.error("Error in me_joined_teams_delete_primary_channel: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -15997,7 +15959,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_get_primary_channel: {error_text(e)}")
+            logger.error("Error in me_joined_teams_get_primary_channel: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16017,7 +15979,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_update_primary_channel: {error_text(e)}")
+            logger.error("Error in me_joined_teams_update_primary_channel: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16037,7 +15999,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.all_members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_primary_channel_create_all_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_primary_channel_create_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16057,7 +16019,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.all_members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_primary_channel_all_members_add: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_primary_channel_all_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16077,7 +16039,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.all_members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_primary_channel_all_members_remove: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_primary_channel_all_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16097,7 +16059,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.all_members.by_allMember_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_primary_channel_delete_all_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_primary_channel_delete_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16118,7 +16080,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.all_members.by_allMember_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_primary_channel_update_all_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_primary_channel_update_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16161,7 +16123,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.files_folder.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_primary_channel_get_files_folder: {error_text(e)}")
+            logger.error("Error in me_joined_teams_primary_channel_get_files_folder: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16181,7 +16143,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_primary_channel_create_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_primary_channel_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16201,7 +16163,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_primary_channel_members_add: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_primary_channel_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16221,7 +16183,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_primary_channel_members_remove: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_primary_channel_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16241,7 +16203,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_primary_channel_delete_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_primary_channel_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16285,7 +16247,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_primary_channel_get_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_primary_channel_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16306,7 +16268,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_primary_channel_update_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_primary_channel_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16325,7 +16287,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.provision_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_primary_channel_provision_email: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_primary_channel_provision_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16344,7 +16306,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).primary_channel.remove_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_primary_channel_remove_email: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_primary_channel_remove_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16363,7 +16325,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_delete_schedule: {error_text(e)}")
+            logger.error("Error in me_joined_teams_delete_schedule: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16406,7 +16368,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_get_schedule: {error_text(e)}")
+            logger.error("Error in me_joined_teams_get_schedule: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16426,7 +16388,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.put(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_set_schedule: {error_text(e)}")
+            logger.error("Error in me_joined_teams_set_schedule: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16446,7 +16408,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.day_notes.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_create_day_notes: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_create_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16466,7 +16428,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.day_notes.by_dayNote_id(dayNote_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_delete_day_notes: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_delete_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16510,7 +16472,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.day_notes.by_dayNote_id(dayNote_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_get_day_notes: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_get_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16531,7 +16493,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.day_notes.by_dayNote_id(dayNote_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_update_day_notes: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_update_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16551,7 +16513,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.offer_shift_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_create_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_create_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16571,7 +16533,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.offer_shift_requests.by_offerShiftRequest_id(offerShiftRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_delete_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_delete_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16615,7 +16577,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.offer_shift_requests.by_offerShiftRequest_id(offerShiftRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_get_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_get_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16636,7 +16598,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.offer_shift_requests.by_offerShiftRequest_id(offerShiftRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_update_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_update_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16656,7 +16618,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.open_shift_change_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_create_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_create_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16676,7 +16638,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.open_shift_change_requests.by_openShiftChangeRequest_id(openShiftChangeRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_delete_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_delete_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16720,7 +16682,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.open_shift_change_requests.by_openShiftChangeRequest_id(openShiftChangeRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_get_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_get_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16741,7 +16703,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.open_shift_change_requests.by_openShiftChangeRequest_id(openShiftChangeRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_update_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_update_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16761,7 +16723,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.open_shifts.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_create_open_shifts: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_create_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16781,7 +16743,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.open_shifts.by_openShift_id(openShift_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_delete_open_shifts: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_delete_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16825,7 +16787,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.open_shifts.by_openShift_id(openShift_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_get_open_shifts: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_get_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16846,7 +16808,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.open_shifts.by_openShift_id(openShift_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_update_open_shifts: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_update_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16866,7 +16828,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.scheduling_groups.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_create_scheduling_groups: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_create_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16886,7 +16848,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.scheduling_groups.by_schedulingGroup_id(schedulingGroup_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_delete_scheduling_groups: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_delete_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16930,7 +16892,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.scheduling_groups.by_schedulingGroup_id(schedulingGroup_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_get_scheduling_groups: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_get_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16951,7 +16913,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.scheduling_groups.by_schedulingGroup_id(schedulingGroup_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_update_scheduling_groups: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_update_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16971,7 +16933,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.shifts.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_create_shifts: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_create_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -16991,7 +16953,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.shifts.by_shift_id(shift_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_delete_shifts: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_delete_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17035,7 +16997,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.shifts.by_shift_id(shift_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_get_shifts: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_get_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17056,7 +17018,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.shifts.by_shift_id(shift_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_update_shifts: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_update_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17076,7 +17038,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.swap_shifts_change_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_create_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_create_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17096,7 +17058,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.swap_shifts_change_requests.by_swapShiftsChangeRequest_id(swapShiftsChangeRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_delete_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_delete_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17140,7 +17102,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.swap_shifts_change_requests.by_swapShiftsChangeRequest_id(swapShiftsChangeRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_get_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_get_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17161,7 +17123,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.swap_shifts_change_requests.by_swapShiftsChangeRequest_id(swapShiftsChangeRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_update_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_update_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17181,7 +17143,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_create_time_cards: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_create_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17201,7 +17163,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.clock_in.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_schedule_time_cards_clock_in: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_schedule_time_cards_clock_in: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17221,7 +17183,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_delete_time_cards: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_delete_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17265,7 +17227,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_get_time_cards: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_get_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17286,7 +17248,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_update_time_cards: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_update_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17307,7 +17269,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).clock_out.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_schedule_time_cards_time_card_clock_out: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_schedule_time_cards_time_card_clock_out: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17327,7 +17289,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).confirm.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_schedule_time_cards_time_card_confirm: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_schedule_time_cards_time_card_confirm: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17348,7 +17310,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).end_break.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_schedule_time_cards_time_card_end_break: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_schedule_time_cards_time_card_end_break: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17369,7 +17331,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).start_break.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_schedule_time_cards_time_card_start_break: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_schedule_time_cards_time_card_start_break: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17389,7 +17351,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_off_reasons.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_create_time_off_reasons: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_create_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17409,7 +17371,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_off_reasons.by_timeOffReason_id(timeOffReason_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_delete_time_off_reasons: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_delete_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17453,7 +17415,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_off_reasons.by_timeOffReason_id(timeOffReason_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_get_time_off_reasons: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_get_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17474,7 +17436,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_off_reasons.by_timeOffReason_id(timeOffReason_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_update_time_off_reasons: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_update_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17494,7 +17456,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_off_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_create_time_off_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_create_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17514,7 +17476,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_off_requests.by_timeOffRequest_id(timeOffRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_delete_time_off_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_delete_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17558,7 +17520,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_off_requests.by_timeOffRequest_id(timeOffRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_get_time_off_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_get_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17579,7 +17541,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.time_off_requests.by_timeOffRequest_id(timeOffRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_update_time_off_requests: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_update_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17599,7 +17561,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.times_off.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_create_times_off: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_create_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17619,7 +17581,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.times_off.by_timesOff_id(timeOff_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_delete_times_off: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_delete_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17663,7 +17625,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.times_off.by_timesOff_id(timeOff_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_get_times_off: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_get_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17684,7 +17646,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).schedule.times_off.by_timesOff_id(timeOff_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_schedule_update_times_off: {error_text(e)}")
+            logger.error("Error in me_joined_teams_schedule_update_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17704,7 +17666,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).send_activity_notification.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_team_send_activity_notification: {error_text(e)}")
+            logger.error("Error in me_joined_teams_team_send_activity_notification: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17724,7 +17686,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).tags.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_create_tags: {error_text(e)}")
+            logger.error("Error in me_joined_teams_create_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17744,7 +17706,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_delete_tags: {error_text(e)}")
+            logger.error("Error in me_joined_teams_delete_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17788,7 +17750,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_get_tags: {error_text(e)}")
+            logger.error("Error in me_joined_teams_get_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17809,7 +17771,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_update_tags: {error_text(e)}")
+            logger.error("Error in me_joined_teams_update_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17830,7 +17792,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_tags_create_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_tags_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17851,7 +17813,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).members.by_membership_id(teamworkTagMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_tags_delete_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_tags_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17896,7 +17858,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).members.by_membership_id(teamworkTagMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_tags_get_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_tags_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17918,7 +17880,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).members.by_membership_id(teamworkTagMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_tags_update_members: {error_text(e)}")
+            logger.error("Error in me_joined_teams_tags_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -17961,7 +17923,7 @@ class TeamsDataSource:
             response = await self.client.me.joined_teams.by_joinedTeam_id(team_id).template.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_joined_teams_get_template: {error_text(e)}")
+            logger.error("Error in me_joined_teams_get_template: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18003,7 +17965,7 @@ class TeamsDataSource:
             response = await self.client.me.license_details.get_teams_licensing_details.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_license_details_get_teams_licensing_details: {error_text(e)}")
+            logger.error("Error in me_license_details_get_teams_licensing_details: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18046,7 +18008,7 @@ class TeamsDataSource:
             response = await self.client.me.member_of.by_memberOf_id(directoryObject_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_get_member_of: {error_text(e)}")
+            logger.error("Error in me_get_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18089,7 +18051,7 @@ class TeamsDataSource:
             response = await self.client.me.member_of.by_memberOf_id(directoryObject_id).graph_directory_role.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_get_member_of_as_directory_role: {error_text(e)}")
+            logger.error("Error in me_get_member_of_as_directory_role: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18132,7 +18094,7 @@ class TeamsDataSource:
             response = await self.client.me.member_of.by_memberOf_id(directoryObject_id).graph_group.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_get_member_of_as_group: {error_text(e)}")
+            logger.error("Error in me_get_member_of_as_group: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18151,7 +18113,7 @@ class TeamsDataSource:
             response = await self.client.me.scoped_role_member_of.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_create_scoped_role_member_of: {error_text(e)}")
+            logger.error("Error in me_create_scoped_role_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18170,7 +18132,7 @@ class TeamsDataSource:
             response = await self.client.me.scoped_role_member_of.by_scopedRoleMemberOf_id(scopedRoleMembership_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_delete_scoped_role_member_of: {error_text(e)}")
+            logger.error("Error in me_delete_scoped_role_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18213,7 +18175,7 @@ class TeamsDataSource:
             response = await self.client.me.scoped_role_member_of.by_scopedRoleMemberOf_id(scopedRoleMembership_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_get_scoped_role_member_of: {error_text(e)}")
+            logger.error("Error in me_get_scoped_role_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18233,7 +18195,7 @@ class TeamsDataSource:
             response = await self.client.me.scoped_role_member_of.by_scopedRoleMemberOf_id(scopedRoleMembership_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_update_scoped_role_member_of: {error_text(e)}")
+            logger.error("Error in me_update_scoped_role_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18276,7 +18238,7 @@ class TeamsDataSource:
             response = await self.client.me.transitive_member_of.by_transitiveMemberOf_id(directoryObject_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_get_transitive_member_of: {error_text(e)}")
+            logger.error("Error in me_get_transitive_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18319,7 +18281,7 @@ class TeamsDataSource:
             response = await self.client.me.transitive_member_of.by_transitiveMemberOf_id(directoryObject_id).graph_directory_role.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_get_transitive_member_of_as_directory_role: {error_text(e)}")
+            logger.error("Error in me_get_transitive_member_of_as_directory_role: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18362,7 +18324,7 @@ class TeamsDataSource:
             response = await self.client.me.transitive_member_of.by_transitiveMemberOf_id(directoryObject_id).graph_group.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in me_get_transitive_member_of_as_group: {error_text(e)}")
+            logger.error("Error in me_get_transitive_member_of_as_group: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18382,7 +18344,7 @@ class TeamsDataSource:
             response = await self.client.organization.by_organization_id(organization_id).check_member_objects.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in organization_organization_check_member_objects: {error_text(e)}")
+            logger.error("Error in organization_organization_check_member_objects: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18425,7 +18387,7 @@ class TeamsDataSource:
             response = await self.client.privacy.subject_rights_requests.by_subjectRightsRequest_id(subjectRightsRequest_id).team.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in privacy_subject_rights_requests_get_team: {error_text(e)}")
+            logger.error("Error in privacy_subject_rights_requests_get_team: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18468,7 +18430,7 @@ class TeamsDataSource:
             response = await self.client.reports.get_teams_team_activity_detail_date_date.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in reports_get_teams_team_activity_detail_391d: {error_text(e)}")
+            logger.error("Error in reports_get_teams_team_activity_detail_391d: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18511,7 +18473,7 @@ class TeamsDataSource:
             response = await self.client.reports.get_teams_team_activity_detail_period_period.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in reports_get_teams_team_activity_detail_ee18: {error_text(e)}")
+            logger.error("Error in reports_get_teams_team_activity_detail_ee18: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18554,7 +18516,7 @@ class TeamsDataSource:
             response = await self.client.reports.get_teams_user_activity_user_detail_date_date.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in reports_get_teams_user_activity_user_detail_fba7: {error_text(e)}")
+            logger.error("Error in reports_get_teams_user_activity_user_detail_fba7: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18597,7 +18559,7 @@ class TeamsDataSource:
             response = await self.client.reports.get_teams_user_activity_user_detail_period_period.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in reports_get_teams_user_activity_user_detail_7554: {error_text(e)}")
+            logger.error("Error in reports_get_teams_user_activity_user_detail_7554: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18616,7 +18578,7 @@ class TeamsDataSource:
             response = await self.client.scoped_role_memberships.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in scoped_role_memberships_scoped_role_membership_create_scoped_role_membership: {error_text(e)}")
+            logger.error("Error in scoped_role_memberships_scoped_role_membership_create_scoped_role_membership: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18635,7 +18597,7 @@ class TeamsDataSource:
             response = await self.client.scoped_role_memberships.by_scopedRoleMembership_id(scopedRoleMembership_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in scoped_role_memberships_scoped_role_membership_delete_scoped_role_membership: {error_text(e)}")
+            logger.error("Error in scoped_role_memberships_scoped_role_membership_delete_scoped_role_membership: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18678,7 +18640,7 @@ class TeamsDataSource:
             response = await self.client.scoped_role_memberships.by_scopedRoleMembership_id(scopedRoleMembership_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in scoped_role_memberships_scoped_role_membership_get_scoped_role_membership: {error_text(e)}")
+            logger.error("Error in scoped_role_memberships_scoped_role_membership_get_scoped_role_membership: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18698,7 +18660,7 @@ class TeamsDataSource:
             response = await self.client.scoped_role_memberships.by_scopedRoleMembership_id(scopedRoleMembership_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in scoped_role_memberships_scoped_role_membership_update_scoped_role_membership: {error_text(e)}")
+            logger.error("Error in scoped_role_memberships_scoped_role_membership_update_scoped_role_membership: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18728,10 +18690,6 @@ class TeamsDataSource:
                     "teams_team_create_team body keys=%s",
                     list(body.keys())[:25],
                 )
-                logger.debug(
-                    "teams_team_create_team body preview=%s",
-                    {k: body.get(k) for k in list(body.keys())[:5]},
-                )
                 raw_body = dict(body)
                 team_payload = Team()
 
@@ -18754,7 +18712,7 @@ class TeamsDataSource:
                 )
 
             response = await self.client.teams.post(body=payload)
-            logger.debug(f"TEAMS create log: {response}")            
+            logger.debug("TEAMS create log: %s", type(response).__name__)
             if response is None:
                 # Graph create-team is an async operation that can return 202
                 # with an empty body. Treat this as accepted instead of failure.
@@ -18769,9 +18727,9 @@ class TeamsDataSource:
                 )
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.exception(
+            logger.error(
                 "Error in teams_team_create_team: %s (body_type=%s has_serialize=%s)",
-                error_text(e),
+                failure_reason(e),
                 type(body).__name__ if body is not None else "None",
                 hasattr(body, "serialize") if body is not None else False,
             )
@@ -18793,7 +18751,7 @@ class TeamsDataSource:
             response = await self.client.teams_templates.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_templates_teams_template_create_teams_template: {error_text(e)}")
+            logger.error("Error in teams_templates_teams_template_create_teams_template: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18812,7 +18770,7 @@ class TeamsDataSource:
             response = await self.client.teams_templates.by_teamsTemplate_id(teamsTemplate_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_templates_teams_template_delete_teams_template: {error_text(e)}")
+            logger.error("Error in teams_templates_teams_template_delete_teams_template: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18855,7 +18813,7 @@ class TeamsDataSource:
             response = await self.client.teams_templates.by_teamsTemplate_id(teamsTemplate_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_templates_teams_template_get_teams_template: {error_text(e)}")
+            logger.error("Error in teams_templates_teams_template_get_teams_template: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18875,7 +18833,7 @@ class TeamsDataSource:
             response = await self.client.teams_templates.by_teamsTemplate_id(teamsTemplate_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in teams_templates_teams_template_update_teams_template: {error_text(e)}")
+            logger.error("Error in teams_templates_teams_template_update_teams_template: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18894,7 +18852,7 @@ class TeamsDataSource:
             response = await self.client.tenant_relationships.multi_tenant_organization.tenants.by_tenant_id(multiTenantOrganizationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in tenant_relationships_multi_tenant_organization_delete_tenants: {error_text(e)}")
+            logger.error("Error in tenant_relationships_multi_tenant_organization_delete_tenants: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18937,7 +18895,7 @@ class TeamsDataSource:
             response = await self.client.tenant_relationships.multi_tenant_organization.tenants.by_tenant_id(multiTenantOrganizationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in tenant_relationships_multi_tenant_organization_get_tenants: {error_text(e)}")
+            logger.error("Error in tenant_relationships_multi_tenant_organization_get_tenants: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18957,7 +18915,7 @@ class TeamsDataSource:
             response = await self.client.tenant_relationships.multi_tenant_organization.tenants.by_tenant_id(multiTenantOrganizationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in tenant_relationships_multi_tenant_organization_update_tenants: {error_text(e)}")
+            logger.error("Error in tenant_relationships_multi_tenant_organization_update_tenants: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18977,7 +18935,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).check_member_objects.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_check_member_objects: {error_text(e)}")
+            logger.error("Error in users_user_check_member_objects: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -18997,7 +18955,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_create_joined_teams: {error_text(e)}")
+            logger.error("Error in users_create_joined_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19017,7 +18975,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_delete_joined_teams: {error_text(e)}")
+            logger.error("Error in users_delete_joined_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19061,7 +19019,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_get_joined_teams: {error_text(e)}")
+            logger.error("Error in users_get_joined_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19082,7 +19040,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_update_joined_teams: {error_text(e)}")
+            logger.error("Error in users_update_joined_teams: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19103,7 +19061,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_create_channels: {error_text(e)}")
+            logger.error("Error in users_joined_teams_create_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19124,7 +19082,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_delete_channels: {error_text(e)}")
+            logger.error("Error in users_joined_teams_delete_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19146,7 +19104,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_update_channels: {error_text(e)}")
+            logger.error("Error in users_joined_teams_update_channels: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19168,7 +19126,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).all_members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_channels_create_all_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_channels_create_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19190,7 +19148,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).all_members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_channels_channel_all_members_add: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_channels_channel_all_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19212,7 +19170,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).all_members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_channels_channel_all_members_remove: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_channels_channel_all_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19234,7 +19192,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).all_members.by_allMember_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_channels_delete_all_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_channels_delete_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19257,7 +19215,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).all_members.by_allMember_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_channels_update_all_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_channels_update_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19302,7 +19260,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).files_folder.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_channels_get_files_folder: {error_text(e)}")
+            logger.error("Error in users_joined_teams_channels_get_files_folder: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19324,7 +19282,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_channels_create_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_channels_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19346,7 +19304,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_channels_channel_members_add: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_channels_channel_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19368,7 +19326,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_channels_channel_members_remove: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_channels_channel_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19390,7 +19348,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_channels_delete_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_channels_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19436,7 +19394,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_channels_get_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_channels_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19459,7 +19417,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_channels_update_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_channels_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19480,7 +19438,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).provision_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_channels_channel_provision_email: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_channels_channel_provision_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19501,7 +19459,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).channels.by_channel_id(channel_id).remove_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_channels_channel_remove_email: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_channels_channel_remove_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19545,7 +19503,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).group.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_get_group: {error_text(e)}")
+            logger.error("Error in users_joined_teams_get_group: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19566,7 +19524,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).installed_apps.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_create_installed_apps: {error_text(e)}")
+            logger.error("Error in users_joined_teams_create_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19587,7 +19545,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_delete_installed_apps: {error_text(e)}")
+            logger.error("Error in users_joined_teams_delete_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19632,7 +19590,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_get_installed_apps: {error_text(e)}")
+            logger.error("Error in users_joined_teams_get_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19654,7 +19612,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_update_installed_apps: {error_text(e)}")
+            logger.error("Error in users_joined_teams_update_installed_apps: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19699,7 +19657,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_installed_apps_get_teams_app: {error_text(e)}")
+            logger.error("Error in users_joined_teams_installed_apps_get_teams_app: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19744,7 +19702,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).teams_app_definition.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_installed_apps_get_teams_app_definition: {error_text(e)}")
+            logger.error("Error in users_joined_teams_installed_apps_get_teams_app_definition: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19766,7 +19724,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).installed_apps.by_installed_app_id(teamsAppInstallation_id).upgrade.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_installed_apps_teams_app_installation_upgrade: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_installed_apps_teams_app_installation_upgrade: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19787,7 +19745,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_create_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19808,7 +19766,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_members_add: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19829,7 +19787,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_members_remove: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19850,7 +19808,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_delete_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19895,7 +19853,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_get_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19917,7 +19875,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_update_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19938,7 +19896,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).operations.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_create_operations: {error_text(e)}")
+            logger.error("Error in users_joined_teams_create_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -19959,7 +19917,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).operations.by_operation_id(teamsAsyncOperation_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_delete_operations: {error_text(e)}")
+            logger.error("Error in users_joined_teams_delete_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20004,7 +19962,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).operations.by_operation_id(teamsAsyncOperation_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_get_operations: {error_text(e)}")
+            logger.error("Error in users_joined_teams_get_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20026,7 +19984,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).operations.by_operation_id(teamsAsyncOperation_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_update_operations: {error_text(e)}")
+            logger.error("Error in users_joined_teams_update_operations: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20070,7 +20028,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).photo.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_get_photo: {error_text(e)}")
+            logger.error("Error in users_joined_teams_get_photo: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20091,7 +20049,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).photo.patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_update_photo: {error_text(e)}")
+            logger.error("Error in users_joined_teams_update_photo: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20111,7 +20069,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_delete_primary_channel: {error_text(e)}")
+            logger.error("Error in users_joined_teams_delete_primary_channel: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20155,7 +20113,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_get_primary_channel: {error_text(e)}")
+            logger.error("Error in users_joined_teams_get_primary_channel: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20176,7 +20134,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_update_primary_channel: {error_text(e)}")
+            logger.error("Error in users_joined_teams_update_primary_channel: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20197,7 +20155,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.all_members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_primary_channel_create_all_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_primary_channel_create_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20218,7 +20176,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.all_members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_primary_channel_all_members_add: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_primary_channel_all_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20239,7 +20197,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.all_members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_primary_channel_all_members_remove: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_primary_channel_all_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20260,7 +20218,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.all_members.by_allMember_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_primary_channel_delete_all_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_primary_channel_delete_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20282,7 +20240,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.all_members.by_allMember_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_primary_channel_update_all_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_primary_channel_update_all_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20326,7 +20284,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.files_folder.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_primary_channel_get_files_folder: {error_text(e)}")
+            logger.error("Error in users_joined_teams_primary_channel_get_files_folder: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20347,7 +20305,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_primary_channel_create_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_primary_channel_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20368,7 +20326,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.members.add.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_primary_channel_members_add: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_primary_channel_members_add: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20389,7 +20347,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.members.remove.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_primary_channel_members_remove: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_primary_channel_members_remove: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20410,7 +20368,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.members.by_membership_id(conversationMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_primary_channel_delete_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_primary_channel_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20455,7 +20413,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.members.by_membership_id(conversationMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_primary_channel_get_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_primary_channel_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20477,7 +20435,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.members.by_membership_id(conversationMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_primary_channel_update_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_primary_channel_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20497,7 +20455,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.provision_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_primary_channel_provision_email: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_primary_channel_provision_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20517,7 +20475,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).primary_channel.remove_email.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_primary_channel_remove_email: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_primary_channel_remove_email: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20537,7 +20495,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_delete_schedule: {error_text(e)}")
+            logger.error("Error in users_joined_teams_delete_schedule: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20581,7 +20539,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_get_schedule: {error_text(e)}")
+            logger.error("Error in users_joined_teams_get_schedule: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20602,7 +20560,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.put(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_set_schedule: {error_text(e)}")
+            logger.error("Error in users_joined_teams_set_schedule: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20623,7 +20581,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.day_notes.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_create_day_notes: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_create_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20644,7 +20602,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.day_notes.by_dayNote_id(dayNote_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_delete_day_notes: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_delete_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20689,7 +20647,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.day_notes.by_dayNote_id(dayNote_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_get_day_notes: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_get_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20711,7 +20669,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.day_notes.by_dayNote_id(dayNote_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_update_day_notes: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_update_day_notes: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20732,7 +20690,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.offer_shift_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_create_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_create_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20753,7 +20711,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.offer_shift_requests.by_offerShiftRequest_id(offerShiftRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_delete_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_delete_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20798,7 +20756,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.offer_shift_requests.by_offerShiftRequest_id(offerShiftRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_get_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_get_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20820,7 +20778,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.offer_shift_requests.by_offerShiftRequest_id(offerShiftRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_update_offer_shift_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_update_offer_shift_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20841,7 +20799,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.open_shift_change_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_create_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_create_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20862,7 +20820,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.open_shift_change_requests.by_openShiftChangeRequest_id(openShiftChangeRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_delete_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_delete_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20907,7 +20865,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.open_shift_change_requests.by_openShiftChangeRequest_id(openShiftChangeRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_get_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_get_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20929,7 +20887,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.open_shift_change_requests.by_openShiftChangeRequest_id(openShiftChangeRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_update_open_shift_change_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_update_open_shift_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20950,7 +20908,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.open_shifts.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_create_open_shifts: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_create_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -20971,7 +20929,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.open_shifts.by_openShift_id(openShift_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_delete_open_shifts: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_delete_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21016,7 +20974,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.open_shifts.by_openShift_id(openShift_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_get_open_shifts: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_get_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21038,7 +20996,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.open_shifts.by_openShift_id(openShift_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_update_open_shifts: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_update_open_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21059,7 +21017,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.scheduling_groups.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_create_scheduling_groups: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_create_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21080,7 +21038,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.scheduling_groups.by_schedulingGroup_id(schedulingGroup_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_delete_scheduling_groups: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_delete_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21125,7 +21083,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.scheduling_groups.by_schedulingGroup_id(schedulingGroup_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_get_scheduling_groups: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_get_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21147,7 +21105,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.scheduling_groups.by_schedulingGroup_id(schedulingGroup_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_update_scheduling_groups: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_update_scheduling_groups: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21168,7 +21126,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.shifts.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_create_shifts: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_create_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21189,7 +21147,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.shifts.by_shift_id(shift_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_delete_shifts: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_delete_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21234,7 +21192,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.shifts.by_shift_id(shift_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_get_shifts: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_get_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21256,7 +21214,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.shifts.by_shift_id(shift_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_update_shifts: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_update_shifts: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21277,7 +21235,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.swap_shifts_change_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_create_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_create_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21298,7 +21256,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.swap_shifts_change_requests.by_swapShiftsChangeRequest_id(swapShiftsChangeRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_delete_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_delete_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21343,7 +21301,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.swap_shifts_change_requests.by_swapShiftsChangeRequest_id(swapShiftsChangeRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_get_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_get_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21365,7 +21323,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.swap_shifts_change_requests.by_swapShiftsChangeRequest_id(swapShiftsChangeRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_update_swap_shifts_change_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_update_swap_shifts_change_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21386,7 +21344,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_create_time_cards: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_create_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21407,7 +21365,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.clock_in.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_schedule_time_cards_clock_in: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_schedule_time_cards_clock_in: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21428,7 +21386,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_delete_time_cards: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_delete_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21473,7 +21431,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_get_time_cards: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_get_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21495,7 +21453,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_update_time_cards: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_update_time_cards: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21517,7 +21475,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).clock_out.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_schedule_time_cards_time_card_clock_out: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_schedule_time_cards_time_card_clock_out: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21538,7 +21496,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).confirm.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_schedule_time_cards_time_card_confirm: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_schedule_time_cards_time_card_confirm: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21560,7 +21518,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).end_break.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_schedule_time_cards_time_card_end_break: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_schedule_time_cards_time_card_end_break: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21582,7 +21540,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_cards.by_timeCard_id(timeCard_id).start_break.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_schedule_time_cards_time_card_start_break: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_schedule_time_cards_time_card_start_break: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21603,7 +21561,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_off_reasons.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_create_time_off_reasons: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_create_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21624,7 +21582,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_off_reasons.by_timeOffReason_id(timeOffReason_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_delete_time_off_reasons: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_delete_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21669,7 +21627,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_off_reasons.by_timeOffReason_id(timeOffReason_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_get_time_off_reasons: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_get_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21691,7 +21649,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_off_reasons.by_timeOffReason_id(timeOffReason_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_update_time_off_reasons: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_update_time_off_reasons: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21712,7 +21670,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_off_requests.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_create_time_off_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_create_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21733,7 +21691,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_off_requests.by_timeOffRequest_id(timeOffRequest_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_delete_time_off_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_delete_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21778,7 +21736,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_off_requests.by_timeOffRequest_id(timeOffRequest_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_get_time_off_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_get_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21800,7 +21758,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.time_off_requests.by_timeOffRequest_id(timeOffRequest_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_update_time_off_requests: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_update_time_off_requests: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21821,7 +21779,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.times_off.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_create_times_off: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_create_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21842,7 +21800,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.times_off.by_timesOff_id(timeOff_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_delete_times_off: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_delete_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21887,7 +21845,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.times_off.by_timesOff_id(timeOff_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_get_times_off: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_get_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21909,7 +21867,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).schedule.times_off.by_timesOff_id(timeOff_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_schedule_update_times_off: {error_text(e)}")
+            logger.error("Error in users_joined_teams_schedule_update_times_off: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21930,7 +21888,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).send_activity_notification.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_joined_teams_team_send_activity_notification: {error_text(e)}")
+            logger.error("Error in users_user_joined_teams_team_send_activity_notification: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21951,7 +21909,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).tags.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_create_tags: {error_text(e)}")
+            logger.error("Error in users_joined_teams_create_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -21972,7 +21930,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_delete_tags: {error_text(e)}")
+            logger.error("Error in users_joined_teams_delete_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22017,7 +21975,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_get_tags: {error_text(e)}")
+            logger.error("Error in users_joined_teams_get_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22039,7 +21997,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_update_tags: {error_text(e)}")
+            logger.error("Error in users_joined_teams_update_tags: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22061,7 +22019,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).members.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_tags_create_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_tags_create_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22083,7 +22041,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).members.by_membership_id(teamworkTagMember_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_tags_delete_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_tags_delete_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22129,7 +22087,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).members.by_membership_id(teamworkTagMember_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_tags_get_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_tags_get_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22152,7 +22110,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).tags.by_tag_id(teamworkTag_id).members.by_membership_id(teamworkTagMember_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_tags_update_members: {error_text(e)}")
+            logger.error("Error in users_joined_teams_tags_update_members: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22196,7 +22154,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).joined_teams.by_joinedTeam_id(team_id).template.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_joined_teams_get_template: {error_text(e)}")
+            logger.error("Error in users_joined_teams_get_template: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22239,7 +22197,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).license_details.get_teams_licensing_details.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_user_license_details_get_teams_licensing_details: {error_text(e)}")
+            logger.error("Error in users_user_license_details_get_teams_licensing_details: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22283,7 +22241,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).member_of.by_memberOf_id(directoryObject_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_get_member_of: {error_text(e)}")
+            logger.error("Error in users_get_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22327,7 +22285,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).member_of.by_memberOf_id(directoryObject_id).graph_directory_role.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_get_member_of_as_directory_role: {error_text(e)}")
+            logger.error("Error in users_get_member_of_as_directory_role: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22347,7 +22305,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).scoped_role_member_of.post(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_create_scoped_role_member_of: {error_text(e)}")
+            logger.error("Error in users_create_scoped_role_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22367,7 +22325,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).scoped_role_member_of.by_scopedRoleMemberOf_id(scopedRoleMembership_id).delete()
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_delete_scoped_role_member_of: {error_text(e)}")
+            logger.error("Error in users_delete_scoped_role_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22411,7 +22369,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).scoped_role_member_of.by_scopedRoleMemberOf_id(scopedRoleMembership_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_get_scoped_role_member_of: {error_text(e)}")
+            logger.error("Error in users_get_scoped_role_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22432,7 +22390,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).scoped_role_member_of.by_scopedRoleMemberOf_id(scopedRoleMembership_id).patch(body=body)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_update_scoped_role_member_of: {error_text(e)}")
+            logger.error("Error in users_update_scoped_role_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22476,7 +22434,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).transitive_member_of.by_transitiveMemberOf_id(directoryObject_id).get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_get_transitive_member_of: {error_text(e)}")
+            logger.error("Error in users_get_transitive_member_of: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22520,7 +22478,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).transitive_member_of.by_transitiveMemberOf_id(directoryObject_id).graph_directory_role.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_get_transitive_member_of_as_directory_role: {error_text(e)}")
+            logger.error("Error in users_get_transitive_member_of_as_directory_role: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 
@@ -22564,7 +22522,7 @@ class TeamsDataSource:
             response = await self.client.users.by_user_id(user_id).transitive_member_of.by_transitiveMemberOf_id(directoryObject_id).graph_group.get(request_configuration=config)
             return self._handle_teams_response(response)
         except Exception as e:
-            logger.error(f"Error in users_get_transitive_member_of_as_group: {error_text(e)}")
+            logger.error("Error in users_get_transitive_member_of_as_group: %s", failure_reason(e))
             return TeamsResponse(success=False, error=str(e))
 
 

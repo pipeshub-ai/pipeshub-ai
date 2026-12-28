@@ -14,7 +14,7 @@ esac
 rm -rf "$out/node" "$out/app/backend"; mkdir -p "$out/node/bin" "$out/app/backend/src"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 tar xJf "$(fetch "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-$plat.tar.xz" "$sum" "node-v$NODE_VERSION-$plat.tar.xz")" -C "$work"
-cp "$work/node-v$NODE_VERSION-$plat/bin/node" "$out/node/bin/node"; cp "$work/node-v$NODE_VERSION-$plat/LICENSE" "$out/node/"
+cp "$work/node-v$NODE_VERSION-$plat/LICENSE" "$out/node/"
 export PATH="$work/node-v$NODE_VERSION-$plat/bin:$PATH"
 # tsc over the whole API (and next build) outgrows the default ~2 GB heap; the build machines have more.
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}"
@@ -30,7 +30,11 @@ cp -R "$work/api/node_modules" "$out/app/backend/dist/node_modules"
 mkdir -p "$out/app/backend/src/modules/api-docs" && cp "$work/api/src/modules/api-docs/pipeshub-openapi.yaml" "$out/app/backend/src/modules/api-docs/"
 
 cp -R "$repo/frontend" "$work/ui"; rm -rf "$work/ui/node_modules" "$work/ui/.next" "$work/ui/out"
+# next build type-checks these too, and legacy-peer-deps leaves out the @testing-library/dom they need (.dockerignore, for the image).
+rm -f "$work/ui"/vitest.{config,setup}.ts
 (cd "$work/ui" && npm config set legacy-peer-deps true --location=project && npm ci --no-audit --no-fund && ELECTRON_STATIC=1 npm run build) >/dev/null
 cp -R "$work/ui/out" "$out/app/backend/dist/public"
+# Last: bundle.sh takes this file as the sign that everything above was built.
+cp "$work/node-v$NODE_VERSION-$plat/bin/node" "$out/node/bin/node"
 "$out/node/bin/node" --version
 du -sh "$out/node" "$out/app/backend"

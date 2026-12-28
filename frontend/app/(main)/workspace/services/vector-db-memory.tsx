@@ -27,6 +27,11 @@ export function shouldWarnAboutVectorDbMemory(
   );
 }
 
+/** The index fits, but part of what every search reads sits on disk: a layout warning, with no figures to quote. */
+export function isVectorDbLayoutCold(report: VectorDbMemoryReport | null | undefined): boolean {
+  return report?.status === 'layout_cold';
+}
+
 export function formatGigabytes(bytes: number, locale: string): string {
   return new Intl.NumberFormat(locale, { maximumFractionDigits: 1, minimumFractionDigits: 1 }).format(
     bytes / GIB,
@@ -35,16 +40,24 @@ export function formatGigabytes(bytes: number, locale: string): string {
 
 export function VectorDbMemoryWarning({ report }: { report: VectorDbMemoryReport | null }) {
   const { t, i18n } = useTranslation();
-  if (!shouldWarnAboutVectorDbMemory(report)) return null;
-
-  const values = {
-    needed: formatGigabytes(report.neededBytes, i18n.language),
-    available: formatGigabytes(report.availableBytes, i18n.language),
-  };
-  const message =
-    report.availableSource === 'host'
-      ? t('workspace.services.vectorDbMemory.messageHost', values)
-      : t('workspace.services.vectorDbMemory.message', values);
+  let title: string;
+  let message: string;
+  if (shouldWarnAboutVectorDbMemory(report)) {
+    const values = {
+      needed: formatGigabytes(report.neededBytes, i18n.language),
+      available: formatGigabytes(report.availableBytes, i18n.language),
+    };
+    title = t('workspace.services.vectorDbMemory.title');
+    message =
+      report.availableSource === 'host'
+        ? t('workspace.services.vectorDbMemory.messageHost', values)
+        : t('workspace.services.vectorDbMemory.message', values);
+  } else if (isVectorDbLayoutCold(report)) {
+    title = t('workspace.services.vectorDbMemory.layoutColdTitle');
+    message = t('workspace.services.vectorDbMemory.layoutColdMessage');
+  } else {
+    return null;
+  }
 
   return (
     <Flex
@@ -63,7 +76,7 @@ export function VectorDbMemoryWarning({ report }: { report: VectorDbMemoryReport
       </Box>
       <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
         <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-          {t('workspace.services.vectorDbMemory.title')}
+          {title}
         </Text>
         <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '16px' }}>
           {message}

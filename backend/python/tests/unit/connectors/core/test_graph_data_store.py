@@ -104,6 +104,7 @@ def mock_graph_provider():
     provider.upsert_sync_point = AsyncMock()
     provider.remove_sync_point = AsyncMock()
     provider.get_all_orgs = AsyncMock(return_value=[])
+    provider.get_org_apps = AsyncMock(return_value=[])
     provider.get_record_by_conversation_index = AsyncMock(return_value=None)
     provider.get_record_by_weburl = AsyncMock(return_value=None)
     provider.get_records_by_parent = AsyncMock(return_value=[])
@@ -675,7 +676,12 @@ class TestGraphTransactionStore:
     @pytest.mark.asyncio
     async def test_get_user_by_user_id(self, tx_store, mock_graph_provider) -> None:
         await tx_store.get_user_by_user_id("user1")
-        mock_graph_provider.get_user_by_user_id.assert_awaited_once_with("user1", raise_on_error=False)
+        mock_graph_provider.get_user_by_user_id.assert_awaited_once_with("user1", raise_on_error=False, transaction="txn-123")
+
+    @pytest.mark.asyncio
+    async def test_get_org_apps(self, tx_store, mock_graph_provider) -> None:
+        await tx_store.get_org_apps("org1")
+        mock_graph_provider.get_org_apps.assert_awaited_once_with("org1", active_only=False, transaction="txn-123")
 
     @pytest.mark.asyncio
     async def test_delete_record_by_external_id(self, tx_store, mock_graph_provider) -> None:
@@ -849,6 +855,20 @@ class TestGraphTransactionStore:
         users = [MagicMock(connector_id="c1")]
         await tx_store.batch_upsert_app_users(users, "org-1")
         mock_graph_provider.batch_upsert_app_users.assert_awaited_once_with(users, transaction="txn-123", org_id="org-1")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("app", "written"), [
+        (None, False), ({"_key": "c1", "status": "DELETING"}, False), ({"_key": "c1", "status": None}, True),
+    ])
+    async def test_the_all_team_is_linked_to_a_live_connector_only(self, tx_store, mock_graph_provider, app, written) -> None:
+        """Like the app users: linking the team to a connector already gone writes its app back."""
+        mock_graph_provider.get_document = AsyncMock(return_value=app)
+        mock_graph_provider.ensure_team_app_edge = AsyncMock()
+        await tx_store.ensure_team_app_edge("c1", "org-1")
+        mock_graph_provider.get_document.assert_awaited_once_with(
+            "c1", CollectionNames.APPS.value, transaction="txn-123", raise_on_error=True,
+        )
+        assert mock_graph_provider.ensure_team_app_edge.await_count == int(written)
 
     @pytest.mark.asyncio
     async def test_get_first_user_with_permission_to_node(self, tx_store, mock_graph_provider) -> None:

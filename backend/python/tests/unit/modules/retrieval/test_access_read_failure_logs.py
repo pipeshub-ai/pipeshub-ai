@@ -46,6 +46,9 @@ from tests.unit.modules.retrieval.test_narrow_access_fallback import (
     _service as _narrow_service,
 )
 
+# These tests describe the container path, which a deployment turns on.
+pytestmark = pytest.mark.usefixtures("container_filter_on")
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 

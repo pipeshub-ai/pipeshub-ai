@@ -38,7 +38,8 @@ describe('stream relay: what reaches the browser', () => {
       'TOOL_CALL_START', 'status',
     ])
     expect([...RELAYED_CUSTOM_EVENTS].sort()).to.deep.equal([
-      'artifact', 'ask_user_question', 'message_discarded', 'retrieval_context', 'run_usage', 'tool_unavailable', 'tools_unavailable',
+      'artifact', 'ask_user_question', 'message_discarded', 'retrieval_context', 'run_usage', 'tool_call_allowed', 'tool_unavailable',
+      'tools_unavailable',
     ])
   })
 

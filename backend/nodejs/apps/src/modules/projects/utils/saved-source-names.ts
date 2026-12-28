@@ -9,10 +9,14 @@ export const PROJECT_SOURCE_KEYS = [
   'records',
 ] as const;
 
+/** Starts the id that stands for a source the caller can't open (`sourceHandle`). */
+export const SOURCE_HANDLE_PREFIX = 'hidden-';
+
+export const isSourceHandle = (id: string): boolean =>
+  id.startsWith(SOURCE_HANDLE_PREFIX);
+
 /**
- * A saved source sent back without a name (the caller was sent it nameless, because they can't open it) keeps the
- * name saved for it: an edit by someone who can't open a source neither learns nor loses its name. A new source still
- * needs one. Returns the entries to save, or the first id that has no name to keep.
+ * A saved source sent back without a name keeps the name saved for it. A new source needs one. Returns the entries to save, or the first id that has no name to keep.
  */
 export function keepSavedSourceNames(
   incoming: IProjectAppliedFilters,

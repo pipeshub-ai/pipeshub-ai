@@ -18,6 +18,7 @@ import pytest
 
 from app.connectors.sources.gitlab import repos as repos_module
 from app.connectors.sources.gitlab.walk_state import read_walk, save_walk
+from app.utils.logger import log_record_fields
 
 from .test_gitlab_sim_git_listing import blob
 
@@ -67,6 +68,12 @@ async def stored_blobs(world, p) -> Counter:
 
 def expected_blobs(world, p) -> set[str]:
     return {blob(p, path) for path in world.code_tree(p) if not path.startswith(".")}
+
+
+def run_end(world) -> tuple[str, dict[str, object]]:
+    """The level and the fields of the last run's own closing line."""
+    end = [r for r in world.logs.records if r.getMessage() == "sync_run.end"][-1]
+    return end.levelname, log_record_fields(end)
 
 
 async def walk_state(world, p):  # noqa: ANN201
@@ -224,7 +231,7 @@ async def test_a_project_that_spent_its_time_leaves_the_others_their_turn(world,
     assert "time share" in str(error)
     by_level = [(r.levelname, r.getMessage()) for r in world.logs.records]
     assert ("WARNING", f"GitLab sync paused: {error}") in by_level, "a planned stop is logged as a pause"
-    assert not [m for level, m in by_level if level == "ERROR" and m.startswith("Error in GitLab sync")], "and not as a failure"
+    assert run_end(world)[0] == "WARNING", "and not as an error"
     assert expected_blobs(world, small) <= set(await stored_blobs(world, small)), "the other project synced in the same run"
     partial = set(await stored_blobs(world, big))
     assert partial and partial < expected_blobs(world, big), "the big project stopped part-way"
@@ -250,8 +257,10 @@ async def test_a_pause_beside_a_real_problem_is_still_logged_as_an_error(world, 
     monkeypatch.setattr(projects, "sync_all_projects", with_a_problem)
     error = await world.sync(index=False, expect_error=True)
     assert "time share" in str(error) and "something else" in str(error)
-    levels = {r.levelname for r in world.logs.records if r.getMessage().startswith(("Error in GitLab sync", "GitLab sync paused"))}
-    assert levels == {"ERROR"}, "a pause that comes with a real problem is not told as a mere pause"
+    assert not [m for m in world.logs.messages() if m.startswith("GitLab sync paused")], "a pause that comes with a real problem is not told as a mere pause"
+    level, end = run_end(world)
+    assert level in ("WARNING", "ERROR") and end["outcome"] == "failure", "the run is reported as failed"
+    assert "something else could not be read" in str(end["error_message"]), "and its line names the problem"
 
 
 # ---------------------------------------------------------------------------------------------------------- git listing
@@ -389,6 +398,8 @@ async def test_the_chunk_size_is_what_bounds_the_calls(world, org, monkeypatch) 
 
 
 @pytest.mark.git
+# stress: backend-matrix deselects it (-m "not stress"), where a skip would fail the job; by hand: GITLAB_SIM_SCALE=1 pytest -m stress
+@pytest.mark.stress
 @pytest.mark.skipif(not os.environ.get("GITLAB_SIM_SCALE"), reason="manual 10,000-file timing run: set GITLAB_SIM_SCALE=1 (no CI job selects it)")
 async def test_ten_thousand_files_at_once_cost_no_more_than_ten_pushes_of_a_thousand(world, org) -> None:
     """Records the time of one 10,000-file push against ten of 1,000 (about 8 minutes on glsim). A run by hand, not a gate: the

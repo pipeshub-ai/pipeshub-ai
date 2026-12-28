@@ -12,10 +12,10 @@ import { AguiFrame, Audience } from '../../../../src/modules/agent-harness/proje
 import { RunProjector } from '../../../../src/modules/agent-harness/projection/run-projector';
 import { foldTimeline } from '../../../../src/modules/agent-harness/projection/timeline';
 import { buildParts } from '../../../../src/modules/agent-harness/projection/transcript';
-import { projectorContext, readJournal } from '../../../contracts/support/durable';
+import { eventsThrough, projectorContext, readJournal } from '../../../contracts/support/durable';
 
 const base = readJournal('agent_quick_tool_call');
-const asked = base.events.filter((e) => e.seq <= 12);
+const asked = eventsThrough(base, 'model.response');
 const last = asked[asked.length - 1] as JournalEvent;
 const IX = 'ix.approve.t1.0';
 
@@ -48,15 +48,15 @@ const values = (frames: AguiFrame[], name: string): Array<Record<string, unknown
 
 describe('agent-harness projection: interaction anchors and waiting (UXINT)', () => {
   it('UXI-1: the live card carries its journal seq and batch; the saved part carries the same', () => {
-    const events = [...asked, requested(13), resolved(14)];
+    const events = [...asked, requested(last.seq + 1), resolved(last.seq + 2)];
     const [card] = values(project(events), 'approval_requested');
-    expect(card).to.include({ interactionId: IX, toolCallId: 'call-search', seq: 13, afterTurns: 1 });
+    expect(card).to.include({ interactionId: IX, toolCallId: 'call-search', seq: last.seq + 1, afterTurns: 1 });
     const part = buildParts(foldTimeline(events, base.runId)).find((p) => p['type'] === 'approval');
-    expect(part).to.include({ interactionId: IX, toolCallId: 'call-search', seq: 13, afterTurns: 1, status: 'approved' });
+    expect(part).to.include({ interactionId: IX, toolCallId: 'call-search', seq: last.seq + 1, afterTurns: 1, status: 'approved' });
   });
 
   it('UXI-2: the open count follows each request and decision, in journal order after the card', () => {
-    const frames = project([...asked, requested(13), resolved(14)]);
+    const frames = project([...asked, requested(last.seq + 1), resolved(last.seq + 2)]);
     const names = frames
       .filter((f) => f.type === 'CUSTOM' && /approval_|interaction_waiting/.test(String(f['name'])))
       .map((f) => String(f['name']));
@@ -70,10 +70,10 @@ describe('agent-harness projection: interaction anchors and waiting (UXINT)', ()
   it('UXI-3: the run suspended on the card is paused; claimed again it is not (D5)', () => {
     const frames = project([
       ...asked,
-      requested(13),
-      event(14, 'run.suspended', 'node', { reason: 'approval', interactionId: IX }),
-      resolved(15),
-      event(16, 'run.claimed', 'node', { attempt: 2, fence: 2, leaseMs: 1000 }),
+      requested(last.seq + 1),
+      event(last.seq + 2, 'run.suspended', 'node', { reason: 'approval', interactionId: IX }),
+      resolved(last.seq + 3),
+      event(last.seq + 4, 'run.claimed', 'node', { attempt: 2, fence: 2, leaseMs: 1000 }),
     ]);
     expect(values(frames, 'interaction_waiting')).to.deep.equal([
       { count: 1, paused: false },
@@ -84,16 +84,16 @@ describe('agent-harness projection: interaction anchors and waiting (UXINT)', ()
   });
 
   it('UXI-4: a suspension that waits on no approval says nothing', () => {
-    const frames = project([...asked, event(13, 'run.suspended', 'node', { reason: 'timer' })]);
+    const frames = project([...asked, event(last.seq + 1, 'run.suspended', 'node', { reason: 'timer' })]);
     expect(values(frames, 'interaction_waiting')).to.deep.equal([]);
   });
 
   it('UXI-5: a shared viewer gets the count only, never the card', () => {
-    const frames = project([...asked, requested(13)], 'shared');
+    const frames = project([...asked, requested(last.seq + 1)], 'shared');
     expect(values(frames, 'approval_requested')).to.deep.equal([]);
     expect(values(frames, 'interaction_waiting')).to.deep.equal([{ count: 1, paused: false }]);
     for (const audience of ['external', 'slack'] as const) {
-      expect(values(project([...asked, requested(13)], audience), 'interaction_waiting'), audience).to.deep.equal([]);
+      expect(values(project([...asked, requested(last.seq + 1)], audience), 'interaction_waiting'), audience).to.deep.equal([]);
     }
   });
 

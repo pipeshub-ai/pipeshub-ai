@@ -42,6 +42,7 @@ import {
   updateUserQueryContent,
   retireMessagesById,
   getMessages,
+  olderMessagesWindow,
   appendMessageFeedback,
   attachMessages,
   ownerIdOf,
@@ -72,6 +73,7 @@ const savePartialConversation = onDoc(utilsModule.savePartialConversation)
 import { InternalServerError, BadRequestError } from '../../../../src/libs/errors/http.errors'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import { settlesAt } from '../../../helpers/settles-at'
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { labelContentHash } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
@@ -333,23 +335,27 @@ describe('Enterprise Search Utils', () => {
       expect(conversationTitleFromQuery(query)).to.equal('What does this cover?')
     })
 
-    it('falls back to the excerpt when there is no follow-up', () => {
-      const query = 'Quoted excerpt:\n"""\nonly this\n"""\n\n'
-      expect(conversationTitleFromQuery(query)).to.equal('only this')
+    it('leaves a chat untitled when nothing follows the quote', () => {
+      for (const query of [
+        'Quoted excerpt:\n"""\nonly this\n"""\n\n',
+        'Quoted excerpt:\n"""\nonly this\n"""\n\n  \n',
+        `${QUOTED_SELECTION_HEADER}${QUOTED_SELECTION_FOOTER}`,
+        // As stored: trimmed.
+        'Quoted excerpt:\n"""\nonly this\n"""',
+        'Quoted excerpt:\n"""\na\n"""\n\nonly this\n"""',
+      ]) {
+        expect(conversationTitleFromQuery(query), query).to.equal('Untitled')
+      }
     })
 
-    it('falls back to the wrapped raw query when excerpt and follow-up are empty', () => {
-      const query = `${QUOTED_SELECTION_HEADER}${QUOTED_SELECTION_FOOTER}`
-      expect(conversationTitleFromQuery(query)).to.equal(
-        query.replace(/\s+/g, ' ').trim().slice(0, 100),
-      )
+    it('leaves a chat untitled when the quote never closes', () => {
+      expect(conversationTitleFromQuery(`${QUOTED_SELECTION_HEADER}no closing footer`)).to.equal('Untitled')
     })
 
-    it('treats a header without a closing footer as a plain query', () => {
-      const query = `${QUOTED_SELECTION_HEADER}no closing footer`
-      expect(conversationTitleFromQuery(query)).to.equal(
-        query.replace(/\s+/g, ' ').trim().slice(0, 100),
-      )
+    it('titles by what follows the last closing mark when the excerpt holds the mark itself', () => {
+      const excerpt = 'def plan():\n"""\nCANARY\n"""\n\nreturn "CANARY"'
+      expect(conversationTitleFromQuery(`${QUOTED_SELECTION_HEADER}${excerpt}${QUOTED_SELECTION_FOOTER}Is this right?`)).to.equal('Is this right?')
+      expect(conversationTitleFromQuery(`${QUOTED_SELECTION_HEADER}${excerpt}${QUOTED_SELECTION_FOOTER}`)).to.equal('Untitled')
     })
 
     it('returns an empty title when the query is not a string', () => {
@@ -382,6 +388,7 @@ describe('Enterprise Search Utils', () => {
       expect(QUOTED_SELECTION_FOOTER).to.equal('\n"""\n\n')
       expect(frontend).to.include("QUOTED_SELECTION_HEADER = 'Quoted excerpt:\\n\"\"\"\\n'")
       expect(frontend).to.include("QUOTED_SELECTION_FOOTER = '\\n\"\"\"\\n\\n'")
+      expect(frontend).to.include("UNTITLED_CHAT = 'Untitled'")
     })
   })
 
@@ -410,6 +417,11 @@ describe('Enterprise Search Utils', () => {
     it('should include modelInfo.chatMode when chatMode is provided', () => {
       const result = buildUserQueryMessage('What is AI?', undefined, 'deep')
       expect(result.modelInfo).to.deep.equal({ chatMode: 'deep' })
+    })
+
+    it('should keep the reasoning effort the question was sent with', () => {
+      const result = buildUserQueryMessage('What is AI?', undefined, 'deep', undefined, undefined, undefined, 'high')
+      expect(result.modelInfo).to.deep.equal({ chatMode: 'deep', reasoningEffort: 'high' })
     })
 
     it('should not include modelInfo when chatMode is absent', () => {
@@ -1283,15 +1295,15 @@ describe('Enterprise Search Utils', () => {
   // sortMessages
   // -----------------------------------------------------------------------
   describe('sortMessages', () => {
-    it('should sort messages by createdAt ascending by default', () => {
+    it('keeps the stored order by default, whatever the times say', () => {
       const messages: any[] = [
         { createdAt: new Date('2024-01-02'), content: 'second' },
         { createdAt: new Date('2024-01-01'), content: 'first' },
       ]
       const result = sortMessages(messages, { field: 'createdAt' })
 
-      expect(result[0]!.content).to.equal('first')
-      expect(result[1]!.content).to.equal('second')
+      expect(result[0]!.content).to.equal('second')
+      expect(result[1]!.content).to.equal('first')
     })
 
     it('should handle empty array', () => {
@@ -1422,6 +1434,13 @@ describe('Enterprise Search Utils', () => {
   // buildConversationResponse
   // -----------------------------------------------------------------------
   describe('buildConversationResponse', () => {
+    it('says a chat is temporary, and nothing for any other', () => {
+      const page = { page: 1, limit: 20, skip: 0, totalMessages: 0, hasNextPage: false, hasPrevPage: false }
+      const chat: any = { _id: 'conv-1', userId: VALID_OID, orgId: VALID_OID2, initiator: new mongoose.Types.ObjectId(VALID_OID), sharedWith: [] }
+      expect(buildConversationResponse({ ...chat, isTemporary: true }, VALID_OID, page, []).isTemporary).to.equal(true)
+      expect(buildConversationResponse({ ...chat, isTemporary: false }, VALID_OID, page, []).isTemporary).to.equal(undefined)
+    })
+
     it('should build response from conversation document', () => {
       const initiatorId = new mongoose.Types.ObjectId(VALID_OID)
       const conversation: any = {
@@ -1524,6 +1543,7 @@ describe('Enterprise Search Utils', () => {
         sharedWith: [{ userId: VALID_OID2, accessLevel: 'read' }],
         status: 'Failed',
         failReason: reason,
+        conversationErrors: [{ message: reason, requestedBy: VALID_OID }],
         createdAt: new Date(),
       }
       const pagination = {
@@ -2070,17 +2090,17 @@ describe('Enterprise Search Utils', () => {
       stubSessionWrite()
     })
 
-    it('should replace the message by id with an error, preserving its identity', async () => {
+    it('should replace an earlier failure by id with an error, preserving its identity', async () => {
       const originalId = new mongoose.Types.ObjectId()
       const existingMessage = {
         _id: originalId,
         sessionId: 'conv-1',
         orgId: 'org-1',
         seq: 2,
-        messageType: 'bot_response',
-        content: 'old answer',
+        messageType: 'error',
+        content: 'old failure',
       }
-      const { findByIdStub, findOneAndReplaceStub } = stubUpdateMessageById(existingMessage)
+      const { findOneAndReplaceStub } = stubUpdateMessageById(existingMessage)
 
       // A stored conversation always carries its org; the write runs as it.
       const mockConversation: any = {
@@ -2093,8 +2113,7 @@ describe('Enterprise Search Utils', () => {
 
       await inOrg('org-1', () => replaceMessageWithError(mockConversation, originalId, 'Error in regeneration'))
 
-      expect(findByIdStub.calledOnce).to.be.true
-      expect(findOneAndReplaceStub.calledOnce).to.be.true
+            expect(findOneAndReplaceStub.calledOnce).to.be.true
       const replacement = findOneAndReplaceStub.firstCall.args[1]
       expect(replacement!.messageType).to.equal('error')
       expect(replacement!.content).to.equal('Error in regeneration')
@@ -2289,7 +2308,7 @@ describe('Enterprise Search Utils', () => {
       const error = new Error('Stream broke')
 
       await handleRegenerationError(
-        res, error, null, null, 'conv-1', null, 'req-1', 'stream_error', undefined, reader
+        res, error, null, null, 'conv-1', null, 'req-1', 'stream_error', undefined, undefined, undefined, undefined, reader
       )
 
       expect(res.write.calledOnce).to.be.true
@@ -2310,7 +2329,7 @@ describe('Enterprise Search Utils', () => {
       }
 
       await handleRegenerationError(
-        res, error, mockConv, null, VALID_OID, null, 'req-1', 'regen_error', undefined, reader
+        res, error, mockConv, null, VALID_OID, null, 'req-1', 'regen_error', undefined, undefined, undefined, undefined, reader
       )
 
       expect(res.write.calledOnce).to.be.true
@@ -2341,7 +2360,7 @@ describe('Enterprise Search Utils', () => {
       // As the request would run it: in its user's org.
       await asRequestUser({ userId: 'author-1', orgId: VALID_OID2 }, () =>
         handleRegenerationError(
-          res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'regen_error', undefined, reader
+          res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'regen_error', undefined, undefined, undefined, undefined, reader
         ),
       )
 
@@ -2371,7 +2390,7 @@ describe('Enterprise Search Utils', () => {
       stubGetMessagesChain([])
 
       await inOrg('org-1', () => handleRegenerationError(
-        res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'stream_error', undefined, reader
+        res, error, mockConv, messageId, sessionId.toString(), null, 'req-1', 'stream_error', undefined, undefined, undefined, undefined, reader
       ))
 
       const saved = JSON.stringify(findOneAndReplaceStub.firstCall.args)
@@ -3094,14 +3113,14 @@ describe('Enterprise Search Utils - coverage', () => {
   // sortMessages
   // -----------------------------------------------------------------------
   describe('sortMessages', () => {
-    it('should sort by createdAt field', () => {
+    it('keeps the stored order for createdAt', () => {
       const messages = [
         { createdAt: new Date('2024-02-01'), content: 'b' },
         { createdAt: new Date('2024-01-01'), content: 'a' },
       ]
       const result = sortMessages(messages as any, { field: 'createdAt' })
-      expect(result[0]!.content).to.equal('a')
-      expect(result[1]!.content).to.equal('b')
+      expect(result[0]!.content).to.equal('b')
+      expect(result[1]!.content).to.equal('a')
     })
 
     it('should handle null createdAt gracefully', () => {
@@ -4070,6 +4089,15 @@ describe('chatSessions helpers', () => {
     expect(attached.messages[0].content).to.equal('hi')
   })
 
+  it('attachMessages never returns the author the parts registry keeps for a copied turn (review of #8109)', () => {
+    const attached = attachMessages({ _id: 's', title: 't' }, [
+      { _id: 'm1', messageType: 'user_query', content: 'hi', metadata: { partAuthorId: 'alice', processingTimeMs: 5 } },
+      { _id: 'm2', messageType: 'user_query', content: 'ho', metadata: { partAuthorId: 'alice' } },
+    ])
+    expect(attached.messages[0].metadata).to.deep.equal({ processingTimeMs: 5 })
+    expect(attached.messages[1]).to.not.have.property('metadata')
+  })
+
   it('attachMessages shows the conversation as the conversation view gives it to the viewer, unless asked for it as stored', () => {
     const viewers: Array<string | undefined> = []
     useConversationExtensions({
@@ -4086,6 +4114,9 @@ describe('chatSessions helpers', () => {
         viewSources: (rows) => Promise.resolve(rows),
         rowShownTo: () => Promise.resolve(true),
         viewOthersRow: (view) => view,
+        runReads: (rows) => Promise.resolve(rows.map(() => undefined)),
+        addedText: (text) => text,
+        viewWriter: (row) => row,
       },
     })
     try {
@@ -4115,6 +4146,9 @@ describe('chatSessions helpers', () => {
         viewSources: (rows) => Promise.resolve(rows),
         rowShownTo: () => Promise.resolve(true),
         viewOthersRow: (view) => view,
+        runReads: (rows) => Promise.resolve(rows.map(() => undefined)),
+        addedText: (text) => text,
+        viewWriter: (row) => row,
       },
     })
     try {
@@ -4136,6 +4170,44 @@ describe('chatSessions helpers', () => {
     expect(await getMessages(new mongoose.Types.ObjectId(), { orgId: new mongoose.Types.ObjectId(), limit: 0 })).to.deep.equal([])
     expect(await getMessages(new mongoose.Types.ObjectId(), { orgId: new mongoose.Types.ObjectId(), limit: -1 })).to.deep.equal([])
     expect(findStub.called).to.be.false
+  })
+
+  it('getMessages reads a page of a counted conversation from its nearer end, the same rows oldest first', async () => {
+    const total = 95
+    const rows = Array.from({ length: total }, (_, seq) => ({ _id: `m${seq}`, seq }))
+    let left: typeof rows = []
+    let passedOver = 0
+    const chain: any = {
+      sort: ({ seq }: { seq: number }) => {
+        left = seq === -1 ? [...rows].reverse() : [...rows]
+        return chain
+      },
+      skip: (n: number) => {
+        passedOver = Math.max(passedOver, n)
+        left = left.slice(n)
+        return chain
+      },
+      limit: (n: number) => {
+        left = left.slice(0, n)
+        return chain
+      },
+      select: () => chain,
+      lean: () => chain,
+      exec: async () => left,
+    }
+    sinon.stub(ChatSessionMessage, 'find').returns(chain)
+    const read = async (window: { skip: number; limit: number; total?: number }) =>
+      (await getMessages(new mongoose.Types.ObjectId(), { orgId: new mongoose.Types.ObjectId(), ...window })).map(
+        (m: { _id: unknown }) => m._id,
+      )
+    for (let page = 1; page <= 5; page += 1) {
+      const window = olderMessagesWindow(total, page, 20)
+      const expected = rows.slice(window.skip, window.skip + window.limit).map((m) => m._id)
+      expect(await read(window), `page ${page}, not counted`).to.deep.equal(expected)
+      passedOver = 0
+      expect(await read({ ...window, total }), `page ${page}, counted`).to.deep.equal(expected)
+      expect(passedOver, `page ${page}: rows passed over`).to.be.at.most(total / 2)
+    }
   })
 
   it('appendMessages hands concurrent callers disjoint seq blocks', async () => {
@@ -4226,11 +4298,15 @@ describe('chatSessions helpers', () => {
     const updateStub = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves({} as any)
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
-    const files = [{ recordId: 'rec-1', recordName: 'a.pdf' }]
-    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, files))
-    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, []))
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: files }, $inc: { contentRev: 1 } })
-    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [] }, $inc: { contentRev: 1 } })
+    const stored = { attachments: [{ recordId: 'rec-1' }, { recordId: 'rec-2' }], filesPutBy: [{ recordId: 'rec-2', userId: 'ann' }] }
+    sinon.stub(ChatSessionMessage, 'findOne').returns({ session: () => ({ lean: async () => stored }) } as any)
+    const attachments = [{ recordId: 'rec-1', recordName: 'a.pdf' }, { recordId: 'rec-2' }, { recordId: 'rec-3' }]
+    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, { attachments, putBy: 'eve' }))
+    await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, { attachments: [], putBy: 'eve' }))
+    // Files it had stay whose they were; the new one is the editor's.
+    const filesPutBy = [{ recordId: 'rec-2', userId: 'ann' }, { recordId: 'rec-3', userId: 'eve' }]
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments, filesPutBy }, $inc: { contentRev: 1 } })
+    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [], filesPutBy: [] }, $inc: { contentRev: 1 } })
   })
 
   it('updateUserQueryContent returns null when the row is not a user_query', async () => {
@@ -4263,17 +4339,25 @@ describe('chatSessions helpers', () => {
     return { chain, find: sinon.stub(ChatSession, 'find').returns(chain) }
   }
 
-  /** `ChatSessionMessage.find` as the content search reads the caller's own matching answers: these rows. */
-  const answerMatches = (rows: unknown[] = []): sinon.SinonStub => {
+  /** `ChatSessionMessage.find` as the content search reads the caller's own matching answers (`rows`), then their turns. */
+  const answerMatches = (rows: unknown[] = [], turns: unknown[] = rows): sinon.SinonStub => {
     const chain: any = {
       sort: sinon.stub().returnsThis(),
       limit: sinon.stub().returnsThis(),
       select: sinon.stub().returnsThis(),
+      populate: sinon.stub().returnsThis(),
       lean: sinon.stub().returnsThis(),
-      exec: sinon.stub().resolves(rows),
+      cursor: async function* () {
+        yield* rows
+      },
+      exec: sinon.stub().resolves(turns),
     }
     return sinon.stub(ChatSessionMessage, 'find').returns(chain)
   }
+
+  /** The chats as the reader check reads them: the caller's own. */
+  const chatsOf = (fields: Record<string, unknown> = {}) => async (orgId: string, ids: readonly string[]) =>
+    new Map(ids.map((id) => [id, { _id: id, orgId, userId: VALID_OID, ...fields }]))
 
   /** A list part the content search narrows: the caller's own chats, under the default policy. */
   const OWN_PART = {
@@ -4355,6 +4439,7 @@ describe('chatSessions helpers', () => {
       return {
         _id: new mongoose.Types.ObjectId(),
         sessionId,
+        seq: 2,
         messageType: 'bot_response',
         requestedBy: new mongoose.Types.ObjectId(owner),
         labelVer,
@@ -4368,8 +4453,17 @@ describe('chatSessions helpers', () => {
       }
     }
     const rows = [row(kept, 'rec-open'), row(lost, 'rec-lost')]
-    answerMatches(rows)
+    const questions = [kept, lost].map((sessionId) => ({
+      _id: new mongoose.Types.ObjectId(),
+      sessionId,
+      seq: 1,
+      messageType: 'user_query',
+      authorUserId: new mongoose.Types.ObjectId(owner),
+      content: 'What is it?',
+    }))
+    answerMatches(rows, [...questions, ...rows])
     configureVisibility({
+      chats: chatsOf(),
       labelRule: async () => true,
       labels: async (_org, ids) => new Map(rows.filter((r) => ids.includes(String(r._id))).map((r) => [String(r._id), r as any])),
       readable: async (_reader, ids) => ({
@@ -4385,6 +4479,96 @@ describe('chatSessions helpers', () => {
       expect(ids.map(String)).to.deep.equal([String(kept), String(lost)])
     } finally {
       resetVisibility()
+    }
+  })
+
+  describe('findSessionIdsMatchingContent finds words of an answer only where its page shows them', () => {
+    const OPEN = 'rec-open'
+    const CLOSED = 'rec-closed'
+    const cites = (recordId: string) => [{ citationId: { _id: new mongoose.Types.ObjectId(), content: 'c', metadata: { recordId } } }]
+    const source = (id: string) => ({ id, name: 'A source', nodeType: 'kb', connector: 'KB' })
+
+    interface Turn {
+      answer?: Record<string, unknown>
+      question?: Record<string, unknown>
+    }
+    /** A chat of one turn whose answer alone holds the words. */
+    const turnOfChat = ({ answer, question }: Turn) => {
+      const sessionId = new mongoose.Types.ObjectId()
+      const owner = new mongoose.Types.ObjectId(VALID_OID)
+      return {
+        sessionId,
+        rows: [
+          { _id: new mongoose.Types.ObjectId(), sessionId, seq: 1, messageType: 'user_query', content: 'What is the code?', authorUserId: owner, ...question },
+          { _id: new mongoose.Types.ObjectId(), sessionId, seq: 2, messageType: 'bot_response', content: 'It is HERON-1.', requestedBy: owner, ...answer },
+        ],
+      }
+    }
+    /** What the search for the answer's words finds, per turn given. */
+    const finds = async (
+      turns: Turn[],
+      { chat = {}, archived = 'any', labelRule = false, check }: {
+        chat?: Record<string, unknown>
+        archived?: 'any' | 'only' | 'no'
+        labelRule?: boolean
+        check?: () => Promise<never>
+      } = {},
+    ): Promise<boolean[]> => {
+      const chats = turns.map(turnOfChat)
+      ownChats(...chats.map((c) => c.sessionId))
+      ;(ChatSessionMessage.find as sinon.SinonStub).restore()
+      answerMatches(chats.map((c) => c.rows[1]), chats.flatMap((c) => c.rows))
+      sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
+      configureVisibility({
+        chats: chatsOf(chat),
+        labelRule: async () => labelRule,
+        labels: async () => new Map(),
+        // The one access check of the search: what it settles is all the views ask.
+        perRecordView: async (_reader, rows, _owner, { known }) => {
+          if (check) return check()
+          for (const id of [OPEN, CLOSED]) known!.asked.add(`i:${id}`)
+          known!.ids.add(OPEN)
+          return [...rows]
+        },
+      })
+      const found = await findSessionIdsMatchingContent(VALID_OID2, 'heron', { ownerId: VALID_OID, parts: [{ ...OWN_PART, archived }] })
+      return chats.map((c) => found.includes(String(c.sessionId)))
+    }
+    afterEach(() => resetVisibility())
+
+    for (const labelRule of [false, true]) {
+      const rule = `label rule ${labelRule ? 'on' : 'off'}`
+
+      it(`an own answer whose source is open, and not one whose source is closed (${rule})`, async () => {
+        const turns = [{}, { answer: { citations: cites(OPEN) } }, { answer: { citations: cites(CLOSED) } }]
+        expect(await finds(turns, { labelRule })).to.deep.equal([true, true, false])
+      })
+
+      it(`an answer judged by what its question names (${rule})`, async () => {
+        const naming = (kb: unknown) => ({ question: { appliedFilters: { apps: [], kb: [kb] } } })
+        // The last one is a copy: its question keeps that a source could not be opened.
+        const turns = [naming(source(OPEN)), naming(source(CLOSED)), naming({ name: 'Restricted source', redacted: true })]
+        expect(await finds(turns, { labelRule })).to.deep.equal([true, false, false])
+      })
+
+      for (const [name, chat, archived] of [
+        ['a chat handed over to the caller', { initiator: VALID_OID2, metadata: { handedOver: [{ from: VALID_OID2, seq: 0 }] } }, 'no'],
+        ['an archived chat', { isArchived: true }, 'only'],
+        ["an agent's chat", { sessionType: 'agent', agentKey: 'helper' }, 'no'],
+      ] as const) {
+        it(`${name} (${rule})`, async () => {
+          const turns = [{ answer: { citations: cites(OPEN) } }, { answer: { citations: cites(CLOSED) } }]
+          expect(await finds(turns, { chat, archived, labelRule })).to.deep.equal([true, false])
+        })
+      }
+
+      it(`no answer when the access check fails, or has not answered after two seconds (${rule})`, async () => {
+        const turns = [{ answer: { citations: cites(OPEN) } }]
+        expect(await finds(turns, { labelRule, check: () => Promise.reject(new Error('down')) })).to.deep.equal([false])
+        sinon.restore()
+        const late = await settlesAt(2000, () => finds(turns, { labelRule, check: () => new Promise<never>(() => undefined) }))
+        expect(late).to.deep.equal([false])
+      })
     }
   })
 

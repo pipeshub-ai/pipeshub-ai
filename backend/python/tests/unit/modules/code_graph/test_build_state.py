@@ -197,6 +197,51 @@ class TestLifecycle:
         assert point["lastFullEdgeBuildAt"] == 500
         assert point["edgeBuildLeaseToken"] is None
 
+    @pytest.mark.parametrize("requested", [True, False])
+    @pytest.mark.asyncio
+    async def test_a_full_sync_of_an_unchanged_repo_leaves_it_ready(self, requested) -> None:
+        """Nothing is re-indexed, so nobody asks for the build again. ``requested`` False: a build no request preceded."""
+        points = FakeSyncPoints()
+        store = _store(points)
+        if requested:
+            await store.mark_requested(ORG, CONN, REPO, 100)
+        start = await store.begin(ORG, CONN, REPO, "lease-1")
+        await store.settle_built(ORG, REPO, lease_token="lease-1", start=start,
+                                 started_at_ms=500, advance_watermark=True, full=True)
+        points.points["cursor"] = {"connectorId": CONN}
+
+        assert await points.delete_sync_points_by_connector_id(CONN) == (1, True)
+
+        state = await store.read(ORG, REPO)
+        assert graph_status(state) is GraphStatus.READY and state.last_build == 500
+
+    @pytest.mark.asyncio
+    async def test_a_build_begun_on_a_state_of_an_older_release_keeps_it_from_then_on(self) -> None:
+        points = FakeSyncPoints()
+        points.points["repo-1/code-edge-build"] = {
+            "syncPointKey": "repo-1/code-edge-build", "syncDataPointType": "codeEdgeBuild", "orgId": ORG, "connectorId": CONN,
+            "edgeBuildStatus": "ready", "lastEdgeBuildAt": 1000, "edgeBuildGeneration": 3}
+        await _store(points).begin(ORG, CONN, REPO, "lease-1")
+        assert await points.delete_sync_points_by_connector_id(CONN) == (0, True)
+
+    @pytest.mark.asyncio
+    async def test_a_build_that_found_nothing_new_records_its_check_but_keeps_the_watermark(self) -> None:
+        """A status read compares the last push with this check: without it, the push stayed newer than the kept watermark and
+        every read asked for another build that again found nothing."""
+        points = FakeSyncPoints()
+        store = _store(points)
+        await store.mark_requested(ORG, CONN, REPO, 100)
+        start = await store.begin(ORG, CONN, REPO, "lease-1")
+        assert await store.settle_built(ORG, REPO, lease_token="lease-1", start=start,
+                                        started_at_ms=500, advance_watermark=True, full=True)
+        await store.mark_requested(ORG, CONN, REPO, 600)
+        start = await store.begin(ORG, CONN, REPO, "lease-2")
+
+        assert await store.settle_built(ORG, REPO, lease_token="lease-2", start=start,
+                                        started_at_ms=700, advance_watermark=False, full=False)
+        state = await store.read(ORG, REPO)
+        assert state is not None and (state.last_build, state.last_check, state.pending) == (500, 700, False)
+
     @pytest.mark.asyncio
     async def test_a_request_landing_mid_settle_is_kept(self) -> None:
         """The read-then-write window in settle: a plain upsert cleared this request (O-6)."""

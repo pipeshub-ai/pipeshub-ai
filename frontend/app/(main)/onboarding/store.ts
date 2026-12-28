@@ -10,9 +10,9 @@ import type {
   OrgProfileFormData,
   AiModelFormData,
   EmbeddingModelFormData,
-  StorageFormData,
   SmtpFormData,
 } from './types';
+import type { StorageFormData } from '@/app/components/storage-config/types';
 
 // ===============================
 // Default Steps (server-configurable)

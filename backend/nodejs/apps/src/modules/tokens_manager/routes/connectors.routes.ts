@@ -59,6 +59,7 @@ import {
   updateConnectorInstanceFiltersSyncConfig,
   deleteConnectorInstance,
   updateConnectorInstanceName,
+  updateConnectorRecordsWhenOff,
   getOAuthAuthorizationUrl,
   handleOAuthCallback,
   getConnectorInstanceFilterOptions,
@@ -70,6 +71,7 @@ import {
   getConnectorEgressIps,
   getActiveAgentInstances,
   getConnectorStats,
+  getConnectorProgress,
   getPermissionStatus,
   getConnectorDeletionStatus,
   setPermissionFilter,
@@ -363,6 +365,8 @@ const connectLinkCompleteSchema = z.object({
   body: z.object({
     code: z.string().min(1).max(4000),
     state: z.string().min(1).max(4000),
+    // What `authorize` gave the browser that started; without it the connector service refuses the sign-in.
+    browserKey: z.string().max(200).optional(),
   }),
 });
 
@@ -540,6 +544,8 @@ const connectorToggleSchema = z.object({
     // state, which a retried request undoes.
     enabled: z.boolean().optional(),
     fullSync: z.boolean().optional(),
+    // A temporary off before a configuration save: it hides the connector's records only after 30 minutes.
+    forConfigSave: z.boolean().optional(),
     deviceId: z.string().min(1).max(255).optional(),
     deviceName: z.string().max(255).optional(),
   }),
@@ -653,9 +659,18 @@ export const getRecordBlockPositionSchema = z.object({
 });
 
 /**
+ * Schema for getting what a connector is doing now: `summary` for cards,
+ * `full` (adds the stats and why records are not searchable) for the panel.
+ */
+const getConnectorProgressSchema = z.object({
+  params: z.object({ connectorId: z.string().min(1) }),
+  query: z.object({ detail: z.enum(['summary', 'full']).optional() }),
+});
+
+/**
  * Schema for getting a record's parsed content. With no query parameters the
  * whole record is returned, as it always was; any of them asks for a budgeted
- * read (part of the record, or its Slack thread). Bounds match the query
+ * read (part of the record, or its Slack or email thread). Bounds match the query
  * service's `/records/{record_id}/read`.
  */
 const getRecordContentSchema = z.object({
@@ -1082,6 +1097,18 @@ export function createConnectorRouter(
   );
 
   /**
+   * GET /:connectorId/progress
+   * The running sync, recent runs, the last failure and indexing progress
+   */
+  router.get(
+    '/:connectorId/progress',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.CONNECTOR_READ, OAuthScopeNames.KB_READ),
+    ValidationMiddleware.validate(getConnectorProgressSchema),
+    getConnectorProgress(config),
+  );
+
+  /**
    * GET /:connectorId/permissions/status
    * How fresh the connector's permissions are. Admin only: the connector service answers
    * anyone else with the 404 of a missing connector.
@@ -1396,6 +1423,26 @@ export function createConnectorRouter(
       })
     ),
     updateConnectorInstanceName(config)
+  );
+
+  /**
+   * PUT /instances/:connectorId/records-when-off
+   * Whether the connector's records stay searchable ('keep') or are hidden ('hide') while it is off
+   */
+  router.put(
+    '/:connectorId/records-when-off',
+    authMiddleware.authenticate.bind(authMiddleware),
+    // The toggle's scope: whoever may turn the connector off decides what that off hides.
+    requireScopes(OAuthScopeNames.CONNECTOR_SYNC),
+    ValidationMiddleware.validate(
+      z.object({
+        body: z.object({ recordsWhenOff: z.enum(['keep', 'hide']) }).strict(),
+        params: z.object({
+          connectorId: z.string().min(1, 'Connector ID is required'),
+        }),
+      }),
+    ),
+    updateConnectorRecordsWhenOff(config),
   );
 
   // ============================================================================

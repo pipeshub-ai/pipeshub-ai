@@ -104,6 +104,17 @@ describe('runSyncToggleWithFeedback', () => {
     expect(onFailure).toHaveBeenCalledWith('Check the server address.');
   });
 
+  it('tells the user to sign in again when turning on a connector whose sign-in was revoked', async () => {
+    // The API refuses this turn-on until the connector is signed in again; the reason reaches the user as the server put it.
+    const refused = { type: 'VALIDATION_ERROR', statusCode: 400, message: 'Sign in again to turn this connector back on.' };
+    const onFailure = vi.fn();
+    const run = runSyncToggleWithFeedback({ ...base, direction: 'on', onFailure, action: () => failAfter(50, refused) });
+    await vi.advanceTimersByTimeAsync(50);
+    await expect(run).resolves.toBe('failed');
+    expect(onFailure).toHaveBeenCalledWith('Sign in again to turn this connector back on.');
+    expect('c1' in pending()).toBe(false);
+  });
+
   it('a handled outcome removes the progress toast', async () => {
     const run = runSyncToggleWithFeedback({ ...base, direction: 'on', action: () => after(2000, 'handled' as SyncToggleResult) });
     await vi.advanceTimersByTimeAsync(2000);

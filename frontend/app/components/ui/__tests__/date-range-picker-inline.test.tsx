@@ -165,6 +165,18 @@ describe('DateRangePicker inline', () => {
 });
 
 describe('DateRangePicker as a popover (unchanged)', () => {
+  it('a set date is a button the keyboard reaches, beside its clear button', () => {
+    render(
+      <Theme>
+        <DateRangePicker label="Date" startDate="2026-12-10" endDate="2026-12-10" dateType="on" onApply={() => {}} onClear={() => {}} />
+      </Theme>,
+    );
+    const chip = screen.getByRole('button', { name: /^Date/ });
+    expect(chip.tagName).toBe('BUTTON');
+    expect(chip.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(chip.contains(screen.getByRole('button', { name: 'Clear date' }))).toBe(false);
+  });
+
   it('still waits for Apply', () => {
     const onApply = vi.fn();
     render(

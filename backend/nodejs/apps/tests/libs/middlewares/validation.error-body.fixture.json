@@ -225,11 +225,11 @@
   "config: bad url": {
     "code": "VALIDATION_ERROR",
     "statusCode": 400,
-    "message": "Url must be a valid web address (URL).",
+    "message": "Enter a web address that starts with http:// or https://",
     "errors": [
       {
         "field": "body.url",
-        "message": "Url must be a valid web address (URL).",
+        "message": "Enter a web address that starts with http:// or https://",
         "code": "INVALID_STRING",
         "value": ""
       }

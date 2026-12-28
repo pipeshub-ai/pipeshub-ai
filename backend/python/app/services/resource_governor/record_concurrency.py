@@ -13,7 +13,8 @@ The law, first match wins (see ``PoolController._law``):
   draining, for at most a minute). The resource policy does not halve an adaptive index pool on a throttle:
   this is the one reaction. After a throttle-free window the threshold is cleared and a pool below the highest
   limit it ran cleanly at probes back toward it in halving steps, stopping at the first throttle.
-* The memory reservation ledger is the only reason records are released without pressure.
+* The memory reservation ledger is the only reason records are released without pressure. The limit it allows is the
+  records in flight plus the (negative) room, so one shortfall is taken off once however long the pool drains.
 * When a signal is missing the controller does not decide: it returns ``Decision.defer`` and the
   resource policy's own grow branch raises the pool. The threshold is still exposed
   (``growth_threshold`` and ``cap_growth``) so that raise is capped the same way.
@@ -450,7 +451,13 @@ class _Engine:
             return False
         room, limit = s.room, self._limit
         if room is not None and room < 0:  # ledger over-committed: the only release
-            self._cut(max(math.floor(0.75 * limit), limit + room), "ledger", 0)
+            # ``room`` is counted on the records in flight. While the pool drains to an earlier cut they are more than the limit, and
+            # taking the same shortfall off the lowered limit again every tick would walk it down to the floor.
+            fits = max(limit, s.in_use) + room
+            if fits < limit:
+                self._cut(max(math.floor(0.75 * limit), fits), "ledger", 0)
+            else:
+                self._reason = "draining"
             return False
         if self._holdoff > 0:
             self._holdoff -= 1

@@ -10,8 +10,10 @@ from typing import Any
 
 import pytest
 
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import recall
+from app.modules.retrieval.record_query.evaluate import settle
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
@@ -50,7 +52,8 @@ class _Graph:
                 and ("sources" not in pushed or self.rows[k]["connectorName"] in pushed["sources"])]
         return RecordCandidates([CandidateKey(k, 1) for k in keys])
 
-    async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], **kw: Any) -> list[dict]:  # noqa: ANN401
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         self.reads.append(list(record_ids))
         return [dict(self.rows[i]) for i in record_ids]
 
@@ -62,7 +65,7 @@ def readable(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     async def admitted(provider: object, context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
         return frozenset(k for k in keys if k in allowed)
 
-    monkeypatch.setattr(recall, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     return allowed
 
 
@@ -97,6 +100,13 @@ def test_the_terms_are_names_values_and_mention_text_never_ids_or_filters() -> N
     assert recall.search_time_range(query) == {
         "source_created_after_ms": 1_772_323_200_000, "source_created_before_ms": 1_775_001_599_999,
     }
+
+
+def test_a_content_state_is_a_filter_never_a_search_word() -> None:
+    query = RecordQuery.model_validate({"where": [
+        {"field": "content_state", "in": ["archived"]}, {"mentions": {"name": "roadmap"}},
+    ]})
+    assert recall.recall_terms(query, {}) == ["roadmap"]
 
 
 def test_a_query_search_has_nothing_to_look_for_is_skipped() -> None:
@@ -140,6 +150,30 @@ async def test_a_hit_the_mention_did_not_find_is_possible(readable: set[str]) ->
     assert [r["_key"] for r in check.possible] == ["r2"]
 
 
+async def test_a_hit_of_a_type_that_never_has_the_field_is_no_possible_match(readable: set[str]) -> None:
+    file = {**_row("file"), "recordType": "FILE", "ticket": None}
+    rows = [file, {**file, "_key": "mail", "recordType": "MAIL"}, _row("ticket")]
+    readable.update(r["_key"] for r in rows)
+    labels = {"field": "labels", "in": ["urgent"]}
+    for where in ([labels], [{"not": labels}], [labels, {"organization": {"ids": ["o"]}}]):
+        check = await recall.reconcile(_Graph(rows), CONTEXT, _result(_query(where), set()), [r["_key"] for r in rows])
+        # A mail's labels are stored and not read, and the ticket was stored before they were: both may match.
+        assert (sorted(r["_key"] for r in check.possible), check.dropped) == (["mail", "ticket"], 1), where
+    check = await recall.reconcile(
+        _Graph(rows), CONTEXT, _result(_query([{"any_of": [labels, {"organization": {"ids": ["o"]}}]}]), set()), ["file"])
+    assert [r["_key"] for r in check.possible] == ["file"]
+
+
+async def test_a_hit_that_may_still_match_by_a_person_the_graph_did_not_link_is_possible(readable: set[str]) -> None:
+    """Labels are not kept of files, but search reads a missing person as not known, where a count reads a miss."""
+    file = {**_row("file"), "recordType": "FILE", "ticket": None}
+    readable.add("file")
+    query = _query([{"any_of": [{"field": "labels", "in": ["urgent"]}, {"person": {"role": "assignee", "ids": ["ravi"]}}]}])
+    assert settle(query.where, file).value is False
+    check = await recall.reconcile(_Graph([file]), CONTEXT, _result(query, set()), ["file"])
+    assert [r["_key"] for r in check.possible] == ["file"] and check.dropped == 0
+
+
 async def test_the_log_carries_counts_and_the_correlation_id_never_content(
     readable: set[str], caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -173,6 +207,28 @@ async def test_no_terms_is_reported_as_skipped() -> None:
     query = RecordQuery.model_validate({"where": []})
     check = await recall.finish_recall(_Graph([]), CONTEXT, _result(query, set()), None)
     assert check.skipped == "no_terms" and not check.ran
+
+
+async def test_names_added_first_are_searched_for_and_none_added_is_nothing_to_search_for() -> None:
+    seen: list[str] = []
+
+    async def search(text: str, time_range: Any) -> list[str]:  # noqa: ANN401
+        seen.append(text)
+        return []
+
+    query = RecordQuery.model_validate({"where": [{"entity": {"type": "topic", "id": "t1"}}]})
+
+    async def run(found: dict[str, str]) -> recall.RecallCheck:
+        names: dict[str, str] = {}
+
+        async def add_names() -> None:
+            names.update(found)
+
+        task = recall.start_search(query, names, search, add_names=add_names)
+        return await recall.finish_recall(_Graph([]), CONTEXT, _result(query, set()), task)
+
+    assert (await run({"t1": "Harbor Plan"})).ran and seen == ["Harbor Plan"]
+    assert (await run({})).skipped == "no_terms" and seen == ["Harbor Plan"]
 
 
 async def test_the_search_runs_beside_the_engine_with_the_query_terms_and_window() -> None:
@@ -366,3 +422,44 @@ class TestTheRoleCarrierBackfill:
         await _worker_done()
         assert [c[0] for c in graph.calls] == ["gm"]
         assert ("org", "gm") not in role_carriers._backfills.queue  # pyright: ignore[reportPrivateUsage]
+
+
+def _ticket(key: str, *, priority: str = "HIGH", due: int | None = None, status: str = "OPEN") -> dict[str, Any]:
+    row = _row(key, status=status)
+    row["ticket"] = {"status": status, "priority": priority, "dueAt": due}
+    return row
+
+
+PAST_DUE_HIGH = [{"field": "state_category", "in": ["open"]}, {"field": "priority", "in": ["HIGH", "HIGHEST"]},
+                 {"field": "due", "to": "2026-12-19"}]
+
+
+async def test_a_synced_ticket_with_no_due_date_is_no_possible_match_for_past_due(readable: set[str]) -> None:
+    """A field the sync writes that holds no value is "no value": a miss for a range, never unknown. Only a record
+    whose own fields are not written yet (no type node) is still undecided."""
+    rows = [
+        _ticket("past_due", due=1_765_000_000_000),
+        _ticket("no_due_high"), _ticket("no_due_highest", priority="HIGHEST"), _ticket("no_due_too"),
+        _row("not_synced"),
+    ]
+    rows[-1]["ticket"] = None
+    readable.update(r["_key"] for r in rows)
+    query = _query([{"field": "priority", "in": ["HIGH", "HIGHEST"]}, {"field": "due", "to": "2026-12-19"}])
+    check = await recall.reconcile(_Graph(rows), CONTEXT, _result(query, {"past_due"}, {"v-past_due"}),
+                                   [r["_key"] for r in rows])
+    assert [r["_key"] for r in check.possible] == ["not_synced"]
+    assert check.dropped == 3
+
+
+@pytest.mark.parametrize(("missing", "possible"), [(True, ["unreadable_parent", "top"]), (False, ["readable_parent"])])
+async def test_a_parent_condition_reads_only_a_parent_the_user_can_open(
+    readable: set[str], missing: bool, possible: list[str],
+) -> None:
+    rows = [{**_row("readable_parent"), "parentIds": ["epic"]}, {**_row("unreadable_parent"), "parentIds": ["hidden"]},
+            {**_row("top"), "parentIds": []}]
+    readable.update({"epic", *(r["_key"] for r in rows)})
+    query = _query([{"field": "parent", "missing": missing}])
+    check = await recall.reconcile(_Graph(rows), CONTEXT, _result(query, set()), [r["_key"] for r in rows])
+    assert sorted(r["_key"] for r in check.possible) == sorted(possible)
+    # A parent the access check refused never reaches the answer.
+    assert not any("hidden" in str(r.get("parent")) or "parentIds" in r for r in check.possible)

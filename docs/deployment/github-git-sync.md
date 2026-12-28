@@ -18,7 +18,7 @@ stored with content indexing off and the same reason a sync gives, not as a fail
 
 | Variable | Compose / Helm value | Default | Meaning |
 | --- | --- | --- | --- |
-| `GITHUB_FULL_SYNC_CONTENT_SOURCE` | `config.githubFullSyncContentSource` | `auto` | `auto`: git when it is cheaper than REST for that sync, REST otherwise or on failure. `api`: git off (the kill switch). `git`: git whenever it can run. |
+| `GITHUB_FULL_SYNC_CONTENT_SOURCE` | `config.githubFullSyncContentSource` | `auto` | `auto`: git when it is cheaper than REST for that sync, REST otherwise or on failure. `api`: git off (the kill switch). `git`: git whenever it can run. In both `auto` and `git`, a chunk whose host stalls is left to the next full sync (at most four waits for the host per repository and sync), and once a repository's host has stalled three full syncs running, its files still to be read are read per file by REST once (and its index-time reads back off to REST, as after a failed fetch); a full sync with no stall ends the count. |
 | `PIPESHUB_CONNECTOR_CACHE_DIR` | `config.connectorCacheDir` | `/data/pipeshub/connector-cache` | Where fetched repositories are cached. It holds source code of private repositories: keep it on the persistent data volume, readable by the service user only. |
 | `PIPESHUB_CONNECTOR_SCRATCH_DIR` | `config.connectorScratchDir` | `/data/pipeshub/connector-scratch` | Per-sync scratch indexes (created with mode 0700). Unset, a private directory in the temp directory is used. |
 | `PIPESHUB_CONNECTOR_CACHE_MAX_BYTES` | `config.connectorCacheMaxBytes` | empty | The most bytes the cache may use, as a number of bytes. Empty: the free space of the volume. A value that is not a byte count turns git mode off and logs it. |
@@ -36,7 +36,8 @@ stored with content indexing off and the same reason a sync gives, not as a fail
 
 Per repository, the cache keeps the listing (the trees of the head, compacted every few syncs) and the blobs of files whose
 records are still waiting to be indexed; both are evicted as soon as they are not needed, and an idle repository's cache is
-removed after a multiple of the longest gap between two of its syncs. Deleting a connector removes its cache.
+removed after a multiple of the longest gap between two of its syncs. Deleting a connector removes its cache: on
+every host, the connectors service looks for caches of deleted connectors two minutes after it starts and then every hour.
 
 File dates: when more than 100 files of a repository have no created/modified date yet (its first sync), the date backfill
 fetches the repository's commit history without file contents (`history.git`, commits and trees only) and reads the dates from
