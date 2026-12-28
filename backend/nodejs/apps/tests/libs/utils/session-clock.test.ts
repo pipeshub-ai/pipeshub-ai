@@ -221,6 +221,21 @@ describe('the shared session clock', () => {
     })
   }
 
+  it("a sign-in's wait stays short when this instance's own clock is set back during it", async () => {
+    const fake = answering(80)
+    const read = syncSessionClock()
+    await fake.tickAsync(80)
+    await read
+    const before = sessionNow()
+    let start: number | undefined
+    void signInStart().then((at) => { start = at })
+    await fake.tickAsync(1)
+    fake.setSystemTime(Date.now() - 60_000)
+    await fake.tickAsync(300)
+    expect(start, 'answered within its limit').to.not.equal(undefined)
+    expect(start, 'not a minute back').to.be.at.least(before)
+  })
+
   it('a sign-in does not wait out a clock that is known only roughly', async () => {
     const fake = answering(400)
     const read = syncSessionClock()

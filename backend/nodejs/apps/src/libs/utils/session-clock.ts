@@ -227,10 +227,13 @@ export async function signInStart(): Promise<number> {
   const endedBy = sessionEndNow();
   if (endedBy - start > SIGN_IN_WAIT_MS) return start;
   const giveUpAt = performance.now() + 2 * SIGN_IN_WAIT_MS;
-  while (start <= endedBy && performance.now() < giveUpAt) {
-    const left = endedBy - start + 1;
+  for (;;) {
+    const waitLeft = giveUpAt - performance.now();
+    if (start > endedBy || waitLeft <= 0) break;
+    const left = Math.min(endedBy - start + 1, waitLeft);
     await new Promise((resolve) => setTimeout(resolve, left));
-    start = sessionNow();
+    // Never back: the time was not before an earlier start, even when this instance's own clock is set back meanwhile.
+    start = Math.max(start, sessionNow());
   }
   return start;
 }
