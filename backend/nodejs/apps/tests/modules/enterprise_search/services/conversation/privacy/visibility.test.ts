@@ -2876,6 +2876,12 @@ describe('the reader check: who may see an answer', () => {
       const view = await readerView(reader(DANA), session, [a], { deps: w.deps, member: true })
       expect((view.rows[0] as { answerHidden?: unknown }).answerHidden).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
       const plain = answer('Nothing named.', {}, { pub: true })
+      // The store still has it, as it was read: an answer it no longer has is unconfirmed.
+      setConversationRepository({
+        listLabelledAnswers: async () => [{ seq: 1, labelVer: plain.labelVer }],
+        listMessageLabels: async () => new Map([[String(plain._id), { sessionId: 'the chat', seq: 1 }]]),
+        listRedactedRecordIds: async () => [],
+      } as never)
       const w2 = world([plain])
       const shown = await readerView(reader(BOB), session, [plain], { deps: w2.deps, member: true })
       expect((shown.rows[0] as { content?: unknown }).content).to.equal('Nothing named.')

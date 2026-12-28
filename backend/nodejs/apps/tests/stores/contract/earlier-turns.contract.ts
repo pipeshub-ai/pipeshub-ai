@@ -497,7 +497,11 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
           if (!versions) await fx.withoutVersions(chat.chatId);
           let removed = 0;
           sinon.stub(repo, 'listMessageLabels').callsFake(async (...of) => {
-            if (of[1].includes(chat.lastAnswer)) removed += await repo.deleteMessages([chat.lastAnswer], org, undefined, chat.chatId);
+            if (of[1].includes(chat.lastAnswer)) {
+              // Two reads ask at once: added after the wait, or the later one puts back what it read before it.
+              const count = await repo.deleteMessages([chat.lastAnswer], org, undefined, chat.chatId);
+              removed += count;
+            }
             return read(...of);
           });
           const rows = await framedTo(org, user, chat, [OWN]);
