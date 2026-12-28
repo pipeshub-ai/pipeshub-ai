@@ -3879,9 +3879,9 @@ describe('Enterprise Search Controller', () => {
       const handler = shareSearch(createMockAppConfig())
 
       const mockSearch = { _id: VALID_OID, sharedWith: [], isShared: false }
-      stubResolves(EnterpriseSemanticSearch, 'findOne', mockSearch)
+      stubMongooseFind(EnterpriseSemanticSearch, 'find', [mockSearch])
       stubEveryoneInOrg()
-      sinon.stub(EnterpriseSemanticSearch, 'findByIdAndUpdate').resolves({
+      sinon.stub(EnterpriseSemanticSearch, 'findOneAndUpdate').resolves({
         _id: VALID_OID,
         isShared: true,
       } as any)
@@ -3894,17 +3894,16 @@ describe('Enterprise Search Controller', () => {
       const res = createMockResponse()
       const next = createMockNext()
 
-      await handler(req, res, next)
+      await inRequestOrg(handler)(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      expect(next.called).to.be.false
+      expect(res.status.calledWith(200)).to.be.true
     })
 
     it('should call next when search not found', async () => {
       const handler = shareSearch(createMockAppConfig())
 
-      stubResolves(EnterpriseSemanticSearch, 'findOne', null)
+      stubMongooseFind(EnterpriseSemanticSearch, 'find', [])
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -6173,7 +6172,7 @@ describe('Enterprise Search Controller', () => {
       const handler = shareSearch(createMockAppConfig())
 
       const mockSearch = { _id: VALID_OID, sharedWith: [], isShared: false }
-      stubResolves(EnterpriseSemanticSearch, 'findOne', mockSearch)
+      stubMongooseFind(EnterpriseSemanticSearch, 'find', [mockSearch])
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -9230,14 +9229,14 @@ describe('Enterprise Search Controller', () => {
   // -----------------------------------------------------------------------
   // shareSearch - findByIdAndUpdate returns null
   // -----------------------------------------------------------------------
-  describe('shareSearch (findByIdAndUpdate null)', () => {
-    it('should call next when findByIdAndUpdate returns null', async () => {
+  describe('shareSearch (the update finds no search)', () => {
+    it('should call next when the update returns null', async () => {
       const handler = shareSearch(createMockAppConfig())
 
       const mockSearch = { _id: VALID_OID, sharedWith: [], isShared: false }
-      stubResolves(EnterpriseSemanticSearch, 'findOne', mockSearch)
+      stubMongooseFind(EnterpriseSemanticSearch, 'find', [mockSearch])
       stubEveryoneInOrg()
-      sinon.stub(EnterpriseSemanticSearch, 'findByIdAndUpdate').resolves(null)
+      sinon.stub(EnterpriseSemanticSearch, 'findOneAndUpdate').resolves(null)
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -9247,7 +9246,7 @@ describe('Enterprise Search Controller', () => {
       const res = createMockResponse()
       const next = createMockNext()
 
-      await handler(req, res, next)
+      await inRequestOrg(handler)(req, res, next)
 
       expect(next.calledOnce).to.be.true
     })
@@ -12163,7 +12162,7 @@ describe('Enterprise Search Controller', () => {
       const handler = shareSearch(createMockAppConfig())
 
       const mockSearch = { _id: VALID_OID, sharedWith: [], isShared: false }
-      stubResolves(EnterpriseSemanticSearch, 'findOne', mockSearch)
+      stubMongooseFind(EnterpriseSemanticSearch, 'find', [mockSearch])
       restoreIfStubbed(Users, 'find')
       sinon.stub(Users, 'find').throws(new Error('store down'))
 
