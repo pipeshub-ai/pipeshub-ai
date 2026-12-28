@@ -63,4 +63,10 @@ describe('KbPaginationFooter', () => {
     setup({ ...base, startIndex: 1, endIndex: 50, totalItems: 122, totalCapped: false });
     expect(screen.getByText('Showing 1-50 of 122')).toBeTruthy();
   });
+
+  it('writes long numbers with separators', () => {
+    setup({ ...base, startIndex: 60_001, endIndex: 60_050, totalItems: 4_355_491 });
+    expect(screen.getByText('Showing 60,001-60,050 of 4,355,491')).toBeTruthy();
+    expect(screen.getByText('1,201 / 87,110')).toBeTruthy();
+  });
 });

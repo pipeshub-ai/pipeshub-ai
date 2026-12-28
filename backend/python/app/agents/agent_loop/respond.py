@@ -739,10 +739,10 @@ class AnswerFinalizer:
             answer, citations = self._cut_off_answer(cut_off_text)
             numbered = self._context.transcript_collector is not None
             if not any(ch.isalnum() for ch in answer):
-                # Nothing readable was shown (a rule, a marker the clean-up removed): the turn is a timeout, and an
-                # empty answer would not be saved at all.
+                # Nothing readable was shown (a rule, a marker the clean-up removed): the turn is a timeout, or a failure
+                # with no text to keep, and an empty answer would not be saved at all.
                 error_code, answer = model_failure_answer(error_code=failure_code, cut_off_text="", cpu=cpu) or (
-                    error_code, _USER_MESSAGES["unknown"],
+                    "unknown", _USER_MESSAGES["unknown"],
                 )
                 # An answer replaced by an error sentence carries no citations, as a timeout that showed nothing does.
                 citations = []

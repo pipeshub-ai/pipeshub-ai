@@ -20,14 +20,14 @@ import { isCollecting, setCollectionConsent } from './flag';
 import { metricsBackend } from './metrics-backend';
 import { setMetricCollectionEnabled } from './modules/collection-metrics';
 
-// The key watch fires only for writes made in this process (Redis, PostgreSQL); the re-read catches the others.
+// The key watch fires only for writes made in this container (Redis, PostgreSQL); the re-read catches the others.
 // Where recording waits for consent an opt-out applies within seconds, as in the Python services.
 export const COLLECTION_SETTING_REREAD_MS = COLLECTION_NEEDS_CONSENT
   ? 5_000
   : 300_000;
 
 /** The stored switch; the edition default when it was never set. A stored value that cannot be read throws. */
-async function storedSwitch(kv: KeyValueStoreService): Promise<boolean> {
+export async function storedSwitch(kv: KeyValueStoreService): Promise<boolean> {
   const cfg = loadConfigurationManagerConfig();
   const { value: stored } = await readConfig<Record<string, unknown>>(
     kv,

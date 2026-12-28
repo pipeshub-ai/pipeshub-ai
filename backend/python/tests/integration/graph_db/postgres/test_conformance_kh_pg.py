@@ -10,6 +10,7 @@ import warnings
 import zlib
 from collections import Counter
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import asyncpg
 import pytest
@@ -58,7 +59,7 @@ from tests.permissions.kh_worlds import (
 )
 from tests.permissions.scenario import load_all
 
-from .pg_support import copy_kg_of_org, window_classes
+from .pg_support import copy_kg_of_org, exact_totals, statements, window_classes
 from .test_conformance import PgLayer
 from .test_kg_read import KgLayer, _admin, _hex, flip
 
@@ -72,6 +73,8 @@ GENERATED_WORLDS = 12      # per generator and state on a pull request (the not-
 # The generated worlds of a generator and state are checked in this many cases of consecutive worlds. One adversarial world opens some 2,900 pages
 # (11 viewers, up to 300 opens each), minutes of work on the walk, so twelve of them in one case ran past the case's timeout and checked nothing.
 GENERATED_PARTS = 6
+# Limits under which a flat listing of more than a page of two rows ends in no window of its page: its total is a count of its own.
+COUNTED = {"WINDOW_MAX": 2, "ADMITTED_WINDOW_MAX": 2, "NAME_HITS_MAX": 1, "COUNT_QUICK_S": 60}
 logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
 
 
@@ -163,8 +166,11 @@ GAPS = {"gap", "unlisted"}
 
 
 async def check(layer: KhPgLayer, world, scenario: str) -> list[KhFinding]:
-    """``check_world`` as the product runs a request: under the world's own org."""
-    with bind(OrgContext((await layer._ns(world)).org, None, "job", "job:test", "t")):
+    """``check_world`` as the product runs a request: under the world's own org. What it compares is reads, not time: past its wall-clock budget
+    (BUDGET_S) a request leaves an arrow off that opening the row would turn on, so a slow host would fail it. ``test_kh_browse`` and
+    ``test_kh_window_classes`` test the budget."""
+    with (patch.object(kh_browse, "BUDGET_S", 3600.0), patch.object(kh_listing, "BUDGET_S", 3600.0),
+          bind(OrgContext((await layer._ns(world)).org, None, "job", "job:test", "t"))):
         try:
             listed: dict[str, list[dict[str, Any]]] = {}
             found = await check_world(layer, world, scenario, browse_apps=True, listed=listed)
@@ -244,24 +250,32 @@ async def test_every_world_lists_the_same_when_each_window_is_decided_by_the_cla
 
 
 async def test_golden_and_adversarial_worlds_count_from_the_counters_what_the_viewer_may_read(pg_provider, pg_db, monkeypatch) -> None:
-    """With the counters read (PG_KG_COUNTERS=1) an unfiltered total of a connector kg serves comes from kg.counts: every total, count and facet is still the oracle's."""
+    """With the counters read (PG_KG_COUNTERS=1) an unfiltered total of a connector kg serves comes from kg.counts, and in pages too short to meet every row a filtered one from a count of all its rows:
+    every total, count and facet is still the oracle's."""
     monkeypatch.setenv("PG_KG_COUNTERS", "1")
+    exact_totals(monkeypatch)
+    monkeypatch.setattr("tests.permissions.kh_layer.PAGE", 2)
+    for name, value in COUNTED.items():
+        monkeypatch.setattr(kh_listing, name, value)
     layer = KhPgLayer(pg_provider, pg_db, not_current=False)
     worlds = [*dict.fromkeys(s.final_world() for s in load_all()), *KH_WORLDS]
     bad: list[KhFinding] = []
-    seeded = 0
+    seeded, asked = 0, Counter()
     try:
         for start in range(0, len(worlds), CHUNK):
             chunk = worlds[start:start + CHUNK]
             await layer.preload(chunk)
             for world in chunk:
                 seeded += await kg_counts.run(pg_db, _hex(Namespace(layer._prefix[world]).org))
-            for offset, world in enumerate(chunk):
-                bad += _bad(await check(layer, world, f"golden-{start + offset}"))
+            with statements(monkeypatch) as seen:
+                for offset, world in enumerate(chunk):
+                    bad += _bad(await check(layer, world, f"golden-{start + offset}"))
+            asked += seen
             await layer.release(chunk)
     finally:
         await layer.release(list(layer._prefix))
     assert seeded, "no connector was counted whole: the counters were never read"
+    assert asked["kg.counts_class_rows"] and asked["kg.listing_exact"], asked
     assert not bad, f"{layer.name} with counters\n{_describe(bad)}"
     refused = _refused_golden(layer)
     assert set(refused) <= set(KNOWN_REFUSED), f"{layer.name} with counters: golden worlds refused as not copied, so never listed: {sorted(set(refused) - set(KNOWN_REFUSED))}"
@@ -270,8 +284,10 @@ async def test_golden_and_adversarial_worlds_count_from_the_counters_what_the_vi
 @pytest.mark.parametrize("kh_layer", ["current", "not_current"], indirect=True)
 async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_lists_in_every_world(kh_layer, monkeypatch) -> None:
     """Every golden and adversarial world, every viewer, searches for the first letters of the names the world holds: the rows and the total read by the trigram index
-    of the graph nodes' names (``graph.records_by_name``) are the ones the walk of the sort order lists, with kg deciding access and with the live walk deciding it."""
-    real = kh_listing.KhListingMixin._kh_name_hits
+    of the graph nodes' names (``graph.records_by_name``), and from the connector's names in kg where the index does not tell (``kgl.matches_sql``), are the ones the walk of the sort order
+    lists, with kg deciding access and with the live walk deciding it."""
+    real, names = kh_listing.KhListingMixin._kh_name_hits, kh_listing.KhListingMixin._kh_matches
+    monkeypatch.setattr(kh_listing, "NAME_SAMPLE", 0)      # a word one row holds is one many rows hold, in a world of so few
     used: list[bool] = []
 
     async def indexed(self, *a, **kw) -> object:
@@ -279,8 +295,11 @@ async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_lists_in_e
         used.append(got is not None)
         return got
 
-    async def walked(self, *a, **kw) -> None:
+    async def untold(self, *a, **kw) -> None:
         return None
+
+    async def unread(self, *a, **kw) -> tuple[None, None]:
+        return None, None
     worlds = [*dict.fromkeys(s.final_world() for s in load_all()), *KH_WORLDS]
     bad: list[str] = []
     for start in range(0, len(worlds), CHUNK):
@@ -292,14 +311,16 @@ async def test_a_name_search_by_the_trigram_index_lists_what_the_walk_lists_in_e
                 for viewer in world.users():
                     for term in terms:
                         try:
-                            monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_name_hits", indexed)
-                            a = await listing(kh_layer, world, viewer, {"search_query": term})
-                            monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_name_hits", walked)
-                            b = await listing(kh_layer, world, viewer, {"search_query": term})
+                            got = {}
+                            for how, hits, matches in (("the index", indexed, names), ("the names", untold, names), ("the walk", untold, unread)):
+                                monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_name_hits", hits)
+                                monkeypatch.setattr(kh_listing.KhListingMixin, "_kh_matches", matches)
+                                page = await listing(kh_layer, world, viewer, {"search_query": term})
+                                got[how] = ([r["id"] for r in page.rows], page.total)
                         except KnowledgeHubListingNotReady:
                             continue
-                        if [r["id"] for r in a.rows] != [r["id"] for r in b.rows] or a.total != b.total:
-                            bad.append(f"golden-{start + offset} {viewer} {term!r}: {[r['id'] for r in a.rows]} ({a.total}) by the index, {[r['id'] for r in b.rows]} ({b.total}) by the walk")
+                        if not got["the index"] == got["the names"] == got["the walk"]:
+                            bad.append(f"golden-{start + offset} {viewer} {term!r}: " + ", ".join(f"{ids} ({total}) by {how}" for how, (ids, total) in got.items()))
         await kh_layer.release(chunk)
     assert not bad, "\n".join(bad[:40])
     assert sum(used) > 100, f"the trigram index read only {sum(used)} of {len(used)} searches"

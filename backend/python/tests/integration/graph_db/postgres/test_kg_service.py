@@ -277,24 +277,24 @@ async def test_a_promotion_that_fails_is_logged_and_tried_again_later(pg_db, mon
     assert await bootstrap.bring_to_enforce(pg_db, org, due) == 1
 
 
-async def test_two_drains_of_one_org_never_project_at_the_same_time_and_the_log_is_emptied_once(pg_db, monkeypatch) -> None:
+async def test_two_drains_of_one_org_never_project_a_node_at_the_same_time_and_the_log_is_emptied_once(pg_db, monkeypatch) -> None:
     p, org = prov(pg_db), new_org()
     await _world(p, org)
-    active = {"now": 0, "max": 0, "calls": 0}
+    in_flight: set = set()
+    twice: set = set()
     real = drainer.project
 
     async def slow(tx, o, focus, **kw) -> object:
-        active["now"] += 1
-        active["calls"] += 1
-        active["max"] = max(active["max"], active["now"])
+        twice.update(focus & in_flight)
+        in_flight.update(focus)
         try:
             await asyncio.sleep(0.5)
             return await real(tx, o, focus, **kw)
         finally:
-            active["now"] -= 1
+            in_flight.difference_update(focus)
     monkeypatch.setattr(drainer, "project", slow)
     first, second = await asyncio.gather(drainer.drain_org(pg_db, org, page=1000), drainer.drain_org(pg_db, org, page=1000))
-    assert active["max"] == 1, active                                         # the second found the page taken and waited for the next look
+    assert not twice                                                         # the second found the connector's page taken and went on with another's
     assert first.rows + second.rows > 0 and await _log_rows(p, org) == 0
     await drainer.drain_org(pg_db, org)
     assert await _log_rows(p, org) == 0

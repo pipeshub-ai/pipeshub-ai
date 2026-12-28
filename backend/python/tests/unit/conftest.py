@@ -13,13 +13,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.sandbox.roots import SANDBOX_ROOT_ENV
-from app.services.rate_budget import (
-    BudgetLimits,
-    IRateBudget,
-    RateAccount,
-    RatePriority,
-    set_shared_budget,
-)
 from tests.support.edition_defaults import unit_test_fixtures
 from tests.support.mock_config_ai_mode import (
     _ai_mode_of_a_mock_config_is_cloud,  # noqa: F401  (autouse)
@@ -49,25 +42,25 @@ def _record_and_org_deletes_do_not_reach_storage(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(access, "paid_cache_for", lambda *_a, **_k: NullPaidResultCache())
 
 
-class _GrantsAtOnce(IRateBudget):
-    """A rate budget whose every call gets its token at once."""
-
-    async def take(self, account: RateAccount, limits: BudgetLimits, priority: RatePriority) -> float:
-        return 0.0
-
-    async def pause(self, account: RateAccount, seconds: float) -> None:
-        return None
-
-
 @pytest.fixture(autouse=True)
-def _rate_budget_reaches_no_redis() -> Iterator[None]:
-    """The connectors' shared rate budget is one per process, a token bucket in the Redis the configuration names. A
-    unit test must not reach it: with no Redis there, the first call after each 30 s skip window waited out the
-    connection's retries inside whichever test came next, and a Redis that is there is shared by every worker and run.
-    Each test starts with a budget that grants at once; a test of the budget installs its own."""
-    set_shared_budget(_GrantsAtOnce())
-    yield
-    set_shared_budget(None)
+def _shared_rate_budget_does_not_reach_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connector call takes a token from the process's shared rate budget, which lives in Redis. A unit test gets one
+    that always grants, as the real one does while Redis is down, without dialing it. The real one's outage window is
+    process state: whichever later test came after it closed paid the reconnect, and one that bounds a call at 5 s
+    failed when that took 7 s (test_outlook_sync_behaviour.py, the open attachment). A Redis on the host would also
+    pace the tests. Tests of the budget set their own."""
+    from app.services.rate_budget import budget
+
+    class AlwaysGrants(budget.IRateBudget):
+        async def take(
+            self, account: budget.RateAccount, limits: budget.BudgetLimits, priority: budget.RatePriority
+        ) -> float:
+            return 0.0
+
+        async def pause(self, account: budget.RateAccount, seconds: float) -> None:
+            return None
+
+    monkeypatch.setattr(budget._Process, "budget", AlwaysGrants())
 
 
 @pytest.fixture(autouse=True)

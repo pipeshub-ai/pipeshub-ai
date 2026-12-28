@@ -66,7 +66,10 @@ export const executeConnectorCommand = async <T = unknown>(
   method: HttpMethod,
   headers: Record<string, string>,
   body?: any,
-  options: Pick<ConnectorServiceCommandOptions, 'timeoutMs' | 'retries'> = {},
+  options: Pick<
+    ConnectorServiceCommandOptions,
+    'timeoutMs' | 'retries' | 'signal'
+  > = {},
 ): Promise<ConnectorServiceResponse<T>> => {
   const connectorCommandOptions: ConnectorServiceCommandOptions = {
     uri,

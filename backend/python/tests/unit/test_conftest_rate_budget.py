@@ -1,30 +1,30 @@
-"""A unit test's vendor calls draw on a rate budget that reaches no Redis (tests/unit/conftest.py).
+"""A unit test takes connector rate-budget tokens without dialing Redis (tests/unit/conftest.py).
 
-The shared budget is one per process and, by default, a token bucket in the configured Redis. In CI no Redis answers,
-so the first call after each 30 s skip window paid the connection's retries, inside whichever test came next: an
-Outlook test that waits 5 s for a preview timed out. Where a Redis does answer, every worker and run shares its bucket.
+The process's budget lives in Redis and skips it for a while after it finds it down. That window is process state, so
+the first call after it closed paid the reconnect in whichever later test made it: 7 s, past the 5 s an Outlook test
+bounds a call by.
 """
+
+import asyncio
 
 import pytest
 
-from app.services.rate_budget import (
-    BudgetLimits,
-    RateAccount,
-    RatePriority,
-    RedisRateBudget,
-    budget,
-    shared_budget,
-)
+from app.services.rate_budget import budget
 
 
-async def test_every_call_a_unit_test_makes_gets_its_token_at_once_without_redis(monkeypatch: pytest.MonkeyPatch) -> None:
-    asked: list[str] = []
-    monkeypatch.setattr(budget, "get_redis_provider", lambda: asked.append("redis") or pytest.fail("reached Redis"))
-    shared = shared_budget()
+async def test_a_connector_call_takes_its_token_without_opening_a_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    dialed: list[object] = []
 
-    waits = [await shared.take(RateAccount("org-1", "microsoft"), BudgetLimits(rate=0.01, burst=1), RatePriority.SYNC)
-             for _ in range(3)]
+    async def open_connection(*args: object, **kwargs: object) -> None:
+        dialed.append(args)
+        raise OSError("no Redis in unit tests")
 
-    assert not isinstance(shared, RedisRateBudget)
-    assert waits == [0.0, 0.0, 0.0]
-    assert asked == []
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+    shared = budget.account_budget("org-1", "microsoft_outlook")
+
+    assert shared is not None
+    assert not isinstance(shared.budget, budget.RedisRateBudget)
+    assert await shared.acquire() == 0.0
+    await shared.pause(5)
+    assert await shared.acquire() == 0.0
+    assert dialed == []

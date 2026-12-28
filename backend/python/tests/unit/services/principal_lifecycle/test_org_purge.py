@@ -390,6 +390,17 @@ async def test_order_graph_last(tmp_path, vectors) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("released", "state"), [(None, "busy"), (False, "failed")], ids=["still running", "failed"])
+async def test_a_pass_waits_for_files_storage_still_deletes_and_has_not_failed(tmp_path, released, state) -> None:
+    graph = Graph(org={"_key": "o1", "isActive": False}, apps=[{"_key": "kb", "type": KB}])
+    deps, order = _deps(graph, tmp_path)
+    deps.release_storage = AsyncMock(return_value=released)
+    result = await purge_org(deps, "o1", dry_run=False)
+    assert result["state"] == state and result.get("reason") == ("storage" if released is None else None)
+    assert order == ["kb_mark", "kb_delete"] and "graph_page" not in graph.calls
+
+
+@pytest.mark.asyncio
 async def test_the_edition_hook_runs_only_once_done(tmp_path) -> None:
     graph = Graph(org={"_key": "o1", "isActive": False}, in_flight=True)
     deps, _ = _deps(graph, tmp_path)
@@ -668,6 +679,7 @@ _ORG_KEYS_REMOVED_ELSEWHERE = {
     "/services/janitor/orgPurge/results/": "Node's org erase, once the org is erased",
     "/services/janitor/orgPurge/requested/": "Node's org erase, once the org is erased",
     "/services/janitor/userPurge/results/": "Node's user purge, which reads it",
+    "/services/storageRelease/handover/": "they expire after 10 minutes",
     # Read here only: Node writes the session ends and its org erase removes them.
     "/services/platform/sessionEnded/": "Node's org erase",
     # Read here only: Node writes the bindings and erases them.
