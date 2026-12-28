@@ -3771,6 +3771,10 @@ class RecordEventHandler(BaseEventService):
                         refresh_token=str(event_id) if event_id else None,
                     )
 
+            if follows_its_content(record.get("connectorName")):
+                # An event can come after a later push of the same item: the text read is the stored one, and so is its type.
+                mime_type = payload["mimeType"] = record.get("mimeType") or mime_type
+                payload["recordName"] = record.get("recordName") or payload.get("recordName")
             # Fallback: Get mimeType from database record if payload has empty/unknown value
             if mime_type == "unknown" or not mime_type:
                 # The dispatch reads the payload's mime: it must be the one judged here.
