@@ -16,6 +16,9 @@ _BASE_SECONDS = 0.05
 # blocks and stage states for seconds after its sync stops: 50 ms rounds (0.75 s in all)
 # lost every attempt to them, so a connector delete backs off from 0.5 s (about 7.5 s).
 CONNECTOR_DELETE_BASE_SECONDS = 0.5
+# The longest one statement of a connector delete may take. On Neo4j a lock wait has no limit of its own; past this the
+# try fails and the delete is tried again. Far above what a step needs, and as long as the ArangoDB client waits for any answer.
+CONNECTOR_DELETE_STATEMENT_SECONDS = 300.0
 
 
 async def backoff(attempt: int, *, base: float = _BASE_SECONDS) -> None:

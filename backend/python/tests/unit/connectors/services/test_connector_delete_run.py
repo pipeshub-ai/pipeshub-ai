@@ -27,6 +27,8 @@ from app.connectors.sources.localKB.handlers.delete_lease import lease_key
 from app.core.org_context import current_or_system, for_org
 from app.edition_services import EventService
 from app.modules.indexing import replay_set
+from app.utils.error_class import classify_error
+from app.utils.store_deadline import store_timeout
 from tests.support.connector_delete_world import (
     CONNECTOR,
     CREDENTIALS,
@@ -269,7 +271,8 @@ class TestWhatIsStoppedFirst:
         async def never_ends(_connector: str) -> None:
             await released.wait()
 
-        coordinator = MagicMock(cancel_and_wait=never_ends, request_stop=AsyncMock(return_value=False))
+        # Its lease is here: it is one sync, and gets one wait.
+        coordinator = MagicMock(cancel_and_wait=never_ends, request_stop=AsyncMock(return_value=True), is_running=AsyncMock(return_value=True))
         monkeypatch.setattr(event_service, "get_coordinator", lambda: coordinator)
         monkeypatch.setattr(event_service, "stop_wait_sec", lambda _logger: 0.01)
         reindexes = MagicMock(cancel_by_prefix=AsyncMock())
@@ -277,9 +280,49 @@ class TestWhatIsStoppedFirst:
         try:
             await asyncio.wait_for(world.delete(), 5)
             reindexes.cancel_by_prefix.assert_awaited_once_with(f"reindex:{CONNECTOR}:")
+            coordinator.request_stop.assert_awaited_once_with(CONNECTOR)
+            coordinator.is_running.assert_not_awaited()
         finally:
             released.set()
         assert world.gone()
+
+    @pytest.mark.parametrize("here", [True, False])
+    async def test_a_sync_that_goes_on_gets_its_wait_and_the_log_says_where_it_ran(
+        self, monkeypatch: pytest.MonkeyPatch, here: bool,
+    ) -> None:
+        coordinator = MagicMock(request_stop=AsyncMock(return_value=True), is_running=AsyncMock(return_value=True), is_running_here=MagicMock(return_value=here))
+        monkeypatch.setattr(event_service, "get_coordinator", lambda: coordinator)
+        monkeypatch.setattr(event_service, "stop_wait_sec", lambda _logger: 0.01)
+        service = EventService(MagicMock(), MagicMock(), MagicMock())
+        # A reindex here can be what held the first wait, so a sync elsewhere still gets its own.
+        assert await service._await_sync_stop(CONNECTOR, waited_here=not here) is False
+        coordinator.is_running.assert_awaited()
+        warning = service.logger.warning.call_args.args
+        assert ("in this process" if here else "on another process") in warning[0] % warning[1:]
+
+    async def test_every_statement_of_a_run_has_a_limit(self, world: World) -> None:
+        limits: list[float | None] = []
+        cleared = world.graph.update_nodes_if
+        world.app["status"] = None
+
+        async def seen(*args: object, **kwargs: object) -> object:
+            limits.append(store_timeout(None))
+            return await cleared(*args, **kwargs)
+
+        assert await world.ask()
+        world.app["status"] = "SYNCING"  # a starting sync wrote over the mark: the run sets it again
+        world.graph.update_nodes_if = seen
+        await world.consume()
+        await runs_end()
+        assert limits and set(limits) == {300.0}
+
+    async def test_a_try_that_failed_is_logged_with_the_stores_class(self, world: World) -> None:
+        world.graph.delete_connector_instance = AsyncMock(return_value={"success": False, "partial": True, "error": "x", "error_class": "timeout"})
+        run = event_service._DeleteRun(ORG, CONNECTOR, "Drive", {"orgId": ORG, "connectorId": CONNECTOR})
+        assert await world.ask()
+        with pytest.raises(RuntimeError) as failed:
+            await _service(world)._try_delete(run)
+        assert classify_error(failed.value) == "timeout"
 
     def test_a_token_refresh_that_cannot_be_cancelled_does_not_stop_the_delete(self) -> None:
         service = EventService(MagicMock(), MagicMock(), MagicMock())

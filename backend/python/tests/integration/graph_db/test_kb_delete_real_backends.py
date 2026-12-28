@@ -885,7 +885,7 @@ class ConnectorDelete:
             return True
 
         self.container.messaging_producer.send_message = send_message
-        monkeypatch.setattr(EventService, "_await_remote_sync_stop", AsyncMock(return_value=True))
+        monkeypatch.setattr(EventService, "_await_sync_stop", AsyncMock(return_value=True))
         monkeypatch.setattr(EventService, "_release_storage", AsyncMock())
         monkeypatch.setattr(es_module, "free_lane_of_deleted_connector", self.freed)
 

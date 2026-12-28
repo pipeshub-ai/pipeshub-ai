@@ -545,6 +545,7 @@ from app.utils.db_query_log import expecting
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_config import env_seconds
 from app.utils.logging_fields import log_event, shown_id
+from app.utils.store_deadline import store_timeout
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_messages import action_failed, folder_in_trash
 
@@ -3158,7 +3159,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         """``run`` in a transaction of its own that may write ``writes`` and the lock documents, committed; begun again after a
         conflict (another writer holds a lock ``run`` takes first, or committed after this one began), for up to ``wait_seconds``
         (``_LOCK_WAIT_SECONDS``). ``removes=False``: ``run`` deletes nothing (``_begin``)."""
-        wait_seconds = _LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds
+        wait_seconds = store_timeout(_LOCK_WAIT_SECONDS if wait_seconds is None else wait_seconds)
         poll_max = _LOCK_POLL_MAX if poll_max is None else poll_max
         began = time.monotonic()
         delay = _LOCK_POLL_FIRST
@@ -17591,6 +17592,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return {
                 "success": False,
                 "partial": emptied.started,
+                "error_class": error_class.classify_error(e),
                 "error": f"Failed to delete connector instance: {str(e)}"
             }
 

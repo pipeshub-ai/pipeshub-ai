@@ -229,6 +229,7 @@ from app.services.graph_db.common.app_visibility import (
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
+    CONNECTOR_DELETE_STATEMENT_SECONDS,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.connector_delete import Emptied
@@ -438,7 +439,6 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j import kh_scope
 from app.services.graph_db.neo4j.connector_delete import (
-    CONNECTOR_DELETE_STATEMENT_SECONDS,
     DELETE_NOTE_LABEL,
     LINKS_PER_DELETE,
     NODE_DELETE_BATCH_SIZE,
@@ -16520,6 +16520,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return {
                 "success": False,
                 "partial": emptied.started,
+                "error_class": error_class.classify_error(e),
                 "error": f"Failed to delete connector instance: {str(e)}"
             }
 
