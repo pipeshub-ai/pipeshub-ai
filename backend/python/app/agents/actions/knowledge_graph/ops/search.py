@@ -269,6 +269,7 @@ def _result_frame(
     preamble: str = "",
     passage_cap: PassageCap | None = None,
     per_record: int = 0,
+    block_totals: dict[int, int] | None = None,
     say_how_many: bool = True,
 ) -> _ResultFrame:
     """The summary, fetch plan and tail a result showing ``selection`` gets.
@@ -297,7 +298,7 @@ def _result_frame(
     live = state.get("virtual_record_id_to_result")
     full_map = dict(live) if isinstance(live, dict) else {}
     merge_into_records_map(full_map, shown_records)
-    coverage = analyze_coverage(final_results, full_map)
+    coverage = analyze_coverage(final_results, full_map, block_totals)
     seen_rids: set[str] = set()
     records_in_order: list[dict[str, Any]] = []
     for entry in final_results:
@@ -1488,12 +1489,15 @@ async def _execute_search(
         )
         has_semantic_blocks = bool(knowledge.ranked)
         grep_only_full, grep_only_brief, grep_only_unlisted = pm_record_entries, [], 0
+        # The grep-only records are this search's own copies: rendered once for all the sizing below.
+        hint_metadata: dict[str, str] = {}
         # With no passages to make room for, every grep-only record keeps its metadata.
         if has_semantic_blocks:
             grep_only_full, grep_only_brief, grep_only_unlisted = split_hint_entries(
                 pm_record_entries, virtual_record_id_to_result,
                 result_max_chars // _GREP_ONLY_HINT_SHARE,
                 max_full=_MAX_FULL_GREP_ONLY_HINTS,
+                rendered=hint_metadata,
             )
 
         def keyword_hint(selection: Selection) -> tuple[list[dict[str, Any]], str]:
@@ -1510,6 +1514,7 @@ async def _execute_search(
                 *grep_hits_within(
                     dropped, virtual_record_id_to_result,
                     result_max_chars // _DROPPED_GREP_HINT_SHARE,
+                    hint_metadata,
                 ),
             ]
             try:
@@ -1519,6 +1524,7 @@ async def _execute_search(
                     max_records=max(len(entries), 1),
                     brief_records=grep_only_brief,
                     unlisted=grep_only_unlisted,
+                    rendered=hint_metadata,
                     say_how_many=say_how_many,
                 )
             except Exception as exc:
@@ -1599,6 +1605,7 @@ async def _execute_search(
                 preamble=preamble,
                 passage_cap=passage_cap,
                 per_record=per_record,
+                block_totals=block_totals,
                 say_how_many=say_how_many,
             )
 
@@ -1606,6 +1613,7 @@ async def _execute_search(
         # here, least relevant first, rather than mid-record by the generic
         # tool-result cap. No await from here to the render: the selection is
         # measured against the shared ref mapper and image budget as they are now.
+        block_totals: dict[int, int] = {}
         selection = Selection(ranked=knowledge.ranked)
         result_frame = frame(selection)
         for _ in range(_MAX_FIT_PASSES if knowledge.ranked else 0):

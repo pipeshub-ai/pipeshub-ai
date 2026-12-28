@@ -2873,6 +2873,15 @@
           "noManualWork": "不再需要手动邀请和移除用户"
         }
       },
+      "webhooks": {
+        "heading": "Webhook 功能仅在企业版中提供",
+        "message": "在工作区事件发生时，将其实时发送到您自己的系统。",
+        "benefits": {
+          "endpoints": "将事件发送到任意 HTTPS 端点",
+          "events": "为每个 Webhook 选择要接收的事件",
+          "delivery": "负载带签名，支持重试和投递日志"
+        }
+      },
       "auditLogs": {
         "heading": "审计日志功能仅在企业版中提供",
         "message": "查看工作区中谁在何时做了什么。",
@@ -3026,6 +3035,10 @@
           "scim": {
             "name": "SCIM 配置",
             "description": "通过 Okta 或 Microsoft Entra ID 自动预配和取消预配用户。"
+          },
+          "webhooks": {
+            "name": "Webhook",
+            "description": "在工作区事件发生时，将其实时发送到您自己的系统。"
           },
           "collaborativeChat": {
             "name": "协作聊天",
@@ -3195,6 +3208,7 @@
         "saveDisabledInvalid": "请先修正验证错误再保存。",
         "tabAdvanced": "高级",
         "creatorOnlyNotice": "只有创建此应用的人可以更改它。您仍可以在“高级”中暂停或删除它。",
+        "creatorOnlyNoticeAccount": "只有创建此应用的人可以编辑它。您仍可以为它选择服务账户，并在“高级”中暂停或删除它。",
         "aboutHeading": "关于",
         "aboutHelper": "在您的 OAuth 流程中使用此客户端 ID。",
         "copyClientIdAria": "复制客户端 ID",
@@ -3266,6 +3280,7 @@
         "identityAdminOnly": "只有管理员才能为此应用程序指定服务账户。请联系管理员处理。",
         "identityBindAction": "使用此账户",
         "identityBindRevokes": "此操作会吊销该应用程序已签发的令牌。使用它们的一切都需要重新获取。",
+        "identityBindHolder": "此后，任何持有该应用客户端密钥的人都将以您选择的账户身份执行操作。",
         "identityBound": "该应用程序现在以此服务账户的身份行事。",
         "identityBindFailed": "无法更改服务账户。请稍后重试。"
       },
@@ -3946,6 +3961,7 @@
         "users": "用户",
         "groups": "群组",
         "scim": "SCIM",
+        "webhooks": "Webhook",
         "auditLogs": "审计日志",
         "usage": "用量和账单",
         "teams": "团队",

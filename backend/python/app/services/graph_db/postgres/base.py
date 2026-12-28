@@ -520,7 +520,7 @@ def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] |
     rec, conn, name, path, group, key, parent, thread = (f.get(k) if isinstance(f.get(k), str) else "" for k in (
         "recordId", "connectorId", "nameFolded", "filePath", "recordGroupId", "repoKey", "parentExternalGroupId", "threadId"))
     status = f.get("indexingStatus")
-    if collection == "records" and 0 < len(conn) <= 200 and status in UNSEARCHABLE_STATUSES:     # graph_0053
+    if collection == "records" and 0 < len(conn) <= 200 and status in UNSEARCHABLE_STATUSES:     # graph_0056
         return "records_by_status_page", (conn, status)
     if collection == "blocks" and 0 < len(rec) <= 200:
         return "blocks_by_record", (rec,)

@@ -155,9 +155,6 @@
  "graph.get_stage_states_with_records": {
   "graph.nodes": 1
  },
- "graph.get_uploaded_document_ids": {
-  "graph.nodes": 1
- },
  "graph.get_user_by_email": {
   "graph.nodes": 1
  },

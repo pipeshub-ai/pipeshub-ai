@@ -576,6 +576,9 @@ def _clear_gone_state() -> None:
     stats = sys.modules.get("app.services.graph_db.postgres.connector_stats")
     if stats is not None:
         stats._tidied.clear()
+    status = sys.modules.get("app.services.graph_db.postgres.record_status")
+    if status is not None:
+        status._whole.clear()
     gone = sys.modules.get("app.services.graph_db.postgres.kg.gone")
     if gone is not None:
         gone._cursor.clear()
@@ -585,7 +588,7 @@ def _clear_gone_state() -> None:
 
 @pytest.fixture(autouse=True)
 def _gone_cleanup_state_is_per_test() -> Iterator[None]:
-    """The connector stats keep the orgs they have tidied, and kg.gone each org's sweep cursor and pace, per process: one test must not decide
+    """The connector stats keep the orgs they have tidied, record_status those read whole, and kg.gone each org's sweep cursor and pace, per process: one test must not decide
     whether a later one, reusing an org against fresh storage, tidies or sweeps."""
     _clear_gone_state()
     yield

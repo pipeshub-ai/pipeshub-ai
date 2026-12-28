@@ -43,6 +43,7 @@ RIG_PLATFORM_FLAGS: dict[str, bool] = {
     CONFIG.ENABLE_SOFT_DELETE: False,
     CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION: False,
     CONFIG.ENABLE_KH_SCOPE_LISTING: False,
+    CONFIG.ENABLE_KH_EXACT_TOTALS: False,
     # Main's flags, at their release defaults (`PLATFORM_FLAG_DEFAULTS`, `UNLISTED_FLAG_DEFAULTS`; the artifact
     # read modes are off unless set).
     CONFIG.ENABLE_API_TOOLSETS: False,
