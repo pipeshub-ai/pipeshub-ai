@@ -10,6 +10,7 @@ import { configureHeldSources } from '../../../../src/modules/enterprise_search/
 import { redactRunConversationFor } from '../../../../src/modules/enterprise_search/utils/utils';
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend } from '../controller/chat-test-harness';
+import { answersWithoutLabels } from '../helpers/unlabelled-store';
 
 /** Which answers of a shared chat a copy of it may take: those the chat's page shows the person who copies it. */
 
@@ -71,6 +72,7 @@ describe('the answers a copy of a chat may take', () => {
           : null,
       listMessages: async (id: string, q: { orgId: string }) =>
         rows.filter(() => id === CHAT && q.orgId === ORG).map((dto) => ({ dto: structuredClone(dto) })),
+      listLabelledAnswers: answersWithoutLabels,
       listRedactedRecordIds: async () => [],
     } as never);
     configureHeldSources(async (_reader, ids) => new Map(ids.map((id) => [id, [{ kind: 'indexed', recordId: 'rec-closed' }]])));

@@ -288,7 +288,10 @@ export function foreignEarlier(
       message.messageType === 'bot_response' &&
       (message.senderId ?? ownerId) !== forkerId &&
       message.earlier !== undefined
-        ? withEarlierFiles(message, allBehind(message.fields))
+        ? withEarlierFiles(
+            message,
+            allBehind({ ...message.fields, label: message.label }),
+          )
         : undefined;
     return ids === undefined
       ? []

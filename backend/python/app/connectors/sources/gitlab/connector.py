@@ -460,8 +460,8 @@ class GitLabConnector(BaseConnector):
                     self._gitlab_user_addresses = fold_addresses(
                         (getattr(me_res.data, "email", None), getattr(me_res.data, "public_email", None)))
                     self.logger.info(
-                        "GitLab creator resolved: pipeshub_email=%r, gitlab_user_id=%s, is_admin=%s, is_auditor=%s",
-                        self.creator_email, self._gitlab_user_id, self._is_admin, self._is_auditor,
+                        "GitLab creator resolved: gitlab_user_id=%s, is_admin=%s, is_auditor=%s",
+                        self._gitlab_user_id, self._is_admin, self._is_auditor,
                     )
                     return
             self.logger.warning(

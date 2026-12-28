@@ -471,6 +471,10 @@ EXEMPT: dict[str, str] = {
         "an optional capability of a PreRunStep (memory v2 B1), not a store: MemoryPacketStep runs PreRunStepContract, and "
         "test_memory_packet.py drives the kernel passing the session's noted references to it"
     ),
+    "harness_core.kernel.durable.ports.RequestObserver": (
+        "a callable type (``__call__`` only) the kernel hands each request as sent, no store: _RunPacket.observe is its one "
+        "subscriber; test_request_observer.py and test_memory_packet_echo.py drive it through the kernel on both paths"
+    ),
     "harness_core.memories.packet.PacketHost": (
         "a run's view of Node's packet gate (memory v2 B1), not a store: NodePacketHost is its one adapter, tested in "
         "test_memory_packet_node.py, and the gate itself by memory-packet.test.ts in Node"
