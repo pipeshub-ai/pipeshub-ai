@@ -487,9 +487,8 @@ from app.services.graph_db.record_choice import merge_smallest, smallest_per_vir
 from app.services.graph_db.taxonomy import (
     CATEGORY_HIERARCHY_PARENTS,
     MAX_TAXONOMY_ALIASES,
-    RECORD_CONTAINER_EDGE_COLLECTIONS,
+    RECORD_ACCESS_EDGE_COLLECTIONS,
     RECORD_ENRICHMENT_EDGE_COLLECTIONS,
-    RECORD_GRANT_EDGE_COLLECTIONS,
     TAXONOMY_COLLECTIONS,
     TAXONOMY_EDGE_COLLECTIONS,
     TAXONOMY_ENTITY_TYPES,
@@ -7043,11 +7042,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         """See :meth:`IGraphDBProvider.delete_access_edges_of_missing_records`."""
         if not record_ids:
             return 0
-        ends = [*((ec, "_to") for ec in RECORD_GRANT_EDGE_COLLECTIONS), *((ec, "_from") for ec in RECORD_CONTAINER_EDGE_COLLECTIONS)]
         parts = "\n".join(
-            f"LET gone{i} = (FOR x IN {ec} FILTER x.{end} IN missing REMOVE x IN {ec} RETURN 1)" for i, (ec, end) in enumerate(ends)
+            f"LET gone{i} = (FOR k IN UNION_DISTINCT((FOR x IN {ec} FILTER x._from IN missing RETURN x._key), "
+            f"(FOR x IN {ec} FILTER x._to IN missing RETURN x._key)) REMOVE k IN {ec} RETURN 1)"
+            for i, ec in enumerate(RECORD_ACCESS_EDGE_COLLECTIONS)
         )
-        total = " + ".join(f"LENGTH(gone{i})" for i in range(len(ends)))
+        total = " + ".join(f"LENGTH(gone{i})" for i in range(len(RECORD_ACCESS_EDGE_COLLECTIONS)))
         rows = await self._retry_write_conflicts(lambda: self.http_client.execute_aql(
             f"LET missing = (FOR id IN @ids FILTER DOCUMENT(id) == null RETURN id)\n{parts}\nRETURN {total}",
             bind_vars={"ids": [f"{CollectionNames.RECORDS.value}/{key}" for key in record_ids]},
