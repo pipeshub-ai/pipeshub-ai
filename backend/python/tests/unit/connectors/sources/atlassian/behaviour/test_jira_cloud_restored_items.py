@@ -7,6 +7,8 @@ store keeps what a sync deletes in the trash (``tests/support/trash_store.py``).
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 from atlassian_behaviour_fakes import AtlassianApiStub, json_response
 from test_jira_cloud_sync_behaviour import (  # noqa: F401 - api: the fixture, used by name
@@ -155,4 +157,38 @@ class TestJiraCloud(RestoredItemContract):
 
         saved = await source.connector._keep_stored_project_access([(eng[0], read)])
         await source.trash.processor.on_new_record_groups(saved)
+        assert source.trash.group_readers("10000") == set()
+
+    @pytest.mark.parametrize("read", [None, []], ids=["not read", "refused"])
+    async def test_a_project_still_in_the_sync_keeps_its_access_when_every_issue_is_deleted(self, source: _Jira, read: list | None) -> None:
+        """Its issues went to the trash one by one; the project never left, so its last known access stands."""
+        eng = project("ENG", "10000")
+        ana = Permission(entity_type=EntityType.USER, email=ANA, external_id=f"acc-{ANA}", type=PermissionType.READ)
+        source.trash.add_user(ANA)
+        await source.sync()
+        await source.trash.processor.on_new_record_groups([(eng[0], [ana])])
+        await source.trash.processor.on_records_deleted_cascade(
+            [source.trash.row(source.item)["_key"]], CONNECTOR_ID, cascade_children=False)
+        assert source.trash.where(source.item) == TRASH
+        source.connector._projects_scheme_refused = {"ENG"}
+
+        assert await source.connector._keep_stored_project_access([(eng[0], read)]) == []
+        assert source.trash.group_readers("10000") == {ANA}
+
+    async def test_a_project_whose_removal_was_cut_short_does_not_keep_its_access_either(self, source: _Jira, monkeypatch) -> None:
+        """Its issues are in the trash, the project itself is not marked yet, and Jira lists it again before the retry."""
+        eng = project("ENG", "10000")
+        ana = Permission(entity_type=EntityType.USER, email=ANA, external_id=f"acc-{ANA}", type=PermissionType.READ)
+        source.trash.add_user(ANA)
+        await source.sync()
+        await source.trash.processor.on_new_record_groups([(eng[0], [ana])])
+        source.delete()
+        with monkeypatch.context() as cut:
+            cut.setattr(source.trash.processor, "on_record_group_deleted", AsyncMock(return_value=False))
+            await source.sync()
+        assert source.trash.where(source.item) == TRASH and source.trash.group_readers("10000") == {ANA}
+        source.connector._projects_scheme_refused = {"ENG"}
+
+        await source.trash.processor.on_new_record_groups(
+            await source.connector._keep_stored_project_access([(eng[0], [])]))
         assert source.trash.group_readers("10000") == set()

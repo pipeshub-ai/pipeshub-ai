@@ -1950,16 +1950,16 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         """Leave out the projects whose access list may be partial this sync and that already
         have stored access, so their stored list is kept. The rest are saved as read, and so is one
         held back only by a refused role list (403), together with its stored groups. One whose access could not be
-        read at all (None) is left out too. A project back from the trash keeps nothing: only what was read is saved."""
+        read at all (None) is left out too. A project that left and returned keeps nothing: only what was read is saved."""
         kept: list[tuple[RecordGroup, list[Permission]]] = []
         for group, permissions in projects:
             if permissions is None:
-                if await is_back_from_trash(self.data_entities_processor, self.connector_id, group):
+                if await self._left_and_returned(group):
                     kept.append((group, []))
                 continue
             if self._project_access_may_be_partial(group.short_name) and await self._has_stored_access(
                 "record_group", str(group.external_group_id)
-            ) and not await is_back_from_trash(self.data_entities_processor, self.connector_id, group):
+            ) and not await self._left_and_returned(group):
                 # A user list not read in full can miss a person who still has access, so it keeps the whole list.
                 # So does a refused permission scheme: nothing of that project's access was read.
                 if (
@@ -1975,6 +1975,19 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 continue
             kept.append((group, permissions))
         return kept
+
+    async def _left_and_returned(self, group: RecordGroup) -> bool:
+        """Whether the project left the sync and is listed again. One still in the sync can have every issue in the trash
+        too, deleted one by one in Jira. Only leaving marks the project itself as gone, and ``_delete_project`` drops its
+        checkpoint before anything else, which tells the two apart where a removal was cut short before the mark."""
+        if not await is_back_from_trash(self.data_entities_processor, self.connector_id, group):
+            return False
+        try:
+            stored = await self.data_entities_processor.get_record_group_by_external_id(
+                self.connector_id, str(group.external_group_id))
+            return bool(stored and stored.is_deleted_at_source) or not await self._get_project_sync_checkpoint(group.short_name)
+        except Exception as e:
+            raise StoredAccessReadError(f"Could not read whether project {group.short_name} had left the sync: {e}") from e
 
     async def _with_stored_groups(self, group: RecordGroup, permissions: list[Permission]) -> list[Permission]:
         """What was read of a project's access, plus every group already stored on it."""
