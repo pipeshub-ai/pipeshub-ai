@@ -292,14 +292,19 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', 'str(e)'): 10,
     ('services/graph_db/arango/arango_http_provider.py', 'subscript', 'reason'): 2,
     ('services/graph_db/arango/arango_http_provider.py', 'text', 'COLLECT recordType2 = recordType, indexingStatus2 = indexing'): 1,  # the stats read the stored reason to group byReason; writes nothing
+    # The bind parameter of the statement that sets ``lastError`` and ``accessState`` 'unresolved' on rows of a custom source's ledger: a fixed
+    # code, which the source's list of problems gives. Never a record's reason. PostgreSQL's twin names its column ``last_error`` and binds by position,
+    # so the scan sees no writer there.
+    ('services/graph_db/arango/ingest_rows.py', 'dict', 'reason'): 1,
     ('services/graph_db/common/utils.py', 'dict', 'reason'): 1,  # byReason's key in the stats reply, read from records; writes nothing
     ('services/graph_db/common/utils.py', 'dict', "'Not found, already deleted, or outside this connector'"): 1,
     ('services/graph_db/common/utils.py', 'dict', "f'Record not found: {record_id}'"): 1,
     ('services/graph_db/interface/graph_db_provider.py', 'dict', "'not supported by this backend'"): 1,
+    ('services/graph_db/neo4j/ingest_rows.py', 'text', "SET n.accessState = 'unresolved', n.lastError = $reason, n.h"): 1,  # the same ledger write
     ('services/graph_db/neo4j/kh_scope.py', 'attribute', 'reason'): 1,
-    ('services/graph_db/neo4j/kh_scope.py', 'dict', "'a KB'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', "'a sync is running'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', "'a sync started while stamping'"): 1,
+    ('services/graph_db/neo4j/kh_scope.py', 'dict', "'listed by the full query'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', "'no such App'"): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'dict', 'reason'): 1,
     ('services/graph_db/neo4j/kh_scope.py', 'subscript', "'a sync started while stamping; stays on the full query until the next stamp'"): 1,
@@ -450,6 +455,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/principal_lifecycle/org_purge.py', 'dict', "'orgActive'"): 1,
     ('services/principal_lifecycle/org_purge.py', 'dict', "'projector'"): 1,  # the org erase's busy answer while the record-index projector quiesces; never a record's
     ('services/principal_lifecycle/org_purge.py', 'dict', "'residual'"): 1,
+    ('services/principal_lifecycle/org_purge.py', 'dict', "'sourceFiles'"): 1,  # the org erase's busy answer while uploaded files are deleted; never a record's
     ('services/resource_governor/explain.py', 'dict', 'reason.value'): 1,
     ('services/resource_governor/controller.py', 'dict', "reasons.get(pool, 'static' if tick is None or not tick.active else 'start')"): 1,  # the capacity stats' reason for a pool's limit; never a record's
     ('services/resource_governor/explain.py', 'dict', 'brake_reason(reason).value if isinstance(reason, str) else None'): 1,  # the same explanation, for the index pools

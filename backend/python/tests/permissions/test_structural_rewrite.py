@@ -16,6 +16,7 @@ from __future__ import annotations
 import pytest
 
 from . import mutations
+from .model import Mutation
 from .rewrite_kit import VIEWER_ONLY, Env, Log, registration
 from .scenario import load_all
 from .scope_corpus import SCENARIOS as STRUCT
@@ -59,6 +60,20 @@ async def test_a_grant_only_change_registers_nothing_and_writes_nothing(scenario
     assert await env.settle() == []
     assert not writes and not await env.problems()
     assert registration  # (the registration rule is the kit's: a grant that makes or unmakes a list of its own is not a grant-only change)
+
+
+async def test_the_last_grant_leaving_an_item_of_a_custom_source_registers_it_as_a_root() -> None:
+    """The item's own list is gone: unlike a grant that leaves others on the list, the job has to hear of it. (Its stamp is "legacy"
+    before and after, a top folder not inheriting the source, so the graph check decides it either way.)"""
+    world = next(s for s in load_all() if s.id == "CUS-C-01").world
+    env, seen, after = await Env.make(world), Log(), Log()
+    roots, whole = await env.change((Mutation("grant_removed", node="any", ref="ben"),))
+    assert (roots, whole) == ({"app": {"any"}}, set())
+    await env.audit(seen)
+    await env.settle()
+    await env.audit(after)
+    assert not seen.pending_admits and not seen.leaks and not after.leaks, (seen.pending_admits[:5], seen.leaks[:5], after.leaks[:5])
+    assert not await env.problems()
 
 
 async def _noop() -> None:

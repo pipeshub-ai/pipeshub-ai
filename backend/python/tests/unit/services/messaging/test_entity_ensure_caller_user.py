@@ -17,6 +17,7 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
+from app.services.graph_db.user_email_identity import released_address
 from app.services.messaging.kafka.handlers.entity import (
     EntityEventService,
     _login_user_key,
@@ -689,12 +690,20 @@ async def test_an_account_that_never_stops_changing_fails_the_event_for_a_redeli
     assert graph.users["old-key"]["email"] == "admin@example.com"
 
 
-async def test_a_new_account_still_takes_over_the_connectors_user_of_its_address() -> None:
+@pytest.mark.parametrize("pushed", [False, True])
+async def test_a_new_account_still_takes_over_the_connectors_user_of_its_address(pushed: bool) -> None:
+    """Not one that has a grant which a custom source gave by address: only an account's node gets those."""
     graph = _Graph()
     graph.users["stub"] = {"id": "stub", "userId": "source-7", "orgId": ORG, "email": "admin@example.com", "isActive": False}
     svc = _readding_service(graph)
     event = {"orgId": ORG, "userId": USER, "email": "admin@example.com", "fullName": "Admin", "syncAction": "none"}
-    with patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()):
+    grants = MagicMock(page_grants=AsyncMock(return_value=["a grant"] if pushed else []))
+    with patch("app.services.graph_db.push_rows.push_rows_for", return_value=grants), \
+            patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()):
         assert await svc.process_event("userAdded", event) is True
+    if pushed:
+        assert len(graph.users) == 2
+        assert (graph.users["stub"]["userId"], graph.users["stub"]["email"]) == ("source-7", released_address("source-7"))
+        return
     assert list(graph.users) == ["stub"]
     assert graph.users["stub"]["userId"] == USER

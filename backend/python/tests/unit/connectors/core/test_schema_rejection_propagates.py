@@ -26,6 +26,7 @@ def _rejection() -> SchemaValidationError:
 
 
 def _processor(tx_store: MagicMock) -> DataSourceEntitiesProcessor:
+    tx_store.lock_stored_records = AsyncMock()
     store = MagicMock(spec=GraphDataStore)
     store.is_transient_error = MagicMock(return_value=False)
     ctx = MagicMock()

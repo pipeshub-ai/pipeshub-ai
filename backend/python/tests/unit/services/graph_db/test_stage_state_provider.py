@@ -667,7 +667,7 @@ class TestOwedCopyFieldsAreWrittenOnlyWhereTheLiveSchemaDeclaresThem:
         first.http_client.execute_aql = AsyncMock(side_effect=[[primary], [queued]])
         first.batch_update_nodes = AsyncMock(return_value=True)
         first._promote_queued_copies = AsyncMock(return_value=1)
-        assert await first.update_queued_duplicates_status("r1", "COMPLETED", "vr-1") == 1
+        assert await first.update_queued_duplicates_status("r1", "COMPLETED", "vr-1", run_md5="m") == 1
         nodes = first.batch_update_nodes.await_args.args[0]
         assert "duplicateReconcileToken" not in nodes[0] and nodes[0]["duplicateReconcilePending"] is True
         promoted = first._promote_queued_copies.await_args.args[0]

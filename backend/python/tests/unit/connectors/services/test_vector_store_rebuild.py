@@ -195,7 +195,7 @@ async def test_cleanup_publishes_delete_event_only():
     graph.reset_indexing_status_for_connector.assert_awaited_with(
         "app-1",
         ProgressStatus.NOT_STARTED.value,
-        exclude_statuses=[ProgressStatus.IN_PROGRESS.value],
+        exclude_statuses=["IN_PROGRESS", "EMPTY", "PASSWORD_PROTECTED", "AUTO_INDEX_OFF", "ENABLE_MULTIMODAL_MODELS", "FILE_TYPE_NOT_SUPPORTED"],
     )
     assert JOB_LOCK_KEY not in redis.store
 
@@ -267,6 +267,10 @@ async def test_reindex_pages_and_sets_vector_db_only():
     processor.reindex_existing_records.assert_awaited_once_with(
         [rec1, rec2], vector_db_only=True
     )
+    # An empty one has no text to embed again.
+    assert graph.get_records_by_status.await_args.kwargs["exclude_statuses"] == [
+        ProgressStatus.IN_PROGRESS.value, ProgressStatus.EMPTY.value,
+    ]
     assert JOB_LOCK_KEY not in redis.store
 
 

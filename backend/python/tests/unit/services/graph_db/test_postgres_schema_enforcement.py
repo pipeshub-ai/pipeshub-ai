@@ -257,6 +257,8 @@ CLASSIFICATION: dict[str, str] = {
                      "batch_create_entity_relations", "replace_record_entity_relations",
                      "replace_records_entity_relations"], "edge"),
     "set_connector_declaration": "targeted",     # one string on the app node, validated by the connector before it is written
+    "touch_source": "none",                      # a custom source's write counters on its app node: no caller payload
+    "close_push_doors": "none",                  # takes the door fields off user nodes: no caller payload
     "create_named_entities_if_absent": "create", "replace_named_entity_values": "replace",
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
     **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities"], "targeted"),
@@ -277,6 +279,7 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["mark_people_merged", "move_merged_person_relations", "delete_merged_person"], "none"),
     # a note on stored permission edges (principal ids the reaper may remove), set on trash and cleared on restore: no caller payload
     **dict.fromkeys(["stash_external_memberships", "restore_external_memberships"], "none"),
+    "backfill_role_carriers": "none",            # notes on a connector which record and role pairs its stored edges bring
     **dict.fromkeys([
         "backfill_block_name_folded", "backfill_code_path_scope", "backfill_indexed_copy_flags", "batch_delete_edges", "copy_document_relationships", "delete_all_edges_for_node",
         "delete_blocks_for_records", "delete_edges_between_collections", "delete_edges_by_relationship_types", "delete_edges_by_source_keys",

@@ -32,6 +32,7 @@ def _graph(record: dict[str, Any]) -> MagicMock:
     graph.batch_upsert_nodes = AsyncMock(return_value=True)
     graph.batch_update_nodes = AsyncMock(return_value=True)
     graph.find_duplicate_records = AsyncMock(return_value=[])
+    graph.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])  # nobody else holds its id
 
     async def update_node(_key, _collection, fields) -> bool:
         record.update(fields)

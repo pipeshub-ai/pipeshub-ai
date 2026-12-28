@@ -28,6 +28,9 @@ from app.services.messaging.config import (
 from tests.unit.attempt_start import attempt_start_via
 from tests.unit.events.test_orchestrator_flow import _make_event_processor
 
+#: (organisation, id) of the finished copies these tests take as given: each is of the content its record names.
+FINISHED_COPIES: set[tuple[str, str]] = set()  # the id is made by the run: the test names it
+
 BLOCKS_MIME = "application/blocks"
 EMPTY_PAGE_MD5 = "851d2cf9e7a7deeca06368cc819aeed2"  # what every blank page hashed to before the fix
 ORG = "org-1"
@@ -337,8 +340,9 @@ async def test_a_blank_page_in_a_shared_group_moves_out_when_updated() -> None:
     assert set(json.loads(records.apps.get("conn-1", {}).get("scopeProjectionPendingRoots") or "{}")) == {"blank-b", "blank-c"}
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
-async def test_two_pages_with_the_same_content_still_share_one_virtual_record() -> None:
+async def test_two_pages_with_the_same_content_still_share_one_virtual_record(monkeypatch: pytest.MonkeyPatch) -> None:
     records = Records()
     records.add("copy-1")
     records.add("copy-2")
@@ -346,6 +350,8 @@ async def test_two_pages_with_the_same_content_still_share_one_virtual_record() 
     first = await _index(records, "copy-1", _streamed(CONTENT_PAGE))
     records.rows["copy-1"]["indexingStatus"] = ProgressStatus.COMPLETED.value
     records.rows["copy-1"]["extractionStatus"] = ProgressStatus.COMPLETED.value
+    finished = records.rows["copy-1"]
+    monkeypatch.setitem(globals(), "FINISHED_COPIES", {(finished["orgId"], finished["virtualRecordId"])})
     await _index_expecting_reuse(records, "copy-2", _streamed(CONTENT_PAGE))
 
     assert records.rows["copy-2"]["virtualRecordId"] == first

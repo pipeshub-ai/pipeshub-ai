@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import TypedDict
 
+from app.services.graph_db.common.push_door import is_custom_source
+
 from .model import HIERARCHY_RELATIONS, ORG_ID, Node, Principal, World
 
 Scalar = str | int | bool | None
@@ -75,8 +77,13 @@ def compile_world(world: World, prefix: str) -> Graph:
                       "props": {"createdAtTimestamp": TS, **props}})
 
     foreign_orgs: set[str] = set()
+    # A custom source opens to a person only once the server has matched their token to their account; the worlds are of
+    # people it has matched, but for those whose ``door`` is closed.
+    matched = any(n.kind == "app" and is_custom_source(n.app_type) for n in world.nodes)
     for p in world.principals:
         nodes.append(_principal_node(ns, p, first_app))
+        if matched and p.kind == "user" and p.door:
+            nodes[-1]["props"]["pushOpenFor"] = nodes[-1]["props"]["userId"]
         if p.kind == "user" and p.org_member:
             edge("BELONGS_TO", p.id, ORG_ID, entityType="ORGANIZATION")
         for label in p.member_of if p.kind == "user" else ():

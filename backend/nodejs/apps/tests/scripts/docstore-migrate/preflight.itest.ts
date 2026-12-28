@@ -8,7 +8,7 @@ import { preflight } from '../../../src/scripts/docstore-migrate/preflight';
 import { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
 import { conversationDocs } from './fixtures/conversation';
 import { contentDocs } from './fixtures/content';
-import { identityDocs } from './fixtures/identity';
+import { BACK_B, identityDocs } from './fixtures/identity';
 import { haveMongod, startMongo } from './mongo-harness';
 import { World, startWorld } from './world';
 
@@ -44,6 +44,28 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect(r.ok).to.equal(true);
       expect(r.info.mongoTopology).to.have.property('replicaSet');
       expect(r.info.collections).to.have.property('users');
+    });
+
+    it('names the accounts the copy will keep deactivated', async () => {
+      const found = (await run()).yellow.filter((y) => y.check === 'accounts_to_reactivate');
+      expect(found.map((y) => y.data)).to.deep.equal([[String(BACK_B)]]);
+      await col('users').updateOne({ _id: BACK_B as any }, { $set: { pushClosedLife: 'life-5' } });
+      expect((await run()).yellow.map((y) => y.check)).to.not.include('accounts_to_reactivate');
+    });
+
+    it('refuses while an account change of an older release is open where a custom source was or may have been, and nowhere else', async () => {
+      const org = (await col('org').findOne({}))!._id;
+      await col('userActivities').insertOne({
+        orgId: org, userId: BACK_B as any, activityType: 'ACCOUNT RESTORED', ipAddress: '127.0.0.1', isDeleted: false, createdAt: new Date(), updatedAt: new Date(),
+      });
+      await col('org').updateOne({ _id: org }, { $set: { hadCustomSource: false } });
+      expect(reds(await run())).to.not.include('open_account_changes');
+      for (const mark of [{ $set: { hadCustomSource: true } }, { $unset: { hadCustomSource: '' } }]) {
+        await col('org').updateOne({ _id: org }, mark as never);
+        expect(redMessage(await run(), 'open_account_changes')).to.match(/^1 account changes/);
+      }
+      await col('userActivities').updateMany({ orgId: org }, { $set: { holdsDone: true } });
+      expect(reds(await run())).to.not.include('open_account_changes');
     });
 
     it('is yellow, not red, when the import login is shut', async () => {

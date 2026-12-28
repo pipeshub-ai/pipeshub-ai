@@ -489,7 +489,8 @@ async def test_a_completed_records_queued_copy_is_still_promoted_when_its_update
     batch = [_message(NEW), _message(UPDATE)]
 
     result = await _filter(graph).settle(batch)
-    handler, _event_processor = _handler(graph)
+    handler, event_processor = _handler(graph)
+    event_processor.processor.sink_orchestrator.blob_storage.get_record_from_storage = AsyncMock(return_value={"md5_hash": "md5-a"})
     handler._reconcile_pending_duplicates = AsyncMock()
     with patch.object(record_module, "notify_record_indexed", AsyncMock()):
         for i, message in enumerate(batch):

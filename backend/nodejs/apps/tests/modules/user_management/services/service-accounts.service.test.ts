@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { stubHoldStore } from '../../../helpers/hold-store-stubs';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
@@ -335,6 +336,7 @@ describe('ServiceAccountsService', () => {
 
   describe('remove', () => {
     it('revokes every token the account held', async () => {
+      stubHoldStore({ kind: 'service' });
       const { service, revoker } = makeService();
       const account: any = {
         _id: id,

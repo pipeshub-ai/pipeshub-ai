@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -172,6 +173,25 @@ async def test_order_graph_last(dirs: list) -> None:
     assert "rec-shared" in g.docs["records"]
     deps.erase_user_kv.assert_awaited_once()
     assert result["counts"]["artifacts"] == 1 and result["counts"]["kbs"] == 1
+
+
+@pytest.mark.parametrize("source", [False, True])
+async def test_what_a_custom_source_gave_is_put_back_before_the_node_goes(
+    dirs: list, monkeypatch: pytest.MonkeyPatch, source: bool,
+) -> None:
+    g, kv, seen = _world(), FakeKv({}), []
+
+    async def give_back(org_id: str, node_id: str) -> None:
+        seen.append((org_id, node_id, "uk" in g.docs["users"]))
+
+    async def has_source(store: Any, org_id: str) -> bool:  # noqa: ANN401
+        return source
+
+    monkeypatch.setattr(user_purge, "has_source", has_source)
+    monkeypatch.setattr(user_purge, "doors_for", lambda *_: SimpleNamespace(give_back=give_back))
+    assert (await _purge(_deps(g, kv)))["state"] == "done"
+    assert seen == ([(ORG, "uk", True)] if source else [])
+    assert "uk" not in g.docs["users"]
 
 
 async def test_records_stop_naming_the_purged_uploader(dirs: list) -> None:

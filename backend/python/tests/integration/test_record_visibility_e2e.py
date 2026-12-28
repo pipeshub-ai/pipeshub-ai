@@ -139,7 +139,7 @@ async def _connect_neo4j(monkeypatch: pytest.MonkeyPatch) -> IGraphDBProvider:
     monkeypatch.setenv("NEO4J_USERNAME", "neo4j")
     monkeypatch.setenv("NEO4J_PASSWORD", NEO4J_PASSWORD)
     monkeypatch.setenv("NEO4J_DATABASE", "neo4j")
-    provider = Neo4jProvider(logger, MagicMock())
+    provider = Neo4jProvider(logger, InMemoryConfigService())
     if not await asyncio.wait_for(provider.connect(), timeout=60):
         raise ConnectionError("Neo4jProvider.connect returned False")
     return provider
@@ -639,7 +639,7 @@ async def test_next_queued_duplicate(world: _World) -> None:
 
 async def test_queued_duplicate_status_is_not_copied_onto_the_trash(world: _World) -> None:
     g = world.graph
-    assert await g.update_queued_duplicates_status(world.ids["ref_trash_q"], "COMPLETED", "vrid-x") == 0
+    assert await g.update_queued_duplicates_status(world.ids["ref_trash_q"], "COMPLETED", "vrid-x", run_md5=world.md5_queued_trash) == 0
     stored = await g.get_document(world.ids["queued_trash"], CollectionNames.RECORDS.value)
     assert stored["indexingStatus"] == ProgressStatus.QUEUED.value
 

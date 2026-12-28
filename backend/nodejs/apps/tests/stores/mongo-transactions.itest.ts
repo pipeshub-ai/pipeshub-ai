@@ -70,6 +70,8 @@ describe('MongoDB code paths against a real MongoDB', function () {
       contactEmail: `owner-${randomUUID().slice(0, 8)}@example.com`,
       accountType: 'business',
       registeredName: 'Integration Test Org',
+      // As every new organisation has it: without the mark, bringing an account back asks the graph.
+      hadCustomSource: false,
     });
     return String(org._id);
   }

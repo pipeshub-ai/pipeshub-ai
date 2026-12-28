@@ -31,7 +31,8 @@ PROVIDER = "services/graph_db/neo4j/neo4j_provider.py"
 #: Every module under app/ that runs a Cypher delete (``test_no_other_module_runs_a_cypher_delete`` keeps this true).
 LINK_KEYS = "services/graph_db/neo4j/link_keys.py"
 MODULES = (PROVIDER, LINK_KEYS, "services/graph_db/neo4j/kh_scope.py", "modules/named_entities/graph_ops.py",
-           "scripts/connector_deletion_integration_test.py")
+           "scripts/connector_deletion_integration_test.py",
+           "services/graph_db/neo4j/ingest_rows.py", "services/graph_db/neo4j/push_rows.py")
 HELPER = "_cypher_log_deletion"
 SUBJECT_LABELS = frozenset({"Record", "RecordGroup", "App"})
 #: Constants a statement names a label with (``(s:{LINK_STATE_LABEL})``), read from their module so the value cannot drift.
@@ -41,6 +42,9 @@ LABEL_CONSTANTS = {"LINK_STATE_LABEL": LINK_STATE_LABEL}
 #: (module, function, variable) a delete statement removes that the scan cannot type, and why it is never a record, group or
 #: app. ``"*"`` covers every variable of the function's statements.
 NOT_A_SUBJECT: dict[tuple[str, str, str], str] = {
+    **{("services/graph_db/neo4j/ingest_rows.py", fn, "*"): "a custom source's own rows, not graph nodes"
+       for fn in ("delete_rows", "delete_uploads", "delete_sessions", "delete_source_page")},
+    ("services/graph_db/neo4j/push_rows.py", "delete_waiting", "*"): "a custom source's waiting rows, not graph nodes",
     (PROVIDER, "_taxonomy_aliases_go_with", "*"): "taxonomy alias nodes of a deleted taxonomy node",
     (PROVIDER, "_remove_duplicate_stage_states", "*"): "stage state nodes",
     (PROVIDER, "_remove_duplicate_sync_points", "*"): "sync point nodes",

@@ -451,6 +451,18 @@ async def test_update_push_during_cascade(env, deleting, seed, run, hold_at) -> 
     # push's; a deadlock between a batch and the push has either side as the victim, and both run again.
 
 
+@pytest.mark.neo4j_only  # on ArangoDB the delete and the push conflict on the record, and either one runs again
+async def test_update_push_held_after_its_claim_loses_no_attempt_to_the_delete(env, deleting, caplog) -> None:
+    """The delete waits for the record the push claimed, and the push ends at its first attempt: written, or refused
+    because it sees the delete's mark. A full write of the claimed record, to lock it again before the upsert, made the
+    two deadlock."""
+    out = await _update_push_during_cascade(env, deleting, 0, 0, hold_at="after_claim")
+
+    lost = [r.getMessage()[:300] for r in caplog.records if "lost its graph transaction" in r.getMessage()]
+    assert not lost, (out, lost)
+    assert out["push"] in (("ok", 200, "updated"), ("refused", 409, "KB_BEING_DELETED")), out
+
+
 @pytest.mark.arango_only  # the lock wait is Arango's; Neo4j batches wait for the lock and are retried only on a deadlock
 @pytest.mark.parametrize("lost_attempts", [1, 2])
 async def test_update_push_held_past_the_lock_wait_makes_the_cascade_retry(env, deleting, lost_attempts) -> None:
