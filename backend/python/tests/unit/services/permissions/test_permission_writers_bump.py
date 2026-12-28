@@ -201,6 +201,8 @@ NO_BUMP = {
         "grants of a node just closed or of a pen (nobody reads through them), or `_take_back`, which drops the source's cached access",
     "connectors/sources/custom_source/doors.py::settle_pen": "`_drop_all` drops the cached access of every source it moved a grant of",
     "connectors/sources/custom_source/doors.py::drop": "deletes a pen with no grant left: no account reads through a pen",
+    **{f"connectors/sources/custom_source/doors.py::{f}": "the user node of a removed account, with no grant left; process_event bumps after the purge"
+       for f in ("remove", "work")},
     # The harness's versioned agents (update_agent writes through the draft).
     "harness/knowledge/directory.py::_erase": (
         "publication edges of a container being deleted or an org being erased; no viewer scope reads publications "

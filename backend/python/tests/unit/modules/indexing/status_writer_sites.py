@@ -169,6 +169,7 @@ TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
     ("connectors/sources/custom_source/doors.py", "Doors.settle_pen.drop"): (EXECUTE, "doors.py Doors._write"),
     ("connectors/sources/custom_source/doors.py", "Doors._take_back.page"): (EXECUTE, "doors.py Doors._write"),
     ("connectors/sources/custom_source/doors.py", "Doors.give_back.page"): (EXECUTE, "doors.py Doors._write"),
+    ("connectors/sources/custom_source/doors.py", "Doors.remove.work"): (EXECUTE, "doors.py Doors._write"),
     ("connectors/sources/custom_source/doors.py", "Doors._person"): (EXECUTE, "doors.py Doors._write, which every caller runs in"),
     ("connectors/sources/custom_source/graph_writes.py", "_locked_grants"): (LOOP, "writer.py Writer._attempts"),
     ("connectors/sources/custom_source/old_text.py", "hide_items"): (EXECUTE, "doors.py Doors._write, old_text.py drain, graph_data_store.py _hide_old_texts; for a push writer.py Writer._attempts"),
