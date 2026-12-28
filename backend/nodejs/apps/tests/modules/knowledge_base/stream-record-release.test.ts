@@ -30,6 +30,15 @@ function close(...servers: http.Server[]) {
   }
 }
 
+/** Fails before the suite's own timeout, which would leave the test's `finally` waiting and its servers open. */
+function within<T>(ms: number, what: string, wait: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} within ${ms} ms`)), ms)
+  })
+  return Promise.race([wait, late]).finally(() => clearTimeout(timer))
+}
+
 type Leave = 'at-headers' | 'mid-body' | 'after-end'
 
 /** Requests `path` on `port` and leaves as told. Resolves with what the client saw. */
@@ -137,14 +146,16 @@ describe('getRecordBuffer releases the upstream read on every way out', function
       asked()
     })
     const gw = await gateway(`http://127.0.0.1:${u.port}`)
+    let req: http.ClientRequest | undefined
     try {
-      const req = http.get({ host: '127.0.0.1', port: gw.port, path: '/stream/r1', headers: { authorization: 'Bearer t' } })
-      req.on('error', () => undefined)
+      req = http.get({ host: '127.0.0.1', port: gw.port, path: '/stream/r1', headers: { authorization: 'Bearer t' } })
+      const failed = new Promise<never>((_, reject) => req!.on('error', reject))
       // Leaving on a timer could be before the gateway had asked, and then there is no upstream read to release.
-      await upstreamAsked
+      await within(15000, 'the gateway did not ask the upstream', Promise.race([upstreamAsked, failed]))
       req.destroy()
-      await upstreamReleased
+      await within(10000, 'the upstream read was not released', upstreamReleased)
     } finally {
+      req?.destroy()
       close(gw.server, u.server)
     }
   })
