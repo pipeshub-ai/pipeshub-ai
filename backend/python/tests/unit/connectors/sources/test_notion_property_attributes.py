@@ -568,6 +568,20 @@ async def test_a_reindex_whose_definitions_read_fails_writes_no_claims(
     connector.data_entities_processor.data_store_provider.write_claim_chunk.assert_not_awaited()
 
 
+@pytest.mark.parametrize("status", [401, 500])
+async def test_a_reindex_whose_definitions_search_is_refused_goes_on_without_them(
+        writing: None, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    """A reindex has no token refresh: a 401 on the definitions reads as unread, like a 500, and the records go on
+    as they did before the definitions were read here, instead of failing the whole reindex."""
+    connector, _ = _connector([SimpleNamespace(success=False, status_code=status, error="refused", data=None)])
+    stored, fresh = _reindexing(connector, monkeypatch)
+    await connector.reindex_records([stored])
+    assert not connector._property_defs_read
+    connector_module.save_synced_records.assert_awaited_once()
+    assert fresh.source_version == CAPPED and fresh.source_attributes == {}
+    connector.data_entities_processor.data_store_provider.write_claim_chunk.assert_not_awaited()
+
+
 async def test_a_reindex_keeps_the_definitions_a_sync_already_read(
         writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
     connector, _ = _connector([_search_answer(world.DATA_SOURCES)])

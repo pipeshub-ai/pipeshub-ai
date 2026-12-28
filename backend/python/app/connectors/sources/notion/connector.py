@@ -3022,7 +3022,17 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             # its values would read as unknown. A sync's definitions on a live instance are kept: reading again here
             # would reset them under that sync.
             if not self._property_defs_read and any(r.record_type == RecordType.WEBPAGE for r in records):
-                await self._load_property_definitions()
+                try:
+                    await self._load_property_definitions()
+                except Exception as e:
+                    # The loader rethrows a 401 for run_sync's token refresh; a reindex has none, and treats a page
+                    # read's 401 as a read that failed. The definitions stay unread, so rows store only their version.
+                    if not self._is_unauthorized(e):
+                        raise
+                    error_class.log_failure(
+                        self.logger, "notion.properties.not_registered", e, level=logging.WARNING,
+                        include_error_text=False, connector_id=self.connector_id, unauthorized=True,
+                    )
 
             updated_records: list[tuple[Record, list[Permission], Record]] = []
             non_updated_records: List[Record] = []
