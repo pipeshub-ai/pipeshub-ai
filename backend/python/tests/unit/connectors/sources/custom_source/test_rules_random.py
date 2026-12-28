@@ -305,6 +305,8 @@ class Run:
     def send(self, message: object) -> str | None:
         """Give one message to both, compare, and return the refusal's code."""
         if isinstance(message, Push) and not self.product.jobs_run:
+            if message.remove_only:  # sent by no request, only by the pass of a sync that takes away first
+                return None
             message = replace(message, listed=False)  # a file needs a job
         self.steps.append(f"send {message}")
         if isinstance(message, Push):
