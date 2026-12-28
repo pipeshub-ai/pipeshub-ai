@@ -55,8 +55,11 @@ async def _logged(arango: Any, org: str, key: str) -> list[dict[str, Any]]:  # n
         f"FOR r IN {DELETION_LOG} FILTER r.orgId == @org AND r.nodeId == @key RETURN KEEP(r, 'coll', 'scope', 'connectorId')", {"org": org, "key": key})
 
 
-async def _unlog(arango: Any, org: str) -> None:  # noqa: ANN401
-    await arango.http_client.execute_aql(f"FOR r IN {DELETION_LOG} FILTER r.orgId == @org REMOVE r IN {DELETION_LOG}", {"org": org})
+async def _remove_and_unlog(arango: Any, w: gw.World) -> None:  # noqa: ANN401
+    try:
+        await gw.remove(arango, w)
+    finally:      # after it: its deletes write rows too
+        await arango.http_client.execute_aql(f"FOR r IN {DELETION_LOG} FILTER r.orgId == @org REMOVE r IN {DELETION_LOG}", {"org": w.org})
 
 
 async def _begin(arango: Any) -> str:  # noqa: ANN401
@@ -151,10 +154,12 @@ async def test_an_app_document_removed_while_a_writer_holds_its_lock_waits_for_i
         assert not gone_at_once, f"the app document's removal did not wait for the writer that holds it: {removal!r}"
         assert removal is True
     finally:
-        with for_org(w.org, job=JOB):
-            if await arango.get_document(w.conn, A) is None:
-                await arango.batch_upsert_nodes([_app(w)], A)
-        await gw.remove(arango, w)
+        try:
+            with for_org(w.org, job=JOB):
+                if await arango.get_document(w.conn, A) is None:
+                    await arango.batch_upsert_nodes([_app(w)], A)
+        finally:
+            await gw.remove(arango, w)
 
 
 async def test_a_writer_that_cannot_see_a_record_another_is_creating_inserts_no_grant_into_it(arango: Any) -> None:  # noqa: ANN401
@@ -202,8 +207,8 @@ async def test_records_moved_to_another_app_take_turns_with_a_writer_that_locked
     """A legacy knowledge base's records move from the shared hub app to the knowledge base's own (``migrate_legacy_kb_to_app``). Moved
     while A holds the hub's document, the new app would be B's lock and B's replace would add to A's; the move waits for A. The record group
     it removes leaves its deletion log row."""
-    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)      # the switch the log is written behind
     w = await gw.seed(arango, 3, 1)
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)      # the switch the log is written behind
     hub, kb, rec, u1, u2 = f"knowledgeBase_{w.org}", f"{w.conn}-kb", f"{w.conn}-kbr", w.users[1], w.users[2]
     group = {"_key": kb, "id": kb, "groupName": "kb", "orgId": w.org, "connectorId": hub, "connectorName": "KB", "groupType": "KB",
              "externalGroupId": kb, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
@@ -231,15 +236,14 @@ async def test_records_moved_to_another_app_take_turns_with_a_writer_that_locked
         assert now["connectorId"] == kb
         assert await _logged(arango, w.org, kb) == [{"coll": "recordGroups", "scope": "node", "connectorId": hub}]
     finally:
-        with for_org(w.org, job=JOB):
-            for key in (kb, hub):
-                await arango.delete_edges_to(key, A, P)
-            await arango.http_client.execute_aql("FOR d IN recordGroups FILTER d._key == @k REMOVE d IN recordGroups", {"k": kb})
-            await arango.delete_nodes([kb, hub], A)
         try:
-            await gw.remove(arango, w)
-        finally:      # after it: its deletes write rows too
-            await _unlog(arango, w.org)
+            with for_org(w.org, job=JOB):
+                for key in (kb, hub):
+                    await arango.delete_edges_to(key, A, P)
+                await arango.http_client.execute_aql("FOR d IN recordGroups FILTER d._key == @k REMOVE d IN recordGroups", {"k": kb})
+                await arango.delete_nodes([kb, hub], A)
+        finally:
+            await _remove_and_unlog(arango, w)
 
 
 async def test_a_hub_app_whose_removal_meets_a_held_lock_keeps_its_links(arango: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
@@ -277,6 +281,9 @@ async def test_a_hub_app_whose_removal_meets_a_held_lock_keeps_its_links(arango:
             assert await _logged(arango, w.org, hub) == [{"coll": A, "scope": "node", "connectorId": hub}]
     finally:
         try:
-            await gw.remove(arango, w)
-        finally:      # after it: its deletes write rows too
-            await _unlog(arango, w.org)
+            with for_org(w.org, job=JOB):
+                for collection in links:
+                    await arango.delete_edges_to(hub, A, collection)
+                await arango.delete_nodes([hub], A)
+        finally:
+            await _remove_and_unlog(arango, w)

@@ -247,6 +247,27 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
       });
     });
 
+    // A row carries its whole lists of sources, so one that names many of the deleted records must not come once for each.
+    it('the rows that read deleted records come once each, however many of the records they name', async () => {
+      const repo = scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS);
+      const org = newId(), owner = newId();
+      const s = await repo.createSession({ orgId: org, userId: owner, initiator: owner, title: 't', lastActivityAt: 1, status: 'Complete', sessionType: 'chat' });
+      const recordIds = Array.from({ length: 50 }, (_, i) => `rec-${i}`);
+      const answer = (counted: string[]) =>
+        ({ messageType: 'bot_response', content: 'x', contentFormat: 'MARKDOWN', sourcesRead: { recordIds, complete: true, counted }, sourcesGiven: { recordIds: [], complete: true } }) as never;
+      const [read] = await repo.appendMessages(s._id, org, [answer([]), answer(recordIds)]);
+      const spy = sinon.spy(Client.prototype, 'query');
+      try {
+        expect((await repo.rowsNamingRecords(org, recordIds)).rowIds).to.deep.equal([read!._id]);
+        const sent = spy.getCalls().filter((call) => JSON.stringify(call.args[0]).includes('rows_naming_records_reading'));
+        expect(sent).to.have.length(1);
+        const { rows } = await (sent[0]!.returnValue as unknown as Promise<{ rows: unknown[] }>);
+        expect(rows).to.have.length(2);
+      } finally {
+        spy.restore();
+      }
+    });
+
     // The deleted-chat sweeps list chats as the jobs role, which needs no read of who a chat is shared with: those people
     // are read in the chat's own organisation, through the share seam.
     describe('the deleted-chat sweeps', () => {

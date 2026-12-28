@@ -32,12 +32,6 @@
  "graph.code_path_scope_pending": {
   "graph.nodes": 1
  },
- "graph.connector_delete_batch_stage_states": {
-  "graph.nodes": 1
- },
- "graph.connector_delete_block_count": {
-  "graph.nodes": 1
- },
  "graph.connector_delete_late": {
   "graph.nodes": 1
  },

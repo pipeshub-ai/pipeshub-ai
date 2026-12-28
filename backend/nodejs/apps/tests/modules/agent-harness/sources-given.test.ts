@@ -30,6 +30,15 @@ describe('the sources of the earlier answers an answer was given', () => {
     ).to.deep.equal({ recordIds: ['a', 'b'], urls: ['https://a.test'], picked: ['kb'], read: ['c'], complete: true });
   });
 
+  it('an id stays counted only while no part says anything more of it, for a copy as well', () => {
+    const counts: SourcesGiven = { recordIds: ['a'], read: ['b', 'c'], counted: ['b', 'c'], complete: true };
+    const joined = joinSourcesGiven([counts, { recordIds: ['c'], complete: true }]);
+    expect(joined).to.deep.equal({ recordIds: ['a', 'c'], read: ['b'], counted: ['b'], complete: true });
+    expect(parseSourcesGiven(JSON.parse(JSON.stringify(joined)))).to.deep.equal(joined);
+    expect(sourcesGivenToOthers(joined)).to.deep.equal({ recordIds: ['a', 'b', 'c'], counted: ['b'], complete: true });
+    expect(joinSourcesGiven([counts, { recordIds: [], complete: false }])).to.not.have.property('counted');
+  });
+
   it('one that is incomplete leaves the whole incomplete', () => {
     expect(joinSourcesGiven([{ recordIds: ['a'], complete: true }, { recordIds: [], complete: false }]).complete).to.equal(false);
   });

@@ -461,12 +461,16 @@ def untrimmed(data: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def restore_known(state: dict[str, Any], ids: Sequence[object]) -> None:
-    """``knownRecordIds`` back into the tools' state: an empty id is the mark of ``note_unnamed``, never a record."""
-    from app.modules.agents.privacy.ledger import note_unnamed
+def restore_known(state: dict[str, Any], data: Mapping[str, Any]) -> None:
+    """A delta's ``knownRecordIds`` back into the tools' state, those a call only counted apart (``counted_in``): an empty
+    id is the mark of ``note_unnamed``, never a record."""
+    from app.harness.labels import counted_in
+    from app.modules.agents.privacy.ledger import note_unnamed, remember_counted
 
+    ids, counted = cast("list[object]", data["knownRecordIds"]), counted_in(data)
+    remember_counted(state, counted)
     current = state.get("known_record_ids")
-    state["known_record_ids"] = (current if isinstance(current, set) else set()) | {str(i) for i in ids if i}
+    state["known_record_ids"] = (current if isinstance(current, set) else set()) | {str(i) for i in ids if i} - counted
     if "" in ids:
         note_unnamed(state)
 
@@ -702,6 +706,7 @@ class CitationJournal:
         self._tool_records: list[Any] = []  # the entries journaled, as held: the list is not only appended to
         self._known: set[str] = set()
         self._named: set[str] = set()
+        self._counted: set[str] = set()
         self._unnamed = False
         self._web = 0
         self._web_links = 0
@@ -871,11 +876,16 @@ class CitationJournal:
         if isinstance(given, WebAddresses) and len(given.recorded) > self._web_links:
             data["webLinks"] = [_plain(entry) for entry in given.recorded[self._web_links :]]
             self._web_links = len(given.recorded)
+        from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
+        from app.harness.labels import MAX_LABEL_SOURCES, counted_entry
+        from app.modules.agents.privacy.sources_read import only_counted
+
         known = state.get("known_record_ids")
         if isinstance(known, set) and known - self._known:
             data["knownRecordIds"] = sorted(str(k) for k in known - self._known)
             self._known |= {str(k) for k in known}
         from app.modules.agents.privacy.ledger import (
+            COUNTED_STATE_KEY,
             NAMED_STATE_KEY,
             UNNAMED_STATE_KEY,
         )
@@ -889,12 +899,20 @@ class CitationJournal:
             fresh = {str(k) for k in named} - self._named
             data["knownRecordIds"] = sorted({*cast("list[str]", data.get("knownRecordIds") or []), *fresh})
             self._named |= fresh
+        counted = {str(k) for k in state.get(COUNTED_STATE_KEY) or ()} - self._counted
+        if counted:
+            data["knownRecordIds"] = sorted({*cast("list[str]", data.get("knownRecordIds") or []), *counted})
+            self._counted |= counted
         if unnamed or (state.get(UNNAMED_STATE_KEY) and not self._unnamed):
             # Something no id can name (``note_unnamed``): an empty id, which every reader of the event takes for a
             # source it cannot check, so the run's label and what it read are incomplete.
             data["knownRecordIds"] = ["", *cast("list[str]", data.get("knownRecordIds") or [])]
             self._unnamed = self._unnamed or bool(state.get(UNNAMED_STATE_KEY))
         self._request_state_delta(state, data)
+        # Said beside the ids, where the journal takes such entries (``SKILL_LABELS_STATE``): else each counts as read.
+        only = counted & only_counted(state)
+        if 0 < len(only) <= MAX_LABEL_SOURCES and isinstance(state.get(SKILL_LABELS_STATE), list):
+            data["skillLabels"] = [*cast("list[Any]", data.get("skillLabels") or []), counted_entry(only)]
 
     def _tool_records_shown(self, current: list[Any]) -> list[Any]:
         """What ``current`` holds that the journal has not: the entries a restore merges onto what it has, as the tools
@@ -1034,7 +1052,7 @@ class CitationJournal:
                 state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(data["toolRecords"]))
                 counts["toolRecords"] += len(data["toolRecords"])
             if data.get("knownRecordIds"):
-                restore_known(state, data["knownRecordIds"])
+                restore_known(state, data)
             if data.get("webRecords"):
                 existing_web = state.get("web_records")
                 state["web_records"] = [

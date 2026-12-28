@@ -280,7 +280,7 @@ class RuntimeHelper:
         except SecretUnavailable:
             raise
         except Exception as e:
-            self.logger.warning("Could not refresh GitHub token: %s", e)
+            self.logger.warning("Could not renew the GitHub sign-in: %s", e)
             return False
 
     async def force_refresh_oauth_token(self) -> RefreshOutcome:
@@ -383,8 +383,8 @@ class RuntimeHelper:
             return
         detail = response.api_message or response.error or "Bad credentials"
         self.logger.error(
-            "GitHub rejected the connector's credentials on %s (HTTP 401: %s) and they cannot be renewed (%s). "
-            "The token was revoked, expired or is wrong, or its OAuth app was removed. The sync stops until "
+            "GitHub rejected the connector's sign-in on %s (HTTP 401: %s) and it cannot be renewed (%s). "
+            "It was revoked, expired or is wrong, or its OAuth app was removed. The sync stops until "
             "the connector is reconnected.", label, detail, why,
         )
         c.run_state.reject(

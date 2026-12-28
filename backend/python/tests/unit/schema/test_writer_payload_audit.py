@@ -802,6 +802,8 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     'ensure_taxonomy_hierarchy_edge', 'ensure_team_app_edge', 'heal_taxonomy_alias_nodes', 'increment_node_field',
     # the park-flag backfill: sets the internal parkedWhileOff on rows parked before the flag, no caller payload
     '_backfill_parked_flag',
+    # sets a stage state's connectorId to that of another connector's record, a stored value; no caller payload
+    '_delete_stage_states_by_connector_id',
     'link_record_to_group', 'migrate_legacy_kb_to_app', '_move_legacy_relation_edges', 'migrate_person_to_user',
     'move_taxonomy_edges', 'normalize_folder_mime_types', 'purge_trash_kept_record_groups',
     'purge_trashed_records', 'record_purge_failure', 'reset_indexing_status_for_connector', 'restore_records', 'stamp_kh_children_order', '_kh_stamp_unstamped_children_order',

@@ -32,6 +32,7 @@ from app.services.graph_db.postgres.kg.model import (
     KB_COLS,
     MAX_ID,
     RECORD_COLLS,
+    UAR,
     Derived,
     Key,
     app_id_of,
@@ -42,6 +43,7 @@ from app.services.graph_db.postgres.kg.reader import (
     _doc,
     load_nodes,
     load_sks,
+    seeks,
     snapshot,
 )
 from app.services.graph_db.postgres.kg.stamp import StampStats, stamp
@@ -61,6 +63,14 @@ TRASH_HELD = ("/* pipeshub:kg.trash_held */ SELECT sk, deleted_ms, delete_batch,
 GRANTED_HELD = """/* pipeshub:kg.granted_held */ SELECT r.sk, r.granted, r.app_sk, s.app_sk IS NOT NULL AS verified FROM kg.records r
     LEFT JOIN kg.projection_state s ON s.org_id = r.org_id AND s.app_sk = r.app_sk AND s.mode IN ('shadow', 'enforce') AND s.code_epoch = $3
     WHERE r.org_id = $1 AND r.sk = ANY($2::bigint[])"""
+
+# Of the given users, those with a grant on a node kg knows that kg does not hold. The edges are read first: under row-level security a key is an index condition only when it is
+# compared with a plain value.
+UNSEEN_USERS = """/* pipeshub:kg.expand_unseen_users */ WITH e AS MATERIALIZED (SELECT x.from_id, kg.coll_code(x.to_coll) AS to_code, x.to_id,
+        CASE x.coll WHEN 'permission' THEN coalesce(x.doc->>'type', '') ELSE $4 END AS gtype FROM graph.edges x WHERE x.org_id = $1 AND x.coll IN ('permission', 'userAppRelation')
+        AND x.from_id = ANY($2::text[]) AND x.from_coll = 'users' AND x.to_coll IN ('apps', 'recordGroups', 'records'))
+    SELECT DISTINCT e.from_id FROM e JOIN kg.node_keys u ON u.org_id = $1 AND u.coll = $3 AND u.id = e.from_id JOIN kg.node_keys t ON t.org_id = $1 AND t.coll = e.to_code AND t.id = e.to_id
+    LEFT JOIN kg.scope_members m ON m.org_id = $1 AND m.principal_sk = u.sk AND m.node_sk = t.sk AND m.gtype = e.gtype WHERE m.node_sk IS NULL"""
 
 
 @dataclass
@@ -91,9 +101,14 @@ async def expand(tx: Tx, org: str, focus: set[Key], reached: set[Key] | None = N
     sks = await load_sks(tx, org, keys)
     held = await held_keys(tx, org, {k for k in keys if k[0] in RECORD_COLLS})
     # A node whose existence changed for the rows that depend on it. A key is no proof that the dependents saw the node (any projection that meets a node gives it one, and a node
-    # that was gone and comes back keeps it), so a record counts as present for them once kg holds its row, and a principal, which the change capture logs only when it is inserted
-    # or deleted, is always a change.
+    # that was gone and comes back keeps it), so a record counts as present for them once kg holds its row, and a principal is always a change, but for a user whose every grant kg
+    # holds: the nodes granted saw it. The capture logs the member of a group whose membership changed, too, which changes rows of the member alone.
     flipped = {k for k in keys if k[0] not in RECORD_COLLS or ((k in nodes) != (k in held) and (k in nodes or k in held or k in sks))}
+    there = sorted(k[1] for k in flipped if k[0] == "users" and k in nodes and k in sks)
+    if there:
+        async with seeks(tx):
+            unseen = {("users", r["from_id"]) for r in await tx.fetch(UNSEEN_USERS, org, there, COLL_CODE["users"], UAR)}
+        flipped -= {("users", u) for u in there} - unseen
     out: set[Key] = set()
     gone_apps = sorted(sks[k] for k in flipped if k[0] == "apps" and k not in nodes)
     if gone_apps:          # the records of a connector that is gone lose their app: re-derive every one of them
