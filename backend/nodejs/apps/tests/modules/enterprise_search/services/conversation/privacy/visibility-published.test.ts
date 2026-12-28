@@ -97,7 +97,7 @@ const LOST = 'no_longer_accessible'
 const UNCONFIRMED = 'access_check_unavailable'
 
 describe('a labelled answer made from a published record', () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: async () => [] } as never))
+  beforeEach(() => setConversationRepository({ listLabelledAnswers: async () => [], listRedactedRecordIds: async () => [] } as never))
   afterEach(() => {
     setConversationRepository()
     resetVisibility()
@@ -112,7 +112,7 @@ describe('a labelled answer made from a published record', () => {
     const asked = { ...question, content: 'Slack thread context:\nBob: 40.\n\nCurrent slack message/query: And now?' }
     const open = { open: ['rec-1'] }
     const inChat = (metadata: object) =>
-      setConversationRepository({ listRedactedRecordIds: async () => [], findById: async (_id: string) => ({ _id, orgId: ORG, metadata }) } as never)
+      setConversationRepository({ listLabelledAnswers: async () => [], listRedactedRecordIds: async () => [], findById: async (_id: string) => ({ _id, orgId: ORG, metadata }) } as never)
     inChat({})
     expect(await seenBy(OTHER, open)).to.equal('shown')
     expect(await seenBy(OTHER, open, answer(), [], asked)).to.not.equal('shown')

@@ -70,7 +70,7 @@ const own = async (a: Row, known: Readable, opts: Record<string, unknown> = {}):
 const texts = (r: Row): unknown[] => (r.parts ?? []).map((p) => (p as { content?: unknown }).content);
 
 describe("an answer to another person's question, by its reader's own run", () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never));
+  beforeEach(() => setConversationRepository({ listLabelledAnswers: async () => [], listRedactedRecordIds: sinon.stub().resolves([]) } as never));
   afterEach(() => {
     setConversationRepository();
     sinon.restore();
@@ -93,7 +93,7 @@ describe("an answer to another person's question, by its reader's own run", () =
 });
 
 describe("the answers an asker's own failed run keeps", () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never));
+  beforeEach(() => setConversationRepository({ listLabelledAnswers: async () => [], listRedactedRecordIds: sinon.stub().resolves([]) } as never));
   afterEach(() => {
     setConversationRepository();
     sinon.restore();

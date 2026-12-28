@@ -111,6 +111,7 @@ import type {
   PartVersionDto,
   SessionStateDto,
   MessageLabelRow,
+  LabelledAnswerRow,
   RunStepsRow,
   MessageRow,
   NewCitation,
@@ -3122,6 +3123,32 @@ export class MongoConversationRepository implements ConversationRepository {
       ...(parts != null && { parts }),
       ...(sourcesRead != null && { sourcesRead }),
     }));
+  }
+
+  async listLabelledAnswers(
+    orgId: string,
+    sessionId: string,
+    maxSeq: number,
+  ): Promise<LabelledAnswerRow[]> {
+    if (
+      !mongoose.isValidObjectId(orgId) ||
+      !mongoose.isValidObjectId(sessionId)
+    )
+      return [];
+    const rows = await ChatSessionMessage.find(
+      asQueryFilter<IChatSessionMessageDocument>({
+        orgId: oid(orgId),
+        sessionId: oid(sessionId),
+        seq: { $lte: maxSeq },
+        messageType: { $in: ['bot_response', 'error'] },
+        label: { $ne: null },
+      }),
+    )
+      .select('-_id seq label sourcesRead sourcesGiven')
+      .sort({ seq: 1 })
+      .lean()
+      .exec();
+    return rows.map((row) => toPlain<LabelledAnswerRow>(row));
   }
 
   async findOpeningMessage(

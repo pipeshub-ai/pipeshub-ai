@@ -139,6 +139,7 @@ import type {
   RecordRedactionDto,
   UserSessionDto,
   MessageLabelRow,
+  LabelledAnswerRow,
   RunStepsRow,
   AnswerConsentDto,
   EndedAnswerShare,
@@ -3913,6 +3914,38 @@ export class PgConversationRepository
         removed: r.removed,
         ...(r.parts !== null && { parts: r.parts }),
         ...(r.sources_read !== null && { sourcesRead: r.sources_read }),
+      }));
+    });
+  }
+
+  async listLabelledAnswers(
+    orgId: string,
+    sessionId: string,
+    maxSeq: number,
+  ): Promise<LabelledAnswerRow[]> {
+    const session = oidOf(sessionId);
+    if (!session) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{
+        seq: number | string;
+        label: unknown;
+        sources_read: unknown;
+        sources_given: unknown;
+      }>(
+        `/* pipeshub:conversation.list_labelled_answers */ SELECT m.seq, m.label,
+            m.harness->'sourcesRead' AS sources_read, m.harness->'sourcesGiven' AS sources_given
+          FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.message_type IN ('bot_response', 'error')
+            AND m.label IS NOT NULL AND m.seq <= $3
+          ORDER BY m.seq`,
+        [k.orgId, session, maxSeq],
+      );
+      return rows.map((r) => ({
+        seq: Number(r.seq),
+        label: r.label,
+        ...(r.sources_read !== null && { sourcesRead: r.sources_read }),
+        ...(r.sources_given !== null && { sourcesGiven: r.sources_given }),
       }));
     });
   }

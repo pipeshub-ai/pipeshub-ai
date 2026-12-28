@@ -143,6 +143,7 @@ describe("the harness's checks of a person's own answers", () => {
       },
       listMessagesOfRuns: async (orgId: string, _sessions: string[], runIds: string[]) =>
         rows.filter((r) => orgId === ORG && runIds.includes(String(r.runId))),
+      listLabelledAnswers: async () => [],
       listRedactedRecordIds: async (_orgId: string, ids: string[]) => ids.filter((id) => removed.includes(id)),
     } as never)
   })
@@ -1252,6 +1253,7 @@ describe("the harness's checks of a person's own answers", () => {
         listMessages: async (id: string, q: { maxSeq?: number }) =>
           rows.filter((r) => r.sessionId === id && r.seq <= (q.maxSeq ?? Infinity)).map((dto) => ({ dto: structuredClone(dto) })),
         listMessagesOfRuns: async (_orgId: string, _sessions: string[], runIds: string[]) => rows.filter((r) => runIds.includes(String(r.runId))),
+        listLabelledAnswers: async () => [],
         listRedactedRecordIds: async () => [],
       } as never)
       const answers = [

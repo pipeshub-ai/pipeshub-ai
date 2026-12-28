@@ -422,10 +422,11 @@ export const namedByLabelAlone = (row: object): string[] => {
 };
 
 /**
- * Every record an answer's words may rest on: what its own run read and what the earlier answers it was given used, in
- * any way. Undefined when either is not known in full, or names something other than a record.
+ * Every record an answer's words may rest on: what its own run read, what the earlier answers it was given used, in any
+ * way, and what only its label names. Undefined when a list is not known in full, or names something other than a record.
  */
 export function allBehind(row: {
+  label?: unknown;
   sourcesRead?: unknown;
   sourcesGiven?: unknown;
 }): string[] | undefined {
@@ -438,7 +439,7 @@ export function allBehind(row: {
     given.urls !== undefined
   )
     return undefined;
-  return [...new Set([...read, ...idsNamed(given)])];
+  return [...new Set([...read, ...namedByLabelAlone(row), ...idsNamed(given)])];
 }
 
 /**

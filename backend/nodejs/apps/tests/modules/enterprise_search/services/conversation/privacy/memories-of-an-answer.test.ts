@@ -146,6 +146,7 @@ describe("another person's answer whose label names memories", () => {
         return (q.order === 'desc' ? kept.reverse() : kept).slice(0, q.limit ?? 9999).map((dto) => ({ dto: q.withLabels === true ? structuredClone(dto) : withoutLabel(dto) }));
       },
       listMessageLabels: async () => new Map(),
+      listLabelledAnswers: async () => [],
       listRedactedRecordIds: async () => [],
       sourcesReadOf: async () => new Map(),
     } as never);

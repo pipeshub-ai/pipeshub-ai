@@ -905,6 +905,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
   it('the history sent to the model for a follow-up leaves out a hidden answer', async () => {
     stubAccess(['rec-ok'])
     sinon.stub(getConversationRepository(), 'listRedactedRecordIds').resolves([])
+    sinon.stub(getConversationRepository(), 'listLabelledAnswers').resolves([])
     const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), richAnswer(), { messageType: 'user_query', content: 'Repeat that answer' }] as any, undefined, { agentKey: undefined, ownerId: OWNER })
     const sent = formatPreviousConversations(history as any)
 

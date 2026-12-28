@@ -122,6 +122,7 @@ describe('an answer whose sub-agent made a call that failed without a record', (
         return q.order === 'desc' ? kept.reverse() : kept;
       },
       listMessageLabels: async (_orgId: string, ids: string[]) => new Map(rows.filter((r) => ids.includes(r['_id'] as string)).map((r) => [r['_id'], structuredClone(r)])),
+      listLabelledAnswers: async () => [],
       listRedactedRecordIds: async () => [],
       sourcesReadOf: async () => new Map(),
       listStepsOfRuns: async () => rows.filter((r) => r['messageType'] === 'bot_response').map(({ runId, parts, sourcesRead }) => ({ runId, removed: false, parts, sourcesRead })),

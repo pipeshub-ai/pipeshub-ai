@@ -60,6 +60,7 @@ describe('a private copy and an answer to an earlier owner\'s question', () => {
         orgId === ORG && chats.has(id) ? { session: { userId: DANA, initiator: DANA }, sessionType: 'chat', nextSeq: 99 } : null,
       listMessages: async (id: string, q: { orgId: string }) =>
         q.orgId === ORG ? (chats.get(id) ?? []).map((dto) => ({ dto: structuredClone(dto) })) : [],
+      listLabelledAnswers: async () => [],
       listRedactedRecordIds: async () => [],
       sourcesReadOf: async (_orgId: string, ids: string[]) =>
         new Map([...chats.values()].flat().filter((r) => ids.includes(String(r['_id']))).map((r) => [String(r['_id']), r['sourcesRead']])),

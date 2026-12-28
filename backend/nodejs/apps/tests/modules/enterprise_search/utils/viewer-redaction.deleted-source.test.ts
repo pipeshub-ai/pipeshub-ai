@@ -58,7 +58,7 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
   let finished: sinon.SinonStub
   beforeEach(() => {
     finished = sinon.stub().resolves(['r-gone'])
-    setConversationRepository({ listRedactedRecordIds: finished } as never)
+    setConversationRepository({ listLabelledAnswers: async () => [], listRedactedRecordIds: finished } as never)
   })
   afterEach(() => {
     setConversationRepository()

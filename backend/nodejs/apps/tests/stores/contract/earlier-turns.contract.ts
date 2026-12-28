@@ -13,7 +13,7 @@ import * as searchUtils from '../../../src/modules/enterprise_search/utils/utils
 import * as visibility from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { resetActiveRunsForTests, stopAllRuns } from '../../../src/modules/enterprise_search/utils/active-runs';
 import { getConversationRepository, type ConversationRepository, type NewMessage } from '../../../src/libs/repositories/conversation';
-import { historyForModel, redactWithTurns, storedAnswerShown, viewerOf } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
+import { configureHeldSources, historyForModel, redactWithTurns, storedAnswerShown, viewerOf } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import {
   addMessage,
   addMessageStream,
@@ -54,7 +54,7 @@ import { behind, behindGuard, realGuards } from '../../modules/enterprise_search
 import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
 import { chatsShowingWords } from '../../../src/modules/enterprise_search/utils/shown-matches';
 import { filesReadableThroughChats } from '../../../src/modules/enterprise_search/services/conversation/sharing/readable-chat-files';
-import { FORK_COPY_BATCH_SIZE } from '../../../src/modules/enterprise_search/utils/fork-conversation';
+import { createCompareBranch, FORK_COPY_BATCH_SIZE } from '../../../src/modules/enterprise_search/utils/fork-conversation';
 import { inOrg } from '../pg-store-harness';
 
 const appConfig = { aiBackend: 'http://ai.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never;
@@ -331,6 +331,161 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     expect(model).to.deep.equal(['plover', 'curlew']);
     // The two that name no source and come after the copied one that is not shown aren't shown either.
     expect(page).to.deep.equal(['plover', 'curlew', 'swift']);
+  });
+
+  describe('an answer whose label names a record its lists do not', () => {
+    const NAMES = ['wren', 'rook', 'dove'];
+    const label = (...recordIds: string[]) => ({ complete: true, sources: recordIds.map((recordId) => ({ kind: 'indexed', recordId })) });
+    const none = { recordIds: [], complete: true, memories: false };
+    const lists = { sourcesRead: { ...none, callsCounted: true }, sourcesGiven: none };
+    beforeEach(() => {
+      configureHeldSources(undefined, async () => false);
+      visibility.configureVisibility({ appConfig: () => appConfig });
+    });
+    afterEach(() => {
+      configureHeldSources(undefined);
+      visibility.resetVisibility();
+    });
+
+    /** A chat of `bob`'s with these rows; `ann`'s since, when named. */
+    const chatWith = (org: string, bob: string, ann: string | undefined, kind: object, [first, ...rest]: NewMessage[]): Promise<ToldChat> =>
+      inOrg(org, async () => {
+        const chat = await repo.openSession({ orgId: org, userId: bob, initiator: bob, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', ...kind } as never, first!);
+        const rows = await repo.appendMessages(chat._id, org, rest);
+        if (ann !== undefined) expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.deep.equal([chat._id]);
+        return { chatId: chat._id, lastAnswer: rows.at(-1)!._id, ...('agentKey' in kind && { agentKey: AGENT }) };
+      }, bob);
+    const turnOf = (bob: string, name: string, answer: object): NewMessage[] =>
+      plainTurn(name, { requestedBy: bob, runId: `run-${name}`, ...answer }, { authorUserId: bob });
+    /** Three turns of his, the first with `READ` in its label. */
+    const rowsOf = (bob: string, listed: boolean): NewMessage[] =>
+      NAMES.flatMap((name, i) => turnOf(bob, name, { ...(listed && lists), ...(i === 0 && { label: label(READ) }) }));
+    const chatOf = (org: string, bob: string, ann: string | undefined, kind: object, listed: boolean): Promise<ToldChat> =>
+      chatWith(org, bob, ann, kind, rowsOf(bob, listed));
+    const among = (rows: Array<{ content: string }>) => NAMES.filter((name) => answersOf(rows, name).length > 0);
+    /** Those a model is given for `user`'s next question. */
+    const given = async (org: string, user: string, chat: ToldChat, open?: string[]): Promise<string[]> => {
+      const names = among(await told('follow-up', org, user, chat, open));
+      sinon.restore();
+      return names;
+    };
+
+    for (const [where, kind] of [['a chat', {}], ["an agent's chat", ofAgent]] as const)
+      for (const listed of [true, false])
+        it(`${where}, ${listed ? 'its lists whole' : 'no lists kept'}: it and what follows go by that record for everyone but their asker, on the page, for a model and in a copy`, async () => {
+          const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+          const theirs = await chatOf(org, bob, ann, kind, listed);
+          expect(among(await shownTo(org, ann, theirs)), 'page').to.deep.equal([]);
+          expect(among(await shownTo(org, ann, theirs, [READ])), 'page, open').to.deep.equal(NAMES);
+          // His answers in a copy of hers, as one keeps them.
+          const copy = await chatWith(org, ann, undefined, kind, (rowsOf(bob, listed) as unknown as Array<Record<string, unknown>>).map(({ requestedBy: _by, authorUserId: _author, runId: _run, ...row }) =>
+            ({ ...row, copied: true, metadata: { partAuthorId: bob } }) as never));
+          expect(among(await shownTo(org, ann, copy)), 'copy').to.deep.equal([]);
+          expect(among(await shownTo(org, ann, copy, [READ])), 'copy, open').to.deep.equal(NAMES);
+          // A model is given nobody else's words in a chat that was handed over, and in a copy those its page shows.
+          expect(await given(org, ann, copy), 'model').to.deep.equal([]);
+          // One that lists nothing its run read is never told to it.
+          expect(await given(org, ann, copy, [READ]), 'model, open').to.deep.equal(listed ? NAMES : []);
+          const own = await chatOf(org, bob, undefined, kind, listed);
+          expect(among(await shownTo(org, bob, own)), 'its asker').to.deep.equal(NAMES);
+        });
+
+    it('while the labels of its chat cannot be read, an answer is shown to its asker alone', async () => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+      const theirs = await chatOf(org, bob, ann, {}, true);
+      const failed = sinon.stub(repo, 'listLabelledAnswers').rejects(new Error('the store does not answer'));
+      const rows = await shownTo(org, ann, theirs, [READ]);
+      expect(failed.called).to.equal(true);
+      expect(among(rows)).to.deep.equal([]);
+      sinon.restore();
+      expect(among(await shownTo(org, ann, theirs, [READ])), 'read again').to.deep.equal(NAMES);
+      const own = await chatOf(org, bob, undefined, {}, true);
+      sinon.stub(repo, 'listLabelledAnswers').rejects(new Error('the store does not answer'));
+      expect(among(await shownTo(org, bob, own)), 'its asker').to.deep.equal(NAMES);
+      sinon.restore();
+    });
+
+    const reads = (...recordIds: string[]) => ({ sourcesRead: { ...lists.sourcesRead, recordIds }, sourcesGiven: none });
+    for (const [what, first, later] of [
+      ['whose lists name it, with its own label', { ...reads(READ), label: label(READ) }, { ...reads(OWN), label: label(OWN) }],
+      ['whose lists name it, with no label', { ...reads(READ), label: label(READ) }, reads(OWN)],
+      ['whose label alone names it, with its own label', { ...lists, label: label(READ) }, { ...reads(OWN), label: label(OWN) }],
+    ] as const)
+      it(`an answer that was not given the one before it, ${what}, goes by its own sources`, async () => {
+        const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+        const chat = await chatWith(org, bob, ann, {}, [...turnOf(bob, 'wren', first), ...turnOf(bob, 'rook', later)]);
+        expect(among(await shownTo(org, ann, chat, [OWN]))).to.deep.equal(['rook']);
+        expect(among(await shownTo(org, ann, chat, [READ]))).to.deep.equal(['wren']);
+        expect(among(await shownTo(org, ann, chat, [READ, OWN]))).to.deep.equal(['wren', 'rook']);
+      });
+
+    /** The Compare branch `user` makes of the whole chat, of the records only the `open` ones theirs to open. */
+    const branched = async (org: string, user: string, chat: ToldChat, open: string[]): Promise<ToldChat> => {
+      const [question] = await inOrg(org, () => repo.appendMessages(chat.chatId, org, [{ ...plainTurn('compared')[0]!, authorUserId: user } as NewMessage]), user);
+      accessCheckBreakers.reset();
+      const ai = new FakeAIBackend();
+      ai.install();
+      ai.replyWith(/\/chat\/records\/access/, access(open));
+      const source = await inOrg(org, () => repo.findById(chat.chatId), user);
+      const { conversation } = await inOrg(org, () => createCompareBranch(source!, question! as never, user, org, undefined, repo), user);
+      sinon.restore();
+      return { ...chat, chatId: conversation._id };
+    };
+    // Its lists say it read the one record, its label another too.
+    const more = { ...reads(OWN), label: label(OWN, READ) };
+    const stored = async (org: string, user: string, chat: ToldChat): Promise<string[]> =>
+      among((await inOrg(org, () => repo.listMessages(chat.chatId, { orgId: org }), user)).map(({ dto }) => dto as { content: string }));
+
+    // Continuing privately leaves such an answer behind, whatever its reader can open.
+    it("Compare takes another person's answer only while every record its label names can be opened, and the copy follows them too", async () => {
+      const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+      const theirs = () => chatWith(org, bob, ann, {}, turnOf(bob, 'wren', more));
+      const without = await branched(org, ann, await theirs(), [OWN]);
+      expect(await stored(org, ann, without), 'not open').to.deep.equal([]);
+      expect(await given(org, ann, without, [OWN, READ]), 'a model, not open').to.deep.equal([]);
+      const made = await branched(org, ann, await theirs(), [OWN, READ]);
+      const [row] = (await inOrg(org, () => repo.listMessages(made.chatId, { orgId: org, withLabels: true }), ann)).map(({ dto }) => dto).filter(({ content }) => content === 'wren answered');
+      expect(row, 'open').to.deep.include({ label: more.label, sourcesRead: more.sourcesRead }).and.have.property('sourcesGiven');
+      expect(among(await shownTo(org, ann, made, [OWN, READ]))).to.deep.equal(['wren']);
+      expect(await given(org, ann, made, [OWN, READ]), 'a model').to.deep.equal(['wren']);
+      expect(among(await shownTo(org, ann, made, [OWN])), 'closed since').to.deep.equal([]);
+      expect(await given(org, ann, made, [OWN]), 'a model, closed since').to.deep.equal([]);
+    });
+
+    for (const [how, copy] of [
+      ['Compare makes', (org: string, bob: string, chat: ToldChat) => branched(org, bob, chat, [])],
+      ['continuing privately makes', (org: string, bob: string, chat: ToldChat) => copied(org, bob, chat)],
+      ['continuing from a message makes', async (org: string, bob: string, chat: ToldChat) => {
+        const [question] = await inOrg(org, () => repo.appendMessages(chat.chatId, org, turnOf(bob, 'rook', lists)), bob);
+        expect(question).to.not.equal(undefined);
+        return copied(org, bob, chat);
+      }],
+    ] as const)
+      it(`the copy ${how} of one's own answer follows every record its label names, for whoever it is shared with next`, async () => {
+        const org = fx.newId(), bob = fx.newId(), eve = fx.newId();
+        const made = await copy(org, bob, await chatWith(org, bob, undefined, {}, turnOf(bob, 'wren', more)));
+        await inOrg(org, () => repo.setSharing({ kind: 'chat' }, made.chatId, { isShared: true, sharedWith: [{ userId: eve, accessLevel: 'read' }], orgId: org }), bob);
+        expect(among(await shownTo(org, eve, made, [OWN])), 'one of them closed').to.deep.equal([]);
+        expect(among(await shownTo(org, eve, made, [OWN, READ])), 'both open').to.deep.equal(['wren']);
+        expect(among(await shownTo(org, bob, made, [OWN])), 'its asker').to.deep.equal(['wren']);
+      });
+
+    it('a copy made once that record is removed holds no tool result of it', async () => {
+      const org = fx.newId(), bob = fx.newId();
+      const parts = [{ type: 'tool_call', toolCallId: 't1', toolName: 'knowledgegraph__search', args: '{}', resultPreview: 'the tool found this', status: 'completed' }];
+      const chat = await inOrg(org, async () => {
+        const [, citing] = await turn(org, 'rook', READ, true);
+        return chatWith(org, bob, undefined, {}, [
+          ...turnOf(bob, 'wren', { ...lists, label: label(READ), parts }),
+          ...turnOf(bob, 'rook', { ...reads(READ), citations: (citing as { citations?: unknown }).citations }),
+          ...turnOf(bob, 'dove', { ...lists, label: label(OWN), parts }),
+        ]);
+      }, bob);
+      await inOrg(org, () => repo.redactRecordText(org, [READ]), bob);
+      const copy = await copied(org, bob, chat);
+      const rows = (await inOrg(org, () => repo.listMessages(copy.chatId, { orgId: org }), bob)).map(({ dto }) => dto);
+      expect(rows.filter((row) => JSON.stringify(row).includes('the tool found this')).map((row) => row.content)).to.deep.equal(['dove answered']);
+    });
   });
 
   describe("another person's answer copied into one's own chat", () => {

@@ -71,6 +71,7 @@ describe('the answers a copy of a chat may take', () => {
           : null,
       listMessages: async (id: string, q: { orgId: string }) =>
         rows.filter(() => id === CHAT && q.orgId === ORG).map((dto) => ({ dto: structuredClone(dto) })),
+      listLabelledAnswers: async () => [],
       listRedactedRecordIds: async () => [],
     } as never);
     configureHeldSources(async (_reader, ids) => new Map(ids.map((id) => [id, [{ kind: 'indexed', recordId: 'rec-closed' }]])));

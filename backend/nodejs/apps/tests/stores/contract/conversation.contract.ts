@@ -2024,6 +2024,32 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listStepsOfRuns(org, s._id, []), 'no run').to.deep.equal([]);
     });
 
+    it('listLabelledAnswers reads the labels answers keep, with the lists beside them, of one chat up to a place in it', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user), other = await open(org, user);
+      const label = { complete: true, sources: [{ kind: 'indexed', recordId: 'rec-1' }] };
+      const lists = { sourcesRead: { recordIds: ['rec-2'], complete: true }, sourcesGiven: { recordIds: [], complete: true, read: ['rec-3'] } };
+      const answer = (over: object) => ({ messageType: 'bot_response', content: 'SECRET-TEXT', ...over }) as unknown as NewMessage;
+      const rows = written(
+        await repo.appendMessages(s._id, org, [
+          userMsg('q'), answer({ label }), answer({ label: { complete: true, sources: [] } }), answer({}),
+          answer({ label, ...lists }), answer({ label, messageType: 'error' }), answer({ label }),
+        ]),
+        7,
+      );
+      await repo.appendMessages(other._id, org, [answer({ label })]);
+      const [first, empty, both, failed] = [rows[1]!.seq, rows[2]!.seq, rows[4]!.seq, rows[5]!.seq];
+      expect(await repo.listLabelledAnswers(org, s._id, failed)).to.deep.equal([
+        { seq: first, label }, { seq: empty, label: { complete: true, sources: [] } }, { seq: both, label, ...lists }, { seq: failed, label },
+      ]);
+      expect(await repo.listLabelledAnswers(org, s._id, first), 'up to a place').to.have.length(1);
+      expect(await repo.listLabelledAnswers(fx.newId(), s._id, failed), 'another org').to.deep.equal([]);
+      expect(await repo.listLabelledAnswers(org, 'no-id', failed), 'no chat').to.deep.equal([]);
+      // An answer removed since may have been given to a later one: its label stays.
+      expect(await repo.retireMessages(s._id, org, [rows[1]!._id], user)).to.equal(1);
+      expect((await repo.listLabelledAnswers(org, s._id, first)).map((row) => row.label), 'removed').to.deep.equal([label]);
+    });
+
     it("the reader check's kept closures: nothing for a key never kept, nothing of another org, nothing for an empty list", async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);

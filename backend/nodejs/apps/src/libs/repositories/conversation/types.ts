@@ -457,6 +457,14 @@ export interface RunStepsRow {
   sourcesRead?: unknown;
 }
 
+/** What an answer's stored label names, with the lists kept beside it: no text, step or person. */
+export interface LabelledAnswerRow {
+  seq: number;
+  label: unknown;
+  sourcesRead?: unknown;
+  sourcesGiven?: unknown;
+}
+
 /**
  * The reader check's closure of one answer version, as stored (`StoredClosure` in `privacy/closure.ts`): keyed
  * `rowId@ver`, of one org, never returned to a client. Every field is named: a store that left one out would keep
@@ -1732,6 +1740,15 @@ export interface ConversationRepository {
     sessionId: string,
     runIds: string[],
   ): Promise<RunStepsRow[]>;
+  /**
+   * The answers and errors of a chat of the org that keep a label, oldest first, up to `maxSeq`, removed ones
+   * included. For the reader check only.
+   */
+  listLabelledAnswers(
+    orgId: string,
+    sessionId: string,
+    maxSeq: number,
+  ): Promise<LabelledAnswerRow[]>;
   /**
    * The stored closures of answer versions of the org, by key (`rowId@ver`); a key with none is left out. For the reader
    * check only. A store that keeps no closures finds none, and the reader check makes them on every read.

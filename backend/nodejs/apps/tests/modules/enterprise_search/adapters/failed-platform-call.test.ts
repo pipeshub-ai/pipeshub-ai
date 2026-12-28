@@ -62,6 +62,7 @@ describe('an answer whose run asked a database', () => {
         return q.order === 'desc' ? kept.reverse() : kept;
       },
       listMessageLabels: async () => new Map(),
+      listLabelledAnswers: async () => [],
       listRedactedRecordIds: async () => [],
       sourcesReadOf: async () => new Map(),
       listStepsOfRuns: async () => rows.filter((r) => r.messageType === 'bot_response').map(({ runId, parts, sourcesRead }) => ({ runId, removed: false, parts, sourcesRead })),

@@ -48,7 +48,7 @@ const ownerOf = (m: ViewerMessage): string | undefined =>
 const cited = { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }
 
 describe('an answer made from a record published to its asker', () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never))
+  beforeEach(() => setConversationRepository({ listLabelledAnswers: async () => [], listRedactedRecordIds: sinon.stub().resolves([]) } as never))
   afterEach(() => {
     setConversationRepository()
     registerUpstreams({})

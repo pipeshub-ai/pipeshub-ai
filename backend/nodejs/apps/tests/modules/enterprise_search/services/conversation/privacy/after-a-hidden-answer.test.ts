@@ -161,6 +161,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
           return (q.order === 'desc' ? upTo.reverse() : upTo).slice(0, q.limit ?? 999).map((dto) => ({ dto: structuredClone(dto) }));
         },
         listMessageLabels: async () => new Map(),
+        listLabelledAnswers: async () => [],
         listRedactedRecordIds: async () => [],
         sourcesReadOf: async () => new Map(),
       } as never);

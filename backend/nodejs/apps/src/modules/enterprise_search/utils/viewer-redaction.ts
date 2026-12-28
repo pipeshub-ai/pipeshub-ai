@@ -87,6 +87,7 @@ import {
 } from '../../../libs/context/request-context';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
+import type { LabelledAnswerRow } from '../../../libs/repositories/conversation/types';
 import { isValidId } from '../../../libs/repositories/ids';
 import { isTakenInput } from './finished-replies';
 import { isCutOffAnswer } from './cut-off-answer';
@@ -330,6 +331,10 @@ export interface Readable {
   validUntil?: number;
   /** Epoch milliseconds: the read's one deadline. Past it nothing more is asked, and what is left stays unknown. */
   deadline?: number;
+  /** What the answers of each chat read so far name by their label alone, up to the place read (`namedByLabelsOf`). */
+  namedByLabels?: LabelsOfChats;
+  /** Where the rows of this read are, by row id, where the rows themselves don't say. */
+  places?: ReadonlyMap<string, { sessionId: string; seq: number }>;
   /** Put to the query service in this read without an answer: not asked again, and still unknown. */
   unsettled?: Set<string>;
   /** Rows left unconfirmed with every question about them answered: asked again, they are no clearer. */
@@ -2149,15 +2154,133 @@ export const agentReadsCheck = async (
   return out;
 };
 
-/**
- * A copy of an answer the note says someone other than `userId` asked for, which lists what its run read: judged by all of
- * the list, as in the chat it was copied from.
- */
-const isListedCopyOfAnothers = (m: ViewerMessage, userId: string): boolean =>
+/** A copy of an answer the note says someone other than `userId` asked for. */
+const isCopyOfAnothers = (m: ViewerMessage, userId: string): boolean =>
   (m as { copied?: unknown }).copied === true &&
   isAnswer(m) &&
-  ((m as { sourcesRead?: unknown }).sourcesRead ?? null) !== null &&
   (notedAuthorOf(m) ?? userId) !== userId;
+
+/** Such a copy that lists what its run read: judged by all of the list, as in the chat it was copied from. */
+const isListedCopyOfAnothers = (m: ViewerMessage, userId: string): boolean =>
+  isCopyOfAnothers(m, userId) &&
+  ((m as { sourcesRead?: unknown }).sourcesRead ?? null) !== null;
+
+/** A stored answer's label, beside its lists: what it names that they don't (`namedByLabelAlone`). */
+export interface NamedByLabel {
+  seq: number;
+  recordIds: readonly string[];
+  /** It names a live item, which no record check decides. */
+  unknown: boolean;
+  /** It names all that reached the answer, the answers it was given too: none before it adds to that. */
+  whole: boolean;
+  /** The row keeps no list of what its run read, so nothing else tells a later answer was given a live item of it. */
+  unlisted: boolean;
+}
+
+const labelledAlone = (row: LabelledAnswerRow): NamedByLabel => {
+  const label = parseTurnLabel(row.label);
+  return {
+    seq: row.seq,
+    recordIds: namedByLabelAlone(row),
+    unknown: (label?.sources ?? []).some((source) => source.kind === 'live'),
+    whole: label?.complete === true,
+    unlisted: parseSourcesRead(row.sourcesRead) === undefined,
+  };
+};
+
+/** The labels of each chat read so far, up to the place `last`. */
+type LabelsOfChats = Map<
+  string,
+  { last: number; labels: Promise<readonly NamedByLabel[]> }
+>;
+
+/** Where an answer is in its chat, and what the labels of that chat's answers name alone, up to there or further. */
+interface LabelsFor {
+  seq: number;
+  labels: readonly NamedByLabel[];
+}
+
+/**
+ * What the stored labels of the chats `answers` are in name alone, for each of them; null for one whose chat or place
+ * in it was not read in time. One that is not stored has nothing here: what its run read is on it.
+ */
+const namedByLabelsOf = async <M extends ViewerMessage>(
+  viewer: Viewer,
+  answers: readonly M[],
+  known: Readable,
+  opts: { sessionId?: string; placesOf?: PlacesOf; deadline: number },
+): Promise<ReadonlyMap<M, LabelsFor | null>> => {
+  const out = new Map<M, LabelsFor | null>();
+  const unread = (error: unknown, of: readonly M[]): void => {
+    known.storeUnread = true;
+    logger.warn('conversation.answer_labels_unread', {
+      org_id: viewer.orgId,
+      error_type: error instanceof Error ? error.name : typeof error,
+    });
+    for (const m of of) out.set(m, null);
+  };
+  const placed = new Map<string, Array<{ m: M; seq: number }>>();
+  const unplaced = new Map<string, M>();
+  for (const m of answers) {
+    const id = idOfValue(m._id) ?? '';
+    const sessionId =
+      idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
+    const seq = seqOf(m);
+    const place =
+      sessionId !== undefined && seq !== undefined
+        ? { sessionId, seq }
+        : known.places?.get(id);
+    if (place !== undefined) addTo(placed, place.sessionId, { m, ...place });
+    else if (isValidId(id)) unplaced.set(id, m);
+  }
+  if (unplaced.size > 0) {
+    const placesOf = opts.placesOf ?? storedPlacesOf(viewer.orgId);
+    try {
+      const places = await askBefore(opts.deadline, () =>
+        placesOf([...unplaced.keys()]),
+      );
+      for (const [id, m] of unplaced) {
+        const place = places.get(id);
+        if (place !== undefined)
+          addTo(placed, place.sessionId, { m, ...place });
+      }
+    } catch (error) {
+      unread(error, [...unplaced.values()]);
+    }
+  }
+  const read: LabelsOfChats = (known.namedByLabels ??=
+    new Map() as LabelsOfChats);
+  await mapWithConcurrency(
+    [...placed],
+    LABEL_READS,
+    async ([sessionId, rows]) => {
+      const last = Math.max(...rows.map(({ seq }) => seq));
+      let held = read.get(sessionId);
+      if (held === undefined || held.last < last) {
+        const labels = askBefore(opts.deadline, () =>
+          getConversationRepository().listLabelledAnswers(
+            viewer.orgId,
+            sessionId,
+            last,
+          ),
+        ).then((found) => found.map(labelledAlone));
+        held = { last, labels };
+        read.set(sessionId, held);
+      }
+      try {
+        const labels = await held.labels;
+        for (const { m, seq } of rows) out.set(m, { seq, labels });
+      } catch (error) {
+        read.delete(sessionId);
+        unread(
+          error,
+          rows.map(({ m }) => m),
+        );
+      }
+    },
+  );
+  return out;
+};
 
 /**
  * Hides, for `viewer`, every answer that used a record they cannot read, and
@@ -2426,6 +2549,36 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     (m as { sourceRemoved?: unknown }).sourceRemoved === true;
   const clearedWhole = (m: M): boolean =>
     removedFrom(m) && (m.content ?? '') === '';
+  // Beside its lists, an answer judged by all its run read, or a copy of someone else's, counts every source its label
+  // names. One without a whole label counts what the labels of the answers before it name alone too: it may have been
+  // given those, and its lists not say.
+  const byLabelToo = messages.filter(
+    (m) =>
+      isAnswer(m) &&
+      (readWhole(m) || isCopyOfAnothers(m, viewer.userId)) &&
+      fresh?.(m) !== true &&
+      !isBareError(m),
+  );
+  const labels = await namedByLabelsOf(viewer, byLabelToo, known, {
+    sessionId: opts.sessionId,
+    placesOf: opts.placesOf,
+    deadline:
+      known.deadline ?? Date.now() + (timeoutMs ?? TURN_READ_TIMEOUT_MS),
+  });
+  const ownLabels = new Map(
+    [...labels].flatMap(([m, at]) => {
+      const own = at?.labels.find(({ seq }) => seq === at.seq);
+      return own === undefined ? [] : [[m, own] as const];
+    }),
+  );
+  /** All those labels name alone, for the one check below. */
+  const labelledIds = [
+    ...new Set(
+      [...new Set([...labels.values()].map((at) => at?.labels ?? []))].flatMap(
+        (of) => of.flatMap(({ recordIds }) => recordIds),
+      ),
+    ),
+  ];
   const goneAsked = new Set<string>();
   for (const m of checked) {
     for (const c of m.citations ?? [])
@@ -2434,7 +2587,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         if (id !== undefined) goneAsked.add(id);
       }
     if (removedFrom(m))
-      for (const id of [...readOf(m).ids, ...unshownOf(m), ...givenIds(m)])
+      for (const id of [
+        ...readOf(m).ids,
+        ...(ownLabels.get(m)?.recordIds ?? []),
+        ...unshownOf(m),
+        ...givenIds(m),
+      ])
         goneAsked.add(id);
   }
   const gone = new Set(
@@ -2463,26 +2621,29 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const readable = await readableRecordIds(
     appConfig,
     viewer,
-    checked.flatMap((m) => [
-      ...readOf(m).ids,
-      ...(readAgain(m) ?? []),
-      ...keptReadOf(m).ids,
-      ...unshownOf(m),
-      ...givenIds(m),
-      ...(givenOf(m)?.picked ?? []),
-      ...(givenOf(m)?.unopened ?? []),
-      // What `leftOutOfHistory` reads next, in the same request.
-      ...(opts.agentReadsCount === true && isAnswer(m)
-        ? [...recordsRead(m), ...readGiven(m)]
-        : []),
-      ...(decided(m) ? [] : (m.citations ?? []).map(recordIdOf)),
-      ...(m.attachments ?? []).map((a) => a?.recordId),
-      ...(m.referenceData ?? []).flatMap((e) => {
-        const id = e?.recordId ?? (e ? refMeta(e) : undefined);
-        return id === undefined || id === '' ? [] : [id];
-      }),
-      ...sourceIdsOf(m.appliedFilters),
-    ]) as string[],
+    [
+      ...labelledIds,
+      ...checked.flatMap((m) => [
+        ...readOf(m).ids,
+        ...(readAgain(m) ?? []),
+        ...keptReadOf(m).ids,
+        ...unshownOf(m),
+        ...givenIds(m),
+        ...(givenOf(m)?.picked ?? []),
+        ...(givenOf(m)?.unopened ?? []),
+        // What `leftOutOfHistory` reads next, in the same request.
+        ...(opts.agentReadsCount === true && isAnswer(m)
+          ? [...recordsRead(m), ...readGiven(m)]
+          : []),
+        ...(decided(m) ? [] : (m.citations ?? []).map(recordIdOf)),
+        ...(m.attachments ?? []).map((a) => a?.recordId),
+        ...(m.referenceData ?? []).flatMap((e) => {
+          const id = e?.recordId ?? (e ? refMeta(e) : undefined);
+          return id === undefined || id === '' ? [] : [id];
+        }),
+        ...sourceIdsOf(m.appliedFilters),
+      ]),
+    ] as string[],
     checked.flatMap((m) => [
       ...(m.referenceData ?? []).map((e) => e?.webUrl ?? ''),
       ...(m.citations ?? []).map((c) => webUrlOf(c) ?? ''),
@@ -2585,8 +2746,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     );
     const read = readOf(m);
     // A record only read is proved gone by the answer cleared whole.
-    ids.push(...read.ids.filter((id) => !(clearedWhole(m) && gone.has(id))));
-    let isUnnamed = read.unknown;
+    const labelled = ownLabels.get(m);
+    ids.push(
+      ...[...read.ids, ...(labelled?.recordIds ?? [])].filter(
+        (id) => !(clearedWhole(m) && gone.has(id)),
+      ),
+    );
+    let isUnnamed = read.unknown || labelled?.unknown === true;
     const given = givenOf(m);
     if (given !== undefined) {
       const isWhole = ofAnother(m) || judgedWhole(m);
@@ -2932,6 +3098,27 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     answerVerdict[i] = ANSWER_UNCONFIRMED;
     open.add(turnOf[i] ?? 0);
   };
+  /** The first answer of each chat whose label alone names what isn't open to the viewer. */
+  const firstShut = new Map<readonly NamedByLabel[], number>();
+  for (const at of labels.values())
+    if (at !== null && !firstShut.has(at.labels))
+      firstShut.set(
+        at.labels,
+        at.labels.find(
+          ({ recordIds, unknown, unlisted }) =>
+            (unknown && unlisted) || !recordIds.every(ok),
+        )?.seq ?? Infinity,
+      );
+  messages.forEach((m, i) => {
+    const at = labels.get(m);
+    if (
+      answerVerdict[i] === null &&
+      at !== undefined &&
+      ownLabels.get(m)?.whole !== true &&
+      (at === null || (firstShut.get(at.labels) ?? Infinity) < at.seq)
+    )
+      unconfirm(i);
+  });
   // Another person's answer that was given the text of older ones, or doesn't say what it was given: it is shown while
   // each answer before it is.
   const repeatsOlder = (m: M): boolean =>
@@ -3160,6 +3347,9 @@ export const withoutOthersSteps = (
 /** Rows read per step, and steps allowed, when a turn's start is read back (as a page's are, `redactPageFor`). */
 const TURN_READ_ROWS = 50;
 const TURN_READ_STEPS = 10;
+/** Chats whose labels one read asks for at a time. */
+const LABEL_READS = 4;
+
 /** How long a read that names no deadline of its own waits for the turns it reads: as long as a read's access check. */
 const TURN_READ_TIMEOUT_MS = 5_500;
 
