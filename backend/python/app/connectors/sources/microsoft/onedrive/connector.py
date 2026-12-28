@@ -1607,8 +1607,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     # never reports files deleted since the stored link.
                     self.logger.warning(f"Delta page for user {user_id} had neither a next nor a delta link; keeping the saved checkpoint")
                     break
-                if removal_due:
-                    await self._remove_unlisted_items(user_id, listed)
+                if removal_due and not await self._remove_unlisted_items(user_id, listed) and may_hold:
+                    await self.drive_delta_sync_point.update_sync_point(cursor.key, sync_point_data=held_page)
+                    raise DrivePageIncompleteError("Graph could not say just now whether some items it did not list are gone")
                 await self.drive_delta_sync_point.update_sync_point(
                     cursor.key,
                     sync_point_data={
@@ -1623,25 +1624,33 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 break
         return pending_access
 
-    async def _remove_unlisted_items(self, user_id: str, listed: set[str]) -> None:
-        """Remove the drive's records a listing of the whole drive left out and Graph answers 404 for."""
+    async def _remove_unlisted_items(self, user_id: str, listed: set[str]) -> bool:
+        """Remove the drive's records a listing of the whole drive left out and Graph answers 404 for.
+        False when Graph could not answer for one of them just now: no later delta reports that deletion."""
         drive_id = await self._user_drive_id(user_id)
         if drive_id is None:
             # The new link is not saved, so the next run looks for them.
             raise DrivePageIncompleteError("what the drive no longer has could not be looked for: its id is not known")
 
+        all_answered = True
+
         async def probe(item_id: str) -> Unlisted:
+            nonlocal all_answered
             try:
                 async with self.msgraph_client.rate_limiter:
                     await self.msgraph_client.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get()
             except Exception as e:
-                if getattr(e, "response_status_code", None) == HTTPStatus.NOT_FOUND:
+                status = getattr(e, "response_status_code", None)
+                if status == HTTPStatus.NOT_FOUND:
                     return Unlisted.GONE
+                if status is None or status == HTTPStatus.TOO_MANY_REQUESTS or status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+                    all_answered = False
             return Unlisted.KEPT
 
         await DriveReconciler(self.data_entities_processor, self.connector_id, self.logger).remove_unlisted(
             drive_id, listed, probe
         )
+        return all_answered
 
     async def _user_drive_id(self, user_id: str) -> str | None:
         """The id of a user's OneDrive, which keys what is stored about its permissions."""

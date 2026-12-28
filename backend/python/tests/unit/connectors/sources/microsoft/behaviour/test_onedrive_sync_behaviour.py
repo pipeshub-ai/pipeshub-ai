@@ -962,6 +962,28 @@ class TestDriveDeltaSync:
         assert sorted(db.records) == ["f1", "f2"]
         assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
 
+    @pytest.mark.parametrize("status", [429, 503])
+    async def test_a_fresh_start_asks_again_for_a_file_graph_could_not_answer_for(self, cloud, tenant, db, checkpoints, status) -> None:
+        _feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2", graph_error(status, "serviceNotAvailable"))
+        for _ in range(2):
+            await connector.run_sync()
+            assert "f2" in db.records and drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+        assert unread_parts() == 2
+
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2", graph_error(404, "itemNotFound"))
+        await connector.run_sync()
+        assert sorted(db.records) == ["f1", "f3", "f4"]
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+
+    async def test_a_file_graph_never_answers_for_does_not_hold_the_drive_for_ever(self, cloud, tenant, db, checkpoints) -> None:
+        _feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2", graph_error(503, "serviceNotAvailable"))
+        for _ in range(5):
+            await connector.run_sync()
+
+        assert "f2" in db.records and drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+
     @pytest.mark.parametrize("answer", ["still there", "no answer"])
     async def test_a_fresh_start_keeps_an_unlisted_file_graph_does_not_say_is_gone(self, cloud, tenant, db, checkpoints, answer) -> None:
         _feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
