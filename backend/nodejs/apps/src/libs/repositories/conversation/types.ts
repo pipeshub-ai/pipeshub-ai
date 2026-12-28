@@ -206,6 +206,7 @@ export interface MessageDto {
   earlierResults?: IMessage['earlierResults'];
   sourcesRead?: IMessage['sourcesRead'];
   sourcesGiven?: IMessage['sourcesGiven'];
+  carriedThread?: IMessage['carriedThread'];
   label?: IMessage['label'];
   /** Who asked: a question's author, an answer's (error's, tool call's) requester. Absent: the chat's owner. */
   authorUserId?: string;
@@ -1774,7 +1775,10 @@ export interface ConversationRepository {
       limit?: number;
       withCitations?: boolean;
       order?: 'asc' | 'desc';
-      /** A durable answer's label (P2.5a), never read unless asked for: it names sources a reader may not see. */
+      /**
+       * A durable answer's label (P2.5a), never read unless asked for: it names sources a reader may not see. And
+       * whether a question came with what its thread says (`carriedThread`).
+       */
       withLabels?: boolean;
       /**
        * In a chat that was handed over, a row someone else than its owner wrote names them as its sender too: a turn's
@@ -1963,6 +1967,11 @@ export interface ConversationRepository {
     orgId: string,
     messageIds: readonly string[],
   ): Promise<PartVersionDto[]>;
+  /**
+   * Whether any message of the session, removed ones included, was sent with what its Slack thread says: a question so
+   * marked (`carriedThread`) or stored with the words themselves, or a message added to a run with them.
+   */
+  threadTextReached(orgId: string, sessionId: string): Promise<boolean>;
   /**
    * Memory v2, answer passages: marks the live answer of `runId` in `sessionId` as one memory may serve as the
    * assistant's words, pinned to its content revision now (a later rewrite leaves the mark naming an older text) and

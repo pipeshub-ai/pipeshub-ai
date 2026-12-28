@@ -12,7 +12,10 @@ name: neo4j-memory
 #                    the regression detector); and two wall-time tripwires: unpaged (8 GiB) within 1.5x of a single statement doing the
 #                    same hierarchy check (0.96-1.07x measured), paged (smallest container) within 5x of the unchecked single statement at
 #                    8 GiB (2.6-3.1x measured, 16-17 s); on records shaped as connectors write them (UUID ids, the source dates),
-#                    each statement holds under 0.9x of the per-row estimate it is sized by, and none, plain or dated, is refused.
+#                    each statement holds under 0.9x of the per-row estimate it is sized by, and none, plain or dated, is refused;
+#                    a parent with more children than a statement holds is read as its child ids, then its children by id: at most 21.5
+#                    store reads a child (24.5 dated, 14.5 when every child fails the rule), the same at 2M as at 1M (PROFILE, exact), and
+#                    the ids statement at most 37 B an id at every size of its list.
 #   lmin-suite       (nightly) the provider, permission and Knowledge Hub suites in sequence on ONE long-lived Neo4j at its
 #                    smallest size: after each step the suite passed, 0 OOM kills, 0 JVM OOM exits, anon <= 90 %, GC < 5 % of wall;
 #                    then, on a fresh store per step and for all steps together, the heap rule (live set of the texts product code
@@ -148,7 +151,7 @@ jobs:
           # -rP prints the figures each passed test measured, so a run can be read against its budgets.
           pytest tests/integration/graph_db/test_connector_enumeration_memory.py -m "integration and perf" -rP \
             --timeout=1500 --junitxml="$RUNNER_TEMP/enumeration-junit.xml"
-          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/enumeration-junit.xml" --min-tests 8
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/enumeration-junit.xml" --min-tests 12
 
       - name: Neither server was killed or restarted
         run: |
