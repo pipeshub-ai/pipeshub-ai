@@ -37,6 +37,7 @@ from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_
 from app.models.entities import shown_web_url
 from app.models.source_dates import RecordDates
 from app.modules.agents.chat_extension import get_chat_extension
+from app.modules.agents.privacy.ledger import note_named, note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.linking.candidates import alias_family
@@ -254,6 +255,12 @@ async def _alias_family(
         # Only a pointer to more records: the listing stands without it.
         logger.warning("find_records_by_entity: alias lookup failed", exc_info=True)
         return []
+    # The reply names each of them, with or without a count.
+    for node in family:
+        if node.get("recordIds"):
+            note_named(state, records=node["recordIds"])
+        else:
+            note_unnamed(state)
     return family
 
 

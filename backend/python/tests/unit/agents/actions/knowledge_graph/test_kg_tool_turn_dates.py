@@ -334,7 +334,7 @@ class TestSearchByEntities:
             return SimpleNamespace(virtual_record_ids=[], per_name=[], record_ids=[], record_names={}, together={},
                                    note="")
 
-        linking = SimpleNamespace(results=[], names={})
+        linking = SimpleNamespace(results=[], names={}, spelled_from=frozenset())
         monkeypatch.setattr(entity_search, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
         monkeypatch.setattr(entity_search, "load_named_entity_config", AsyncMock(return_value=SimpleNamespace(link_aliases=False)))
         monkeypatch.setattr(entity_search, "build_linker", lambda *a, **k: SimpleNamespace(link=AsyncMock(return_value=linking)))

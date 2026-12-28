@@ -31,6 +31,7 @@ from app.services.graph_db.postgres.base import (
     _ekey,
     _expected,
     _field,
+    _hold_taxonomy_nodes,
     _hot,
     _j,
     _node,
@@ -39,6 +40,7 @@ from app.services.graph_db.postgres.base import (
 )
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS
 from app.services.graph_db.postgres.trash import _sweep_edges
+from app.services.graph_db.taxonomy import TAXONOMY_EDGE_COLLECTIONS
 
 
 def _system_apps(collection: str) -> bool:
@@ -637,6 +639,8 @@ class CoreMixin(PgBase):
         targets = _target_columns(lock_grants)
 
         async def go(tx: Tx) -> None:
+            if collection in TAXONOMY_EDGE_COLLECTIONS.values():
+                await _hold_taxonomy_nodes(tx, org, {(r["tc"], r["ti"]) for r in rows.values()})
             if collection == "permission":   # one grant per pair, the last type wins (as a MERGE does); the types written together stay together
                 # Read the grants among the batch's holders and targets as one set, each column bound to its distinct values, then match them
                 # to the pairs in memory: whatever the plan, the read is bounded by the grants of the batch's targets. A per-pair probe joined

@@ -6526,7 +6526,7 @@ const NOT_THEIRS = {
   // What it was made from is not all known, and never will be: trying again changes nothing.
   // `ANSWER_UNNAMED`'s reason, spelled out: its file may still be loading when this map is made.
   sources_not_known:
-    "Only the person who asked can see this answer, because its sources aren't known.",
+    "Not everyone in this chat can see this answer, because its sources aren't known.",
   // Read with the asker's own sign-in, tools or skills, or by a service agent on them: whose access, never what.
   personal:
     "You can't see this answer. It was made with the access of the person who asked.",
