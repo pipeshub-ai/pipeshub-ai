@@ -157,7 +157,7 @@ A record with `parent_external_record_id` inherits from its parent record, so at
 - **What goes:** the `permission`, `inheritPermissions` and `belongsTo` edges at either end of the missing record. A child that inherited from it inherits again once the child is written again, as after any delete.
 - **What stays:** every edge of a record that is stored, also in the trash or as a placeholder.
 - **When it fails:** the error is raised and the transaction is undone, so no record is stored without its clean start.
-- **Limit:** a record deleted while a sync is updating it, or a grant written while its record is deleted, is put right by the next full sync.
+- **Limit:** the next full sync puts right a record deleted while a sync is updating it, a grant written while its record is deleted, and an edge that another sync writes while the clean start runs. That last one can go with the old edges on PostgreSQL: a reader can be missing until then, and nobody gains access.
 
 A store that can keep an edge without its node must implement it. A `TransactionStore` stand-in in a test needs it too, if records are written through the real processor.
 
