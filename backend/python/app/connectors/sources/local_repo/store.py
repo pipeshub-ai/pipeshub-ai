@@ -1481,6 +1481,8 @@ class Repo:
                         run.on_published.append((epoch, on_published))
                     return
             run.done.wait()
+            if isinstance(run.error, FileNotFoundError) and not self.exists():
+                return  # the repository was removed: every further worker would end the same way, and its calls go with it (``_settle``)
 
     def _still(self, incarnation: str) -> bool:
         """Whether ``incarnation`` still stands under the key: False once removed or replaced, True when that cannot be read (the worker's own

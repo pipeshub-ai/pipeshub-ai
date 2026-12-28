@@ -55,6 +55,8 @@ class CachedRepository:
     # The address the fetch dialled (WP83-FU-3: an org's declared ranges are checked against it on every reuse);
     # ``None``: an entry from before it was recorded.
     address: str | None = None
+    # The bytes its checked-out files take; ``None``: an entry from before they were measured, or not listed.
+    tree_bytes: int | None = None
 
 
 class RepositoryCache:
@@ -105,10 +107,11 @@ class RepositoryCache:
             return None
         if not isinstance(size, int) or not isinstance(head, str) or not isinstance(fetched, (int, float)):
             return None
-        public, address = meta.get("publicAddress"), meta.get("address")
+        public, address, tree = meta.get("publicAddress"), meta.get("address"), meta.get("treeBytes")
         return CachedRepository(
             key, self.root / key / TAR_FILE, size, head, ref if isinstance(ref, str) else None, float(fetched),
             public if isinstance(public, bool) else None, address if isinstance(address, str) else None,
+            tree if isinstance(tree, int) else None,
         )
 
     def get(self, key: str, *, head: str | None = None) -> CachedRepository | None:
@@ -165,6 +168,7 @@ class RepositoryCache:
         label: str,
         public: bool = False,
         address: str | None = None,
+        tree_bytes: int | None = None,
     ) -> CachedRepository:
         """Moves ``staged`` (a folder holding ``repo.tar``) into place as ``key``'s entry, then evicts to the cap."""
         tar = staged / TAR_FILE
@@ -173,6 +177,7 @@ class RepositoryCache:
         meta = {
             "key": key, "label": label, "head": head, "ref": ref, "bytes": size, "fetchedAt": now, "usedAt": now,
             "publicAddress": public, "address": address, "layout": HAND_OFF_LAYOUT,
+            "treeBytes": tree_bytes,
         }
         (staged / META_FILE).write_text(json.dumps(meta))
         target = self.root / key
@@ -183,7 +188,7 @@ class RepositoryCache:
                 shutil.rmtree(old, ignore_errors=True)
             staged.rename(target)
             self.evict()
-        return CachedRepository(key, target / TAR_FILE, size, head, ref, now, public, address)
+        return CachedRepository(key, target / TAR_FILE, size, head, ref, now, public, address, tree_bytes)
 
     @contextlib.contextmanager
     def pinned(self, key: str) -> Iterator[None]:

@@ -30,6 +30,6 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       await stack?.stop();
     });
 
-    describeEarlierTurnsContract({ repo, newId, transactional: true });
+    describeEarlierTurnsContract({ repo, newId, transactional: true, branches: false });
   });
 }

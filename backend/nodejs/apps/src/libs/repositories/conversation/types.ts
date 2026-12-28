@@ -47,6 +47,8 @@ export interface ChatHoldingFiles {
   /** Set for an agent's chat. */
   agentKey?: string;
   recordIds: string[];
+  /** Those of `recordIds` their owner attached to this very chat: neither only made or cited there, nor copied into it. */
+  attached: string[];
 }
 
 export type AccessLevel = 'read' | 'write';

@@ -899,6 +899,9 @@ services:
       - AGENT_HARNESS_KILL_SWITCH=${AGENT_HARNESS_KILL_SWITCH:-false}
       # A registry for the coding-engine images, `{registry}/{image}`; the bare names are refused once it is set.
       - HARNESS_ENGINE_IMAGE_REGISTRY=${HARNESS_ENGINE_IMAGE_REGISTRY:-}
+      # The largest repository an agent may clone, in MB (./install.sh --repo-max-mb); blank: 1024. sandbox-broker sizes
+      # its sandboxes from the same value.
+      - HARNESS_REPO_MAX_MB=${HARNESS_REPO_MAX_MB:-}
       - EGRESS_PROXY_CONTROL_BACKEND=http://egress-proxy:8098
       - MODEL_GATEWAY_BACKEND=http://model-gateway:8096
       - TOOL_GATEWAY_BACKEND=http://tool-gateway:8098
@@ -1881,11 +1884,15 @@ services:
       PIPESHUB_ACP_PROFILES_UNSIGNED: ${PIPESHUB_ACP_PROFILES_UNSIGNED:-false}
       # pipeshub-ai's engine-image registry: the broker allows only the names the worker asks for.
       HARNESS_ENGINE_IMAGE_REGISTRY: ${HARNESS_ENGINE_IMAGE_REGISTRY:-}
+      HARNESS_REPO_MAX_MB: ${HARNESS_REPO_MAX_MB:-}
+      # A repository on its way into a sandbox is written here first: on disk, since /tmp is 64 MB of memory.
+      TMPDIR: /var/tmp
       # The Docker API, through the policy proxy, with the broker's own credential (install.sh generates it).
       DOCKER_HOST: tcp://docker-socket-proxy:2375
       DOCKER_PROXY_BROKER_TOKEN: ${DOCKER_PROXY_BROKER_TOKEN:-}
     volumes:
       - etcd_tls_sandbox_broker:/run/pipeshub/etcd-tls:ro
+      - sandbox_broker_tmp:/var/tmp
     networks:
       - pipeshub
       - sandbox_plane
@@ -2611,6 +2618,9 @@ volumes:
   etcd_tls_egress_proxy:
     driver: local
   etcd_tls_sandbox_broker:
+    driver: local
+  # The sandbox broker's temporary files; nothing in it outlives a request.
+  sandbox_broker_tmp:
     driver: local
   # Broker volumes (only populated when broker-kafka profile is active)
   zookeeper_data:
