@@ -144,7 +144,6 @@ from app.utils import error_class
 from app.utils.logging_fields import log_event, log_fields
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
-
 # A custom source's name in an event, and as ``_stored_type`` answers it.
 _PUSH_CONNECTOR_NAME = SOURCE_TYPE.replace(" ", "").lower()
 

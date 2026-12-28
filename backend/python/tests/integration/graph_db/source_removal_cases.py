@@ -295,27 +295,36 @@ async def a_delete_that_was_interrupted_is_finished_whatever_the_status_says(w: 
     h = w.h
     source, sibling = await w.source(), await w.source()
     before, files = await w.left(h.org, sibling), {f for f in w.files if f[1] == sibling}
+    whole = await w.left(h.org, source)
     await w.record(h.org, source)
     await record_pending_storage_release(w.config, org_id=h.org, connector_id=source, state=DELETE_BEGUN)
+    task, at = removal.SourceRemovalTask(w.removal), NOW
 
+    async def status(value: str) -> None:
+        with h.scope(h.org):
+            await h.provider.batch_upsert_nodes([{"id": source, "status": value}], collection=APPS)
+
+    async def there() -> bool:
+        with h.scope(h.org):
+            return await h.provider.get_document(source, APPS, raise_on_error=True) is not None
+
+    async def the_task_waits(at: int) -> int:
+        await status("IDLE")
+        assert (await task.run_batch(_context(w, at))).skipped == 1
+        [intent] = await w.pending()
+        assert await w.left(h.org, source) == whole
+        assert (h.org, source) in w.clients
+        await status("DELETING")
+        return intent["nextAttemptAt"]
+
+    at = await the_task_waits(at)       # a run that stopped before the first row
     with h.scope(h.org):
-        await h.provider.batch_upsert_nodes([{"id": source, "status": "DELETING"}], collection=APPS)
         first = asyncio.create_task(h.provider.delete_connector_instance(connector_id=source, org_id=h.org))
         await asyncio.sleep(0.02)
         first.cancel()
         await asyncio.gather(first, return_exceptions=True)
-        there = await h.provider.get_document(source, APPS, raise_on_error=True) is not None
-        if there:
-            await h.provider.batch_upsert_nodes([{"id": source, "status": "IDLE"}], collection=APPS)
-
-    task, at = removal.SourceRemovalTask(w.removal), NOW
-    if there:
-        rows = await w.left(h.org, source)
-        assert (await task.run_batch(_context(w, at))).skipped == 1
-        [intent] = await w.pending()
-        assert await w.left(h.org, source) == rows
-        assert (h.org, source) in w.clients
-        at = intent["nextAttemptAt"]
+    if await there():                   # and one that stopped in the middle, unless the store was faster
+        at = await the_task_waits(at)
         await w.app_delete(h.org, source)
 
     assert (await task.run_batch(_context(w, at))).deleted == 1
