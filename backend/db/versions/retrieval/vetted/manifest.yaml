@@ -529,8 +529,8 @@ functions:
         v_scoped := v_sf_on OR v_own IS NOT NULL OR v_part IS NOT NULL OR p_apps IS NOT NULL OR p_groups IS NOT NULL OR p_roots IS NOT NULL
                     OR p_direct IS NOT NULL OR p_must_vrids IS NOT NULL;
         IF v_scoped THEN
-          -- v_keys: the scope's groups, the first v_m in key order (a record id is random, so of a larger scope they are a sample of its
-          -- records), then v_pts: their points, up to v_m. A scope of at most v_m points is counted whole; the rates of a larger one's
+          -- v_pts: the scope's points that have terms, the first v_m by group key and point id (a record id is random, so of a larger scope
+          -- they are a sample of its records), whatever groups without such a point lie between them. A scope of at most v_m points is counted whole; the rates of a larger one's
           -- sample stand for it, so the cost does not grow with the scope. v_m depends on the query alone (about 25,000 probes)
           v_m := least(5000, greatest(200, div(25000, cardinality(p_terms))));
           v_arms := NOT (p_apps IS NULL AND p_groups IS NULL AND p_roots IS NULL AND p_direct IS NULL);
@@ -554,7 +554,7 @@ functions:
                 UNION SELECT k.k, u.m FROM unnest(v_sf_reach) AS u(m), (VALUES (4), (5)) AS k(k)) s WHERE s.m IS NOT NULL;
             END IF;
           END IF;
-          v_keys := '{}'; v_from := ''; v_c := greatest(16, div(2 * v_m, greatest(cardinality(v_kinds), 1)));
+          v_pts := '{}'; v_from := ''; v_c := greatest(16, div(2 * v_m, greatest(cardinality(v_kinds), 1)));
           WHILE cardinality(v_kinds) > 0 LOOP
             -- a window of keys: the next v_c of each list, up to the first key at which a list was cut short, so no key is skipped
             WITH got AS MATERIALIZED (
@@ -566,7 +566,7 @@ functions:
                  cut AS (SELECT min(got.group_key) FILTER (WHERE got.i = v_c) AS k FROM got),
                  win AS MATERIALIZED (SELECT DISTINCT got.group_key FROM got WHERE (SELECT cut.k FROM cut) IS NULL OR got.group_key <= (SELECT cut.k FROM cut)
                                        ORDER BY got.group_key)
-            SELECT (SELECT cut.k FROM cut), v_keys || ARRAY(
+            SELECT (SELECT cut.k FROM cut), ARRAY(
                 SELECT k.group_key FROM win k
                  WHERE (NOT v_probe OR k.group_key = ANY(p_direct)
                         OR EXISTS (SELECT 1 FROM retrieval.group_members m WHERE m.org_id = v_org AND m.collection_id = p_collection AND m.group_key = k.group_key
@@ -587,23 +587,23 @@ functions:
                             OR (sg.scope_stamp IN ('union', 'intersection')
                                 AND EXISTS (SELECT 1 FROM unnest(sg.path_ids) AS e(i) WHERE e.i = ANY(v_sf_reach))
                                 AND NOT EXISTS (SELECT 1 FROM unnest(sg.path_ids) AS e(i) WHERE e.i = ANY(v_sf_exc))))))
-                 ORDER BY k.group_key LIMIT v_m - cardinality(v_keys)),
+                 ORDER BY k.group_key LIMIT v_m),
                    -- a list with no key left is not read again
                    (SELECT array_agg(u.kind ORDER BY u.kind, u.m) FROM (SELECT DISTINCT got.kind, got.m FROM got) u),
                    (SELECT array_agg(u.m ORDER BY u.kind, u.m) FROM (SELECT DISTINCT got.kind, got.m FROM got) u)
               INTO v_from, v_keys, v_kinds, v_mems;
-            EXIT WHEN v_from IS NULL OR cardinality(v_keys) >= v_m;
-            v_c := least(v_c * 4, 10000);
-          END LOOP;
-          IF v_arms OR v_sf_on OR p_must_vrids IS NOT NULL THEN
-            v_pts := ARRAY(SELECT x.sk FROM unnest(v_keys) WITH ORDINALITY AS k(group_key, o) CROSS JOIN LATERAL (
+            v_pts := v_pts || ARRAY(SELECT x.sk FROM unnest(v_keys) WITH ORDINALITY AS k(group_key, o) CROSS JOIN LATERAL (
                        SELECT p.point_sk AS sk, p.point_id AS pid FROM retrieval.points p
                         WHERE p.org_id = v_org AND p.collection_id = p_collection AND p.group_key = k.group_key AND p.space_id = v_space
                           AND p.lex_terms IS NOT NULL                          -- the points that have terms, as the collection's count
                           AND (v_own IS NULL OR p.owner_id = ANY(v_own)) AND (v_part IS NULL OR p.partition_key = ANY(v_part))
                           AND NOT (v_tomb AND EXISTS (SELECT 1 FROM retrieval.point_tombstones x WHERE x.org_id = v_org AND x.point_sk = p.point_sk))) x
-                      ORDER BY k.o, x.pid LIMIT v_m);
-          ELSE
+                      ORDER BY k.o, x.pid LIMIT v_m - cardinality(v_pts));
+            IF cardinality(v_keys) = v_m THEN v_from := v_keys[v_m]; END IF;            -- the window held more groups: go on from the last one read
+            EXIT WHEN v_from IS NULL OR cardinality(v_pts) >= v_m;
+            v_c := least(v_c * 4, 10000);
+          END LOOP;
+          IF NOT (v_arms OR v_sf_on OR p_must_vrids IS NOT NULL) THEN
             v_pts := ARRAY(SELECT p.point_sk FROM retrieval.points p
                             WHERE p.org_id = v_org AND p.collection_id = p_collection AND p.space_id = v_space AND p.lex_terms IS NOT NULL
                               AND (v_own IS NULL OR p.owner_id = ANY(v_own)) AND (v_part IS NULL OR p.partition_key = ANY(v_part))

@@ -1,8 +1,8 @@
 """retrieval: a lexical search with a scope takes its term rarity from the points of that scope (the arms and the narrowing list among its
 arguments, the stamps, owner and partition its caller sets for the transaction), and without one from the collection, as before
 
-A scope of up to about 5,000 points is counted whole; of a larger one the first points in group key order stand for it, so the cost of the
-count does not grow with the scope. The body reads what the tables already hold: no table, index or stored row changes."""
+A scope of up to 200 to 5,000 points (the more terms in the query, the fewer) is counted whole; of a larger one the first points in group key
+order stand for it, so the points counted do not grow with the scope. The body reads what the tables already hold: no table, index or stored row changes."""
 from pathlib import Path
 
 from alembic import op

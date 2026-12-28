@@ -1222,6 +1222,37 @@ def test_downgrading_the_scoped_term_rarity_restores_the_previous_search_and_an_
     assert [r[0] for r in search(cluster, name, ORG_A, (5,), arms=(None, None, None, ["g1"]))] == [sk]
 
 
+def test_groups_without_a_point_to_count_take_no_place_in_the_count(rdb):
+    """12,000 groups of the arm sort before three with terms: 6,000 whose point has none, and 6,000 of another owner when the search pins
+    one. The count goes on past them to the points of the scope, so adding such groups moves no score."""
+    cluster, name = rdb
+    adopt(cluster, name, ORG_A)
+
+    def scores(own: str | None) -> list[tuple]:
+        with connect_as(cluster, name, "pipeshub_query_login") as c, uow(c, "pipeshub_query", ORG_A):
+            if own:
+                c.execute("SELECT set_config('pipeshub.idf_own', %s, true)", (f"{{{own}}}",))
+            return c.execute("SELECT s.point_sk, s.score FROM retrieval.search_sparse(1::smallint, '{1,2}', '{1,1}', '{conn}', '{}', '{}', '{}', NULL, 1000) s "
+                             "JOIN retrieval.points p ON p.org_id = %s AND p.point_sk = s.point_sk WHERE p.group_key LIKE 'z%%' ORDER BY 1", (ORG_A,)).fetchall()
+
+    with connect_as(cluster, name, "pipeshub_indexing_login") as c, uow(c, "pipeshub_indexing", ORG_A):
+        for i, weights in enumerate(({1: 1.0}, {1: 2.0, 2: 1.0}, {3: 1.0})):
+            write_terms(c, ORG_A, f"a0000000-0000-0000-0000-00000000000{i}", f"z{i}", weights)
+        delta(c, ORG_A, 3)
+    with cluster.admin(name) as c:
+        c.execute("UPDATE retrieval.points SET owner_id = 'me' WHERE org_id = %s", (ORG_A,))
+        c.execute("INSERT INTO retrieval.group_members SELECT %s, 1, 'z' || i, 1, 'conn' FROM generate_series(0, 2) i", (ORG_A,))
+    before = scores(None)
+    assert len(before) == 2 and scores("me") == before
+    add = ("INSERT INTO retrieval.points (org_id, collection_id, space_id, point_id, group_key, embedding, embedding_dim, lex_terms, owner_id) "
+           "SELECT %s, 1, 1, md5(%s || i)::uuid, %s || i, %s::ext.halfvec, 4, %s, 'other' FROM generate_series(1, 6000) i")
+    for prefix, terms, own in (("a", None, None), ("b", [1], "me")):
+        with cluster.admin(name) as c:
+            c.execute("INSERT INTO retrieval.group_members SELECT %s, 1, %s || i, 1, 'conn' FROM generate_series(1, 6000) i", (ORG_A, prefix))
+            c.execute(add, (ORG_A, prefix, prefix, VEC, terms))
+        assert scores(own) == before, prefix
+
+
 SPARSE = "retrieval.search_sparse(smallint, bigint[], real[], text[], text[], text[], text[], text[], int)"
 
 
