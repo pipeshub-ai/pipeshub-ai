@@ -246,13 +246,14 @@ def _announce_consumed(d: Delivery, outcome: str, started: float) -> None:
     except ValueError:
         raw = None
     body = raw if isinstance(raw, dict) else {}
+    payload = body.get("payload")
     broker_events.consumed(
         "postgres",
         d.topic,
         body.get("eventType"),
         outcome=outcome,
         duration_seconds=time.perf_counter() - started,
-        lag=broker_events.lag_ms(body.get("timestamp")),
+        lag=broker_events.lag_ms(body.get("timestamp"), payload.get("_retry_not_before") if isinstance(payload, dict) else None),
     )
 
 
