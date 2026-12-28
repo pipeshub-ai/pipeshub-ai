@@ -673,7 +673,8 @@ class GoogleDriveWorkspacePermissionsMixin:
 
     async def _stale_group_over(self, record: Record, grants: list[Permission]) -> bool:
         """Whether a group would open this record with members stored in an earlier run: one of these grants, or one on
-        its folder, a folder above it or its drive when it inherits. A folder or drive that is not stored, or a failed read, raises: nobody knows who that lets in."""
+        its folder, a folder above it or its drive when it inherits. One that is not stored
+        counts as such a group, as nobody knows who it lets in; one in our trash is found. A failed read raises."""
         if not self._stale_groups:
             return False
         processor, over = self.data_entities_processor, []
@@ -687,13 +688,13 @@ class GoogleDriveWorkspacePermissionsMixin:
             seen.add(above)
             folder = await processor.get_record_by_external_id(self.connector_id, above, raise_on_error=True)
             if folder is None:
-                raise RuntimeError(f"Folder {above} is not stored, so who it lets in is not known")
+                return True
             await look(folder.id, CollectionNames.RECORDS.value)
             above = folder.parent_external_record_id
         if record.inherit_permissions and (drive_id := record.external_record_group_id):
             drive = await processor.get_record_group_by_external_id(self.connector_id, drive_id)
             if drive is None:
-                raise RuntimeError(f"Drive {drive_id} is not stored, so who it lets in is not known")
+                return True
             await look(drive.id, CollectionNames.RECORD_GROUPS.value)
         stored = {(g.source_user_group_id or "").lower(): g.id for g in over}
         for group in (named.keys() | stored.keys()) & self._stale_groups:

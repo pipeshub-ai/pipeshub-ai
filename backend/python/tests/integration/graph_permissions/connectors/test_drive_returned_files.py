@@ -1059,6 +1059,33 @@ async def test_what_happens_to_a_file_while_it_waits_is_what_counts(sim: Sim, ch
     assert await sim.wrong(["x"]) == []
 
 
+@pytest.mark.parametrize("folder", ["comes back too", "is new"])
+async def test_a_folder_of_files_that_wait_holds_nothing_else_up(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    """The folder waits as well, or is not stored yet, and has more files than a drive's list of ids has room for."""
+    monkeypatch.setattr(team_connector, "MAX_FAILED_ITEMS", 2)
+    files, world = ["x0", "x1", "x2", "x3"], sim.world
+    await _removed_with_a_group_unread(sim, files)
+    if folder == "comes back too":
+        world.trash("dir")
+        await sim.sync()
+        world._mutate("dir", lambda: world._bump("dir", trashed=False))
+    else:
+        world.folder("dir2", "New folder", parent=OWN, perms=world.files["dir"].perms)
+    for x in files:
+        world._mutate(x, lambda x=x: world._bump(x, parents=["dir" if folder == "comes back too" else "dir2"]))
+    for gone, new in (("f0", "n0"), ("f1", "n1")):
+        world.delete(gone)
+        world.add_item(new, f"{new}.txt", parent=OWN)
+        await sim.sync()
+        assert await sim.opens(ALICE, new) and not await sim.opens(ALICE, gone)
+        assert [w for w in await sim.wrong() if w.startswith("EXTRA")] == []
+    sim.http.clear_faults()
+    await sim.full_resync()
+    assert await sim.wrong() == []
+
+
 async def test_a_new_process_brings_nothing_back_before_it_has_read_the_groups(sim: Sim) -> None:
     await _removed_with_a_group_unread(sim, ["x"])
     sim.http.fail("GET", "/admin/directory/v1/groups", 503, "backendError")
