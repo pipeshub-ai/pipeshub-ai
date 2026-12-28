@@ -55887,7 +55887,7 @@ paths:
                   pattern: '^[A-Za-z0-9_-]{1,64}$'
                 copyId:
                   type: string
-                  description: A new id for each attempt; `pending` is not allowed.
+                  description: The `copyId` the copy was made with, the same again when a removal is repeated; `pending` is not allowed.
                   pattern: '^[A-Za-z0-9_-]{1,64}$'
       responses:
         '200':
