@@ -141,3 +141,32 @@ async def test_an_answer_whose_run_patched_a_skill_is_not_known_to_be_whole(skil
     _ = await _run(CHANGE, reads=True)
     again = ToolCall(id="call-save", name="skill_manage", arguments={**CHANGE.arguments, "old_string": "30 days.", "new_string": "10 days."})
     assert (await _run(again))["complete"] is False
+
+
+def _second(call: ToolCall) -> ToolCall:
+    return ToolCall(id=call.id, name=call.name, arguments={**call.arguments, "name": "second"})
+
+
+async def test_a_run_that_only_had_the_catalog_saves_a_skill_that_names_its_sources(skills: FakeGraphProvider) -> None:
+    _ = await _run(SAVE, reads=True)
+    _ = await _run(_second(SAVE))
+    read = await _run(_second(LOAD))
+    assert (read["recordIds"], read["complete"]) == ([RECORD], True)
+
+
+async def test_a_description_whose_sources_are_not_known_counts_beside_what_the_run_read(
+    skills: FakeGraphProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as before:
+        before.setattr(GraphSkillStore, "_write_provenance", lambda _self: None)
+        _ = await _run(SAVE)
+    _ = await _run(_second(SAVE), reads=True)
+    read = await _run(_second(LOAD))
+    assert (read["recordIds"], read["complete"]) == ([RECORD], False)
+
+
+async def test_a_run_that_only_had_a_persons_skills_saves_one_that_adds_nothing(skills: FakeGraphProvider) -> None:
+    await _hand_written(skills)
+    _ = await _run(_second(SAVE))
+    read = await _run(_second(LOAD))
+    assert (read["recordIds"], read["complete"]) == ([], True)

@@ -928,7 +928,7 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         """Tells the run's ledger where a skill it reads came from, for the answer's label."""
         name = doc.get("name")
         if self._origins is not None and isinstance(name, str) and name:
-            self._origins.record(name, self._origin(doc), opens=self._opens(doc))
+            self._origins.record(name, self._origin(doc), opens=self._opens(doc), label=self._stored_label(doc))
 
     def _sees(self, doc: Mapping[str, Any]) -> bool:
         """Visible to the reader: theirs, shared with them, or a builtin (`SkillVisibility`). What the agent gives
@@ -1167,7 +1167,8 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             skill = skill.model_copy(update={"metadata": skill.metadata.model_copy(update={"label": label})})
         return skill, sessions
 
-    def _stored_label(self, doc: dict) -> dict | None:
+    def _stored_label(self, doc: Mapping[str, Any]) -> dict | None:
+        """The label of the stored text (`content_label`), which the listing's own columns don't hold."""
         try:
             stored = parse_skill_md(doc["content"], expected_name=doc.get("name"), validator=self._validator)
         except Exception:

@@ -224,7 +224,7 @@ async def build_skill_manager(
         from app.agents.agent_loop.skills.scoped_manager import ScopedSkillManager
 
         manager = ScopedSkillManager(manager, set(agent_skill_names), held_back=held_back)
-    return LedgerSkillManager(manager, origins, agent_key=_saved_agent_key(context))
+    return LedgerSkillManager(manager, origins, agent_key=_saved_agent_key(context), state=context.tool_state)
 
 
 def _saved_agent_key(context: "AgentContext") -> str | None:

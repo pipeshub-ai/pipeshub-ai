@@ -6,12 +6,14 @@ from typing import Any
 
 import pytest
 
+from app.agent_loop_lib.modules.providers.skills.base import SkillCandidate
 from app.agent_loop_lib.modules.providers.skills.bundle import SkillBundleResolver
 from app.agent_loop_lib.modules.providers.skills.loader import (
     parse_skill_md,
     render_shared_skill_md,
     render_skill_md,
 )
+from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
 from app.agent_loop_lib.modules.providers.skills.validator import (
     MAX_BODY_LENGTH,
     MAX_RESOURCE_FILE_BYTES,
@@ -19,12 +21,20 @@ from app.agent_loop_lib.modules.providers.skills.validator import (
 from app.agents.agent_loop.artifact_provenance import answer_sources_read
 from app.agents.agent_loop.skills import provenance as provenance_module
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+from app.agents.agent_loop.skills.graph_tracker import GraphUsageTracker
 from app.agents.agent_loop.skills.labelled_manager import RequestSkillManager
+from app.agents.agent_loop.skills.ledger_manager import (
+    LedgerSkillManager,
+    SkillOrigins,
+)
 from app.agents.agent_loop.skills.provenance import (
+    SHOWN_SKILL_LABELS_STATE,
     UNKNOWN_LABEL,
     RequestSkillProvenance,
     content_label,
+    is_source_free,
 )
+from app.agents.agent_loop.skills.semantic_index import SemanticSkillIndex
 from app.harness.labels import MAX_LABEL_SOURCES
 from app.harness.supply_chain.skills import with_imported_source
 from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
@@ -36,7 +46,11 @@ BY_A_RUN = f"---\nname: {NAME}\ndescription: d\nmetadata:\n  agent-loop:\n    so
 
 
 def _state(*records: str, calls: tuple[str, ...] = ()) -> dict[str, Any]:
-    return {"all_tool_results": [{"tool_name": c, "status": "success"} for c in calls], "known_record_ids": set(records)}
+    """A request that was shown no skill."""
+    return {
+        "all_tool_results": [{"tool_name": c, "status": "success"} for c in calls], "known_record_ids": set(records),
+        SHOWN_SKILL_LABELS_STATE: [],
+    }
 
 
 def _whole(state: dict[str, Any]) -> bool:
@@ -324,3 +338,80 @@ async def test_a_sub_agents_reads_count_and_one_that_failed_is_unknown() -> None
     assert [s["recordId"] for s in stamped["sources"]] == ["rec-1"]
     state["all_tool_results"][0]["status"] = "error"
     assert _whole(state) is False
+
+
+async def _manager_of(graph: FakeGraphProvider, state: dict[str, Any]) -> LedgerSkillManager:
+    """The manager a run of the person reads the catalog, the list and the search through."""
+    origins = SkillOrigins()
+    store = GraphSkillStore(graph, ORG, "u1", origins=origins, provenance=RequestSkillProvenance(state), run_writes=True)
+    manager = SkillManager(store=store, index=SemanticSkillIndex(None), tracker=GraphUsageTracker(graph, ORG, "u1", visible=store.can_see))
+    await manager.start()
+    return LedgerSkillManager(manager, origins, state=state)
+
+
+async def _seen_skill(graph: FakeGraphProvider, kind: str) -> None:
+    by_hand = GraphSkillStore(graph, ORG, "u1")
+    if kind == "a run's":
+        await _run_store(graph, _state("rec-1")).create_skill(NAME, BY_A_RUN)
+    elif kind == "a run's from before":
+        await by_hand.create_skill(NAME, BY_A_RUN)
+    else:
+        await by_hand.create_skill(NAME, BY_HAND)
+        if kind == "a person's a run changed":
+            await _run_store(graph, _state("rec-1")).update_skill(NAME, BY_HAND.replace("description: d", "description: brief"))
+        elif kind == "a text that can't be read":
+            graph._col("agentSkills")[f"{ORG}_{NAME}"]["content"] = "cut off"
+
+
+SECOND = BY_A_RUN.replace(NAME, "second")
+
+
+@pytest.mark.parametrize("how", ["catalog", "list", "search"])
+@pytest.mark.parametrize(("kind", "named", "whole"), [
+    ("a run's", ["rec-1"], True), ("a person's a run changed", ["rec-1"], True), ("a run's from before", [], False),
+    ("a text that can't be read", [], False), ("a person's", [], True),
+])
+async def test_a_skill_counts_the_descriptions_its_run_was_shown(kind: str, named: list[str], whole: bool, how: str) -> None:
+    graph, state = FakeGraphProvider(), _state()
+    await _seen_skill(graph, kind)
+    manager = await _manager_of(graph, state)
+    shown = manager.catalog_snapshot() if how == "catalog" else await (manager.list_skills() if how == "list" else manager.search(""))
+    assert len(shown) == 1
+    await manager.create("second", SECOND)
+    label = content_label((await manager.get_skill("second")).metadata)
+    assert label is not None
+    assert ([s["recordId"] for s in label["sources"]], label["complete"]) == (named, whole)
+    assert is_source_free(label) is (kind == "a person's")
+
+
+async def test_a_record_read_and_a_description_not_known_make_a_list_that_is_not_whole() -> None:
+    graph, state = FakeGraphProvider(), _state("rec-2")
+    await _seen_skill(graph, "a run's from before")
+    _ = (await _manager_of(graph, state)).catalog_snapshot()
+    label = RequestSkillProvenance(state)().label
+    assert label is not None
+    assert ([s["recordId"] for s in label["sources"]], label["complete"]) == (["rec-2"], False)
+
+
+def test_a_request_that_does_not_say_what_it_was_shown_is_not_known() -> None:
+    state = _state("rec-1")
+    del state[SHOWN_SKILL_LABELS_STATE]
+    label = RequestSkillProvenance(state)().label
+    assert label is not None
+    assert ([s["recordId"] for s in label["sources"]], label["complete"]) == (["rec-1"], False)
+
+
+async def test_a_skill_nobody_read_from_the_store_is_not_known() -> None:
+    assert SkillOrigins().labels("unheard-of") == [UNKNOWN_LABEL]
+
+
+async def test_what_the_learning_after_a_run_is_shown_counts_for_its_candidates() -> None:
+    graph, state = FakeGraphProvider(), _state()
+    await _seen_skill(graph, "a run's")
+    manager = await _manager_of(graph, state)
+    # Learning is off: only that the catalog it would be given was counted.
+    assert await manager.learn_from_execution(object()) == []
+    await manager.queue_candidate(SkillCandidate(candidate_id="c1", name="second", description="d", body="b", created_at="now"))
+    [queued] = await manager.get_pending_candidates()
+    assert queued.label is not None
+    assert [s["recordId"] for s in queued.label["sources"]] == ["rec-1"]

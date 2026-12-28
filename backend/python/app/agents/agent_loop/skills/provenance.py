@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from harness_core.security.labels import LabelsContext
 
 __all__ = [
+    "SHOWN_SKILL_LABELS_STATE",
     "UNKNOWN_LABEL",
     "RequestSkillProvenance",
     "RunSkillProvenance",
@@ -33,6 +34,10 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+# The request's ``tool_state`` list of the labels of every skill text the model was shown, its name and description in
+# the prompt's catalog included (``LedgerSkillManager``). Those that add nothing are left out.
+SHOWN_SKILL_LABELS_STATE = "shown_skill_labels"
 
 UNKNOWN_LABEL: dict[str, Any] = {"complete": False, "sources": []}
 
@@ -108,7 +113,8 @@ class RunSkillProvenance:
 
 class RequestSkillProvenance:
     """What the skill writes of a request that is no durable run are stamped with: the records the request's tools have
-    read by the write, and "not known" beside them where something they read names no record."""
+    read by the write and the sources of the skill texts it was shown, and "not known" beside them where something it
+    read names no record. A request that doesn't say what it was shown is not known."""
 
     def __init__(self, tool_state: Mapping[str, Any]) -> None:
         self._state = tool_state
@@ -123,6 +129,7 @@ class RequestSkillProvenance:
         try:
             records = request_sources(self._state)
             named = named_sources(self._state) if records is None else records
+            shown = self._state.get(SHOWN_SKILL_LABELS_STATE, [UNKNOWN_LABEL])
         except Exception as exc:
             log_failure(logger, "skills.sources_unreadable", exc, include_error_text=False)
             return SkillProvenance()
@@ -130,4 +137,5 @@ class RequestSkillProvenance:
         # The join bounds the list.
         return SkillProvenance(label=join_wire([
             {"complete": records is not None, "sources": sources, UNNAMED_READS_KEY: records is None},
+            *shown,
         ]))

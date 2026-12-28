@@ -26,6 +26,11 @@ from app.agent_loop_lib.modules.providers.skills.loader import (
 from app.agent_loop_lib.modules.providers.skills.manager import _candidate_to_skill_md
 from app.agent_loop_lib.tools.builtin.data.skills import _render_skill_md
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+from app.agents.agent_loop.skills.ledger_manager import (
+    LedgerSkillManager,
+    SkillOrigins,
+)
+from app.agents.agent_loop.skills.provenance import RequestSkillProvenance
 from app.api.routes.skills import (
     ExpandRequest,
     InvocationRequest,
@@ -163,6 +168,23 @@ class TestExpand:
         assert '"Use the triage skill"' in detail["message"]
         assert ("on its own" in detail["message"]) is not on_its_own
         assert "rec-1" not in detail["message"] and "Look up" not in detail["message"]
+
+    async def test_one_a_run_saved_after_it_saw_a_skill_with_sources_is_refused_too(self, graph) -> None:
+        req = _request("user-a", "org-1", graph)
+        await create_skill(req, TRIAGE)
+        stamp = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-1"}], "unnamedReads": False}
+        await GraphSkillStore(graph, "org-1", "user-a-key", provenance=lambda: SkillProvenance(label=stamp)).create_skill(
+            "seen", "---\nname: seen\ndescription: What the run was shown\n---\n\nSteps.\n",
+        )
+        state: dict = {"all_tool_results": [], "known_record_ids": set()}
+        origins = SkillOrigins()
+        store = GraphSkillStore(graph, "org-1", "user-a-key", origins=origins, provenance=RequestSkillProvenance(state), run_writes=True)
+        _ = await LedgerSkillManager(store, origins, state=state).list_skills()
+        skill = await store.get_skill("triage")
+        await store.update_skill("triage", render_skill_md(skill))
+        with pytest.raises(HTTPException) as exc:
+            await expand_command(req, "triage", ExpandRequest(args="INC-1"))
+        assert exc.value.detail["code"] == "command_saved_by_agent"
 
     async def test_one_a_run_saved_from_nothing_still_expands(self, graph) -> None:
         req = _request("user-a", "org-1", graph)
