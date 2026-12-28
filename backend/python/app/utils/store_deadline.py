@@ -4,6 +4,9 @@ A route that answers at a fixed time (record rows answer ``unavailable`` at thei
 statement it started keeps running on the store unless the store itself was told when to stop. Inside ``store_deadline``
 the Neo4j and ArangoDB clients and PostgreSQL's units of work give each statement the time left
 as its server-side limit, or their own limit when that is shorter. Outside one nothing changes.
+
+Work started with ``spawn_detached`` is outside: it serves the requests that follow, not this one, so it has limits of its own. On Neo4j
+an access check that is refused has its statements planned that way (``_kh_plan_behind_refusal``).
 """
 from __future__ import annotations
 

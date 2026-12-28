@@ -25726,7 +25726,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     # A store that drops its plans under a running process (a new index, a cleared cache) is planned again by nobody: the
     # texts count as planned here, and a check's own limit can be too short to plan one. So a refused check has the limited
     # statements planned behind it. Nothing waits for that: every check goes on sending its own read, so a planning that
-    # fails or never answers holds nobody back.
+    # fails or never answers holds nobody back. It runs past the request's ``store_deadline`` on purpose: ended there, the
+    # planning would be cut off as the check's was, and the checks of that request (record rows) would never come back.
     # How often one statement is planned this way at most: a store that is merely slow refuses often.
     _KH_BEHIND_EVERY_S = 10.0
     # While a statement's planning is out it is not planned again, so that a slow store is not asked for the same plan over
