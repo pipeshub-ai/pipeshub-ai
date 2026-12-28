@@ -290,6 +290,26 @@ The helper stops, and leaves the upgrade to you, where the installer would other
 
 Nothing is rolled back automatically. A release can change stored data when it upgrades, so going back is a decision for a person. If an upgrade fails, the notice says so. Read `.pipeshub-upgrade.log` first: each attempt starts with a line naming the release that was running and the one it was upgrading to, and the lines after it say what went wrong. A failure before the new release started can leave the old one running, with nothing to go back from. Going back changes the code, not the data: if the new release already rewrote stored records, restore a backup instead. `./rollback.sh` goes back to the release the helper recorded in `.pipeshub-image-history`, and checks the older image before it does. In a folder made by the one-line `curl` installer it also puts back the deployment files kept from that release. An older such folder has no `rollback.sh` until it is upgraded with the `curl` command; there, run `./install.sh --upgrade --version <the release that was running>` (add `-slim` on a slim install).
 
+`./rollback.sh` counts as done only when the app's health check passes. Otherwise it keeps what the failed app logged in `.pipeshub-rollback-failed.log` and goes back to the release you came from. No data is deleted either way. The one-line installer does the same check when the release you ask for is too old to check for itself; it does not switch back for you, but names the command that does. A rollback that was cut off can be run again.
+
+An install that keeps its settings in etcd has etcd authentication on. Releases from before etcd used TLS cannot sign in, so `./rollback.sh` turns authentication off before going back to one; upgrading again turns it on. If you moved to such a release by hand and its etcd says `user name is empty`, turn it off with the newer release's files (`<project>` is `COMPOSE_PROJECT_NAME`, `pipeshub-ai` unless you changed it):
+
+```bash
+# in the older release's folder
+docker compose -p <project> stop pipeshub-ai
+docker compose -p <project> --profile kv-etcd rm -sf etcd
+# in the newer release's folder, with the same .env
+docker compose -p <project> --profile kv-etcd up -d --no-deps --wait etcd
+docker run --rm --network <project>_pipeshub -v <project>_etcd_tls_pipeshub_ai:/certs:ro \
+  --entrypoint etcdctl quay.io/coreos/etcd:v3.5.17 --endpoints=https://etcd:2379 \
+  --cacert=/certs/ca.crt --cert=/certs/tls.crt --key=/certs/tls.key auth disable
+docker compose -p <project> --profile kv-etcd rm -sf etcd
+# in the older release's folder again
+./install.sh --upgrade
+```
+
+The one-off container must use the app's certificate, not etcd's own, which belongs to no etcd user.
+
 Where it is set up (the installer does this after a healthy start, and prints whether it did):
 
 | Host | Set up when | Runs as |

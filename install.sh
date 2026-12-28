@@ -580,13 +580,86 @@ record_files "$DEST" "${_staged[@]}" || note "Could not record the files' checks
 rm -rf "$_stage"
 _AT_EXIT='release_upgrade_lock "$DEST"'
 
+# An installer from before these names does not say whether it started anything, or whether the app came up: Docker is
+# asked instead. service_id, app_id and app_came_up are as in rollback.sh.
+[[ "${_docker[0]}" != sudo ]] || docker() { "${_docker[@]}" "$@"; }
+log() { note "$*"; }
+HEALTH_WAIT="${PIPESHUB_ROLLBACK_WAIT_SECS:-600}"
+[[ "$HEALTH_WAIT" =~ ^[0-9]{1,6}$ ]] || HEALTH_WAIT=600
+APP_STATE=""
+project_name() {
+  local name="${PIPESHUB_PROJECT:-}" line
+  if [[ -z "$name" ]]; then
+    line="$(saved_line "$DEST/.env" COMPOSE_PROJECT_NAME)"
+    name="$(printf '%s' "${line#*=}" | tr -d "\r\042\047")"
+  fi
+  printf '%s' "${name:-pipeshub-ai}"
+}
+service_id() { # args: service
+  { docker ps -aq --filter "label=com.docker.compose.project=$(project_name)" \
+      --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False 2>/dev/null || true; } \
+    | sed -n 1p
+}
+app_id() { service_id pipeshub-ai; }
+app_came_up() {
+  local until=$((SECONDS + HEALTH_WAIT)) id state health restarts said=false
+  while true; do
+    id="$(app_id)"; state=""; health=""; restarts=""
+    [[ -z "$id" ]] || read -r state health restarts < <(docker inspect -f \
+      '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' "$id" 2>/dev/null) || true
+    [[ "$state" != running || "$health" != healthy ]] || return 0
+    if [[ -z "$id" ]]; then
+      APP_STATE="there is no app container"
+    elif [[ ! "$restarts" =~ ^[0-9]+$ ]]; then
+      APP_STATE="Docker does not say what state the app is in"
+    else
+      APP_STATE="the app is ${state}, health ${health}, restarted ${restarts} times"
+      (( restarts < 4 )) || return 1
+    fi
+    (( SECONDS < until )) || return 1
+    $said || log "waiting up to ${HEALTH_WAIT}s for the app to be healthy"
+    said=true
+    sleep 5
+  done
+}
+# The ids of the project's containers: unchanged, when an installer created none.
+containers_now() {
+  local ids
+  ids="$(docker ps -aq --filter "label=com.docker.compose.project=$(project_name)" </dev/null 2>/dev/null)" || return 1
+  printf '%s\n' "$ids" | sort
+}
+
 # A new installer that stops before it starts anything (a pull that fails) leaves the old containers running, so the
 # files that were there go back with them.
+go_back_hint() { # args: the IMAGE_TAG this install ran before
+  local was="$1"
+  # A channel such as latest names no release: the replaced files' release does, in the same variant.
+  if [[ ! "${was%-slim}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    was="${_old#v}"
+    case "$1" in slim|*-slim) was="${was%-slim}-slim" ;; esac
+  fi
+  if [[ "${was%-slim}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    note "To go back to $was, run:"
+    printf '\n  curl -fsSL https://get.pipeshub.com/install | PIPESHUB_DIR=%q%s bash -s -- --version %s\n\n' \
+      "$DEST" "${PIPESHUB_PROJECT:+ PIPESHUB_PROJECT=$(printf '%q' "$PIPESHUB_PROJECT")}" "$was"
+  else
+    note "The files that were there are in $_keep."
+  fi
+}
 run_replacing() { # args: the installer's arguments
-  local mark="$_mark" tag app_pin sandbox_pin rc=0 arg claim="$_version"
+  local mark="$_mark" tag app_pin sandbox_pin rc=0 arg claim="$_version" starts=true before="" after="" knows_mark=true
   tag="$(saved_image_tag)"
   app_pin="$(saved_line "$DEST/.env" PIPESHUB_APP_PINNED)"; sandbox_pin="$(saved_line "$DEST/.env" PIPESHUB_SANDBOX_PINNED)"
-  for arg in "$@"; do case "$arg" in --stop|--uninstall|--doctor|--status|--logs|--support-bundle|-h|--help) claim="" ;; esac; done
+  for arg in "$@"; do
+    case "$arg" in
+      --stop|--uninstall|--doctor|--status|--logs|--support-bundle|-h|--help) claim=""; starts=false ;;
+      --print-env-only) starts=false ;;
+    esac
+  done
+  if ! grep -q PIPESHUB_STARTED_MARK "$DEST/install.sh"; then
+    knows_mark=false
+    before="$(containers_now)" || before=unknown
+  fi
   # The installer keeps the files chosen here.
   export PIPESHUB_KEEP_FILES=1
   if (exec </dev/tty) 2>/dev/null; then
@@ -601,6 +674,14 @@ run_replacing() { # args: the installer's arguments
     printf '✗ %s was asked for, but this install has other files or names %s. It was not upgraded.\n' "${claim:-$REF}" "$(saved_image_tag)" >&2
     rc=1
   fi
+  if (( rc != 0 )) && ! $knows_mark && $starts; then
+    after="$(containers_now)" || after=unknown
+    if [[ "$before" == unknown || "$before" != "$after" ]]; then
+      : >"$mark"
+      note "$REF's installer may have started containers, so its files stay. No data was deleted."
+      go_back_hint "$tag"
+    fi
+  fi
   if (( rc != 0 )) && [[ ! -e "$mark" && "$(saved_image_tag)" == "$tag" ]]; then
     if cp -Rp "$_keep/." "$DEST/"; then
       if [[ "$_old" == previous ]]; then rm -f "$DEST/.pipeshub-release"; else printf '%s\n' "$_old" >"$DEST/.pipeshub-release"; fi
@@ -609,6 +690,12 @@ run_replacing() { # args: the installer's arguments
     else
       note "Could not put every file back; they are in $_keep."
     fi
+  fi
+  # Exit 0 from an installer that does not check health says nothing about the app.
+  if (( rc == 0 )) && $starts && ! grep -q PIPESHUB_REQUIRE_HEALTHY "$DEST/install.sh" && ! app_came_up; then
+    printf '✗ %s was installed, but did not come up: %s. No data was deleted.\n' "$REF" "$APP_STATE" >&2
+    go_back_hint "$tag"
+    rc=1
   fi
   rm -f "$mark" "$DEST/.pipeshub-swap"
   exit "$rc"

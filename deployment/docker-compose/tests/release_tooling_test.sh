@@ -163,6 +163,9 @@ if [[ "${1:-}" == "buildx" && "${2:-}" == "imagetools" ]]; then
   [[ -n "${REGISTRY_CONFIG+x}" ]] || exit 1
   echo "$REGISTRY_CONFIG"; exit 0
 fi
+# The app's container, which rollback.sh looks at after the installer: up and healthy.
+[[ "$*" != "ps -aq "*oneoff=False* ]] || echo appid
+[[ "$*" != "inspect -f "*RestartCount*" appid" ]] || echo "running healthy 0"
 exit 0
 STUB
 chmod +x "$STUB_BIN/docker"

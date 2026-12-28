@@ -247,10 +247,15 @@ take_upgrade_lock() {
   if (( rc != 1 )) && [[ ! -d "$SCRIPT_DIR/.pipeshub-upgrade.lock" ]]; then return 0; fi
   die_locked "$SCRIPT_DIR"
 }
+# Set when this run undid a cut one: containers may then still be the other release's.
+CUT_UNDONE=false
 # A rollback or upgrade that was cut off is undone before anything is read from the files.
 if [[ -f "$SCRIPT_DIR/.pipeshub-swap" ]]; then
   take_upgrade_lock
-  ! finish_cut_swap "$SCRIPT_DIR" || log "an earlier run was cut off; the files and .env from before it are back"
+  if finish_cut_swap "$SCRIPT_DIR"; then
+    CUT_UNDONE=true
+    log "an earlier run was cut off; the files and .env from before it are back"
+  fi
 fi
 
 # Settings are read, and IMAGE_TAG rewritten, only where a line is an assignment and not part of a quoted value.
@@ -421,7 +426,41 @@ EOF
   fi
 fi
 
+project_name() {
+  local name="${PIPESHUB_PROJECT:-}"
+  [[ -n "$name" ]] || name="$(env_val COMPOSE_PROJECT_NAME)"
+  printf '%s' "${name:-pipeshub-ai}"
+}
+# A service's container by Compose's labels, which every release's Compose file gives it.
+service_id() { # args: service
+  { docker ps -aq --filter "label=com.docker.compose.project=$(project_name)" \
+      --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False 2>/dev/null || true; } \
+    | sed -n 1p
+}
+app_id() { service_id pipeshub-ai; }
+# This release turns etcd's authentication on. A release from before etcd-tls has no certificate to sign in with and
+# cannot use the volume then, so authentication goes off before the switch. A later upgrade turns it on again.
+has_etcd_tls() { grep -q '^  etcd-tls:' "$1/docker-compose.yml" 2>/dev/null; }
+# By what .env names, else by the record the app keeps of where its settings are: a container left over says nothing.
+runs_on_etcd() {
+  local kv record="" id dir tmp
+  kv="$(env_val KV_STORE_TYPE | tr '[:upper:]' '[:lower:]')"
+  case "${kv:-redis}" in redis|postgres) ;; *) return 0 ;; esac
+  id="$(app_id)"
+  dir="$(env_val PIPESHUB_DATA_DIR)"; dir="${dir:-/data/pipeshub}"
+  if [[ -n "$id" ]] && tmp="$(mktemp)"; then
+    ! docker cp "${id}:${dir%/}/stores.record" "$tmp" >/dev/null 2>&1 \
+      || record="$(sed -n 's/^key-value=//p' "$tmp" | tail -1 | tr -d '\r ')"
+    rm -f "${tmp:?}"
+  fi
+  [[ "$record" != etcd ]] || return 0
+  # Without a record, an install that still starts etcd is one that has not finished moving from it.
+  [[ -z "$record" && ",$(env_val COMPOSE_PROFILES)," == *,kv-etcd,* ]]
+}
+
 if [[ "$DRY_RUN" == true ]]; then
+  [[ -z "$KEPT" ]] || has_etcd_tls "$KEPT" || ! has_etcd_tls "$SCRIPT_DIR" || ! runs_on_etcd \
+    || log "dry run — would turn etcd authentication off first, which ${TARGET} cannot use"
   log "dry run — would set IMAGE_TAG=${TARGET} in ${ENV_FILE} and run: ./install.sh --yes --upgrade"
   exit 0
 fi
@@ -432,6 +471,117 @@ take_upgrade_lock
 # Looked at with the lock held: a restore that began meanwhile cannot be missed.
 [[ ! -e "$SCRIPT_DIR/.restore-incomplete" ]] \
   || die "a restore did not finish; run scripts/pipeshub-backup.sh restore <backup> --overwrite first"
+
+# Whether the app came up is asked of Docker here: an installer from before PIPESHUB_REQUIRE_HEALTHY, which an older
+# release brings, ends with 0 while the app restarts for ever.
+HEALTH_WAIT="${PIPESHUB_ROLLBACK_WAIT_SECS:-600}"
+[[ "$HEALTH_WAIT" =~ ^[0-9]{1,6}$ ]] || HEALTH_WAIT=600
+FAILED_LOG="$(dirname "$ENV_FILE")/.pipeshub-rollback-failed.log"
+APP_STATE=""
+# 0 once the app's health check passes; 1 once it has restarted over and over, or when the time is up. APP_STATE says
+# what was last seen.
+app_came_up() {
+  local until=$((SECONDS + HEALTH_WAIT)) id state health restarts said=false
+  while true; do
+    id="$(app_id)"; state=""; health=""; restarts=""
+    [[ -z "$id" ]] || read -r state health restarts < <(docker inspect -f \
+      '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' "$id" 2>/dev/null) || true
+    [[ "$state" != running || "$health" != healthy ]] || return 0
+    if [[ -z "$id" ]]; then
+      APP_STATE="there is no app container"
+    elif [[ ! "$restarts" =~ ^[0-9]+$ ]]; then
+      APP_STATE="Docker does not say what state the app is in"
+    else
+      APP_STATE="the app is ${state}, health ${health}, restarted ${restarts} times"
+      (( restarts < 4 )) || return 1
+    fi
+    (( SECONDS < until )) || return 1
+    $said || log "waiting up to ${HEALTH_WAIT}s for the app to be healthy"
+    said=true
+    sleep 5
+  done
+}
+# The failed container is replaced when the newer version starts again, and its log goes with it.
+keep_app_log() {
+  local id; id="$(app_id)"
+  rm -f "$FAILED_LOG"
+  [[ -n "$id" ]] || return 1
+  (umask 077 && docker logs --tail 500 "$id" >"$FAILED_LOG" 2>&1)
+}
+
+# The app container this run stopped and has not handed over to an installer: started again on any exit.
+STOPPED_APP=""
+restart_stopped_app() {
+  [[ -n "$STOPPED_APP" ]] || return 0
+  local image tag
+  # A run that was cut off can have left the other release's container, whatever .env names.
+  image="$(docker inspect -f '{{.Config.Image}}' "$STOPPED_APP" 2>/dev/null)" || image=""
+  tag="${image%@*}"; tag="${tag##*:}"
+  if [[ "$tag" != "$CURRENT" ]]; then
+    log "the PipesHub container here runs ${image:-an image Docker does not name}, not ${CURRENT}: it is left stopped. Run ./install.sh, then this command again." >&2
+  elif docker start "$STOPPED_APP" >/dev/null 2>&1; then
+    log "PipesHub (${CURRENT}) is started again" >&2
+  else
+    log "could not start PipesHub again; run ./install.sh" >&2
+  fi
+  STOPPED_APP=""
+}
+
+# Compose as the installer calls it, with the files now in this folder.
+compose_here() {
+  local file
+  local -a files=(-f "$SCRIPT_DIR/docker-compose.yml") overrides=()
+  IFS=':' read -r -a overrides <<<"$(env_val PIPESHUB_COMPOSE_OVERRIDES)"
+  for file in ${overrides[@]+"${overrides[@]}"}; do
+    [[ -z "$file" ]] || files+=(-f "$file")
+  done
+  (cd "$SCRIPT_DIR" && docker compose "${files[@]}" --env-file "$ENV_FILE" -p "$(project_name)" "$@")
+}
+
+etcd_auth_off() {
+  local project etcd net certs image app status="" try
+  local why="etcd authentication could not be turned off, and ${TARGET} cannot use etcd with it on"
+  local next="Fix what stopped it and run this command again. If it still cannot go on, run ./install.sh first."
+  local left="This run changed no file and no setting. ${next}"
+  ! $CUT_UNDONE || left="An earlier run was cut off, and PipesHub may be stopped. The files and .env from before that run are back. ${next}"
+  # The app turns authentication on again while it runs or restarts.
+  app="$(app_id)"
+  if [[ -n "$app" ]]; then
+    # After a cut run the container may be the other release's, so it is not started again on a failure.
+    $CUT_UNDONE || STOPPED_APP="$app"
+    log "stopping PipesHub to turn etcd authentication off"
+    docker stop "$app" >/dev/null || die "${why}: PipesHub could not be stopped. ${left}"
+  fi
+  # A cut run can leave an older release's etcd, on plain http: make it the one of these files before asking it.
+  # Compose leaves one that already matches alone.
+  compose_here run --rm --no-deps -T etcd-tls >/dev/null && compose_here up -d --no-deps etcd >/dev/null \
+    || die "${why}: etcd could not be started from the files here (output above). ${left}"
+  project="$(project_name)"
+  # Names as Compose made them, so an install under another project name is found too.
+  etcd="$(service_id etcd)"
+  net="$(docker network ls -q --filter "label=com.docker.compose.project=${project}" \
+    --filter label=com.docker.compose.network=pipeshub 2>/dev/null | sed -n 1p)" || net=""
+  certs="$(docker volume ls -q --filter "label=com.docker.compose.project=${project}" \
+    --filter label=com.docker.compose.volume=etcd_tls_pipeshub_ai 2>/dev/null | sed -n 1p)" || certs=""
+  [[ -n "$etcd" && -n "$net" && -n "$certs" ]] \
+    || die "${why}: its container, network or certificates are not there. ${left}"
+  image="$(docker inspect -f '{{.Config.Image}}' "$etcd")" || die "${why}. ${left}"
+  etcdctl_as_app() {
+    docker run --rm --network "$net" -v "${certs}:/certs:ro" --entrypoint etcdctl "$image" --endpoints=https://etcd:2379 \
+      --cacert=/certs/ca.crt --cert=/certs/tls.crt --key=/certs/tls.key --write-out=simple "$@"
+  }
+  # An etcd that has just started takes a moment to answer.
+  for try in {1..30}; do
+    ! status="$(etcdctl_as_app auth status 2>/dev/null)" || break
+    (( try < 30 )) || die "${why}: etcd does not answer. ${left}"
+    sleep 3
+  done
+  if ! grep -q '^Authentication Status: false' <<<"$status"; then
+    etcdctl_as_app auth disable >/dev/null && status="$(etcdctl_as_app auth status)" \
+      && grep -q '^Authentication Status: false' <<<"$status" || die "${why}. ${left}"
+  fi
+  log "etcd authentication is off: ${TARGET} cannot use it. Upgrading again turns it back on."
+}
 
 restore_env() {
   write_env_file "$ENV_FILE" <"${ENV_FILE}.before-rollback" && rm -f "${ENV_FILE}.before-rollback" \
@@ -453,6 +603,11 @@ use_files() { # args: kept-folder
 # The installers source .env: a line read two ways stops this before a file is replaced.
 if grep -q PIPESHUB_CHECK_ENV "$SCRIPT_DIR/install.sh" 2>/dev/null; then
   PIPESHUB_CHECK_ENV="$ENV_FILE" bash "$SCRIPT_DIR/install.sh" </dev/null || die "nothing was changed; correct ${ENV_FILE} first"
+fi
+
+if [[ -n "$KEPT" ]] && ! has_etcd_tls "$KEPT" && has_etcd_tls "$SCRIPT_DIR" && runs_on_etcd; then
+  _AT_EXIT="restart_stopped_app; ${_AT_EXIT}"
+  etcd_auth_off
 fi
 
 REPLACED=""
@@ -490,24 +645,57 @@ printf '%s\n' "$_new_env" | write_env_file "$ENV_FILE" || {
   settled; die "cannot write ${ENV_FILE}; nothing was changed"; }
 log "set IMAGE_TAG=${TARGET} (previous .env saved as ${ENV_FILE}.before-rollback)"
 
+# Ctrl-C, or TERM, from here on says where things stand. Bash runs this once the installer it waits for has ended.
+stopped() { # args: status
+  if [[ -f "$SCRIPT_DIR/.pipeshub-swap" ]]; then
+    # Without the mark the next run undoes this one first, whatever the installer did, and then does it over.
+    rm -f "$_mark"
+    log "stopped: the rollback to ${TARGET} is not finished, and ${TARGET} may be partly started. No data was deleted. To finish it, run:"
+    printf '\n  %q %s\n\n' "$SCRIPT_DIR/rollback.sh" "$TARGET"
+  else
+    log "stopped: the rollback to ${TARGET} failed. .env and files of ${CURRENT} are back, but it may not be running yet. To start it, run:"
+    printf '\n  %q\n\n' "$SCRIPT_DIR/install.sh"
+  fi >&2
+  exit "$1"
+}
+trap 'stopped 130' INT
+trap 'stopped 143' TERM
 log "re-running the installer's upgrade path"
+# From here the installer starts the app.
+STOPPED_APP=""
 # PIPESHUB_REQUIRE_HEALTHY: without it the installer also ends with 0 when the app never becomes healthy.
+why=""
 if ! (cd "$SCRIPT_DIR" && PIPESHUB_KEEP_FILES=1 PIPESHUB_REQUIRE_HEALTHY=1 PIPESHUB_STARTED_MARK="$_mark" bash ./install.sh --yes --upgrade); then
+  why="its installer stopped with an error (output above)"
+# The mark goes first: a run that is killed while it waits is then undone and done over, not taken for finished.
+elif ! { rm -f "$_mark"; app_came_up; }; then
+  why="$APP_STATE"
+fi
+if [[ -n "$why" ]]; then
+  _app_log=""
+  ! keep_app_log || _app_log="$FAILED_LOG"
   if [[ -n "$REPLACED" ]]; then
     use_files "$REPLACED" || log "could not put every file back; they are in ${REPLACED}"
     [[ -z "$CURRENT_FILES" ]] || printf '%s\n' "$CURRENT_FILES" >"$RELEASE_MARKER"
   fi
   restore_env
   settled
-  log "ROLLBACK FAILED: ${TARGET} did not start and become healthy (output above)."
+  log "ROLLBACK FAILED: ${TARGET} did not start and become healthy: ${why}. No data was deleted."
+  [[ -z "$_app_log" ]] || log "what the app had logged when this failed: ${_app_log}"
   log ".env is back on ${CURRENT}; starting ${CURRENT} again"
   # --no-pull: the image that ran before, not a newer one behind a rolling tag.
-  if (cd "$SCRIPT_DIR" && PIPESHUB_KEEP_FILES=1 PIPESHUB_REQUIRE_HEALTHY=1 bash ./install.sh --yes --upgrade --no-pull); then
+  if (cd "$SCRIPT_DIR" && PIPESHUB_KEEP_FILES=1 PIPESHUB_REQUIRE_HEALTHY=1 bash ./install.sh --yes --upgrade --no-pull) \
+      && app_came_up; then
+    # The outcome is known: from here a late Ctrl-C or TERM must not replace it with what stopped() would say.
+    trap '' INT TERM
     die "rollback to ${TARGET} FAILED. PipesHub runs ${CURRENT} again, as before. If ${CURRENT} changed stored data, going back needs a backup from before it, not a rollback."
   fi
-  die "rollback to ${TARGET} FAILED, and ${CURRENT} did not become healthy again either (output above). .env is back on ${CURRENT}. Read the app's log (docker compose logs pipeshub-ai), then run: ./install.sh"
+  trap '' INT TERM
+  die "rollback to ${TARGET} FAILED, and ${CURRENT} did not become healthy again either (output above). No data was deleted and .env is back on ${CURRENT}. Read the app's log (docker compose -p $(project_name) logs pipeshub-ai), then run: ./install.sh"
 fi
 
+# The app runs the target: a Ctrl-C or TERM this late changes nothing, so the run finishes and says so.
+trap '' INT TERM
 settled
 [[ "$(env_val IMAGE_TAG)" == "$TARGET" ]] \
   || die "the installer ran, but ${ENV_FILE} names $(env_val IMAGE_TAG), not ${TARGET}: this was not rolled back"

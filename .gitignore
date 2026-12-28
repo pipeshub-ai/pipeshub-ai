@@ -276,3 +276,5 @@ backend/python/harness_engines/acp_agents.json.sig
 # Written by scripts/harness_test_inventory.py; its --check fails if they are committed
 /docs/test-plan/generated/inventory.json
 /docs/test-plan/generated/inventory.md
+# What the app logged in a rollback that failed
+deployment/docker-compose/.pipeshub-rollback-failed.log

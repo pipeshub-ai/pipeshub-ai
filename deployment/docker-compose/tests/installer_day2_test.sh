@@ -46,6 +46,7 @@ q_step() { # args: step
 }
 # An install on etcd: ETCD_VOL, its volume exists; STORE_RECORD, a file that stands for stores.record, in the app's
 # container or (NO_APP=1) on the data volume alone; COPIES=1, the start copies etcd and records redis.
+if [[ -e "${PLAIN:-/nonexistent}" && "$*" == "run --rm "*" auth "* ]]; then exit 1; fi
 case "$*" in
   "volume inspect "*_etcd_data) [[ -n "${ETCD_VOL:-}" ]]; exit ;;
   "volume inspect "*_pipeshub_data) [[ -n "${STORE_RECORD:-}" ]]; exit ;;
@@ -53,8 +54,26 @@ case "$*" in
   # BASE_STATES: "service=restarts running started-at" for the containers that existed before the run started anything.
   "ps -aq --filter label=com.docker.compose.project=pxh-day2-test")
     b=";${BASE_STATES:-}"; while [[ "$b" == *";"*"="* ]]; do b="${b#*;}"; echo "cid-${b%%=*}"; done; exit 0 ;;
+  "ps -aq --filter label=com.docker.compose.project=pipeshub-ai") cat "${CONTAINERS:-/dev/null}" 2>/dev/null; exit 0 ;;
   "inspect cid-"*) s="${2#cid-}"; all=";${BASE_STATES:-};"; all="${all#*;$s=}"; echo "${all%%;*}"; exit 0 ;;
   "inspect "*" cid-"*) s="${!#}"; s="${s#cid-}"; s="${s%-full}"; all=";${STORE_STATES:-};"; all="${all#*;$s=}"; echo "${all%%;*}"; exit 0 ;;
+  # etcd as rollback.sh sees it. AUTH_OFF is there once authentication is off; NO_ETCD, no container; NO_CERTS, no volume.
+  "ps -aq "*"service=etcd "*) [[ -n "${NO_ETCD:-}" ]] || echo etcdid; exit 0 ;;
+  # PLAIN: the etcd that runs is an older release's, on plain http, until this release's files recreate it.
+  *" run --rm --no-deps -T etcd-tls") exit 0 ;;
+  *" up -d --no-deps etcd") [[ -z "${ETCD_UP_FAILS:-}" ]] || exit 1; rm -f "${PLAIN:-/nonexistent}"; exit 0 ;;
+  "inspect -f {{.Config.Image}} etcdid") echo quay.io/etcd:test; exit 0 ;;
+  "inspect -f {{.Config.Image}} appid") echo "${APP_IMAGE:-pipeshubai/pipeshub-ai:9.9.9}"; exit 0 ;;
+  "network ls "*com.docker.compose.network=pipeshub) echo net-id; exit 0 ;;
+  "volume ls "*com.docker.compose.volume=etcd_tls_pipeshub_ai) [[ -n "${NO_CERTS:-}" ]] || echo pxh_etcd_tls_app; exit 0 ;;
+  "run --rm "*" auth status") if [[ -e "${AUTH_OFF:-/nonexistent}" ]]; then echo "Authentication Status: false"; else echo "Authentication Status: true"; fi; exit 0 ;;
+  "run --rm "*" auth disable") [[ -z "${DISABLE_FAILS:-}" ]] || exit 1; [[ -n "${DISABLE_LIES:-}" ]] || : >"$AUTH_OFF"
+    [[ -z "${CUT_AT_DISABLE:-}" ]] || kill -9 "$PPID"; exit 0 ;;
+  # The app as rollback.sh asks about it. BAD_TAG: while .env names it the app restarts for ever. NO_APP_EVER: there is none.
+  "ps -aq "*oneoff=False*) [[ -n "${NO_APP_EVER:-}" ]] || echo appid; exit 0 ;;
+  "inspect -f "*RestartCount*" appid")
+    if [[ -n "${BAD_TAG:-}" ]] && grep -qx "IMAGE_TAG=${BAD_TAG}" "${BAD_ENV:-.env}" 2>/dev/null; then echo "${BAD_STATE:-restarting unhealthy 7}"; else echo "running healthy 0"; fi; exit 0 ;;
+  "logs --tail 500 appid") echo "boom: cannot reach the store"; exit 0 ;;
   "ps -aq "*service=pipeshub-ai*) [[ -z "${STORE_RECORD:-}" || -n "${NO_APP:-}" ]] || echo appid; exit 0 ;;
   "cp appid:"*/stores.record" "*)
     [[ "$2" == "appid:${STORE_DIR:-/data/pipeshub}/stores.record" && -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
@@ -381,6 +400,228 @@ printf '#!/usr/bin/env bash\ntrue\n' >"$work/install.sh"; cp "$work/install.sh" 
 rc=0; out="$(HAVE="registry.example/mirror/app:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" bash "$work/rollback.sh" 1.0.0 </dev/null 2>&1)" || rc=$?
 check_exact "a rollback that fails exits 1" "$rc" 1
 check_exact "with the files, marker and tag as before" "$(cat "$work/docker-compose.yml") $(cat "$work/.pipeshub-release") $(val "$work" IMAGE_TAG)" "# compose 9.9.9 v9.9.9 9.9.9"
+
+echo "== rollback.sh asks Docker whether the app came up, whatever the target's installer says =="
+# Every installer here ends with 0, as one does that is from before PIPESHUB_REQUIRE_HEALTHY.
+crash_rollback() { # args: dir -> an install on 9.9.9, rolled back to 1.0.0
+  rollback_case "$1"; rc=0
+  out="$(cd "$1" && HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" PIPESHUB_ROLLBACK_WAIT_SECS="${WAIT:-600}" \
+    bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+}
+rollback_case() { # args: dir
+  mkdir -p "$1/.pipeshub-releases/v1.0.0"; cp "$COMPOSE_DIR/rollback.sh" "$1/"
+  printf 'IMAGE_TAG=9.9.9\nAPP_PORT=3000\n' >"$1/.env"
+  printf '#!/usr/bin/env bash\ntrue\n' >"$1/install.sh"; cp "$1/install.sh" "$1/.pipeshub-releases/v1.0.0/install.sh"
+  echo "# compose 9.9.9" >"$1/docker-compose.yml"; echo "# compose 1.0.0" >"$1/.pipeshub-releases/v1.0.0/docker-compose.yml"
+  echo v9.9.9 >"$1/.pipeshub-release"
+}
+state_of() { echo "$(cat "$1/docker-compose.yml") $(cat "$1/.pipeshub-release") $(grep '^IMAGE_TAG=' "$1/.env")"; }
+work="$TMP_ROOT/rb-up"; BAD_TAG="" crash_rollback "$work"
+check_exact "an app that comes up: status 0" "$rc" 0
+check "and says so" "$out" "rolled back to 1.0.0"
+work="$TMP_ROOT/rb-crash"; BAD_TAG=1.0.0 crash_rollback "$work"
+check_exact "an app that keeps restarting: status 1" "$rc" 1
+check "says the rollback did not work" "$out" "ROLLBACK FAILED"
+check "and what it saw" "$out" "restarted 7 times"
+check "and that no data was deleted" "$out" "No data was deleted"
+refute "and does not claim success" "$out" "rolled back to 1.0.0"
+check "and keeps what the app logged" "$(cat "$work/.pipeshub-rollback-failed.log" 2>/dev/null)" "boom: cannot reach the store"
+check "saying where" "$out" ".pipeshub-rollback-failed.log"
+check_exact "readable by its owner only" "$(ls -l "$work/.pipeshub-rollback-failed.log" 2>/dev/null | cut -c1-10)" "-rw-------"
+check_exact "the newer files and tag are back" "$(state_of "$work")" "# compose 9.9.9 v9.9.9 IMAGE_TAG=9.9.9"
+check "and it says the newer version runs again" "$out" "runs 9.9.9 again"
+work="$TMP_ROOT/rb-slow"; WAIT=1 BAD_TAG=1.0.0 BAD_STATE="running starting 0" crash_rollback "$work"
+check "an app that never becomes healthy fails once the time is up" "$rc:$out" "1:"
+check "naming its state" "$out" "running, health starting"
+work="$TMP_ROOT/rb-gone"; WAIT=1 NO_APP_EVER=1 crash_rollback "$work"
+check "no app container at all is not a success" "$rc:$out" "1:"
+check "and when the newer one does not come up either, it says what to do" "$out" "did not become healthy again either"
+check "naming the log command" "$out" "docker compose -p pipeshub-ai logs pipeshub-ai"
+
+echo "== Ctrl-C while rollback.sh starts or waits says where things stand =="
+# On a real terminal: rollback.sh runs in DIR, ^C is typed once WHEN is on the screen.
+press_ctrl_c() { # args: dir when
+  HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" python3 -I - "$1" "$2" <<'PTY'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(sys.argv[1])
+    # A suite started in the background hands down an ignored SIGINT, which bash then cannot trap.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.execvp("bash", ["bash", "./rollback.sh", "1.0.0"])
+seen, sent, deadline = b"", False, time.time() + 40
+while time.time() < deadline:
+    if select.select([fd], [], [], 1)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        seen += data
+    if not sent and sys.argv[2].encode() in seen:
+        os.write(fd, b"\x03")
+        sent = True
+else:
+    os.killpg(pid, signal.SIGKILL)
+status = os.waitpid(pid, 0)[1]
+print(seen.decode(errors="replace").replace("\r", ""))
+print("status=%d" % (os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)))
+PTY
+}
+crash_late() { # args: dir
+  rc=0; out="$(cd "$1" && HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+}
+again() { printf '  %q 1.0.0' "$(cd "$1" && pwd -P)/rollback.sh"; }
+# Runs the command the screen gave, as it stands, from somewhere else.
+run_printed() { # args: output
+  local line; line="$(grep -E '^  .*/rollback\.sh 1\.0\.0$' <<<"$1")"; rc=0
+  out="$(cd "$TMP_ROOT" && HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" bash -c "${line:-false}" </dev/null 2>&1)" || rc=$?
+}
+# An installer that marks the start, as one from this release on does.
+MARKS='#!/usr/bin/env bash
+[[ -z "${PIPESHUB_STARTED_MARK:-}" ]] || : >"$PIPESHUB_STARTED_MARK"'
+for kind in older marking; do
+  work="$TMP_ROOT/rb-int-$kind"; rollback_case "$work"
+  [[ $kind == older ]] || printf '%s\n' "$MARKS" >"$work/.pipeshub-releases/v1.0.0/install.sh"
+  out="$(BAD_TAG=1.0.0 BAD_STATE="running starting 0" press_ctrl_c "$work" "waiting up to")"
+  check "^C in the wait (${kind} installer): status 130" "$out" "status=130"
+  check "says it is not finished (${kind})" "$out" "the rollback to 1.0.0 is not finished"
+  check_exact "with the command on its own line (${kind})" "$(grep -cxF -- "$(again "$work")" <<<"$out")" 1
+  run_printed "$out"
+  check_exact "and that command finishes it (${kind})" "$rc $(state_of "$work")" "0 # compose 1.0.0 v1.0.0 IMAGE_TAG=1.0.0"
+done
+work="$TMP_ROOT/rb-int-inst"; rollback_case "$work"
+printf '%s\n[[ ! -e began ]] || exit 0\n: >began\ntrap "exit 130" INT\necho INSTALLING\nfor i in {1..30}; do sleep 1; done\n' "$MARKS" >"$work/.pipeshub-releases/v1.0.0/install.sh"
+out="$(press_ctrl_c "$work" INSTALLING)"
+check "^C in the installer: stops there" "$out" "status=130"
+check "saying it is not finished" "$out" "the rollback to 1.0.0 is not finished"
+refute "and does not go on to start the newer version again" "$out" "starting 9.9.9 again"
+run_printed "$out"
+check_exact "the command then finishes it, though that installer had marked the start" "$rc $(state_of "$work")" "0 # compose 1.0.0 v1.0.0 IMAGE_TAG=1.0.0"
+work="$TMP_ROOT/rb-int-back"; rollback_case "$work"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$work/.pipeshub-releases/v1.0.0/install.sh"
+out="$(BAD_TAG=9.9.9 BAD_STATE="running starting 0" press_ctrl_c "$work" "waiting up to")"
+check "^C while the newer version starts again: says the files are back" "$out" ".env and files of 9.9.9 are back"
+check_exact "and how to start it" "$(grep -cxF -- "  $(printf '%q' "$(cd "$work" && pwd -P)/install.sh")" <<<"$out")" 1
+check_exact "they are" "$(state_of "$work")" "# compose 9.9.9 v9.9.9 IMAGE_TAG=9.9.9"
+# A TERM that arrives once the outcome is settled: an `rm` sends it as it removes the file named TERM_AT.
+late="$TMP_ROOT/late-term"; mkdir -p "$late"
+cat >"$late/rm" <<'RM'
+#!/usr/bin/env bash
+/bin/rm "$@"; rc=$?
+for a; do
+  [[ "$a" != *"/$TERM_AT" || "$(ps -o command= -p "$PPID")" != *rollback.sh* ]] || kill -TERM "$PPID"
+done
+exit $rc
+RM
+chmod +x "$late/rm"
+for at in .pipeshub-swap .pipeshub-upgrade.lock; do
+  work="$TMP_ROOT/rb-late$at"; rollback_case "$work"; with_updater "$work"
+  TERM_AT="$at" PATH="$late:$PATH" crash_late "$work"
+  check_exact "TERM after the rollback is settled (${at}): it ends as done" "$rc" 0
+  check "and says so (${at})" "$out" "rolled back to 1.0.0"
+  refute "and not that it failed (${at})" "$out" "the rollback to 1.0.0 failed"
+done
+work="$TMP_ROOT/rb-late-back"; rollback_case "$work"; with_updater "$work"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$work/.pipeshub-releases/v1.0.0/install.sh"
+TERM_AT=.pipeshub-upgrade.lock PATH="$late:$PATH" crash_late "$work"
+check "TERM once the newer version runs again: it still says so" "$rc:$out" "runs 9.9.9 again"
+refute "and nothing that says it may not" "$out" "may not be running"
+
+echo "== rollback.sh turns etcd authentication off for a release that cannot use it =="
+etcd_case() { # args: dir [kv] -> an install on 9.9.9 with etcd-tls, rolled back to 1.0.0 without it
+  rollback_case "$1"; printf 'KV_STORE_TYPE=%s\n' "${2:-etcd}" >>"$1/.env"
+  printf '# compose 9.9.9\nservices:\n  etcd-tls:\n' >"$1/docker-compose.yml"
+}
+etcd_rollback() { # args: dir
+  : >"$DOCKER_LOG"; rc=0
+  out="$(cd "$1" && AUTH_OFF="$1/auth-off" HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" \
+    bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
+}
+line_of() { grep -n -- "$1" "$DOCKER_LOG" | sed -n 1p | cut -d: -f1; }
+untouched() { echo "$(sed -n 1p "$1/docker-compose.yml") $(grep '^IMAGE_TAG=' "$1/.env") $(ls -a "$1" | grep -c 'before-rollback\|pipeshub-swap')"; }
+work="$TMP_ROOT/et-ok"; etcd_case "$work"; etcd_rollback "$work"
+check_exact "on etcd: the rollback succeeds" "$rc" 0
+check "authentication is turned off with the app's certificate, on the project's network" "$(cat "$DOCKER_LOG")" \
+  "run --rm --network net-id -v pxh_etcd_tls_app:/certs:ro --entrypoint etcdctl quay.io/etcd:test --endpoints=https://etcd:2379"
+[[ "$(line_of '^stop appid')" -lt "$(line_of 'auth disable')" ]] && pass "after the app is stopped" || fail "after the app is stopped"
+check "and the user is told" "$out" "etcd authentication is off"
+check_exact "the target's files are in place" "$(cat "$work/docker-compose.yml")" "# compose 1.0.0"
+work="$TMP_ROOT/et-fail"; etcd_case "$work"; DISABLE_FAILS=1 etcd_rollback "$work"
+check "disabling fails: the rollback stops" "$rc:$out" "1:"
+check "saying what this run changed" "$out" "This run changed no file and no setting"
+check_exact "and nothing is" "$(untouched "$work")" "# compose 9.9.9 IMAGE_TAG=9.9.9 0"
+check "the app is started again" "$(cat "$DOCKER_LOG")" "start appid"
+check "and the user is told that" "$out" "PipesHub (9.9.9) is started again"
+work="$TMP_ROOT/et-lies"; etcd_case "$work"; DISABLE_LIES=1 etcd_rollback "$work"
+check_exact "still on after disabling: stops too" "$rc $(untouched "$work")" "1 # compose 9.9.9 IMAGE_TAG=9.9.9 0"
+work="$TMP_ROOT/et-nocerts"; etcd_case "$work"; NO_CERTS=1 etcd_rollback "$work"
+check_exact "without the certificate volume: stops" "$rc $(untouched "$work")" "1 # compose 9.9.9 IMAGE_TAG=9.9.9 0"
+check "and the app is started again" "$(cat "$DOCKER_LOG")" "start appid"
+work="$TMP_ROOT/et-down"; etcd_case "$work"; ETCD_RUNNING=false etcd_rollback "$work"
+check "a stopped etcd is started first" "$rc:$(cat "$DOCKER_LOG")" "up -d --no-deps etcd"
+work="$TMP_ROOT/et-cut"; etcd_case "$work"; CUT_AT_DISABLE=1 etcd_rollback "$work" 2>/dev/null
+check_exact "killed at the disable: nothing was switched" "$(sed -n 1p "$work/docker-compose.yml")" "# compose 9.9.9"
+rm -rf "$work/.pipeshub-upgrade.lock"; etcd_rollback "$work"
+check_exact "run again: done" "$rc $(cat "$work/docker-compose.yml")" "0 # compose 1.0.0"
+refute "without disabling twice" "$(cat "$DOCKER_LOG")" "auth disable"
+check "etcd is recreated from this release's files, with its certificates, before it is asked" \
+  "$(etcd_case "$TMP_ROOT/et-order"; etcd_rollback "$TMP_ROOT/et-order"; grep -oE 'stop appid|run --rm --no-deps -T etcd-tls|up -d --no-deps etcd$|auth status|auth disable' "$DOCKER_LOG" | tr '\n' ' ')" \
+  "stop appid run --rm --no-deps -T etcd-tls up -d --no-deps etcd auth status auth disable auth status "
+work="$TMP_ROOT/et-off"; etcd_case "$work"; : >"$work/auth-off"; etcd_rollback "$work"
+check_exact "authentication that is already off counts as done" "$rc $(grep -c 'auth disable' "$DOCKER_LOG")" "0 0"
+# Cut while the older release starts: it has put its own etcd in place and never writes the started mark.
+cut_start() { # args: dir -> a rollback killed by the target's installer once, which leaves a plain etcd
+  etcd_case "$1"
+  cat >"$1/.pipeshub-releases/v1.0.0/install.sh" <<'CUT'
+#!/usr/bin/env bash
+[[ ! -e "$CUT_ONCE" ]] || exit 0
+: >"$CUT_ONCE"; : >"$PLAIN"
+p=$PPID; pids=""
+while [[ "$(ps -o command= -p "$p" 2>/dev/null)" == *rollback.sh* ]]; do pids="$pids $p"; p="$(ps -o ppid= -p "$p" | tr -d ' ')"; done
+kill -9 $pids
+CUT
+  CUT_ONCE="$1/cut-once" PLAIN="$1/plain" etcd_rollback "$1" 2>/dev/null
+  rm -rf "$1/.pipeshub-upgrade.lock"
+}
+work="$TMP_ROOT/et-plain"; cut_start "$work"
+check_exact "cut during the older release's start: etcd is left plain" "$([[ -e "$work/plain" ]] && echo plain)" plain
+CUT_ONCE="$work/cut-once" PLAIN="$work/plain" etcd_rollback "$work"
+check_exact "the same command again finishes the rollback" "$rc $(cat "$work/docker-compose.yml")" "0 # compose 1.0.0"
+work="$TMP_ROOT/et-plain-fail"; cut_start "$work"
+CUT_ONCE="$work/cut-once" PLAIN="$work/plain" ETCD_UP_FAILS=1 etcd_rollback "$work"
+check "an earlier cut run, and etcd does not start now: fails" "$rc:$out" "1:"
+refute "without saying nothing was changed" "$out" "Nothing was changed"
+refute "nor that no file was" "$out" "changed no file"
+check "but that an earlier run was cut off" "$out" "An earlier run was cut off"
+check "and what to do" "$out" "run this command again"
+check "and the way out where it still cannot" "$out" "run ./install.sh first"
+refute "an app of an unknown release is not started" "$(cat "$DOCKER_LOG")" "start appid"
+# The app container can be the other release's, whatever .env names: it is not started under this release's name.
+work="$TMP_ROOT/et-other"; etcd_case "$work"; APP_IMAGE=pipeshubai/pipeshub-ai:1.0.0 DISABLE_FAILS=1 etcd_rollback "$work"
+refute "an app container of another release is not started on a failure" "$(cat "$DOCKER_LOG")" "start appid"
+refute "nor said to be this one" "$out" "PipesHub (9.9.9) is started again"
+check "it is named, with the way out" "$out" "pipeshubai/pipeshub-ai:1.0.0, not 9.9.9"
+check "and what to do about it" "$out" "Run ./install.sh, then this command again"
+work="$TMP_ROOT/et-pinned"; etcd_case "$work"; APP_IMAGE=pipeshubai/pipeshub-ai:9.9.9@sha256:abc DISABLE_FAILS=1 etcd_rollback "$work"
+check "a container pinned by digest is still this release's" "$out" "PipesHub (9.9.9) is started again"
+work="$TMP_ROOT/et-cut-off"; etcd_case "$work"; CUT_AT_DISABLE=1 etcd_rollback "$work" 2>/dev/null; rm -rf "$work/.pipeshub-upgrade.lock"
+ETCD_UP_FAILS=1 etcd_rollback "$work"
+refute "cut right after the disable: a later failure does not say nothing was changed either" "$out" "Nothing was changed"
+work="$TMP_ROOT/et-dry"; etcd_case "$work"; : >"$DOCKER_LOG"
+out="$(cd "$work" && HAVE="pipeshubai/pipeshub-ai:1.0.0 pipeshubai/pipeshub-sandbox:1.0.0" bash ./rollback.sh --dry-run 1.0.0 </dev/null 2>&1)" || true
+check "a dry run says authentication would be turned off" "$out" "would turn etcd authentication off"
+refute "and stops nothing" "$(cat "$DOCKER_LOG")" "stop appid"
+work="$TMP_ROOT/et-has"; etcd_case "$work"; printf '# compose 1.0.0\nservices:\n  etcd-tls:\n' >"$work/.pipeshub-releases/v1.0.0/docker-compose.yml"
+etcd_rollback "$work"
+check_exact "a target that has etcd-tls: rolled back" "$rc" 0
+refute "and authentication is left on" "$(cat "$DOCKER_LOG")" "auth "
+printf 'format=1\nkey-value=redis\n' >"$TMP_ROOT/record-redis"; printf 'format=1\nkey-value=etcd\n' >"$TMP_ROOT/record-etcd"
+work="$TMP_ROOT/et-redis"; etcd_case "$work" redis; STORE_RECORD="$TMP_ROOT/record-redis" etcd_rollback "$work"
+refute "on Redis, whatever etcd left behind: nothing is done to etcd" "$rc $(cat "$DOCKER_LOG")" "auth "
+work="$TMP_ROOT/et-rec"; etcd_case "$work" redis; STORE_RECORD="$TMP_ROOT/record-etcd" etcd_rollback "$work"
+check "the record in use says etcd: turned off" "$(cat "$DOCKER_LOG")" "auth disable"
 
 echo "== Exit status follows health =="
 work="$TMP_ROOT/health"; new_install "$work"
@@ -1478,6 +1719,53 @@ done
 work="$TMP_ROOT/legacy-engines"; new_install "$work"; grep -v '^DATA_STORE=' "$work/.env" >"$work/.env.t"; mv "$work/.env.t" "$work/.env"
 HEALTHY=1 run_in "$work" --disable-engines --yes
 check_exact "the engine-only path writes it before it restarts the app" "$(val "$work" DATA_STORE)" neo4j
+
+echo "== The one-line installer does not take an older release's word that it started =="
+old_rel="$TMP_ROOT/release-old"; make_release "$old_rel"; cp "$COMPOSE_DIR"/scripts/*.sh "$old_rel/scripts/"
+downgrade() { # args: dir installer-args... -> from 1.0.0 to a release whose installer ends 0 whatever happened
+  wrapper_install "$1"; local dir="$1"; shift
+  BAD_ENV="$dir/pipeshub/.env" TREE="$old_rel" wrapper "$dir" "$@"
+}
+BAD_TAG=9.9.9 PIPESHUB_ROLLBACK_WAIT_SECS=1 downgrade "$TMP_ROOT/dg-crash" --upgrade --version 9.9.9 --yes
+check "an app that keeps restarting: the run fails" "$rc:$out" "1:"
+check "saying what it saw" "$out" "restarted 7 times"
+check "that no data was deleted" "$out" "No data was deleted"
+check "and how to go back" "$out" "--version 1.0.0"
+BAD_TAG="" downgrade "$TMP_ROOT/dg-ok" --upgrade --version 9.9.9 --yes
+check_exact "one that comes up: status 0" "$rc" 0
+BAD_TAG=9.9.9 PIPESHUB_ROLLBACK_WAIT_SECS=1 downgrade "$TMP_ROOT/dg-stop" --upgrade --version 9.9.9 --stop
+check_exact "a command that starts nothing is not asked about" "$rc" 0
+# The way back is copied from the screen: a line of its own, naming the variant the install ran.
+for tags in 1.0.0-slim=1.0.0-slim slim=1.0.0-slim latest=1.0.0; do
+  dg="$TMP_ROOT/dg-way-${tags%=*}"; wrapper_install "$dg"; printf 'IMAGE_TAG=%s\n' "${tags%=*}" >"$dg/pipeshub/.env"
+  BAD_ENV="$dg/pipeshub/.env" BAD_TAG=9.9.9-slim PIPESHUB_ROLLBACK_WAIT_SECS=1 TREE="$old_rel" wrapper "$dg" --upgrade --version 9.9.9-slim --yes
+  back="  curl -fsSL https://get.pipeshub.com/install | PIPESHUB_DIR=$(printf '%q' "$dg/pipeshub") bash -s -- --version ${tags#*=}"
+  check_exact "from ${tags%=*}, the way back is a command on its own line for ${tags#*=}" "$rc $(grep -cxF -- "$back" <<<"$out")" "1 1"
+done
+new_rel="$TMP_ROOT/release-knows"; make_release "$new_rel"; cp "$COMPOSE_DIR"/scripts/*.sh "$new_rel/scripts/"
+printf '# PIPESHUB_REQUIRE_HEALTHY\n' >>"$new_rel/install.sh"
+wrapper_install "$TMP_ROOT/dg-knows"; BAD_ENV="$TMP_ROOT/dg-knows/pipeshub/.env" BAD_TAG=9.9.9 TREE="$new_rel" wrapper "$TMP_ROOT/dg-knows" --upgrade --version 9.9.9 --yes
+check_exact "an installer that checks health itself is believed" "$rc" 0
+# It failed after it had replaced a container, with the tag unchanged: only PIPESHUB_REF was given.
+fail_rel="$TMP_ROOT/release-old-fail"; make_release "$fail_rel" 1; cp "$COMPOSE_DIR"/scripts/*.sh "$fail_rel/scripts/"
+printf '#!/usr/bin/env bash\n[[ -z "${REPLACES:-}" ]] || echo new-id >>"$CONTAINERS"\nexit 1\n' >"$fail_rel/install.sh"
+old_fails() { # args: dir
+  wrapper_install "$1"; echo old-id >"$1/containers"
+  CONTAINERS="$1/containers" TREE="$fail_rel" PIPESHUB_REF=v9.9.9 wrapper "$1" --upgrade --yes
+}
+REPLACES=1 old_fails "$TMP_ROOT/dg-started"
+check_exact "an older installer that failed after replacing a container: its files stay" \
+  "$rc $(grep -c 'old installer' "$TMP_ROOT/dg-started/pipeshub/install.sh")" "1 0"
+refute "and nobody is told nothing was started" "$out" "Nothing was started"
+check "but that containers may have been" "$out" "may have started containers"
+REPLACES="" old_fails "$TMP_ROOT/dg-nothing"
+check "one that failed before creating anything: the earlier files are back" \
+  "$rc $(cat "$TMP_ROOT/dg-nothing/pipeshub/install.sh")" "1 # old installer"
+fn_text() { sed -n "/^$1() {/,/^}/p" "$2"; }
+for f in service_id app_came_up; do
+  check_exact "the one-line installer asks as rollback.sh does: $f" \
+    "$(fn_text "$f" "$ROOT_INSTALLER")" "$(fn_text "$f" "$COMPOSE_DIR/rollback.sh")"
+done
 
 echo "== The one-line upgrade of an install made by a released installer =="
 real="$TMP_ROOT/real-release"; mkdir -p "$real"; cp -R "$COMPOSE_DIR/." "$real/"; rm -rf "$real/tests"
