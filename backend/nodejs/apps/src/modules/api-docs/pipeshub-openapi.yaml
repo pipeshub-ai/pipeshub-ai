@@ -2746,6 +2746,10 @@ components:
                   properties:
                     kind: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}$' }
                     state: { type: string, enum: [ok, action_needed, unknown] }
+                    reasonCode:
+                      type: string
+                      enum: [engine_profile_untrusted, engine_image_missing]
+                      description: "images only, while the engine is action_needed there and not waiting on engine_sandbox: why. engine_profile_untrusted: its profile is signed by no key this deployment trusts, whether or not its image is there. engine_image_missing: its profile is trusted and the server has no image for it"
               fix:
                 type: object
                 additionalProperties: false

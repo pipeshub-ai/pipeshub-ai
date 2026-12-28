@@ -130,7 +130,12 @@
             "required": ["kind", "state"],
             "properties": {
               "kind": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"},
-              "state": {"$ref": "#/$defs/setupState"}
+              "state": {"$ref": "#/$defs/setupState"},
+              "reasonCode": {
+                "type": "string",
+                "enum": ["engine_profile_untrusted", "engine_image_missing"],
+                "description": "Why this engine fails the images check, so a client need not infer it from the picker (which leaves out an ACP engine whose image is missing). engine_profile_untrusted: its profile is signed by no key this deployment trusts (the broker's enginesUntrusted), whether or not its image is there, since trust comes first. engine_image_missing: its profile is trusted and the server has no image for it (enginesUnavailable). Present only on the images check, while the engine's state there is action_needed and not waiting on engine_sandbox; absent otherwise, and from a Node older than it."
+              }
             }
           }
         },

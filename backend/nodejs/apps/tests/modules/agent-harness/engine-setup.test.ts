@@ -310,6 +310,55 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
       expect(member.fix?.value).to.equal(ACP_PROFILES_GUIDE_URL);
     });
 
+    it('ES-36 images: each failing engine says why, a missing image or an untrusted profile, so no client reads it from the picker', async () => {
+      const [native] = NATIVE;
+      const [goose, gemini] = ACP;
+      const nativeAndAcp = new FakeEngineCeilings();
+      await nativeAndAcp.write(
+        'org-1',
+        { engines: [...NATIVE, ...ACP] },
+        'p_admin',
+      );
+      const setup = await setupOf({
+        ceilings: nativeAndAcp,
+        broker: {
+          missing: [native!, goose!, gemini!],
+          untrusted: [gemini!],
+        },
+      });
+      const causes = Object.fromEntries(
+        (check(setup, 'images').engines ?? []).map((e) => [
+          e.kind,
+          e.reasonCode ?? null,
+        ]),
+      );
+      expect(causes[native!]).to.equal('engine_image_missing');
+      // The picker leaves out an ACP engine with no image; the check still names it, with its cause.
+      expect(causes[goose!]).to.equal('engine_image_missing');
+      expect(causes[gemini!], 'trust first').to.equal(
+        'engine_profile_untrusted',
+      );
+      const ok = NATIVE.filter((kind) => kind !== native);
+      for (const kind of ok) expect(causes[kind]).to.equal(null);
+      for (const id of ['isolation', 'models'] as const) {
+        expect(
+          (check(setup, id).engines ?? []).some(
+            (e) => e.reasonCode !== undefined,
+          ),
+          id,
+        ).to.equal(false);
+      }
+      // Waiting on the engine sandbox, the images entries say nothing of images.
+      const waiting = check(
+        await setupOf({ sandboxMode: '', broker: { missing: [native!] } }),
+        'images',
+      );
+      expect(waiting.reasonCode).to.equal('needs_engine_sandbox');
+      expect(
+        (waiting.engines ?? []).some((e) => e.reasonCode !== undefined),
+      ).to.equal(false);
+    });
+
     it('ES-6 models: a vendor rule refusing an engine is action_needed with the AI models page; unreadable models are unknown', async () => {
       const [first] = NATIVE;
       const models = check(

@@ -11,6 +11,11 @@ export type SetupCheckId = SetupCheck['id'];
 export type SetupState = SetupCheck['state'];
 export type SetupFix = NonNullable<SetupCheck['fix']>;
 export type SetupReasonCode = NonNullable<SetupCheck['reasonCode']>;
+export type ImagesReasonCode = NonNullable<
+  NonNullable<SetupCheck['engines']>[number]['reasonCode']
+>;
+const ENGINE_PROFILE_UNTRUSTED: ImagesReasonCode = 'engine_profile_untrusted';
+const ENGINE_IMAGE_MISSING: ImagesReasonCode = 'engine_image_missing';
 
 /** Org-wide checks first, then each engine's: the order the contract lists them in. */
 export const SETUP_CHECK_ORDER: readonly SetupCheckId[] = [
@@ -114,6 +119,8 @@ export interface SetupReadings {
     models: SetupState;
     /** Its profile is signed by no key this deployment trusts (the broker's enginesUntrusted), whatever its image. */
     untrusted?: boolean;
+    /** The server has no image for it (the broker's enginesUnavailable). */
+    missing?: boolean;
   }>;
 }
 
@@ -208,24 +215,38 @@ function checkOf(
     return withFix(id, orgWide[id as keyof typeof orgWide], viewer);
   }
   const key = id as 'isolation' | 'images' | 'models';
-  const engines = readings.engines.map((engine) => ({
-    kind: engine.kind,
-    state: engine[key],
-  }));
+  const engines = readings.engines.map((engine) => {
+    const reasonCode = key === 'images' ? imagesCause(engine) : undefined;
+    return {
+      kind: engine.kind,
+      state: engine[key],
+      ...(reasonCode === undefined ? {} : { reasonCode }),
+    };
+  });
   const check = {
     ...withFix(id, worst(engines.map((e) => e.state)), viewer),
     engines,
   };
   // --enable-engines builds images and trusts no profile: offered for an untrusted engine alone, it would send the
   // admin back to the command they just ran.
-  const failing = readings.engines.filter(
-    (engine) => engine[key] === 'action_needed',
-  );
+  const failing = engines.filter((engine) => engine.state === 'action_needed');
   return key === 'images' &&
     failing.length > 0 &&
-    failing.every((engine) => engine.untrusted === true)
+    failing.every((engine) => engine.reasonCode === ENGINE_PROFILE_UNTRUSTED)
     ? { ...check, fix: doc(ACP_PROFILES_GUIDE_URL) }
     : check;
+}
+
+/**
+ * Why an engine fails images, so no client infers it from the picker (which leaves out an ACP engine with no image).
+ * Trust first: an untrusted engine stays refused once its image is built.
+ */
+function imagesCause(
+  engine: SetupReadings['engines'][number],
+): ImagesReasonCode | undefined {
+  if (engine.images !== 'action_needed') return undefined;
+  if (engine.untrusted === true) return ENGINE_PROFILE_UNTRUSTED;
+  return engine.missing === true ? ENGINE_IMAGE_MISSING : undefined;
 }
 
 /**
