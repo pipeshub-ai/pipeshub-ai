@@ -380,8 +380,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       // what decides where a string, a comment or a name ends, and what may stand around it
       const pieces = ["E'", "e'", "'", "'", "''", "U&'", 'U&"', "N'", "B'", '\\', "\\'", '\\\\', '"', '""', '$$', '$a$', '$é$', '$1$', '$', '/*', '*/', '/', '*', '--', '-', '\n', '\r', '\t',
         '\v', ' ', 'x', 'a', 'é', '1', '1e', '0x1', '::text', '::', ',', '||', ' AS a', "E'x'", "'y'", "'\n'", "'\r\n'"]
-      const hidden = ["SET LOCAL app.x='hit'", `SET"app.x"='hit'`, `SET LOCAL"app"."x"='hit'`, `SET LOCAL U&"app\\002ex"='hit'`, "RESET app.x;SET LOCAL app.x='hit'",
-        "SELECT set_config('app.x','hit',false)", `SELECT"set_config"('app.x','hit',true)`, "DO$q$BEGIN SET LOCAL app.x='hit';END$q$"]
+      const hidden = ["SET LOCAL app . x='hit'", 'RESET ALL', `SET"app.x"='hit'`, `SET LOCAL"app"."x"='hit'`, `SET LOCAL U&"app\\002ex"='hit'`,
+        "SELECT set_config('app.x','hit',false)", `SELECT"set_config"('app.x','hit',true)`, "DO$q$BEGIN EXECUTE 'SET LOCAL ap'||'p.x=1';END$q$"]
       let seed = 20261227
       const below = (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor((seed / 2 ** 32) * n) }
       const some = () => Array.from({ length: 1 + below(8) }, () => pieces[below(pieces.length)]).join('')
@@ -391,7 +391,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         for (let i = 0; i < 15_000; i++) {
           const sql = `SELECT ${some()};${hidden[below(hidden.length)]};SELECT ${some()}`
           await c.query("BEGIN; SET LOCAL app.x = 'no'")
-          const hit = await c.query(sql).then(() => c.query("SELECT current_setting('app.x') AS v")).then((r) => r.rows[0].v === 'hit', () => false)
+          const hit = await c.query(sql).then(() => c.query("SELECT current_setting('app.x') AS v")).then((r) => r.rows[0].v !== 'no', () => false)
           if (hit && ++changed && !lintSql(sql).length) missed.push(sql)
           await c.query('ROLLBACK')
         }
