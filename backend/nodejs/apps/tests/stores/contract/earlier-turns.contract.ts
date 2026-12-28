@@ -746,7 +746,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       });
   });
 
-  describe('a private copy of a chat with a reply to a question card', () => {
+  // The copy is written in one transaction, which a MongoDB without a replica set does not have.
+  if (fx.transactional) describe('a private copy of a chat with a reply to a question card', () => {
     const PICKS = 'User selections:\n1. "Lead with 4.2M?" \u2192 Yes, 4.2M';
     const WITHHELD = visibility.CARD_PICKS_WITHHELD;
     /** Ann's chat, open to Bob: she answers a card, and the answer after it is labelled with the record its run read. */
