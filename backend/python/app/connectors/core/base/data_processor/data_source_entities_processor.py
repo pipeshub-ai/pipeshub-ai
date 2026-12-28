@@ -7958,10 +7958,12 @@ class DataSourceEntitiesProcessor:
         to_id = user_group.id
         to_collection = CollectionNames.GROUPS.value
 
-        # One read for all members: the transaction remembers each, and the lookups below find them there.
-        await tx_store.get_users_by_emails([m.email for m in members if m.email], raise_on_error=True, org_id=self.org_id)
-        for member in members:
-            resolved = await self._account_principal(tx_store, user_group.connector_id, member.source_user_id)
+        accounts = [await self._account_principal(tx_store, user_group.connector_id, m.source_user_id) for m in members]
+        # One read for all members looked up by address: the transaction remembers each, and the lookups below find them there.
+        by_address = [m.email for m, account in zip(members, accounts, strict=True) if m.email and not account]
+        await tx_store.get_users_by_emails(by_address, raise_on_error=True, org_id=self.org_id)
+        for member, account in zip(members, accounts, strict=True):
+            resolved = account
             if not resolved and member.email:
                 resolved = await self._resolve_principal(
                     member.email.lower(), tx_store, account=(user_group.connector_id, member.source_user_id)

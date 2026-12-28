@@ -166,3 +166,25 @@ async def test_the_members_of_a_group_are_read_with_one_statement() -> None:
     (edges,), written = graph.batch_create_edges.await_args.args[:1], graph.batch_create_edges.await_args.kwargs
     assert written["collection"] == CollectionNames.PERMISSION.value
     assert [e["from_id"] for e in edges] == [f"user-p{i}@x.io" for i in range(300)]
+
+
+@pytest.mark.parametrize("stored", [3, 1, 0], ids=["all", "one", "none"])
+async def test_only_members_without_an_account_node_are_read_by_address(stored: int) -> None:
+    """Where the source accounts are kept as nodes, a membership is written on the account: that person need not be looked up."""
+    graph = AsyncMock()
+    graph.get_user_group_by_external_id.return_value = None
+    graph.get_users_by_emails.side_effect = lambda emails, **_: {e: User(id=f"user-{e}", email=e, org_id="org-1") for e in emails}
+    processor = _processor(MagicMock())
+    processor.source_accounts.return_value.ensure_loaded = AsyncMock()
+
+    async def principal(_tx: object, source_id: str) -> tuple[str, str] | None:
+        return (f"account-{source_id}", "sourceAccounts") if int(source_id[1:]) < stored else None
+
+    processor._account_graph = AsyncMock(return_value=MagicMock(principal=principal))
+    group = AppUserGroup(app_name=Connectors.SHAREPOINT_ONLINE, connector_id="conn-1", source_user_group_id="g-1", name="Everybody")
+
+    await processor._write_user_group(GraphTransactionStore(graph, "txn-1"), group, _people(3), replace_members=True)
+
+    read = [sorted(call.args[0]) for call in graph.get_users_by_emails.await_args_list]
+    assert read == ([[f"p{i}@x.io" for i in range(stored, 3)]] if stored < 3 else [])
+    assert [e["from_id"] for e in graph.batch_create_edges.await_args.args[0]] == [f"account-s{i}" if i < stored else f"user-p{i}@x.io" for i in range(3)]
