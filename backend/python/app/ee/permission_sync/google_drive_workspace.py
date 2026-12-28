@@ -1583,6 +1583,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         *,
         only: AppUser | None = None,
         skip_email: str | None = None,
+        before_losing: Callable[[Collection[str]], Awaitable[None]] | None = None,
     ) -> None:
         """Remove the grant of each synced user the graph says can open the record (``only``: that user) who Drive
         says cannot: files.get answers 404 notFound when "the user doesn't have read access to a file, or the file
@@ -1600,7 +1601,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         AUDIENCE_PROBES members of each group, picked at random. A refusal or other error on a member's check decides
         nothing: a group whose asked members all failed to answer is undecided. Every holder and group is tried; then
         the first failure, or an undecided group, raises, so the item, change or parked item is read again rather than
-        taken as kept. A group the directory will not list keeps its grant.
+        taken as kept. A group the directory will not list keeps its grant. ``before_losing`` is told of a group before its
+        grant goes; where that fails, the grant stays.
 
         shortcut: a holder outside this deployment's synced users (an external collaborator) cannot be asked and keeps
         their grant; ask through another source if one appears. A group none of whose asked members is cut off keeps
@@ -1679,6 +1681,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             if any(answers[e] is False for e in asked if e in own):
                 self.logger.debug(f"Removing a group's grant on {record.record_name}: a member can no longer open it")
                 try:
+                    if before_losing:
+                        await before_losing([group_id])
                     await self.data_entities_processor.delete_group_permission_from_record(
                         record.id, group_id, record.connector_id
                     )
@@ -1722,9 +1726,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             raise
         except Exception:
             try:
-                if groups := (await self.data_entities_processor.get_roles_on_record(record.id))[1]:
-                    await before_losing(groups)
-                await self._drop_grants_of_people_who_cannot_open(record, self._holder_sources, skip_email=met_by)
+                await self._drop_grants_of_people_who_cannot_open(
+                    record, self._holder_sources, skip_email=met_by, before_losing=before_losing)
             except ReindexSuperseded:
                 raise
             except Exception as e:
@@ -1749,7 +1752,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         those Google refused. No other answer can change that. Everything else stays as stored, groups included; with
         ``moved`` the grants of those Drive refuses the item go as well, and the groups of who cannot open it, once
         ``before_losing`` was told of them. ``lost_groups`` went that way in an earlier try: their people are asked too,
-        and get a grant of their own when they open the item. A refusal of one of them leaves nothing open.
+        and get a grant of their own when they open the item. What is found is stored, and then it raises, so they are asked
+        again, while such a group's people cannot be listed or Google's answer about one of them may still change.
 
         shortcut: one files.get per person and item, HOLDER_CHECKS at a time, and a client kept per person for the run;
         batch them per person if a large group on many such items makes this full sync too slow."""
@@ -1773,12 +1777,17 @@ class GoogleDriveWorkspacePermissionsMixin:
         named = {(h.email or "").lower() for h in holders} | set(person_roles)
         of_stored = named.union(*(p for p in people.values() if p))
         everyone = set(of_stored)
+        unlisted = False
         for group_id in set(lost_groups) - set(people):
             if _is_audience_group(group_id):
                 everyone.update(*self._audience_people(group_id))
-            else:
-                await self._synced_group_members(group_id)
-                everyone |= self._group_people.get(group_id) or set()
+                continue
+            await self._synced_group_members(group_id)
+            members = self._group_people.get(group_id)
+            everyone |= members or set()
+            # One that is no longer stored was deleted at the source (`_remove_deleted_groups`): it holds nobody.
+            unlisted |= members is None and await processor.get_user_group_by_external_id(
+                self.connector_id, group_id, raise_on_error=True) is not None
         opened = {reader} & everyone
         ask = sorted(e for e in everyone - opened if e in synced and e in by_email)
 
@@ -1868,6 +1877,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             raise
         if gone := (len(group_roles) - len(kept_groups)) + len(set(person_roles) - opened):
             self.logger.debug(f"{gone} stored grant(s) on {record.record_name} were not confirmed and were removed")
+        if unlisted or "unavailable" in {state for e, state in states.items() if e not in of_stored}:
+            raise _RemovalUndecided(f"Whether a member of a group {record.record_name} lost can open it is unknown")
         return bool(reader) or "open" in states.values()
 
     async def _queue_limited_subtree(self, drive_id: str, folder_id: str) -> None:

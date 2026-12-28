@@ -339,6 +339,77 @@ async def test_the_people_of_a_group_a_moved_item_lost_are_asked_until_they_answ
     assert not ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["groups"]
 
 
+@pytest.mark.parametrize("unknown", ["the directory refuses to list the group", "the group is deleted", "a refusal that may clear"])
+async def test_a_lost_group_waits_while_its_people_or_an_answer_are_not_known(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, unknown: str,
+) -> None:
+    """Dave still opens the file. He has it as soon as it is known; a group that was deleted holds nobody to wait for."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
+    await ws.sync()
+    connector, record = ws.connector, ws.records.records["f"]
+    ws.world.files["f"].perms[:] = [reader(DAVE)]
+    _to(ws, "f", "sd-2", "sd-2")
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+    with pytest.raises(HttpError):
+        await connector._settle_moved_item(record)
+    assert not _groups(ws, "f") and DAVE not in _people(ws, "f") and _owed(ws)
+    ws.http.clear_faults()
+    connector._sync_notes = _ItemNotes()  # a later run, in which nobody read the file's list
+
+    async def not_listed(group: str) -> None:
+        connector._group_people[group] = None
+
+    with monkeypatch.context() as patched:
+        if unknown == "a refusal that may clear":
+            ws.http.fail("GET", "/drive/v3/files/f", 403, "somethingNew", when=lambda r: r.identity == DAVE)
+        else:
+            patched.setattr(connector, "_synced_group_members", not_listed)
+            patched.setattr(ws.records, "get_user_group_by_external_id", AsyncMock(
+                return_value=None if unknown == "the group is deleted" else Mock()), raising=False)
+        await connector._recheck_parked_holders()
+        assert DAVE not in _people(ws, "f") and bool(_owed(ws)) == (unknown != "the group is deleted")
+    ws.http.clear_faults()
+    connector._group_people.clear()
+    connector._group_members_cache.clear()
+    await connector._recheck_parked_holders()
+    assert (DAVE in _people(ws, "f")) == (unknown != "the group is deleted") and not _owed(ws)
+
+
+async def test_a_failed_look_up_of_the_grants_does_not_keep_the_people_from_being_asked(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Carol has a grant of her own; the look-up that settling needs fails each time, and the plain check still asks her."""
+    ws = drives  # noqa: F811
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = []
+    monkeypatch.setattr(ws.records, "get_roles_on_record", AsyncMock(side_effect=RuntimeError("database unavailable")))
+    with pytest.raises(RuntimeError):
+        await ws.connector._settle_moved_item(ws.records.records["f"])
+    assert CAROL not in _people(ws, "f")
+
+
+async def test_a_group_stays_when_it_cannot_be_noted_that_its_people_are_to_be_asked_again(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[{"type": "group", "role": "reader", "emailAddress": TEAM}])
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(DAVE)]
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
+    monkeypatch.setattr(ws.connector, "_change_owed_checks", AsyncMock(side_effect=RuntimeError("database unavailable")))
+    with pytest.raises(Exception):  # noqa: B017
+        await ws.connector._settle_moved_item(ws.records.records["f"])
+    assert _groups(ws, "f")
+
+
 async def test_an_item_that_stayed_keeps_its_group_while_an_answer_is_missing(drives: Workspace) -> None:
     ws = drives  # noqa: F811
     ws.world.add_user(DAVE)
