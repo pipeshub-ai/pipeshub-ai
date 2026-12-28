@@ -133,9 +133,12 @@ def _admin_request(route: AdminRoute) -> tuple[str, Any]:
 
 
 @pytest.fixture(scope="module", autouse=True)
-def api_actions_on(pipeshub_client: PipeshubClient) -> Iterator[None]:
-    """API actions are off by default, and while off their routes answer before the admin check."""
-    with feature_flag(pipeshub_client, "ENABLE_API_TOOLSETS", True):
+def features_on(pipeshub_client: PipeshubClient) -> Iterator[None]:
+    """API actions and custom sources are off by default, and while off routes of theirs answer before the admin check."""
+    with (
+        feature_flag(pipeshub_client, "ENABLE_API_TOOLSETS", True),
+        feature_flag(pipeshub_client, "ENABLE_CUSTOM_SOURCES", True),
+    ):
         yield
 
 
