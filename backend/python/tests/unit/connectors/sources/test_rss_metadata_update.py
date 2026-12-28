@@ -52,8 +52,12 @@ class FakeRecordStore:
             self.by_external_id[record.external_record_id] = record.model_copy()
         return [record for record, _ in batch]
 
-    async def on_record_metadata_update(self, record: FileRecord) -> None:
-        existing = self.by_external_id[record.external_record_id]
+    async def on_record_metadata_update(self, record: FileRecord, *, existing_only: bool = False) -> None:
+        existing = self.by_external_id.get(record.external_record_id)
+        if existing is None:
+            if not existing_only:
+                self.by_external_id[record.external_record_id] = record.model_copy()
+            return
         self.metadata_updates.append(record.external_record_id)
         self.by_external_id[record.external_record_id] = record.model_copy(
             update={"id": existing.id, "indexing_status": existing.indexing_status}
@@ -167,10 +171,10 @@ class TestRetitledEntry:
                     _entry("B", guid="urn:b", link="https://blog.example.com/b"))
         real_update = store.on_record_metadata_update
 
-        async def fail_first(record: FileRecord) -> None:
+        async def fail_first(record: FileRecord, **kwargs: bool) -> None:
             if record.external_record_id == "urn:a":
                 raise RuntimeError("graph unavailable")
-            await real_update(record)
+            await real_update(record, **kwargs)
 
         store.on_record_metadata_update = fail_first  # type: ignore[method-assign]
 
@@ -385,3 +389,30 @@ class TestArticleThatDoesNotLoad:
         after = store.by_external_id["urn:post-1"]
         assert (after.record_name, after.external_record_group_id) == ("Retitled", FEED)
         assert store.metadata_updates == ["urn:post-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_record_purged_before_the_update_is_not_written_back(self) -> None:
+        store = FakeRecordStore()
+        conn = await self._synced(store, _entry("Post"))
+        real_update = store.on_record_metadata_update
+
+        async def purge_then_update(record: FileRecord, **kwargs: bool) -> None:
+            del store.by_external_id[record.external_record_id]
+            await real_update(record, **kwargs)
+
+        store.on_record_metadata_update = purge_then_update  # type: ignore[method-assign]
+        await self._sync_with_failing_article(conn, store, _entry("Retitled"))
+
+        assert store.by_external_id == {}
+
+    @pytest.mark.asyncio
+    async def test_a_feed_date_of_1_january_1970_is_saved(self) -> None:
+        store = FakeRecordStore()
+        conn = await self._synced(store, _entry("Post") | {"published_parsed": JAN_1, "updated_parsed": JAN_1})
+        epoch = (1970, 1, 1, 0, 0, 0, 3, 1, 0)
+
+        await self._sync_with_failing_article(
+            conn, store, _entry("Post") | {"published_parsed": epoch, "updated_parsed": epoch})
+
+        after = store.by_external_id["urn:post-1"]
+        assert (after.source_created_at, after.source_updated_at) == (0, 0)

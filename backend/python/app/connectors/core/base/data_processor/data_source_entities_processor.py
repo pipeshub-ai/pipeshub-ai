@@ -5145,10 +5145,13 @@ class DataSourceEntitiesProcessor:
         )
 
     @retry_on_deadlock()
-    async def on_record_metadata_update(self, record: Record) -> None:
+    async def on_record_metadata_update(self, record: Record, *, existing_only: bool = False) -> None:
         """Persist source-metadata changes (timestamps, name, url) for an existing record.
 
         Leaves the indexing lifecycle untouched — see ``_preserve_indexing_state``.
+
+        ``existing_only``: write nothing when the record is no longer stored (purged
+        since the caller read it), instead of adding it with no indexing event.
         """
         moved_virtual_record_ids: list[tuple[str, str | None]] = []
         narrowed_connectors: set[str] = set()
@@ -5158,6 +5161,8 @@ class DataSourceEntitiesProcessor:
         async with self._drop_access_after(narrowed_connectors), self._sync_transaction(explicit=True) as tx_store:
             existing_record = await tx_store.get_record_by_external_id(connector_id=record.connector_id,
                                                                    external_id=record.external_record_id)
+            if existing_only and existing_record is None:
+                return
             processed_record, process_moves = await self._process_record(
                 record, [], tx_store, moved_virtual_record_ids, publishes_event=False,
                 narrowed_connectors=narrowed_connectors, title_changes=title_changes,

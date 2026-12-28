@@ -666,7 +666,10 @@ class RSSConnector(BaseConnector):
         # as is feed metadata for an entry whose article page did not load.
         for record in retitled:
             try:
-                await self.data_entities_processor.on_record_metadata_update(record)
+                # A record purged since it was read is not written back.
+                await self.data_entities_processor.on_record_metadata_update(
+                    record, existing_only=True
+                )
             except Exception as e:
                 log_skipped_part(
                     self.logger, e, f"❌ Error updating the title of '{record.record_name}': {e}"
@@ -866,14 +869,15 @@ class RSSConnector(BaseConnector):
             # a different stored update date is kept.
             if updated_at is None and stored.source_updated_at == stored.source_created_at:
                 updated_at = published_at
-            source_created_at = published_at or stored.source_created_at
-            source_updated_at = updated_at or stored.source_updated_at
+            # Compared with None: 0 (1 January 1970) is a date.
+            source_created_at = stored.source_created_at if published_at is None else published_at
+            source_updated_at = stored.source_updated_at if updated_at is None else updated_at
         else:
             content_bytes = content_text.encode("utf-8")
             revision_id = md5_hash = hashlib.md5(content_bytes, usedforsecurity=False).hexdigest()
             size_in_bytes = len(content_bytes)
-            source_created_at = source_created_at or timestamp
-            source_updated_at = source_updated_at or timestamp
+            source_created_at = timestamp if source_created_at is None else source_created_at
+            source_updated_at = timestamp if source_updated_at is None else source_updated_at
 
         # Create FileRecord
         record_id = str(uuid.uuid4())

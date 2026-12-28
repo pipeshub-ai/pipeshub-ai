@@ -5321,6 +5321,15 @@ class TestSystemFilesAreNotStored:
         assert self._stored_names(tx_store) == ["~$x"]
 
     @pytest.mark.asyncio
+    async def test_metadata_update_of_existing_records_only_adds_nothing(self) -> None:
+        proc, tx_store = self._proc_and_store()
+
+        await proc.on_record_metadata_update(_make_record(record_name="Report.docx"), existing_only=True)
+
+        tx_store.batch_upsert_records.assert_not_awaited()
+        proc.messaging_producer.send_messages.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_metadata_update_of_a_lock_file_writes_nothing(self) -> None:
         proc, tx_store = self._proc_and_store()
 
