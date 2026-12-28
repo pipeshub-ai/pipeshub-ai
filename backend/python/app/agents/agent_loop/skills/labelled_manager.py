@@ -5,8 +5,8 @@ carries that run's label (``provenance.py``); every agent-facing read of its con
 stages for code, ``load_skill_resource``, the start hooks' preload) appends ``{"skill", "label"}`` to the request's
 ``tool_state``, which the citation journal records with the call (``skillLabels``) and the run's own-work label joins
 (FOLLOWUPS1-1). A skill a person put in the catalog notes nothing. When the run's journal cannot record the label (an
-older Node), such a skill is not handed over at all. A source deleted since is noted as "not known", not by its id: the
-answer would lose its text with it.
+older Node), such a skill is not handed over at all. A source known to be deleted is noted as "not known", not by its id:
+the answer would lose its text with it. One that could not be looked up keeps its id, so a later deletion finds the answer.
 """
 
 from __future__ import annotations
@@ -43,9 +43,9 @@ logger = logging.getLogger(__name__)
 SKILL_LABELS_STATE = "skill_labels"
 
 
-async def _held(graph: IGraphDBProvider, ids: set[str]) -> set[str]:
-    """Those of ``ids`` the graph still holds. A skill outlives the records it was written from: an answer that named a
-    deleted one would lose its text with it. None when the graph can't say."""
+async def _gone(graph: IGraphDBProvider, ids: set[str]) -> set[str] | None:
+    """Those of ``ids`` the graph no longer holds; None when it can't say. A skill outlives the records it was written
+    from: an answer that named a deleted one would lose its text with it."""
     from app.modules.indexing.conversation_redaction import (
         container_ids,
         gone_record_ids,
@@ -53,22 +53,23 @@ async def _held(graph: IGraphDBProvider, ids: set[str]) -> set[str]:
 
     try:
         missing = await gone_record_ids(graph, ids)
-        return ids - (set(missing) - await container_ids(graph, missing))
+        return set(missing) - await container_ids(graph, missing)
     except Exception as exc:
         log_failure(logger, "skills.sources_not_checked", exc, include_error_text=False)
-        return set()
+        return None
 
 
 async def label_of_held_sources(graph: IGraphDBProvider, label: dict[str, Any]) -> dict[str, Any]:
-    """``label`` (as ``content_label`` gives it) with only the sources the graph still holds, "not known" when one of
-    them is gone or not every one is named. A live item is no record of the graph: it stays."""
+    """``label`` (as ``content_label`` gives it) without the sources the graph no longer holds, "not known" when one of
+    them is gone, when the graph can't say, or when not every one is named. A live item is no record of the graph: it
+    stays."""
     from app.harness.labels import UNNAMED_READS_KEY, unnamed_reads
     from app.models.citation_source import LIVE_SOURCE_KIND
 
     ids = {s["recordId"] for s in label["sources"] if s["kind"] != LIVE_SOURCE_KIND}
-    gone = ids - await _held(graph, ids)
-    if gone:
-        kept = [s for s in label["sources"] if s.get("recordId") not in gone]
+    gone = await _gone(graph, ids)
+    if gone or gone is None:
+        kept = [s for s in label["sources"] if s.get("recordId") not in (gone or ())]
         return {**label, "complete": False, "sources": kept, UNNAMED_READS_KEY: True}
     # Nor is one whole that says, or does not deny, that its run read something it leaves out.
     return {**label, "complete": False} if unnamed_reads(label) else label
@@ -133,7 +134,6 @@ class RequestSkillManager(LabelledSkillManager):
         self._named: list[dict[str, Any] | None] = []
 
     async def _note(self, skill: Skill) -> None:
-        from app.harness.labels import label_from_wire, unnamed_reads
         from app.models.citation_source import LIVE_SOURCE_KIND
         from app.modules.agents.privacy.ledger import (
             note_named,
@@ -143,15 +143,14 @@ class RequestSkillManager(LabelledSkillManager):
 
         wire = content_label(skill.metadata)
         # One load reads a skill more than once: its sources are looked up and named once.
-        if is_source_free(wire) or wire in self._named:
+        if wire is None or is_source_free(wire) or wire in self._named:
             return
         state = cast("dict[str, Any]", self._state)
-        label = label_from_wire(wire)
-        records = {s.record_id for s in label.sources if s.record_id and s.kind != LIVE_SOURCE_KIND} if label else set()
-        held = await _held(self._graph, records)
-        if held:
-            note_named(state, records=sorted(held))
-        if label is None or not label.complete or unnamed_reads(wire) or len(held) < len(label.sources):
+        label = await label_of_held_sources(self._graph, wire)
+        records = [s["recordId"] for s in label["sources"] if s["kind"] != LIVE_SOURCE_KIND]
+        if records:
+            note_named(state, records=records)
+        if not label["complete"] or len(records) < len(label["sources"]):
             note_unnamed(state)
             note_untagged("skill_sources")
         self._named.append(wire)

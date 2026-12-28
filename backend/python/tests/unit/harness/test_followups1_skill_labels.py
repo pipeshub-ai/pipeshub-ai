@@ -275,9 +275,9 @@ async def test_loading_a_learned_skill_journals_its_label_and_a_person_s_journal
 
 
 @pytest.mark.parametrize(("held", "kept"), [
-    ({"rec-2": "records"}, ["rec-2"]), ({}, []), (None, []),
+    ({"rec-2": "records"}, ["rec-2"]), ({}, []), (None, ["rec-1", "rec-2"]),
 ], ids=["one deleted", "all deleted", "no answer"])
-async def test_a_source_that_is_gone_is_noted_as_not_known_and_not_by_its_id(held: dict[str, str] | None, kept: list[str]) -> None:
+async def test_a_source_that_is_gone_or_not_looked_up_is_noted_as_not_known(held: dict[str, str] | None, kept: list[str]) -> None:
     live = {"kind": "live", "connector": "jira", "externalRecordId": "J-1"}
     label = {"complete": True, "sources": [*({"kind": "indexed", "recordId": r} for r in ("rec-1", "rec-2")), live], "unnamedReads": False}
     noted = {"complete": False, "sources": [*({"kind": "indexed", "recordId": r} for r in kept), live], "unnamedReads": True}

@@ -94,13 +94,41 @@ async def test_the_answer_names_what_the_skill_was_written_from() -> None:
     ({"rec-2": "records"}, ["rec-2"], False),
     ({"rec-1": "recordGroups", "rec-2": "records"}, ["rec-1", "rec-2"], True),
     ({}, [], False),
-    (None, [], False),
+    (None, ["rec-1", "rec-2"], False),
 ], ids=["one deleted", "a folder", "all deleted", "no answer"])
-async def test_only_what_the_graph_still_holds_is_named(held: dict[str, str] | None, named: list[str], whole: bool) -> None:
+async def test_a_source_known_to_be_gone_is_not_named(held: dict[str, str] | None, named: list[str], whole: bool) -> None:
     graph = FakeGraphProvider()
     await _run_store(graph, _state("rec-1", "rec-2")).create_skill(NAME, BY_A_RUN)
     read = await _read_by_the_answer_of_a_run_that_loads_it(graph, _Records(held))
     assert (sorted(read["recordIds"]), read["complete"]) == (named, whole)
+
+
+class _NoContainers(_Records):
+    """The records are read; whether an id is a folder's can't be."""
+
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
+        if collection != "records":
+            raise RuntimeError("no answer")
+        return await super().get_existing_keys(collection, keys)
+
+
+async def test_a_second_look_up_that_fails_loses_no_source() -> None:
+    graph = FakeGraphProvider()
+    await _run_store(graph, _state("rec-1", "rec-2")).create_skill(NAME, BY_A_RUN)
+    read = await _read_by_the_answer_of_a_run_that_loads_it(graph, _NoContainers({"rec-1": "records"}))
+    assert (sorted(read["recordIds"]), read["complete"]) == (["rec-1", "rec-2"], False)
+
+
+async def test_a_look_up_that_fails_once_loses_no_source() -> None:
+    state, graph = _state(), FakeGraphProvider()
+    await _run_store(graph, _state("rec-1", "rec-2")).create_skill(NAME, BY_A_RUN)
+    records = _Records(None)
+    manager = RequestSkillManager(_Manager(GraphSkillStore(graph, ORG, "u1")), state, records)
+    _ = await manager.activate_skill(NAME)
+    records._held = {"rec-1": "records", "rec-2": "records"}
+    _ = await manager.activate_skill(NAME)
+    read = answer_sources_read(state)
+    assert (sorted(read["recordIds"]), read["complete"]) == (["rec-1", "rec-2"], False)
 
 
 class _Told(LabelLedger):
