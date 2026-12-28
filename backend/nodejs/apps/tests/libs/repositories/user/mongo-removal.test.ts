@@ -8,6 +8,7 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
+import { stubHoldStore } from '../../../helpers/hold-store-stubs';
 import { MongoUserRepository } from '../../../../src/libs/repositories/user/mongo';
 
 describe('MongoUserRepository removal and purge', () => {
@@ -18,6 +19,8 @@ describe('MongoUserRepository removal and purge', () => {
 
   beforeEach(() => {
     update = sinon.stub(Users, 'findOneAndUpdate');
+    stubHoldStore();
+    sinon.stub(Users, 'updateOne').resolves({ matchedCount: 0 } as never);
   });
   afterEach(() => sinon.restore());
 

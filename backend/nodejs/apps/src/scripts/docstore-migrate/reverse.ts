@@ -103,6 +103,7 @@ function restoreDropped(
 export function replaceOp(
   model: mongoose.Model<unknown>,
   d: Record<string, unknown>,
+  more: Record<string, unknown> = {},
 ): { replaceOne: { filter: object; replacement: object; upsert: true } } {
   const { _id, ...rest } = d;
   const cast = (
@@ -114,7 +115,7 @@ export function replaceOp(
   return {
     replaceOne: {
       filter: { _id: idFilter(String(_id)) },
-      replacement: cast,
+      replacement: { ...cast, ...more },
       upsert: true,
     },
   };
@@ -137,7 +138,7 @@ export async function reverseIds(
   });
   if (docs.length)
     await col.bulkWrite(
-      docs.map((d) => replaceOp(model, d)),
+      docs.map((d) => replaceOp(model, d, m.setOnReverse)),
       {
         ordered: false,
       },
@@ -186,7 +187,7 @@ export async function reverseCollection(
     );
     if (docs.length === 0) break;
     const last = String(docs[docs.length - 1]?._id);
-    const ops = docs.map((d) => replaceOp(model, d));
+    const ops = docs.map((d) => replaceOp(model, d, m.setOnReverse));
     const r = await col.bulkWrite(ops, { ordered: false });
     written +=
       r.upsertedCount + r.modifiedCount + r.matchedCount - r.modifiedCount;

@@ -247,6 +247,8 @@ HOT = {
     "blocks_by_record": ("blocks", "n.doc->>'recordId' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
     "blocks_by_name": ("blocks", "n.doc->>'connectorId' = %s AND n.doc->>'nameFolded' = %s", "(%s, %s, %s::text[], %s::jsonb[], %s, '', 1000)"),
     "code_files_by_path": ("codeFiles", "n.doc->>'filePath' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
+    "records_by_status_page": ("records", "n.doc->>'connectorId' = %s AND n.doc->>'indexingStatus' = %s",
+                               "(%s, %s, %s::text[], %s::jsonb[], %s, '', 1000)"),                             # graph_0053
     "mails_by_thread": ("mails", "n.doc->>'threadId' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
 }
 
@@ -261,10 +263,13 @@ def _seed_small(c):
             (A, "blocks", "b7", json.dumps({"orgId": A, "recordId": "r1", "connectorId": "c1"})),                    # no nameFolded, qualifiedName
             (A, "codeFiles", "f1", json.dumps({"orgId": A, "filePath": "src/a.py"})), (A, "codeFiles", "f2", json.dumps({"orgId": A, "filePath": "src/b.py"})),
             *((A, "mails", f"m{i}", json.dumps({"threadId": "t1" if i < 3 else "t2", "conversationIndex": f"i{i}"})) for i in range(1, 4))]
+    rows += [(A, "records", f"r{i}", json.dumps({"orgId": A, "connectorId": conn, "indexingStatus": status}))
+             for i, (conn, status) in enumerate((("c1", "FAILED"), ("c1", "EMPTY"), ("c1", "COMPLETED"), ("c2", "FAILED"), ("c1", "FAILED")))]
     for r in rows:
         c.execute(NODE, r)
     as_role(c, "pipeshub_connectors", B)                                           # another org with the same ids and keys
-    for r in [_block(1, B), _block(2, B), (B, "codeFiles", "f1", json.dumps({"orgId": B, "filePath": "src/a.py"})), (B, "mails", "m1", json.dumps({"threadId": "t1"}))]:
+    for r in [_block(1, B), _block(2, B), (B, "codeFiles", "f1", json.dumps({"orgId": B, "filePath": "src/a.py"})), (B, "mails", "m1", json.dumps({"threadId": "t1"})),
+              (B, "records", "r0", json.dumps({"orgId": B, "connectorId": "c1", "indexingStatus": "FAILED"}))]:
         c.execute(NODE, r)
 
 
@@ -284,6 +289,10 @@ CASES = [
     ("code_files_by_path", ("src/a.py",), {"orgId": A, "filePath": "src/a.py"}),
     ("code_files_by_path", ("src/a.py",), {"filePath": "src/a.py", "orgId": B}),
     ("code_files_by_path", ("src/zz.py",), {"filePath": "src/zz.py"}),
+    ("records_by_status_page", ("c1", "FAILED"), {"orgId": A, "connectorId": "c1", "indexingStatus": "FAILED"}),
+    ("records_by_status_page", ("c1", "EMPTY"), {"connectorId": "c1", "indexingStatus": "EMPTY"}),
+    ("records_by_status_page", ("c1", "FAILED"), {"orgId": B, "connectorId": "c1", "indexingStatus": "FAILED"}),
+    ("records_by_status_page", ("nope", "FAILED"), {"connectorId": "nope", "indexingStatus": "FAILED"}),
     ("mails_by_thread", ("t1",), {"threadId": "t1"}),                                                       # a mail's document carries no org of its own
     ("mails_by_thread", ("t1",), {"threadId": "t1", "conversationIndex": "i2"}),
     ("mails_by_thread", ("none",), {"threadId": "none"}),
@@ -1691,7 +1700,7 @@ ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_
           "nodes_record_classify_owed_due", "nodes_record_entities_owed_due", "nodes_stage_followers_due",
           "nodes_record_extraction_queued", "nodes_record_extraction_deferred",
           "nodes_source_account_email", "nodes_source_account_connector", "nodes_record_change", "nodes_record_md5", "nodes_record_ext_revision", "nodes_record_group_page",
-          "nodes_link_state_owed", "nodes_link_key_owed")
+          "nodes_link_state_owed", "nodes_link_key_owed", "nodes_record_unsearchable")
 ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_app_by_grantee", "edges_by_record_group", "edges_group_parent")      # graph_0026, graph_0033, graph_0042 and graph_0043, on graph.edges, which holds no rows here
 RETIRED_EDGES = ("edges_app_by_holder",)      # graph_0032 builds it, graph_0033 retires it
 RETIRED = ("nodes_block_record", "nodes_block_name")

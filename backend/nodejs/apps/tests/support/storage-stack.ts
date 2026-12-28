@@ -111,8 +111,10 @@ export async function startStorageApp(opts: {
   container.bind('AuthMiddleware').toConstantValue(
     new AuthMiddleware(logger, new AuthTokenService('storage-it-jwt-secret', opts.scopedSecret)),
   );
+  const defaults = { storageType: opts.storageType, endpoint: config.url };
+  container.bind('StorageConfig').toConstantValue(defaults);
   const controller = new StorageController(
-    { storageType: opts.storageType, endpoint: config.url } as never,
+    defaults as never,
     logger,
     kv as never,
     opts.scopedSecret,

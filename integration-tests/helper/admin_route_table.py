@@ -386,6 +386,24 @@ PYTHON_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
         "connectors/api/user_access_router.py::list_connected_users", refusal_status=404, refusal_words="not found"),
     _py("DELETE", "/api/v1/connectors/:connectorId/user-access/users/:userId",
         "connectors/api/user_access_router.py::remove_connected_user", refusal_status=404, refusal_words="not found"),
+    # A custom source, for a signed-in admin of its organization: anyone else, its creator included, gets the 404 of
+    # a source that does not exist, before the body is read. The admin's request names no source, so it gets the same
+    # 404 and nothing is written: here a member and an admin look alike. The two are told apart on a source that exists
+    # in backend/python/tests/unit/connectors/sources/custom_source/test_admin_router.py.
+    *(_py(method, f"/api/v1/connectors/:connectorId/ingest-admin{path}",
+          f"connectors/sources/custom_source/admin_router.py::{handler}",
+          refusal_status=404, refusal_words="There is no such source")
+      for method, path, handler in (
+          ("GET", "/settings", "read_settings"),
+          ("PUT", "/settings", "save_settings"),
+          ("POST", "/readers", "read_readers"),
+          ("POST", "/explain", "explain_access"),
+          ("GET", "/held-emails", "list_held_emails"),
+          ("POST", "/held-emails/confirm", "confirm_held_email"),
+          ("GET", "/problems", "list_problems"),
+          ("POST", "/credentials/:clientId/revoke-and-close", "revoke_and_close"),
+          ("POST", "/reopen", "reopen"),
+      )),
     # Moves every skill of one user to another. The admin's request names users that do not exist, so it is
     # answered 404 and nothing moves.
     _py("POST", "/api/v1/skills/_transfer", "api/routes/skills.py::transfer_skills",

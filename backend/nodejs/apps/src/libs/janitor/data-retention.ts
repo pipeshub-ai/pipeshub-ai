@@ -56,6 +56,7 @@ export const JANITOR_TASK_NAME = /^[a-z][A-Za-z0-9]{1,63}$/;
 /** Tasks the Python connectors service runs; the status endpoint lists them when the store cannot list keys. */
 export const PYTHON_JANITOR_TASKS: readonly string[] = [
   'heartbeat',
+  'customSourceWatch',
   'pushOrphans',
   'chatAbandonedUploads',
   'chatCancelledUploads',
@@ -67,8 +68,10 @@ export const PYTHON_JANITOR_TASKS: readonly string[] = [
   'conversationRecordRedaction',
   'tempDirs',
   'kbAbandonedUploads',
+  'customSourceCleanup',
   'streamGroups',
   'orgRedisKeys',
+  'customSourceRemoval',
   'orphanGraphNodes',
   'ungrantedPerUserRecords',
   'orphanVectorPoints',

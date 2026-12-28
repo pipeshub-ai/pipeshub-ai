@@ -21,6 +21,8 @@ import { sourceDb } from './bulk';
 import { JobState } from './state';
 import { appClients, describeClients } from './fence';
 import { outboxTableId } from './mapping/content';
+import { BACK_WITHOUT_CLOSING } from '../../libs/repositories/user/push-hold';
+import { ACCOUNT_CHANGES } from '../../libs/utils/userActivities.utils';
 import { schemaRequirements } from '../../libs/repositories/doc-store';
 import { schemaProblems } from '../../libs/db/schema-assert';
 
@@ -37,6 +39,26 @@ export interface PreflightReport {
   yellow: Finding[];
   info: Record<string, unknown>;
 }
+
+/**
+ * How many account changes of an older release are open in organisations that had a custom source, or may have had one (`older-changes.service.ts`). The copy
+ * would lose that they are: the person would keep, on PostgreSQL, what the sources gave them before.
+ */
+export async function openAccountChanges(apiDb: Db): Promise<number> {
+  const orgs = await apiDb
+    .collection('org')
+    .find({ hadCustomSource: { $ne: false } }, { projection: { _id: 1 } })
+    .toArray();
+  if (orgs.length === 0) return 0;
+  return apiDb.collection('userActivities').countDocuments({
+    orgId: { $in: orgs.map((o) => o._id) },
+    holdsDone: null,
+    activityType: { $gte: ACCOUNT_CHANGES.first, $lte: ACCOUNT_CHANGES.last },
+  });
+}
+
+export const OPEN_CHANGES =
+  'account changes of an older release have not been looked at yet. Keep this release running on MongoDB, with the connectors service, for a few minutes and try again';
 
 /** Collections larger than this are sampled for the census. */
 const FULL_CENSUS_UP_TO = 200_000;
@@ -399,6 +421,14 @@ export async function preflight(
       });
   }
 
+  const open = await openAccountChanges(apiDb);
+  if (open > 0)
+    red.push({
+      check: 'open_account_changes',
+      message: `${String(open)} ${OPEN_CHANGES}`,
+      data: open,
+    });
+
   // duplicates that a new unique key would reject
   if ((counts.get('users') ?? 0) > 0) {
     const dup = await apiDb
@@ -417,6 +447,18 @@ export async function preflight(
         { allowDiskUse: true },
       )
       .toArray();
+    const back = await apiDb
+      .collection('users')
+      .find(BACK_WITHOUT_CLOSING, { projection: { _id: 1 } })
+      .limit(20)
+      .toArray();
+    if (back.length)
+      yellow.push({
+        check: 'accounts_to_reactivate',
+        message:
+          'an older release restored these accounts without closing their access in custom sources; the copy keeps them deactivated until an admin reactivates them. To avoid that, deactivate and reactivate them before the move',
+        data: back.map((u) => String(u._id)),
+      });
     if (dup.length)
       red.push({
         check: 'duplicate_users',

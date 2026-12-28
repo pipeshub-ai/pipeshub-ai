@@ -1,4 +1,5 @@
 import type { FileHandle } from 'fs/promises';
+import type { Readable } from 'stream';
 import { StorageServiceInterface } from '../services/storage.service';
 import type { ObjectStat } from '../utils/storage-fingerprint';
 import {
@@ -10,6 +11,9 @@ import {
   SignObjectUrlOptions,
   SignedObjectUrl,
   StorageServiceResponse,
+  UploadContent,
+  UploadWriteLimits,
+  UploadWriteOutcome,
 } from '../types/storage.service.types';
 
 /**
@@ -344,6 +348,77 @@ export class StorageServiceAdapter {
       ? this.adapter.openObject(storageKey)
       : Promise.reject(
           new Error('openObject not implemented for this storage provider'),
+        );
+  }
+
+  /** Whether this storage can check, keep and remove what a client sent. */
+  canKeepUploads(): boolean {
+    return (
+      typeof this.adapter.statUpload === 'function' &&
+      typeof this.adapter.inspectUpload === 'function' &&
+      typeof this.adapter.promoteUpload === 'function' &&
+      typeof this.adapter.removeUpload === 'function'
+    );
+  }
+
+  /** Whether `removeUpload` can remove anything from this storage. */
+  canRemoveUploads(): boolean {
+    return (
+      typeof this.adapter.removeUpload === 'function' ||
+      typeof this.adapter.deleteObjects === 'function'
+    );
+  }
+
+  statUpload(storageKey: string): Promise<number | null> {
+    return this.adapter.statUpload
+      ? this.adapter.statUpload(storageKey)
+      : Promise.reject(
+          new Error('statUpload not implemented for this storage provider'),
+        );
+  }
+
+  inspectUpload(
+    storageKey: string,
+    headBytes: number,
+    maxBytes: number,
+  ): Promise<UploadContent | null> {
+    return this.adapter.inspectUpload
+      ? this.adapter.inspectUpload(storageKey, headBytes, maxBytes)
+      : Promise.reject(
+          new Error('inspectUpload not implemented for this storage provider'),
+        );
+  }
+
+  promoteUpload(
+    sourceKey: string,
+    destinationKey: string,
+    contentType: string,
+  ): Promise<string | null> {
+    return this.adapter.promoteUpload
+      ? this.adapter.promoteUpload(sourceKey, destinationKey, contentType)
+      : Promise.reject(
+          new Error('promoteUpload not implemented for this storage provider'),
+        );
+  }
+
+  writeUpload(
+    storageKey: string,
+    source: Readable,
+    limits: UploadWriteLimits,
+  ): Promise<UploadWriteOutcome> {
+    return this.adapter.writeUpload
+      ? this.adapter.writeUpload(storageKey, source, limits)
+      : Promise.reject(
+          new Error('writeUpload not implemented for this storage provider'),
+        );
+  }
+
+  removeUpload(storageKey: string): Promise<void> {
+    if (this.adapter.removeUpload) return this.adapter.removeUpload(storageKey);
+    return this.adapter.deleteObjects
+      ? this.adapter.deleteObjects([storageKey])
+      : Promise.reject(
+          new Error('removeUpload not implemented for this storage provider'),
         );
   }
 }

@@ -3,6 +3,7 @@
  * save which carriers are left, every carrier still runs, every name stays pending, the job stays open, and the caller's later save
  * writes the list. carry-released.itest.ts runs the offline rollback on a real MongoDB and PostgreSQL.
  */
+import { MAPPINGS } from '../../../src/scripts/docstore-migrate/mapping';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import { CARRIERS } from '../../../src/scripts/docstore-migrate/carry';
@@ -268,6 +269,13 @@ describe('docstore-migrate: the reverse write of one document', () => {
     expect(list[0]!._id, 'an ObjectId, as the source held it').to.be.instanceOf(ObjectId);
     expect(list.map((e) => e._id && e._id.toHexString())).to.deep.equal([id.toHexString(), undefined]);
     expect(String(list[0]!.userId)).to.equal(String(user));
+  });
+
+  it('an account change that comes back is one whose holds are written', () => {
+    const activities = MAPPINGS.find((m) => m.collection === 'userActivities')!;
+    const model = mongoose.model<unknown>('ReverseOpActivities', new Schema({ activityType: String, holdsDone: Boolean }), 'reverseOpActivities');
+    const op = replaceOp(model, { _id: String(new ObjectId()), activityType: 'ACCOUNT RESTORED' }, activities.setOnReverse);
+    expect(op.replaceOne.replacement).to.deep.equal({ activityType: 'ACCOUNT RESTORED', holdsDone: true });
   });
 
   it('nulls and empty objects inside a nested object are written back, as at the top', () => {

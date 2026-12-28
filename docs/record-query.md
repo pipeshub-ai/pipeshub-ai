@@ -276,6 +276,12 @@ argument's name rules): `me` still resolves, and an email typed for a
 non-member is still looked up (the reply names them only through readable
 records and prints no address).
 
+A person who is not a member and has no name is not listed in entity search or in
+people filters. No name means a node with no name, or with a name that carries an
+e-mail address: it gets no entity point (a point stored before is left out when
+read), is not shown as a result's author or last modifier, and the assistant's
+people lookups label it "unnamed (not a member)".
+
 **A link to a record the user cannot read is a link to none.** The engine runs the
 access check on every `linked_to` id before pushdown and keeps only the readable
 ones, so the scan is never seeded from one it must not name: the answer is the

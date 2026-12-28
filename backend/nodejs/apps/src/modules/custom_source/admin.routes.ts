@@ -1,0 +1,161 @@
+/**
+ * The admin routes of a custom source, passed on to the connectors service with
+ * the caller's own token. For a person signed in; who is an admin of which
+ * source, the connectors service decides.
+ */
+import { NextFunction, RequestHandler, Response, Router } from 'express';
+import { z } from 'zod';
+import { currentOrgContext } from '../../libs/context/orgContext';
+import { unansweredCallError } from '../../libs/errors/backend-error';
+import {
+  ForbiddenError,
+  NotFoundError,
+  ServiceUnavailableError,
+} from '../../libs/errors/http.errors';
+import { AuthenticatedUserRequest } from '../../libs/middlewares/types';
+import { ValidationMiddleware } from '../../libs/middlewares/validation.middleware';
+import { abortOnClientClose } from '../../libs/utils/release-on-close';
+import { enterBody } from './body';
+import { INGEST_LIMITS } from './limits';
+import { PLACE_WAIT_MS, Places, PlacesBusy, READING_CAPS } from './places';
+import { relay } from './relay';
+
+const CONNECTOR_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const TIMEOUT_MS = 30_000;
+
+export const ADMIN_ROUTES = [
+  ['get', '/settings'],
+  ['put', '/settings'],
+  ['get', '/problems'],
+  ['get', '/held-emails'],
+  ['post', '/readers'],
+  ['post', '/explain'],
+  ['post', '/reopen'],
+  ['post', '/held-emails/confirm'],
+  ['post', '/credentials/:clientId/revoke-and-close'],
+] as const;
+
+export interface AdminDeps {
+  /** The app's rate limiter and the like: these routes answer ahead of the body parsers, where those are not yet run. */
+  guards?: RequestHandler[];
+  enabled: () => Promise<boolean>;
+  authenticate: RequestHandler;
+  connectorUrl: () => string;
+  /** The same limiter as the connector's permission explain route: one count per admin. */
+  explainLimiter: RequestHandler;
+}
+
+const sourceParams = z.object({
+  params: z.object({
+    connectorId: z.string().regex(CONNECTOR_ID),
+    clientId: z.string().optional(),
+  }),
+});
+
+const CHANGES = new Set([
+  'put /settings',
+  'post /reopen',
+  'post /held-emails/confirm',
+]);
+
+export function createAdminRouter(deps: AdminDeps): Router {
+  const router = Router();
+  const places = new Places(READING_CAPS, PLACE_WAIT_MS);
+
+  // With the feature off, what exists can still be read and revoked, but not changed.
+  const offered =
+    (changes: boolean): RequestHandler =>
+    (req, res, next) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const on = changes ? deps.enabled() : Promise.resolve(true);
+      void on.then((open) => {
+        if (open && CONNECTOR_ID.test(req.params.connectorId ?? '')) {
+          next();
+          return;
+        }
+        next(new NotFoundError('No such route.', { reasonCode: 'not_found' }));
+      }, next);
+    };
+
+  const signedIn: RequestHandler = (
+    req: AuthenticatedUserRequest,
+    _res,
+    next,
+  ) => {
+    if (req.user && req.user.isOAuth !== true) {
+      next();
+      return;
+    }
+    next(
+      new ForbiddenError('Sign in to manage this source.', {
+        reasonCode: 'wrong_credential',
+      }),
+    );
+  };
+
+  /** The body is not parsed here: the connectors service parses it once, off its loop. */
+  const passOn = async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+  ): Promise<void> => {
+    // The path after the mount point and its query, each part encoded as it came.
+    const path = req.url.replace(/\/(?=$|\?)/, '');
+    const clientGone = abortOnClientClose(res);
+    let body: Buffer | undefined;
+    let release: (() => void) | undefined;
+    try {
+      if (req.method !== 'GET') {
+        ({ body, release } = await enterBody(req, {
+          reading: places,
+          orgId: String(currentOrgContext().orgId),
+          client: String(req.user?.userId),
+          kind: 'normal',
+          limitBytes: INGEST_LIMITS.urgentRequestBytes,
+          timeoutMs: INGEST_LIMITS.urgentBodySeconds * 1000,
+          signal: clientGone,
+        }));
+      }
+      await relay(req, res, {
+        method: req.method,
+        url: `${deps.connectorUrl()}/api/v1/connectors${path}`,
+        body,
+        clientGone,
+        timeoutMs: TIMEOUT_MS,
+      });
+    } catch (error) {
+      if (error instanceof PlacesBusy) {
+        throw new ServiceUnavailableError(
+          'The server is busy. Send this again shortly.',
+          {
+            reasonCode: 'server_busy',
+            retryAfter: String(error.retryAfterSeconds),
+          },
+        );
+      }
+      // Nobody is left to answer.
+      if (!clientGone.aborted) throw unansweredCallError(error) ?? error;
+    } finally {
+      release?.();
+    }
+  };
+
+  const limitExplain: RequestHandler = (req, res, next) => {
+    void deps.explainLimiter(req, res, next);
+  };
+
+  for (const [method, sub] of ADMIN_ROUTES) {
+    router[method](
+      `/:connectorId/ingest-admin${sub}`,
+      ...(deps.guards ?? []),
+      offered(CHANGES.has(`${method} ${sub}`)),
+      (req, res, next) => deps.authenticate(req, res, next),
+      signedIn,
+      ...(sub === '/explain' ? [limitExplain] : []),
+      ValidationMiddleware.validate(sourceParams),
+      (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+        passOn(req, res).catch(next);
+      },
+    );
+  }
+  return router;
+}
