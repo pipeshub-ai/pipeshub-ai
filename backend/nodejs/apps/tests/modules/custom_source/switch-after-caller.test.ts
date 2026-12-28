@@ -144,7 +144,6 @@ describe("the custom sources switch is asked for the caller's organization", () 
         authenticateService: signIn,
         connectorUrl: () => connectorUrl,
         removeAccount: async () => {},
-        accountEmail: (slug, orgId) => `${slug}@${orgId}.invalid`,
         findAccount: async () => null,
         createAccount: async () => 'account-1',
         createClient: async () => ({ clientId: 'c1', clientSecret: 's1' }),

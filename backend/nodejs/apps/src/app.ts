@@ -315,7 +315,6 @@ import { createAdminRouter } from './modules/custom_source/admin.routes';
 import { getOAuthAppRepository } from './libs/repositories/oauth-app';
 import { getUserRepository } from './libs/repositories/user';
 import type { OAuthAppService } from './modules/oauth_provider/services/oauth.app.service';
-import { buildServiceAccountEmail } from './modules/user_management/constants/service-account.constants';
 import { isCustomSourcesEnabled } from './modules/custom_source/feature';
 import type { AuthMiddleware } from './libs/middlewares/auth.middleware';
 import { releaseOnClientClose } from './libs/utils/release-on-close';
@@ -1145,8 +1144,7 @@ export class Application {
       removeAccount: (orgId, accountId) => accounts().remove(orgId, accountId),
       connectorUrl: () =>
         this.tokenManagerContainer.get<AppConfig>('AppConfig').connectorBackend,
-      accountEmail: buildServiceAccountEmail,
-      findAccount: (email) => getUserRepository().getByEmail(email),
+      findAccount: (orgId, slug) => accounts().findByName(orgId, slug),
       createAccount: async (orgId, input) =>
         (await accounts().create(orgId, input)).id,
       createClient: (params) => oauthApps().createIngestClient(params),
