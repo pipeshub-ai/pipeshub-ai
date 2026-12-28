@@ -10,11 +10,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[4]
 FIRST = "tests/unit/test_indexing_main.py"
 SECOND = "tests/unit/modules/indexing/test_stored_content_cleanup.py"
 
 
+# A new process imports the whole indexing service: 30 to 58 s on the CI runners, too near the 60 s they give a unit test.
+@pytest.mark.timeout(300)
 def test_the_cleanup_tests_pass_after_the_indexing_main_tests_in_one_process() -> None:
     run = subprocess.run(
         [sys.executable, "-m", "pytest", FIRST, SECOND, "-q", "-n", "0", "-p", "no:randomly", "-p", "no:cacheprovider", "--no-cov"],

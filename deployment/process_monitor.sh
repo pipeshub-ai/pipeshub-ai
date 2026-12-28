@@ -39,7 +39,7 @@ MODEL_GATEWAY_PID=""
 PAID_CALLS_PID=""
 PARSING_PID=""
 EXTRACTION_PID=""
-# The monitoring loop's sleep, which cleanup stops so its final wait does not sit it out.
+# The monitoring loop's sleep, which cleanup stops.
 IDLE_PID=""
 
 PARSING_PORT=${PARSING_SERVICE_PORT:-8092}
@@ -584,7 +584,13 @@ cleanup() {
     [ -n "$MODEL_GATEWAY_PID" ] && kill "$MODEL_GATEWAY_PID" 2>/dev/null || true
     [ -n "$PAID_CALLS_PID" ] && kill "$PAID_CALLS_PID" 2>/dev/null || true
     
-    wait
+    # The services only: a stop between the monitoring loop's sleep and the note of its pid leaves that sleep running,
+    # and a bare wait would sit it out. An empty pid adds no word here, and a service that has ended counts as waited for.
+    local pid
+    for pid in $AGENT_HARNESS_WORKER_PID $QUERY_PID $INDEXING_PID $KH_READ_PID $CONNECTOR_PID $NODEJS_PID $SLACKBOT_PID \
+        $EMBEDDING_PID $DOCLING_PID $PARSING_PID $EXTRACTION_PID $MODEL_GATEWAY_PID $PAID_CALLS_PID; do
+        wait "$pid" 2>/dev/null || true
+    done
     log "All services stopped."
     exit 0
 }

@@ -78,9 +78,15 @@ def _wait_for(predicate, timeout: float) -> bool:
     return False
 
 
-def _stop(tmp_path: Path) -> tuple[list[str], str]:
-    """Start the monitor, stop it once it is monitoring; the services' stop events in order, and its output."""
+def _stop(tmp_path: Path, *, before_the_sleep_is_noted: bool = False) -> tuple[list[str], str]:
+    """Start the monitor, stop it once it is monitoring; the services' stop events in order, and its output.
+    ``before_the_sleep_is_noted``: the signal comes right after the loop started its sleep, before it has the sleep's pid."""
     script, log, stubs = _tree(tmp_path)
+    if before_the_sleep_is_noted:
+        noted = "    IDLE_PID=$!\n"
+        text = script.read_text()
+        assert text.count(noted) == 1
+        script.write_text(text.replace(noted, f'    kill -TERM "$$"\n{noted}'))
     out = tmp_path / "monitor.out"
     env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(tmp_path), "CHECK_INTERVAL": "600",
            "AGENT_HARNESS_WORKER_ENABLED": "true", "MODEL_GATEWAY_ENABLED": "false", "STUB_DRAIN_S": "1"}
@@ -90,7 +96,8 @@ def _stop(tmp_path: Path) -> tuple[list[str], str]:
     try:
         assert _wait_for(lambda: "Beginning monitoring cycle" in out.read_text(), SETTLE_S), out.read_text()
         assert "app.harness_main" in log.read_text()
-        monitor.send_signal(signal.SIGTERM)
+        if not before_the_sleep_is_noted:
+            monitor.send_signal(signal.SIGTERM)
         assert monitor.wait(timeout=SETTLE_S) == 0, out.read_text()
     finally:
         # The stubs' own sleeps outlive them; all of it is the monitor's session.
@@ -111,6 +118,16 @@ def test_a_stop_in_the_monitoring_loop_drains_the_worker_at_once_then_stops_node
     # Durable runs commit through Node, so Node is signalled only once the worker has drained and exited.
     assert events.index(f"TERM {worker}") < events.index(f"EXIT {worker}") < events.index(f"TERM {_node(events)}")
     assert "All services stopped." in out
+
+
+def test_a_stop_as_the_monitoring_loop_goes_idle_does_not_sit_the_idle_out(tmp_path: Path) -> None:
+    """The idle is 10 minutes here, so a stop that waited for it would hit the hang guard."""
+    events, out = _stop(tmp_path, before_the_sleep_is_noted=True)
+
+    assert "All services stopped." in out
+    started = [line.split(" ", 1)[1] for line in (tmp_path / "services.log").read_text().splitlines() if line.startswith("START ")]
+    assert len(started) > 3
+    assert {e.split(" ", 1)[1] for e in events if e.startswith("EXIT ")} == set(started), "every service was waited for"
 
 
 def test_indexing_drains_before_the_connector_and_node_it_calls_are_signalled(tmp_path: Path) -> None:
