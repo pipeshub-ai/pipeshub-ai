@@ -303,6 +303,7 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
         ['one address of two refuses', { '192.0.2.1': 'ECONNREFUSED', '192.0.2.2': 'dropped' }, true],
         ['one address of two takes the connection', { '192.0.2.1': 'ECONNREFUSED', '192.0.2.2': 'open' }, true],
         // localhost on a host without IPv6 whose hosts file still names ::1
+        ['this host has no IPv6 and the other address refuses', { '::1': 'EAFNOSUPPORT', '127.0.0.1': 'ECONNREFUSED' }, false],
         ['this host does not have one address and the other refuses', { '::1': 'EADDRNOTAVAIL', '127.0.0.1': 'ECONNREFUSED' }, false],
         ['this host has none of the addresses', { '::1': 'EADDRNOTAVAIL' }, true],
       ] as const)
@@ -353,8 +354,13 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
 
         for (const [name, host, port, words] of [
           ['a port that is no number', 'etcd', Number.NaN, 'ETCD_PORT is not a port number'],
+          ['a port that is no whole number', 'etcd', 2379.5, 'ETCD_PORT is not a port number'],
           ['a port out of range', 'etcd', 70_000, 'ETCD_PORT is not a port number'],
           ['a host that is none', 'http://root:hunter2@et cd', 2379, 'ETCD_HOST is not a host name'],
+          // a raw / ? or # ends the host early, so the start of the password would be the host, and be printed as one
+          ['a password with a raw /', 'http://hunter2/x@etcd', 2379, 'ETCD_HOST is not a host name'],
+          ['a password with a raw ?', 'hunter2?x@etcd', 2379, 'ETCD_HOST is not a host name'],
+          ['a password with a raw #', 'hunter2#x@etcd', 2379, 'ETCD_HOST is not a host name'],
         ] as const)
           it(`names the setting for ${name}`, async () => {
             const service = at(host, port)
@@ -932,9 +938,15 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
         const service = start(new Map(), etcd)
         const line = sinon.stub(Logger.prototype, 'error')
         let reads = 0
-        const real = fakeEtcd(etcd, [], async () => {
-          if (++reads > readable) throw new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED')
-        })
+        // one answer for every key: this test is about how many there are, and has to end on a busy machine
+        const answer = Promise.resolve({ kvs: [{ value: Buffer.from('v'), lease: '0' }] })
+        const real = {
+          ...fakeEtcd(etcd),
+          get: () => ({
+            exec: () =>
+              ++reads > readable ? Promise.reject(new etcd3.GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED')) : answer,
+          }),
+        }
         const connect = (service as any).connect
         connect.callsFake(async () => {
           ;(service as any).redisClient = { get: async () => null, eval: async () => 1, quit: async () => 'OK' }

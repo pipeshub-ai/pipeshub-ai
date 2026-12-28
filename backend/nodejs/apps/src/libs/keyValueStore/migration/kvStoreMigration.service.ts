@@ -134,7 +134,10 @@ const orEtcdLost = (error: unknown): never => {
 function etcdHostName(host: string): string {
   const given = isIPv6(host) ? `[${host}]` : host;
   const url = given.includes('://') ? given : `http://${given}`;
-  return URL.canParse(url) ? new URL(url).hostname : '';
+  if (!URL.canParse(url)) return '';
+  const { hostname, pathname, search, hash } = new URL(url);
+  // an @ after the host: a raw / ? or # in the password ended the host early, and what looks like one is the password
+  return `${pathname}${search}${hash}`.includes('@') ? '' : hostname;
 }
 
 /** How a connection there ends: `connect` where one is made, else the error's code, `ETIMEDOUT` for silence. */
@@ -156,7 +159,7 @@ function connectionEnds(host: string, port: number): Promise<string> {
 /**
  * Whether there is evidence that no etcd is at an address: its name does not resolve, or each address it has refuses
  * the connection. Anything else (silence, dropped packets, no route, a port that is open) may be an etcd. An address
- * this host does not have (EADDRNOTAVAIL: ::1 without IPv6) says nothing either way.
+ * this host does not have (::1 without IPv6: EADDRNOTAVAIL, or EAFNOSUPPORT) says nothing either way.
  */
 async function nothingThere(host: string, port: number): Promise<boolean> {
   const name = etcdHostName(host).replace(/^\[|\]$/g, '');
@@ -170,7 +173,7 @@ async function nothingThere(host: string, port: number): Promise<boolean> {
   }
   const ends = (
     await Promise.all(addresses.map((a) => connectionEnds(a, port)))
-  ).filter((end) => end !== 'EADDRNOTAVAIL');
+  ).filter((end) => end !== 'EADDRNOTAVAIL' && end !== 'EAFNOSUPPORT');
   return ends.length > 0 && ends.every((end) => end === 'ECONNREFUSED');
 }
 
@@ -302,7 +305,7 @@ export function unreadableOutsideNamespaceWarning(
 export const etcdSilentMessage = (error: EtcdLost, address: string): string =>
   [
     `PipesHub will not start: the etcd at ${address} (ETCD_HOST, ETCD_PORT) cannot be asked for its settings, so whether`,
-    'it holds settings that Redis lacks cannot be told. Nothing was copied or recorded.',
+    'it holds settings that Redis lacks cannot be told. Nothing was recorded.',
     `Reason: ${error.message}`,
     'Restart etcd, or correct ETCD_URL and its certificate files, and start again once it answers.',
     'To run on what Redis holds instead, stop etcd (Compose: stop the etcd service and leave out the kv-etcd profile;',
@@ -487,7 +490,7 @@ export class KVStoreMigrationService {
   async isEtcdAvailable(): Promise<boolean> {
     const { host, port } = this.config.etcd;
     if (!etcdHostName(host)) throw new EtcdLost('ETCD_HOST is not a host name');
-    if (!(port > 0 && port < 65_536))
+    if (!(Number.isInteger(port) && port > 0 && port < 65_536))
       throw new EtcdLost('ETCD_PORT is not a port number');
     let client: Etcd3 | undefined;
     try {

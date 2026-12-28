@@ -2200,6 +2200,35 @@ describe('Application', () => {
         expect(fs.existsSync(file())).to.equal(false);
       });
 
+      const wentSilent = (more: object = {}) => {
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'migrate').resolves({ success: false, migratedKeys: [], failedKeys: ['/b'], skippedKeys: [], silent: new kvMigrationModule.EtcdLost('no answer'), ...more });
+        return proto;
+      };
+
+      it('starts where another start finished the copy while this one waited for etcd', async () => {
+        wentSilent({ success: true });
+        flagRead().onFirstCall().resolves(false).resolves(true);
+        expect(await refused()).to.equal('');
+      });
+
+      // a Redis that failed over may have lost the mark and kept the settings: only the flag says that the copy is done
+      it('does not start on a part of the copy whose mark is gone by the next look', async () => {
+        const proto = wentSilent();
+        sandbox.stub(proto, 'isCopyUnfinished').onFirstCall().resolves(true).resolves(false);
+        expect(await refused()).to.contain('will not start');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('names ETCD_PORT where it only begins with a number, and asks nothing', async () => {
+        flagRead();
+        process.env.ETCD_PORT = '2379abc';
+        const message = await refused();
+        expect(message).to.contain('ETCD_PORT is not a port number');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
       it('names the keys that differ where the copy found them before etcd went silent', async () => {
         etcd(true, false);
         const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
