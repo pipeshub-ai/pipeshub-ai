@@ -313,7 +313,6 @@ import { createIngestDoor, pushCaller } from './modules/custom_source/routes';
 import { createCredentialRouter } from './modules/custom_source/credential.routes';
 import { createAdminRouter } from './modules/custom_source/admin.routes';
 import { getOAuthAppRepository } from './libs/repositories/oauth-app';
-import { getUserRepository } from './libs/repositories/user';
 import type { OAuthAppService } from './modules/oauth_provider/services/oauth.app.service';
 import { isCustomSourcesEnabled } from './modules/custom_source/feature';
 import type { AuthMiddleware } from './libs/middlewares/auth.middleware';
