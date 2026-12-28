@@ -223,6 +223,22 @@ writes a shared `*/` key, a mapping, a person or an edge; a proposed mapping to 
 carried for review and read by nothing. `record_coverage` answers False when the coverage could not be saved: call it
 again with `complete=True` from a later run, and only while every value stored since is still of those fields. Jira's adapter (`atlassian/jira/custom_attributes.py`) is the reference.
 
+A field the source retires keeps its key. `FieldSpec.deprecated` marks one the source still lists as inactive (its
+values are still read), and an adapter that sets `deprecates_removed` keeps every field its definitions answer no longer
+lists as a deprecated, RESTRICTED definition placed after the live ones and never fetched. The catalog keeps its
+identity and the live keys keep their chunks; a field that returns is live again under the same key. Query visibility is
+separate: RESTRICTED keeps it out of what any asker may name (`record_query.attributes.visible`), so a filter on its
+key raises `UnknownAttribute` like any key the asker cannot see, and the values records still hold for it are shown to
+nobody. `register` reads the stored scope for that, so pass it only a complete definitions answer:
+a cut list would deprecate every field past the cut. When a pass does not finish (a cut walk, a malformed answer, a
+failed save or an auth failure), call `restrict_stored`: it keeps every stored key and chunk but makes each definition
+RESTRICTED, since a source can make a field staff-only without changing any record, and the stored visibility is no
+longer confirmed. Do the same when a run never starts the pass (it stops on an earlier stage), and run the pass in every
+sync rather than only when the record stage runs: a skipped pass leaves a field the source hid since open to every reader
+of the records that hold its values. The next pass that finishes sets each field's visibility again. A key the source stops listing, and one
+that returns to the scope, loses `indexed` in the coverage write `register` makes before it saves the scope. Zendesk's
+adapter (`zendesk/custom_fields.py`) uses all of these.
+
 Every adapter registers a case in `tests/unit/connectors/attributes/cases.py` and passes the conformance suite there
 (complete definitions, stable keys, values from the list call, fail-closed visibility with a hidden-twin per audience,
 source-scoped keys, inactive mappings, a valid declaration); a guard test fails for an adapter with no case.

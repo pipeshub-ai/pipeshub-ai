@@ -5845,25 +5845,28 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             # source file that arrived without a codeFiles node -- a .py uploaded
             # to a KB is a plain FILE record, and dispatch is by extension, so it
             # still gets parsed and projected. referencedNames is only on codeFiles.
-            query = f"""
-            MATCH (record:{record_label})
-            WHERE record.orgId = $orgId
-              AND record.id IN $record_ids
-            OPTIONAL MATCH (codeFile:{code_file_label} {{id: record.id}})
-            WITH record,
-                 coalesce(codeFile.filePath, record.recordName) AS path,
+            # Seek the unique id index: where most organisations are small the planner expects a few records of any one, and seeks by orgId,
+            # which reads every record of a large organisation. The unhinted twin runs where that index is not ready.
+            def statement(hint: str) -> str:
+                return f"""
+            MATCH (rec:{record_label}) {hint}
+            WHERE rec.orgId = $orgId
+              AND rec.id IN $record_ids
+            OPTIONAL MATCH (codeFile:{code_file_label} {{id: rec.id}})
+            WITH rec,
+                 coalesce(codeFile.filePath, rec.recordName) AS path,
                  codeFile.referencedNames AS referencedNames,
                  codeFile.changedNames AS changedNames,
                  codeFile.commitSha AS commitSha,
                  codeFile IS NOT NULL AS hasCodeFile
             WHERE path IS NOT NULL
-            RETURN record.id AS recordId, path AS filePath, referencedNames, changedNames, commitSha,
+            RETURN rec.id AS recordId, path AS filePath, referencedNames, changedNames, commitSha,
                    hasCodeFile
             """
-            rows = await self.client.execute_query(
-                query,
-                parameters={"orgId": org_id, "record_ids": record_ids},
-                txn_id=transaction,
+
+            rows = await self._execute_hinted(
+                statement(_RECORD_ID_SEEK_HINT), statement(""), {"orgId": org_id, "record_ids": record_ids}, transaction,
+                index=_RECORD_ID_INDEX,
             )
             return {
                 row["recordId"]: CodeFileInfo(
