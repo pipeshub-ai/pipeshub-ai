@@ -215,6 +215,10 @@ from app.services.graph_db.arango.arango_http_client import (
     ArangoHTTPClient,
     ArangoQueryError,
 )
+from app.services.graph_db.arango.connector_delete import (
+    EDGES_PER_DELETE,
+    ArangoEmptiesConnectors,
+)
 from app.services.graph_db.arango.explorer import ArangoExplorerMixin
 from app.services.graph_db.arango.link_keys import (
     LINK_KEY_INDEXES,
@@ -242,6 +246,11 @@ from app.services.graph_db.common.chunk_budget import (
     ARANGO_BYTES_PER_KEY,
     arango_budget_bytes,
     chunk_keys,
+)
+from app.services.graph_db.common.connector_delete import (
+    RECORD_GROUP_IDS,
+    VIRTUAL_RECORD_IDS,
+    Emptied,
 )
 from app.services.graph_db.common.containment import containment_param, walk_containment
 from app.services.graph_db.common.grant_locks import log_reaped, work
@@ -487,6 +496,7 @@ from app.services.graph_db.record_choice import merge_smallest, smallest_per_vir
 from app.services.graph_db.taxonomy import (
     CATEGORY_HIERARCHY_PARENTS,
     MAX_TAXONOMY_ALIASES,
+    RECORD_ACCESS_EDGE_COLLECTIONS,
     RECORD_ENRICHMENT_EDGE_COLLECTIONS,
     TAXONOMY_COLLECTIONS,
     TAXONOMY_EDGE_COLLECTIONS,
@@ -1677,8 +1687,11 @@ def _created_ends(results: list | None, collection: str) -> list:
 
 # Stage states removed per statement, as records are: a connector can hold millions.
 _STAGE_STATE_DELETE_BATCH = 5000
+# Type documents without a record removed per statement: an interrupted delete left as many as it had records.
+_ORPHAN_TYPE_DELETE_BATCH = 5000
 # Record links a deleted connector's late-write sweep removes per statement.
 _LINK_DELETE_BATCH = 5000
+_LINK_GROUPS_PER_STATEMENT = 1000
 # Virtual records whose stage states one statement removes.
 _STAGE_STATE_VRID_BATCH = 1000
 
@@ -1844,7 +1857,7 @@ _ARANGO_UNIQUE_VIOLATED = 1210
 PERSON_NON_RELATION_EDGES: tuple[str, ...] = (*PERSON_CRM_EDGES, *PERSON_TRANSFERABLE_EDGES)
 
 
-class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkKeysMixin, IGraphDBProvider):
+class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkKeysMixin, IGraphDBProvider):
     """
     ArangoDB implementation using REST API for fully async operations.
 
@@ -2968,6 +2981,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         )
         await self.http_client.ensure_persistent_index(CollectionNames.SOURCE_ACCOUNTS.value, ["email"])
         await self.http_client.ensure_persistent_index(CollectionNames.SOURCE_ACCOUNTS.value, ["connectorId"])
+        # By connector: its delete reads them in pages, each of which would read the collection.
+        for collection in (CollectionNames.GROUPS.value, CollectionNames.ROLES.value, CollectionNames.SYNC_POINTS.value):
+            await self.http_client.ensure_persistent_index(collection, ["connectorId"], in_background=True)
 
         # UNIQUE: entityRelations (_from, _to, edgeType) closes the UPSERT race of
         # _upsert_entity_relations. Not sparse: edgeType is required by the schema.
@@ -7036,6 +7052,23 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     ) -> tuple[int, list[str]]:
         """See :meth:`IGraphDBProvider.delete_edges_of_nodes`."""
         return await self._delete_all_edges_for_nodes(transaction, node_ids, edge_collections)
+
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str], *, transaction: str | None = None) -> int:
+        """See :meth:`IGraphDBProvider.delete_access_edges_of_missing_records`."""
+        if not record_ids:
+            return 0
+        parts = "\n".join(
+            f"LET gone{i} = (FOR k IN UNION_DISTINCT((FOR x IN {ec} FILTER x._from IN missing RETURN x._key), "
+            f"(FOR x IN {ec} FILTER x._to IN missing RETURN x._key)) REMOVE k IN {ec} RETURN 1)"
+            for i, ec in enumerate(RECORD_ACCESS_EDGE_COLLECTIONS)
+        )
+        total = " + ".join(f"LENGTH(gone{i})" for i in range(len(RECORD_ACCESS_EDGE_COLLECTIONS)))
+        rows = await self._retry_write_conflicts(lambda: self.http_client.execute_aql(
+            f"LET missing = (FOR id IN @ids FILTER DOCUMENT(id) == null RETURN id)\n{parts}\nRETURN {total}",
+            bind_vars={"ids": [f"{CollectionNames.RECORDS.value}/{key}" for key in record_ids]},
+            txn_id=transaction,
+        ), transaction)
+        return rows[0]
 
     async def delete_dangling_edges(
         self, *, after: list[str] | None, limit: int, older_than_ms: int, dry_run: bool,
@@ -15178,11 +15211,18 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         FOR link IN {CollectionNames.AUTHENTICATED_AS.value}
             FILTER link._key == @connectorId OR link.connectorId == @connectorId
             FILTER link.via == null OR link.via == "authenticator"
+            LIMIT @limit
             REMOVE link IN {CollectionNames.AUTHENTICATED_AS.value}
             RETURN OLD._key
         """
-        removed = await self.execute_query(query, bind_vars={"connectorId": connector_id}, transaction=transaction)
-        return bool(removed)
+        total = 0
+        while True:
+            removed = await self.execute_query(
+                query, bind_vars={"connectorId": connector_id, "limit": EDGES_PER_DELETE}, transaction=transaction,
+            )
+            total += len(removed or [])
+            if len(removed or []) < EDGES_PER_DELETE:
+                return bool(total)
 
     async def remove_listed_authenticator_links(self, app_types: list[str]) -> tuple[list[dict], list[str]]:
         require_system("remove_listed_authenticator_links")
@@ -16379,8 +16419,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         if not org_id:
             return 0
         deleted = 0
+
+        async def sweep(query: str, bind_vars: dict[str, Any]) -> int:
+            swept = 0
+            while True:
+                rows = await self.http_client.execute_aql(
+                    query, bind_vars={**bind_vars, "batch": _ORPHAN_TYPE_DELETE_BATCH}, txn_id=transaction,
+                )
+                swept += len(rows or [])
+                if len(rows or []) < _ORPHAN_TYPE_DELETE_BATCH:
+                    return swept
+
         for collection in self._record_type_collections():
-            results = await self.http_client.execute_aql(
+            deleted += await sweep(
                 """
                 FOR d IN @@collection
                     FILTER d.orgId == @org_id
@@ -16391,18 +16442,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                             LIMIT 1
                             RETURN 1
                     ) == 0
+                    LIMIT @batch
                     REMOVE d IN @@collection
                     RETURN 1
                 """,
-                bind_vars={
+                {
                     "@collection": collection,
                     "org_id": org_id,
                     "records": CollectionNames.RECORDS.value,
                     "@is_of_type": CollectionNames.IS_OF_TYPE.value,
                 },
-                txn_id=transaction,
             )
-            deleted += len(results or [])
         # Mails, comments and meetings cannot store orgId. A document whose record
         # is already gone belongs to no org; the record is written before the type
         # document, so this does not see an insert that is still in progress.
@@ -16411,7 +16461,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             CollectionNames.COMMENTS.value,
             CollectionNames.MEETINGS.value,
         ):
-            results = await self.http_client.execute_aql(
+            deleted += await sweep(
                 """
                 FOR d IN @@collection
                     FILTER DOCUMENT(CONCAT(@records, '/', d._key)) == null
@@ -16421,17 +16471,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                             LIMIT 1
                             RETURN 1
                     ) == 0
+                    LIMIT @batch
                     REMOVE d IN @@collection
                     RETURN 1
                 """,
-                bind_vars={
+                {
                     "@collection": collection,
                     "records": CollectionNames.RECORDS.value,
                     "@is_of_type": CollectionNames.IS_OF_TYPE.value,
                 },
-                txn_id=transaction,
             )
-            deleted += len(results or [])
         if deleted:
             self.logger.info(
                 f"Swept {deleted} orphan type document(s) for org {org_id}"
@@ -16659,6 +16708,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         except Exception as e:
             first_error = e
         try:
+            # The delete's notes: no step of it needs them once the app is gone.
+            await self._drop_notes(connector_id)
+        except Exception as e:
+            first_error = first_error or e
+        try:
             removed += await self._delete_record_group_links(groups)
         except Exception as e:
             first_error = first_error or e
@@ -16687,19 +16741,22 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             RETURN removed
         """
         total = 0
-        while True:
-            rows = await self.http_client.execute_aql(
-                query=query,
-                bind_vars={
-                    "@links": CollectionNames.RECORD_LINKS.value,
-                    "groups": record_group_ids,
-                    "batch": _LINK_DELETE_BATCH,
-                },
-            )
-            deleted = int(rows[0]) if rows else 0
-            total += deleted
-            if deleted < _LINK_DELETE_BATCH:
-                return total
+        # A source can have a group per thread or per case: a bounded number of them per statement too.
+        for start in range(0, len(record_group_ids), _LINK_GROUPS_PER_STATEMENT):
+            while True:
+                rows = await self.http_client.execute_aql(
+                    query=query,
+                    bind_vars={
+                        "@links": CollectionNames.RECORD_LINKS.value,
+                        "groups": record_group_ids[start:start + _LINK_GROUPS_PER_STATEMENT],
+                        "batch": _LINK_DELETE_BATCH,
+                    },
+                )
+                deleted = int(rows[0]) if rows else 0
+                total += deleted
+                if deleted < _LINK_DELETE_BATCH:
+                    break
+        return total
 
     async def _sweep_writes_during_delete(
         self, connector_id: str, record_group_ids: Sequence[str] = (),
@@ -16740,55 +16797,80 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     async def _count_connector_blocks_and_stage_states(
         self, connector_id: str, record_group_ids: list[str] | None = None,
     ) -> int:
-        bind_vars: dict[str, Any] = {
-            "@blocks": CollectionNames.BLOCKS.value,
-            "@states": CollectionNames.STAGE_STATES.value,
-            "connector_id": connector_id,
-        }
-        links = ""
-        if record_group_ids:
-            links = "+ LENGTH(FOR e IN @@links FILTER e.recordGroupId IN @groups RETURN 1)"
-            bind_vars |= {"@links": CollectionNames.RECORD_LINKS.value, "groups": record_group_ids}
         rows = await self.http_client.execute_aql(
-            query=f"""
+            query="""
             RETURN LENGTH(FOR b IN @@blocks FILTER b.connectorId == @connector_id RETURN 1)
                 + LENGTH(FOR s IN @@states FILTER s.connectorId == @connector_id RETURN 1)
-                {links}
             """,
-            bind_vars=bind_vars,
+            bind_vars={
+                "@blocks": CollectionNames.BLOCKS.value,
+                "@states": CollectionNames.STAGE_STATES.value,
+                "connector_id": connector_id,
+            },
         )
-        return int(rows[0]) if rows else 0
+        left = int(rows[0]) if rows else 0
+        groups = record_group_ids or []
+        for start in range(0, len(groups), _LINK_GROUPS_PER_STATEMENT):
+            rows = await self.http_client.execute_aql(
+                query="RETURN LENGTH(FOR e IN @@links FILTER e.recordGroupId IN @groups RETURN 1)",
+                bind_vars={"@links": CollectionNames.RECORD_LINKS.value, "groups": groups[start:start + _LINK_GROUPS_PER_STATEMENT]},
+            )
+            left += int(rows[0]) if rows else 0
+        return left
 
     async def _delete_stage_states_by_connector_id(
         self, transaction: str | None, connector_id: str
     ) -> tuple[int, bool]:
         """Delete a connector's stage states in bounded batches, inside *transaction*.
 
-        Each statement returns one count, not a row per removed document.
+        The states of content that another connector of the org still holds go to that connector instead: without them
+        its copies read as content no stage ever saw, and end without the classification they wait for. A statement
+        returns the removed states as a count, and only the shared ones as rows.
         """
-        query = """
-        FOR doc IN @@collection
-            FILTER doc.connectorId == @connector_id
-            LIMIT @batch
-            REMOVE doc IN @@collection
-            COLLECT WITH COUNT INTO removed
-            RETURN removed
+        pin_hint = await self._records_index_hint(_PINNED_INDEX_FIELDS)
+        query = f"""
+        LET page = (
+            FOR doc IN @@collection
+                FILTER doc.connectorId == @connector_id
+                LIMIT @batch
+                LET heir = FIRST(
+                    FOR r IN @@records {pin_hint}
+                        FILTER r.virtualRecordId == doc.virtualRecordId AND r.orgId == doc.orgId
+                        FILTER r.connectorId != null AND r.connectorId != @connector_id
+                        LIMIT 1
+                        RETURN r.connectorId
+                )
+                RETURN {{key: doc._key, heir}}
+        )
+        LET removed = (FOR p IN page FILTER p.heir == null REMOVE p.key IN @@collection RETURN 1)
+        RETURN {{removed: LENGTH(removed), shared: (FOR p IN page FILTER p.heir != null RETURN p)}}
         """
+        states = {"@collection": CollectionNames.STAGE_STATES.value}
+        bind_vars = {
+            **states, "@records": CollectionNames.RECORDS.value,
+            "connector_id": connector_id, "batch": _STAGE_STATE_DELETE_BATCH,
+        }
         total = 0
         try:
             while True:
-                rows = await self.http_client.execute_aql(
-                    query=query,
-                    bind_vars={
-                        "@collection": CollectionNames.STAGE_STATES.value,
-                        "connector_id": connector_id,
-                        "batch": _STAGE_STATE_DELETE_BATCH,
-                    },
-                    txn_id=transaction,
-                )
-                deleted = int(rows[0]) if rows else 0
-                total += deleted
-                if deleted < _STAGE_STATE_DELETE_BATCH:
+                try:
+                    rows = await self.http_client.execute_aql(query=query, bind_vars=bind_vars, txn_id=transaction)
+                except Exception as refused:
+                    # The forced index was dropped after its name was found: nothing ran, so go on without the hint.
+                    if not pin_hint or getattr(refused, "error_num", None) != self._FORCED_HINT_REFUSED:
+                        raise
+                    self._forget_records_index(_PINNED_INDEX_FIELDS)
+                    query, pin_hint = query.replace(pin_hint, ""), ""
+                    continue
+                removed, shared = (int(rows[0]["removed"]), rows[0]["shared"]) if rows else (0, [])
+                if shared:
+                    await self.http_client.execute_aql(
+                        query="FOR s IN @shared UPDATE s.key WITH {connectorId: s.heir} IN @@collection",
+                        bind_vars={**states, "shared": shared},
+                        txn_id=transaction,
+                    )
+                total += removed
+                if removed + len(shared) < _STAGE_STATE_DELETE_BATCH:
                     return (total, True)
         except Exception as e:
             if self.is_write_conflict(e):
@@ -17052,6 +17134,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         This method dynamically discovers and deletes all edges connected to nodes,
         making it future-proof when new collections/edges are added.
 
+        Without a caller's transaction everything but the app goes first, in small steps that
+        each commit on their own (``_empty_connector``): one transaction over all of a large
+        connector is refused for its size, at every retry. The flow below then removes what was
+        written meanwhile, and the app, in one short transaction; a call that failed is finished
+        by the next one. With a caller's transaction the flow below is the whole delete.
+
         Flow:
         1. Collect all node IDs (records, record groups, roles, groups, drives, app)
         2. Get all edge collections from the graph definition
@@ -17075,13 +17163,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             Dict with success status, deletion counts, and virtualRecordIds for Qdrant
         """
         created_transaction = False
-        destructive_started = False
+        # Until the notes were read, an earlier attempt may have deleted something.
+        emptied = Emptied(started=transaction is None)
         try:
             self.logger.info(f"Starting connector instance deletion for {connector_id}")
 
             # Step 1: Verify connector exists
-            connector = await self.get_document(connector_id, CollectionNames.APPS.value, transaction=transaction)
-            if not connector:
+            connector = await self.get_document(
+                connector_id, CollectionNames.APPS.value, transaction=transaction, raise_on_error=True,
+            )
+            # This store does not scope the read by org: another org's connector is a missing one, as on PostgreSQL.
+            if not connector or connector.get("orgId") not in (None, "", org_id):
                 return {
                     "success": False,
                     "error": f"Connector instance {connector_id} not found"
@@ -17093,12 +17185,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             # the whole point on a connector with millions of records.
             needs_virtual_record_ids = not can_use_membership_cleanup(connector)
 
+            if transaction is None:
+                await self._empty_connector(
+                    connector_id, org_id, emptied, keep_virtual_record_ids=needs_virtual_record_ids,
+                )
+
             # Step 2: Collect all entities for this connector
             collected = await self.collect_connector_entities(
                 connector_id,
                 transaction,
                 include_virtual_record_ids=needs_virtual_record_ids,
             )
+
+            named_groups = collected["record_group_keys"]
+            if transaction is None:
+                # What went in steps, in this call or an earlier one, is known from the notes alone.
+                named_groups = list(dict.fromkeys([*await self._noted_ids(connector_id, RECORD_GROUP_IDS), *named_groups]))
+                if needs_virtual_record_ids:
+                    collected["virtual_record_ids"] = list(dict.fromkeys(
+                        [*await self._noted_ids(connector_id, VIRTUAL_RECORD_IDS), *collected["virtual_record_ids"]]
+                    ))
 
             # Step 3: Get all edge collections from graph definition
             edge_collections = await self._get_all_edge_collections()
@@ -17114,6 +17220,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             if not isoftype_collect_success:
                 return {
                     "success": False,
+                    "partial": emptied.started,
                     "error": "Failed to collect isOfType targets. Cannot safely delete type nodes (files, mails, etc.)."
                 }
 
@@ -17129,7 +17236,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             # is removed by the sweep after the node transaction commits.
             self.logger.debug(f"Deleting edges for connector {connector_id} (non-transactional)")
             # Even a caller's transaction cannot roll these edges back.
-            destructive_started = True
+            emptied.started = True
             deleted_edges, failed_edge_collections = await self._delete_edges_by_connector_id(
                 None,  # No transaction - run each query independently
                 connector_id,
@@ -17328,6 +17435,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     # All operations succeeded completely - commit the transaction
                     if created_transaction:
                         await self.commit_transaction(transaction)
+                        transaction = None      # over: a cancel from here on has nothing to roll back
 
                     # A sync that did not stop in time can commit a record after the
                     # collect above. One more pass removes those, then the sweeps.
@@ -17340,17 +17448,24 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                     if created_transaction:
                         # An edge written after the edge pass (a straggling sync) now points at a deleted node.
                         try:
-                            await self._remove_edges_of_nodes(None, [
+                            await self._clear_edges([
+                                *emptied.node_ids,
                                 *(f"{coll}/{key}" for coll, field in (
                                     (CollectionNames.RECORDS.value, "record_keys"),
                                     (CollectionNames.RECORD_GROUPS.value, "record_group_keys"),
                                     (CollectionNames.ROLES.value, "role_keys"), (CollectionNames.GROUPS.value, "group_keys"),
                                 ) for key in collected[field]),
                                 f"{CollectionNames.APPS.value}/{connector_id}",
-                            ], edge_collections)
+                            ])
                         except Exception as sweep_err:
                             error_class.log_failure(self.logger, "graph.provider.step_failed", sweep_err, include_error_text=False,
                                                     op="delete_connector_instance", step="late_edge_sweep",
+                                                    connector_id=connector_id)
+                        try:      # on its own: only ``emptied`` still has these labels
+                            await self._put_linked_labels_back(emptied)
+                        except Exception as labels_err:
+                            error_class.log_failure(self.logger, "graph.provider.step_failed", labels_err, include_error_text=False,
+                                                    op="delete_connector_instance", step="linked_labels_back",
                                                     connector_id=connector_id)
                         try:
                             late_rows = await self.http_client.execute_aql(
@@ -17372,7 +17487,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                                 self.logger.warning(
                                     f"Connector {connector_id} gained {len(late_keys)} record(s) during delete; removing them"
                                 )
-                                await self.delete_nodes_and_edges(late_keys, CollectionNames.RECORDS.value)
+                                for start in range(0, len(late_keys), self._delete_page_size):
+                                    await self.delete_nodes_and_edges(
+                                        late_keys[start:start + self._delete_page_size], CollectionNames.RECORDS.value,
+                                    )
                                 deleted_records += len(late_keys)
                                 vrids = collected.get("virtual_record_ids")
                                 if needs_virtual_record_ids and isinstance(vrids, list):
@@ -17389,17 +17507,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                             error_class.log_failure(self.logger, "graph.provider.step_failed", late_err, include_error_text=False,
                                                     op="delete_connector_instance", step="late_write_removal",
                                                     connector_id=connector_id)
-                        leftover = await self._sweep_writes_during_delete(
-                            connector_id, collected["record_group_keys"],
-                        )
+                        leftover = await self._sweep_writes_during_delete(connector_id, named_groups)
                         try:
-                            orphan_types = await self._sweep_orphan_type_docs_for_org(org_id)
+                            if emptied.may_leave_type_documents(connector, deleted_records):
+                                orphan_types = await self._sweep_orphan_type_docs_for_org(org_id)
                         except Exception as sweep_err:
                             error_class.log_failure(self.logger, "graph.provider.step_failed", sweep_err, include_error_text=False,
                                                     op="delete_connector_instance", step="orphan_type_sweep",
                                                     connector_id=connector_id)
                         try:
-                            if taxonomy_collect_success:
+                            if taxonomy_collect_success and taxonomy_targets:
                                 orphan_labels = await self.delete_unlinked_taxonomy_nodes(
                                     org_id, taxonomy_targets
                                 )
@@ -17420,7 +17537,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         f"isOfType targets: {deleted_isoftype}"
                     )
 
-                    return {
+                    return emptied.add_to({
                         "success": True,
                         "deleted_records_count": deleted_records,
                         "deleted_record_groups_count": deleted_rg,
@@ -17436,7 +17553,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         # The connector's own record groups went with it. A point
                         # shared with a live connector survives the purge, so the
                         # cleanup needs these to strip them from recordGroupIds.
-                        "record_group_ids": collected["record_group_keys"],
+                        "record_group_ids": named_groups,
                         "vector_membership_backfilled": bool(
                             connector.get("vectorMembershipBackfilled", False)
                         ),
@@ -17448,10 +17565,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         # Blocks or stage states were still there when the delete returned; the
                         # late-write sweep removes them.
                         "cleanupPending": leftover != 0,
-                    }
+                    })
 
-                except Exception as tx_error:
-                    if created_transaction:
+                except BaseException as tx_error:      # a cancel too: the server keeps an open transaction's locks for a minute
+                    if created_transaction and transaction is not None:
                         try:
                             await self.rollback_transaction(transaction)
                         except Exception as abort_error:
@@ -17473,7 +17590,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                                     op="delete_connector_instance", connector_id=connector_id)
             return {
                 "success": False,
-                "partial": destructive_started,
+                "partial": emptied.started,
                 "error": f"Failed to delete connector instance: {str(e)}"
             }
 

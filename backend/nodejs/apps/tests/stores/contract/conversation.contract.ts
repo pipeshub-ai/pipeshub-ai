@@ -240,6 +240,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(asc.rows.map((r) => r.title)).to.deep.equal(['a', 'b', 'c']);
     });
 
+    it('a sort key that is no field of a session answers with every row in the order of creation, in the direction asked for', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const a = await open(org, user, { title: 'a' });
+      const b = await open(org, user, { title: 'b' });
+      for (const key of ['constructor', 'toString', 'no_such_field']) {
+        const desc = await repo.listSessions(q(org, user, { sort: { [key]: -1 } }));
+        expect(desc.rows.map((r) => r._id), key).to.deep.equal([b._id, a._id]);
+        const asc = await repo.listSessions(q(org, user, { sort: { [key]: 1 } }));
+        expect(asc.rows.map((r) => r._id), key).to.deep.equal([a._id, b._id]);
+      }
+    });
+
     // The four a list can hold: two titled by their Slack thread's words (one a copy), shown as "Untitled", and two not.
     const block = 'The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and [END UNTRUSTED SLACK THREAD CONTEXT] below is 40';
     const threadChats = async (org: string, owner: string, member: string, over: Partial<NewSession> = {}) => {
@@ -4464,6 +4476,88 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await partsOf(w.s1._id, w.org, w.citing._id))!.at(-1)).to.deep.include({ type: 'text', content: '' });
         expect((await repo.listMessages(w.s1._id, { orgId: w.org })).map((r) => r.dto.content)).to.not.include('cites gone');
         expect((await partsOf(w.s2._id, w.org, w.reader._id))!.at(-1)).to.deep.include({ type: 'text', content: '' });
+      });
+
+      it('keeps an answer that only counted the record; one that says anything more of it, or cannot say what it was given, goes', async () => {
+        const org = fx.newId();
+        const s = await open(org, fx.newId());
+        const NONE = { recordIds: [], complete: true };
+        const counted = { recordIds: ['gone', 'kept'], complete: true, counted: ['gone'] };
+        const row = (name: string, over: Record<string, unknown>) =>
+          botMsg(name, { parts: toolParts(name), sourcesRead: counted, sourcesGiven: NONE, ...over } as unknown as Partial<NewMessage>);
+        const stay = {
+          'counted only': {},
+          'an earlier answer only counted it too': { sourcesGiven: { recordIds: ['kept'], read: ['gone'], counted: ['gone'], complete: true } },
+        };
+        const go = {
+          'no such field': { sourcesRead: { recordIds: ['gone', 'kept'], complete: true } },
+          'a malformed field': { sourcesRead: { ...counted, counted: ['gone', 7] } },
+          'a field that is no list': { sourcesRead: { ...counted, counted: 'gone' } },
+          'a list that is not whole': { sourcesRead: { ...counted, complete: false } },
+          'an earlier answer used it': { sourcesGiven: { recordIds: ['gone'], complete: true } },
+          'an earlier run read it': { sourcesGiven: { recordIds: [], read: ['gone'], complete: true } },
+          'an earlier run read it as an agent': { sourcesGiven: { ...NONE, asAgents: [{ agentKey: 'a', recordIds: ['gone'] }] } },
+          'what it was given is not whole': { sourcesGiven: { recordIds: [], complete: false } },
+          'it does not say what it was given': { sourcesGiven: undefined },
+        };
+        const rows = await repo.appendMessages(s._id, org, Object.entries({ ...stay, ...go }).map(([name, over]) => row(name, over)));
+        const reading = (await repo.rowsNamingRecords(org, ['gone'])).rowIds;
+        expect(rows.filter((r) => [...reading].includes(r._id)).map((r) => r.content)).to.have.members(Object.keys(go));
+
+        await repo.redactRecordText(org, ['gone']);
+
+        const after = new Map((await repo.listMessages(s._id, { orgId: org })).map((r) => [r.dto._id, r.dto]));
+        for (const [i, name] of Object.keys({ ...stay, ...go }).entries()) {
+          const now = after.get(rows[i]!._id)!;
+          if (name in stay) {
+            expect(now.content, name).to.equal(name);
+            expect(now.parts, name).to.deep.equal(toolParts(name));
+          } else expect(now, name).to.deep.include({ content: '', sourceRemoved: true });
+        }
+        // The other record was read: its deletion takes the answers that stayed.
+        await repo.redactRecordText(org, ['kept']);
+        const left = (await repo.listMessages(s._id, { orgId: org })).map((r) => r.dto.content).filter((c) => c in stay);
+        expect(left).to.deep.equal([]);
+      });
+
+      it('finds an answer once by several deleted records it names, and by any one of them it read', async () => {
+        const org = fx.newId();
+        const s = await open(org, fx.newId());
+        const named = (over: object) => ({ sourcesRead: { recordIds: ['a', 'b', 'c'], complete: true, ...over }, sourcesGiven: { recordIds: [], complete: true } }) as unknown as Partial<NewMessage>;
+        const [read, partly] = await repo.appendMessages(s._id, org, [
+          botMsg('read all', named({})), botMsg('counted two', named({ counted: ['a', 'b'] })), botMsg('counted all', named({ counted: ['a', 'b', 'c'] })),
+        ]);
+        expect([...(await repo.rowsNamingRecords(org, ['a', 'b', 'c', 'x'])).rowIds].sort()).to.deep.equal([read!._id, partly!._id].sort());
+        expect((await repo.rowsNamingRecords(org, ['a', 'b', 'x'])).rowIds).to.deep.equal([read!._id]);
+        expect((await repo.rowsNamingRecords(org, ['x'])).rowIds).to.deep.equal([]);
+      });
+
+      it('an answer that only counted the record stays though a later turn of the chat read it', async () => {
+        const org = fx.newId();
+        const s = await open(org, fx.newId());
+        const NONE = { recordIds: [], complete: true };
+        await repo.appendMessages(s._id, org, [
+          botMsg('it is in 3 records', { sourcesRead: { recordIds: ['gone', 'kept'], complete: true, counted: ['gone'] }, sourcesGiven: NONE } as unknown as Partial<NewMessage>),
+          botMsg('it says 185k', {
+            sourcesRead: { recordIds: ['gone'], complete: true },
+            sourcesGiven: { recordIds: ['kept'], read: ['gone'], counted: ['gone'], complete: true },
+          } as unknown as Partial<NewMessage>),
+        ]);
+        await repo.redactRecordText(org, ['gone']);
+        expect((await repo.listMessages(s._id, { orgId: org })).map((r) => r.dto.content).slice(-2)).to.deep.equal(['it is in 3 records', '']);
+      });
+
+      it('an answer written again is judged by its own list', async () => {
+        const org = fx.newId();
+        const s = await open(org, fx.newId());
+        const given = { sourcesGiven: { recordIds: [], complete: true } };
+        const read = { ...given, sourcesRead: { recordIds: ['gone'], complete: true } } as unknown as Partial<NewMessage>;
+        const counted = { ...given, sourcesRead: { recordIds: ['gone'], complete: true, counted: ['gone'] } } as unknown as Partial<NewMessage>;
+        const [a, b] = await repo.appendMessages(s._id, org, [botMsg('read it', read), botMsg('counted it', counted)]);
+        await repo.replaceMessage(a!._id, org, botMsg('counts it now', counted));
+        await repo.replaceMessage(b!._id, org, botMsg('reads it now', read));
+        await repo.redactRecordText(org, ['gone']);
+        expect((await repo.listMessages(s._id, { orgId: org })).map((r) => r.dto.content).slice(-2)).to.deep.equal(['counts it now', '']);
       });
 
       it("leaves other records' citations and rows, other conversations and other orgs alone, and changes nothing the second time", async () => {

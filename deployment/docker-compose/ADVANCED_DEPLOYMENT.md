@@ -1193,6 +1193,23 @@ Off when blank. Set it in `.env`, then run `docker compose up -d`.
 |---|---|
 | `HIDE_EMAIL` | `true` leaves the email address of other people out of every user list and profile the API returns. |
 
+### History kept by etcd
+
+Only with `KV_STORE_TYPE=etcd`. etcd keeps the old versions of every setting, deleted ones and their (encrypted)
+credentials too. The `etcd` service drops them once an hour, keeping the last hour's (`--auto-compaction-retention 1h`),
+so a deleted value can be read for one to two hours more. An install from before this setting drops its whole old history
+an hour after the first start with it. There is nothing to do.
+
+- The file on disk does not shrink, the freed space is used again. To give it back once:
+  `docker compose exec etcd etcdctl --endpoints=https://localhost:2379 --cacert=/tls/ca.crt --cert=/tls/tls.crt --key=/tls/tls.key defrag`
+  (etcd answers nothing while it runs, a few seconds). It also takes the old values out of the data file; the
+  write-ahead log beside it keeps them until etcd rotates it.
+- In a Compose file whose etcd has no TLS (`docker-compose.prod-legacy.yml`, the hot-reload files) the command is
+  `docker compose exec etcd etcdctl --endpoints=http://localhost:2379 defrag`.
+- If etcd already refuses writes (`mvcc: database space exceeded`), run that command after the first compaction, and then
+  once more with `alarm disarm` in place of `defrag`.
+- **Your own etcd** (outside this file): set `--auto-compaction-retention=1h` there.
+
 ### Data of a deleted organization
 
 Deleting an organization ends all access to it at once and cannot be undone. Its stored data (documents, search index,

@@ -330,6 +330,29 @@ describe('GoogleCloudStorageAdapter', () => {
     expect(data).to.equal('https://storage.googleapis.com/bucket/a%20b/c.txt')
   })
 
+  it('deletes a page of a folder before it lists the next', async () => {
+    // The list of a large connector's folder alone would fill the heap.
+    const steps: string[] = []
+    const stored = (name: string) => ({
+      name,
+      delete: async () => { steps.push(`delete ${name}`) },
+    })
+    const getFiles = async ({ prefix, pageToken }: { prefix: string; pageToken?: string }) => {
+      steps.push(`list ${prefix} ${pageToken ?? 'from the start'}`)
+      return pageToken === undefined
+        ? [[stored('dir/a'), stored('dir/b')], { pageToken: 'after-b' }]
+        : [[stored('dir/c')], null]
+    }
+    const bucket = { file: stored, getFiles }
+    const client = { bucket: () => bucket } as unknown as Storage
+
+    await new GoogleCloudStorageAdapter(SETTINGS, client).deleteTree('dir')
+
+    expect(steps).to.deep.equal([
+      'list dir/ from the start', 'delete dir/a', 'delete dir/b', 'list dir/ after-b', 'delete dir/c', 'delete dir',
+    ])
+  })
+
   it('lists one page and returns its cursor', async () => {
     const getFiles = sinon.stub().resolves([[{ name: 'p/a', metadata: { size: '3', md5Hash: md5Base64 } }], { pageToken: 'n' }])
     const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient({}, { getFiles }).client)

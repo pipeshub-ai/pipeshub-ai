@@ -59,9 +59,14 @@ export interface Toast {
    * for a notice the reader did not ask for: far enough from the edge to leave the page's header and footer buttons free.
    */
   placement?: ToastPlacement;
+  /**
+   * Toasts on one topic follow each other: a new one takes the place of the one before, its Undo included, so Undo takes back
+   * what the reader did last. Without a topic a toast waits for an Undo that shows.
+   */
+  topic?: string;
   createdAt: number;                // Timestamp for ordering
   isExiting?: boolean;              // For exit animation
-  /** Raised while an Undo toast showed; it comes up, in order, once that one has gone. */
+  /** Raised while an Undo toast showed, or news that made way for the reader's own toast; it comes up, in order, once that one has gone. */
   isWaiting?: boolean;
   /**
    * Called once, with the reason, when the toast ends by any route (see `ToastCloseReason`). Held outside the immer state, like
@@ -79,6 +84,7 @@ export interface ToastOptions {
   duration?: number | null;         // Override default duration
   contentLayout?: 'default' | 'expanded';
   placement?: ToastPlacement;
+  topic?: string;
   onClose?: (reason: ToastCloseReason) => void;
 }
 
@@ -321,11 +327,11 @@ function exitMs(): number {
   return raw.endsWith('ms') ? value : value * 1000;
 }
 
-// A toast with an action (Undo, View) is never replaced: the reader could lose
-// the only way back from what they just did. While one with a clock shows,
-// later toasts stay in the store marked `isWaiting`, and come up in order, one
-// at a time, once it has gone. One with no clock (an outage) holds nothing
-// back, or they would wait for good.
+// A toast with an action (Undo, View) is never replaced, but by the next one on
+// its topic: the reader could lose the only way back from what they just did.
+// While one with a clock shows, later toasts stay in the store marked
+// `isWaiting`, and come up in order, one at a time, once it has gone. One with
+// no clock (an outage) holds nothing back, or they would wait for good.
 //
 // An error is never replaced by another notice. It shows at once, beside the
 // others, while there is a place for it; further errors wait and come up, oldest
@@ -363,6 +369,11 @@ function sameFailure(error: Toast, toasts: Toast[]): Toast | undefined {
     (t) => t.id !== error.id && !t.isExiting && isError(t) && !carriesItsOwn(t) && failureOf(t) === failureOf(error),
   );
 }
+
+// News of something elsewhere that its link opens ("Answer ready"). Nobody
+// pressed anything for it, so it holds up other news only: it makes way for the
+// reader's own toasts, and comes up again after them.
+const isNews = (t: Toast) => t.variant === 'info' && Boolean(t.action?.href);
 
 /** Whether a toast is on screen or waiting for its turn. */
 export function isToastActive(id: string): boolean {
@@ -430,19 +441,37 @@ export const useToastStore = create<ToastStore>()(
           duration,
         };
 
-        const { toasts } = get();
-        const same = sameFailure(toast, toasts);
+        const same = sameFailure(toast, get().toasts);
         if (same) {
           get().renewToast(same.id, { description: toast.description });
           return same.id;
         }
-        const waits =
-          !hasPlaceFor(toast, toasts) || (!isError(toast) && toasts.some((t) => holdsOthers(t) || isQueued(t, toasts)));
-        if (waits) {
+        const before = toast.topic ? get().toasts.find((t) => !t.isExiting && t.topic === toast.topic) : undefined;
+        if (before && !before.isWaiting) {
+          get().presentToast(toast);
+          return id;
+        }
+        if (before) get().removeToast(before.id);
+
+        const { toasts } = get();
+        // News the reader points at stays: their press must not land on a card that took its place.
+        const makesWay = (t: Toast) => !isNews(toast) && isNews(t) && (t.isWaiting || !isHeld(t.id));
+        const holdsUp = (t: Toast) => !makesWay(t) && (holdsOthers(t) || isQueued(t, toasts));
+        if (!hasPlaceFor(toast, toasts) || (!isError(toast) && toasts.some(holdsUp))) {
           set((state) => {
-            state.toasts.push({ ...toast, isWaiting: true });
+            const firstNews = state.toasts.findIndex((t) => t.isWaiting && makesWay(t));
+            state.toasts.splice(firstNews === -1 ? state.toasts.length : firstNews, 0, { ...toast, isWaiting: true });
           });
           return id;
+        }
+        // An error and a pinned notice have a card of their own beside it.
+        const news = isError(toast) || isPinned(toast) ? undefined : toasts.find((t) => holdsOthers(t) && makesWay(t));
+        if (news) {
+          scheduleRemoval(news.id, null, () => {});
+          set((state) => {
+            const shown = state.toasts.find((t) => t.id === news.id);
+            if (shown) shown.isWaiting = true;
+          });
         }
         get().presentToast(toast);
         return id;
@@ -451,8 +480,8 @@ export const useToastStore = create<ToastStore>()(
       presentToast: (toast) => {
         const { id, duration } = toast;
         const showing = get().toasts.filter(isShowing);
-        // The newest toast takes the place of the one showing, unless that one is an error or has an action. A
-        // loading toast is remembered so its outcome can still be shown.
+        // The newest toast takes the place of the one showing, unless that one is an error or has an action and is not on
+        // its topic. A loading toast is remembered so its outcome can still be shown.
         // The replaced toasts' `onClose` calls wait until the new one is in place: a handler that raises a toast of its own, or clears them all,
         // then meets the new toast like any other, not a store that is about to get one.
         const outer = deferredCloses;
@@ -460,7 +489,7 @@ export const useToastStore = create<ToastStore>()(
         deferredCloses = owed;
         try {
           showing
-            .filter((t) => !isKept(t) && !isError(t))
+            .filter((t) => (!isKept(t) && !isError(t)) || (toast.topic !== undefined && t.topic === toast.topic))
             .forEach((t) => {
               if (t.variant === 'loading') {
                 const { id: replacedId, createdAt: _createdAt, isExiting: _isExiting, isWaiting: _isWaiting, ...fields } = t;

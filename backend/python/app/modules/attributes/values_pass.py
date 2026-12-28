@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from app.config.constants.arangodb import CollectionNames
 from app.modules.attributes.claims import (
@@ -46,8 +46,9 @@ MAX_VALUE_PASSES = 4
 
 
 def assign_chunks(keys: Iterable[str], assigned: Mapping[str, int]) -> dict[str, int]:
-    """The chunk of every key: ``assigned`` (a key's chunk from an earlier save) is kept; a new key goes to the last
-    chunk with room, then to a new chunk, up to ``MAX_VALUE_PASSES``. A key that fits nowhere is left out."""
+    """The chunk of every key: ``assigned`` (a key's chunk from an earlier save) is kept; a new key goes to the lowest
+    chunk with room, up to ``MAX_VALUE_PASSES``. A key that fits nowhere is left out. Lowest, because chunk 1 rides the
+    sync's own list request: a place there costs no request of its own."""
     out: dict[str, int] = {}
     sizes: dict[int, int] = {}
     ordered = list(dict.fromkeys(keys))
@@ -59,9 +60,8 @@ def assign_chunks(keys: Iterable[str], assigned: Mapping[str, int]) -> dict[str,
     for key in ordered:
         if key in out:
             continue
-        last = max(sizes, default=1)
-        chunk = last if sizes.get(last, 0) < CHUNK_SIZE else last + 1
-        if chunk > MAX_VALUE_PASSES:
+        chunk = next((c for c in range(1, MAX_VALUE_PASSES + 1) if sizes.get(c, 0) < CHUNK_SIZE), None)
+        if chunk is None:
             continue
         out[key] = chunk
         sizes[chunk] = sizes.get(chunk, 0) + 1
@@ -170,13 +170,21 @@ class PassStats:
     cas_retries: int = 0
 
 
+class ClaimWriter(Protocol):
+    """What writes a chunk's claims for a connector: the data store's ``write_claim_chunk``."""
+
+    async def write_claim_chunk(self, connector_id: str, chunk: int, chunk_keys: Sequence[str],
+                                reads: Sequence[ChunkRead]) -> Any: ...  # noqa: ANN401
+
+
 async def run_chunk_pass(
-    graph: IGraphDBProvider,
+    graph: IGraphDBProvider | None,
     chunk: int,
     chunk_keys: Sequence[str],
     fetch_page: Callable[[str | None], Awaitable[tuple[Sequence[ChunkRead], str | None]]],
     *,
     connector_id: str,
+    writer: ClaimWriter | None = None,
 ) -> PassStats:
     """One pass of ``chunk`` (2 to ``MAX_VALUE_PASSES``; chunk 1 rides the basic sync): ``fetch_page(cursor)`` is one source
     call answering the page's reads and the next cursor (``None`` after the last page); each page is written before the
@@ -192,8 +200,10 @@ async def run_chunk_pass(
         stats.api_calls += 1
         stats.records += len(reads)
         if reads:
-            outcome = await write_chunk(graph, CollectionNames.RECORDS.value, chunk, chunk_keys, reads,
-                                        connector_id=connector_id, api_calls=1)
+            # A connector passes its data store: it holds no graph client of its own.
+            outcome = (await writer.write_claim_chunk(connector_id, chunk, chunk_keys, reads) if writer is not None
+                       else await write_chunk(graph, CollectionNames.RECORDS.value, chunk, chunk_keys, reads,
+                                              connector_id=connector_id, api_calls=1))
             stats.written += len(outcome.written)
             stats.missing += len(outcome.missing)
             stats.cas_retries += outcome.cas_retries

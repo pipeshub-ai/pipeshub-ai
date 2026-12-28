@@ -30,6 +30,11 @@ on:
       - 'backend/python/app/connectors/core/sync/resume_claim.py'
       - 'backend/python/app/connectors/core/sync/sync_runner.py'
       - 'backend/python/app/connectors/services/event_service.py'
+      # The connector delete on PostgreSQL (tests/integration/graph_db/postgres/test_connector_delete_pg.py).
+      - 'backend/python/app/connectors/services/connector_delete_request.py'
+      - 'backend/python/app/connectors/services/storage_release.py'
+      - 'backend/python/tests/integration/graph_db/connector_delete_contract.py'
+      - 'backend/python/tests/support/connector_delete_world.py'
       - 'backend/python/app/connectors_main.py'
       - 'backend/python/tests/integration/coordination/resume_legs.py'
       - 'backend/python/tests/support/resume_*.py'
@@ -196,9 +201,10 @@ on:
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_accessible_containers_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
-      # The deletion log, claim write and projection feed suites on PostgreSQL (shard 4), and the attribute code the claim writes go through.
+      # The deletion log, claim write, attrRev write cost and projection feed suites on PostgreSQL (shard 4), and the attribute code the claim writes go through.
       - 'backend/python/tests/integration/graph_db/test_deletion_log_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_claim_writes_real_backends.py'
+      - 'backend/python/tests/integration/graph_db/test_attr_rev_write_cost_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_projection_feed_real_backends.py'
       - 'backend/python/app/modules/attributes/**'
       # postgres/test_drive_simulated_sync_pg.py runs cases of this file against the simulated Google Drive.
@@ -308,7 +314,7 @@ jobs:
       fail-fast: false
       matrix:
         # On a pull request PostgreSQL 17 runs only the shards that hold the plan tests (EXPLAIN-based index-seek and no-scan gates, in the files that
-        # run EXPLAIN or read plan_gate): shards 1 to 6 (shard 1 the pinned plan gates, 2 also tests/integration/pg_runtime). The plan
+        # run EXPLAIN or read plan_gate): shards 1 to 6 (shard 1 the pinned plan gates, 2 and 3 also tests/integration/pg_runtime). The plan
         # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 6 and nowhere else, whatever the durations say, and shard-times
         # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
         # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
@@ -376,7 +382,7 @@ jobs:
           requirements/install.sh dev --project . --editable
 
       - name: Python database runtime (tests/integration/db)
-        if: ${{ matrix.shard == 2 }}
+        if: ${{ matrix.shard == 5 }}
         working-directory: backend/python
         env:
           KERNEL_TEST_PG_BINS: ${{ env.PG_BIN }}
@@ -403,11 +409,12 @@ jobs:
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-runtime.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --junitxml="$RUNNER_TEMP/py-runtime-junit.xml"
 
+      # The suite of the step above a second time, as long as the first: in shard 3, so that no shard runs both (SHARD_EXTRA_SECONDS).
       - name: Python runtime stores with key-value access by prefix in shadow, nothing outside a role's prefixes
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 2 }}
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 3 }}
         working-directory: backend/python
         run: |
-          # the step above runs on the default, enforce, where a read outside a role's prefixes finds nothing instead of failing; in
+          # shard 2 runs the suite on the default, enforce, where a read outside a role's prefixes finds nothing instead of failing; in
           # shadow every such access is admitted and written to the server log, so the same suite must log none. The one test that
           # writes outside the kv role's prefixes on purpose (it checks the shadow behaviour) is left out.
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
@@ -480,15 +487,15 @@ jobs:
           python -m pytest "${lic[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/licence-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/licence-junit.xml" --collected "$RUNNER_TEMP/licence.collected"
 
-      # The deletion log, claim write and projection feed suites run once on each graph store: backend-matrix.yml runs their Neo4j and ArangoDB cases,
+      # The deletion log, claim write, attrRev write cost and projection feed suites run once on each graph store: backend-matrix.yml runs their Neo4j and ArangoDB cases,
       # this their PostgreSQL ones. About two minutes, counted in SHARD_EXTRA_SECONDS (scripts/pg_runtime_shards.py).
-      - name: PostgreSQL deletion log, claim write and projection feed suites
+      - name: PostgreSQL deletion log, claim write, attrRev write cost and projection feed suites
         if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 4 }}
         working-directory: backend/python
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_claims)"
-          sel=(tests/integration/graph_db/test_deletion_log_real_backends.py tests/integration/graph_db/test_claim_writes_real_backends.py tests/integration/graph_db/test_projection_feed_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          sel=(tests/integration/graph_db/test_deletion_log_real_backends.py tests/integration/graph_db/test_claim_writes_real_backends.py tests/integration/graph_db/test_attr_rev_write_cost_real_backends.py tests/integration/graph_db/test_projection_feed_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/claims.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/claims-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/claims-junit.xml" --collected "$RUNNER_TEMP/claims.collected"
@@ -520,8 +527,12 @@ jobs:
           reports=("$RUNNER_TEMP/py-graph-junit.xml")
           collected=(--collected "$RUNNER_TEMP/py-graph.collected")
           if [ "${{ matrix.shard }}" = 2 ]; then
-            reports+=("$RUNNER_TEMP/py-db-junit.xml" "$RUNNER_TEMP/py-runtime-junit.xml")
-            collected+=(--collected "$RUNNER_TEMP/py-db.collected" --collected "$RUNNER_TEMP/py-runtime.collected")
+            reports+=("$RUNNER_TEMP/py-runtime-junit.xml")
+            collected+=(--collected "$RUNNER_TEMP/py-runtime.collected")
+          fi
+          if [ "${{ matrix.shard }}" = 5 ]; then
+            reports+=("$RUNNER_TEMP/py-db-junit.xml")
+            collected+=(--collected "$RUNNER_TEMP/py-db.collected")
           fi
           # The Knowledge Hub placement gap is a strict xfail that raises only PlacementMismatch: it ran, so it passes; a skip there still fails.
           # So is the hidden-volume time gap: only a time over the ratio is an expected failure, a wrong answer fails.

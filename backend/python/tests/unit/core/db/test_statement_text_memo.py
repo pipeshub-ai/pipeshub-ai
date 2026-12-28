@@ -20,7 +20,7 @@ CASES = [
     ("/* pipeshub:kg.read */ SELECT 1 FROM graph.nodes WHERE org_id = $1", None, False, True, None, "kg.read", False),
     ("SELECT set_config('app.org_id', $1, true)", REBIND, False, False, None, "untagged", False),
     ("SELECT set_config('role', 'x', true)", REBIND, False, False, None, "untagged", False),
-    ("DO $$BEGIN SET ROLE x; END$$", REBIND, False, False, None, "untagged", True),
+    ("DO $$BEGIN SET ROLE x; END$$", REBIND, False, False, None, "untagged", False),
     ("EXECUTE 'SET LOCAL ROLE x'", REBIND, False, False, None, "untagged", False),
     ("SELECT 1; COMMIT", TXN, False, False, None, "untagged", False),
     ("rollback", TXN, False, False, None, "untagged", False),
@@ -39,7 +39,7 @@ CASES = [
     ("/* pipeshub:p.t */ SELECT set_config('statement_timeout', '10s', true)", None, False, False, None, "p.t", True),
     ("SELECT set_config('jit', 'off', true), set_config('statement_timeout', $1, true)", None, False, False, None, "untagged", True),
     ("SET LOCAL statement_timeout = 9000", None, False, False, None, "untagged", True),
-    ("SELECT set_config($1, $2, true)", None, False, False, None, "untagged", None),
+    ("SELECT set_config($1, $2, true)", REBIND, False, False, None, "untagged", False),
 ]
 
 
@@ -53,7 +53,7 @@ def _empty_text_memo() -> Iterator[None]:
 
 @pytest.mark.parametrize(("sql", "refusal", "graph_dml", "on_graph", "writes", "site", "may_set_limit"), CASES)
 def test_the_kept_answer_is_the_judged_one(sql: str, refusal: str | None, graph_dml: bool, on_graph: bool, writes: bool | None, site: str,
-                                              may_set_limit: bool | None) -> None:
+                                              may_set_limit: bool) -> None:
     want = uow._Text(refusal, graph_dml, on_graph, writes, site, may_set_limit)
     assert uow._judge(sql) == want
     assert uow._text(sql) == want
