@@ -96,7 +96,7 @@ describe('MongoDocumentRepository against a real MongoDB', function () {
         const examined = await examinedBy(async () => {
           await repo.pageByConnector(String(org), scope, undefined, 500);
           await repo.pageConnectorDocuments(String(org), scope, undefined, 500);
-          for await (const _ of repo.streamTaggedOutsidePrefixes(String(org), scope)) continue;
+          for await (const row of repo.streamTaggedOutsidePrefixes(String(org), scope)) expect(row).to.exist;
           await repo.deleteByConnector(String(org), scope);
         });
         expect(examined, id).to.be.at.most(100);
