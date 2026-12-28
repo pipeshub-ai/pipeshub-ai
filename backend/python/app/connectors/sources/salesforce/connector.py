@@ -8,7 +8,7 @@ import re
 import base64
 
 from logging import Logger
-from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, DefaultDict, Dict, List, Optional, Set, Tuple, Type, TypeAlias, TypeVar
+from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, DefaultDict, Iterable, Dict, List, Optional, Set, Tuple, Type, TypeAlias, TypeVar
 from urllib.parse import parse_qsl, quote, urlsplit
 from uuid import uuid4
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
@@ -163,6 +163,7 @@ from app.models.blocks import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.models import entities
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.definition import Cardinality
 from app.models.work_state import StateCategory, state_category_of
 from app.services.graph_db.common.record_visibility import in_connector_trash
@@ -1129,6 +1130,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             and stored.get("recordName") == record.record_name
             and stored.get("externalParentId") == record.parent_external_record_id
             and not stored.get("isDeleted")
+            # Values the record does not hold yet (a run that could not read them stored it without).
+            and (record.source_attributes is None
+                 or entities.parse_source_attributes(stored.get("sourceAttributes")) == record.source_attributes)
         )
 
     async def init(self) -> bool:
@@ -2647,11 +2651,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
     async def _save_step_checkpoint(self, key: str, value: dict[str, Any]) -> None:
         """A record step's checkpoint, kept where it is when the step skipped a row it read:
         moving past that row would leave it unread until it changes again (and, for a task,
-        its files with it). The next sync reads the row again."""
-        if self._step_skipped_rows():
+        its files with it). The next sync reads the row again. So is one whose rows were stored without
+        their custom field values (``_values_owed``): the next sync reads them again with the values."""
+        if self._step_skipped_rows() or self._values_owed(self._step[0]):
             log_event(
                 self.logger, "salesforce.checkpoint.kept", level=logging.WARNING,
                 sobject=self._step[0], sync_point=key,
+                reason="row_skipped" if self._step_skipped_rows() else "values_unread",
             )
             return
         await self.records_sync_point.update_sync_point(key, value)
@@ -2818,15 +2824,35 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             return None
         return self._attribute_kit().values(values, self._attribute_fields)
 
-    async def _record_attribute_coverage(self, *, complete: bool) -> None:
+    async def _record_attribute_coverage(self, *, complete: bool, read: Iterable[str]) -> None:
         """The fetched keys are indexed once a full run read every deal, case and task with them; until then, and
-        for every key past the fetched ones, they are building."""
-        if not self._attribute_fields_read:
+        for every key past the fetched ones, they are building. Only the keys of an object whose step ran to the end
+        count as read, so a failed step never keeps an earlier ``indexed`` for its keys. A run that read no values
+        while records store them (describe or registration failed) demotes every stored key."""
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
             return
-        await self._attribute_kit().record_coverage(
-            self.config_service, self.data_entities_processor.org_id, self._attribute_definitions,
-            self._attribute_fields.values(), complete=complete, log=self.logger,
+        kit = self._attribute_kit()
+        org_id = self.data_entities_processor.org_id
+        if not self._attribute_fields_read:
+            try:
+                stored = await GenerationalCatalogStore(self.config_service).load_scope(org_id, self.connector_id)
+            except Exception as e:
+                error_class.log_failure(self.logger, "salesforce.attributes.coverage_unread", e, level=logging.WARNING,
+                                        include_error_text=False, connector_id=self.connector_id)
+                return
+            await kit.record_coverage(self.config_service, org_id, stored, (), complete=False, log=self.logger)
+            return
+        objects = set(read)
+        await kit.record_coverage(
+            self.config_service, org_id, self._attribute_definitions,
+            [d for fid, d in self._attribute_fields.items() if fid.split(".", 1)[0] in objects],
+            complete=complete, log=self.logger,
         )
+
+    def _values_owed(self, sobject: str) -> bool:
+        """Whether ``sobject``'s rows are stored this run without the custom field values records now keep."""
+        return (entities.SOURCE_ATTRIBUTES_WRITE and not self._attribute_fields_read
+                and sobject in salesforce_attributes.SOBJECTS)
 
     async def _describe(self, api_version: str, sobject: str, *, fresh_only: bool = False) -> dict[str, Any] | None:
         """``sobject``'s describe answer for this sync, read once and shared by every caller (see ``_readable_soql``).
@@ -2965,7 +2991,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     point.get("lastSyncTimestamp") for point in (deals_point, cases_point, tasks_point)
                 )
                 await self._load_attribute_fields(api_version)
-                attribute_steps_ok: list[bool] = []
+                attribute_steps_ok: dict[str, bool] = {}
                 # Deals, cases and tasks whose record group changed this run: their files move too.
                 self._moved_parents = set()
 
@@ -3134,7 +3160,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         DEALS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
-                attribute_steps_ok.append(await self._run_step("Opportunity", OPPORTUNITY_SOQL, _opportunities))
+                attribute_steps_ok["Opportunity"] = await self._run_step("Opportunity", OPPORTUNITY_SOQL, _opportunities)
 
                 # Step 8.5: Sync soldIn edges (Product -> Deal) from OpportunityLineItems
                 async def _line_items() -> None:
@@ -3207,7 +3233,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         CASES_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
-                attribute_steps_ok.append(await self._run_step("Case", CASE_SOQL, _cases))
+                attribute_steps_ok["Case"] = await self._run_step("Case", CASE_SOQL, _cases)
 
                 # Collect parent IDs that became eligible for the first time in this cycle.
                 # Used by the task and file sync steps to backfill pre-existing children whose
@@ -3268,7 +3294,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
                 tasks_ok = await self._run_step("Task", TASK_SOQL, _tasks)
-                attribute_steps_ok.append(tasks_ok)
+                attribute_steps_ok["Task"] = tasks_ok
                 if tasks_ok:
                     await self._settle_owed("Task")
 
@@ -3332,10 +3358,11 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
                 # A date filter reads only part of the records, so such a run never completes a values chunk.
                 await self._record_attribute_coverage(complete=bool(
-                    reads_every_record and all(attribute_steps_ok) and self._read_everything and not self._failed_steps
+                    reads_every_record and all(attribute_steps_ok.values()) and self._read_everything
+                    and not self._failed_steps
                     and not any((opp_case_created_after_ms, opp_case_created_before_ms,
                                  opp_case_updated_after_ms, opp_case_updated_before_ms))
-                ))
+                ), read={sobject for sobject, ok in attribute_steps_ok.items() if ok})
 
                 if self._failed_steps:
                     # Records it wrote have their access; the run still read only part of Salesforce.

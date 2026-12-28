@@ -311,7 +311,7 @@ class TestCoverage:
     async def _states(self, *, complete: bool) -> dict[str, str]:
         connector = _connector(_Describes())
         await connector._load_attribute_fields("59.0")
-        await connector._record_attribute_coverage(complete=complete)
+        await connector._record_attribute_coverage(complete=complete, read=custom_fields.SOBJECTS)
         return await CoverageStore(connector.config_service).load(ORG, CONN)
 
     async def test_the_fetched_keys_are_indexed_after_a_complete_full_run(self, values_on) -> None:
@@ -582,3 +582,79 @@ async def test_a_run_whose_cases_and_tasks_read_from_their_checkpoints_leaves_ev
     connector = await _full_sync(_Org.make(), checkpoints=frozenset({"cases", "tasks"}))
     states = await CoverageStore(connector.config_service).load(ORG, CONN)
     assert states and set(states.values()) == {BUILDING}
+
+
+# ---------------------------------------------------------------- values that a run could not read
+
+
+class _UndescribedOrg:
+    """The partial-sync fake whose describes of the attribute objects fail: the records sync, their values cannot."""
+
+    @staticmethod
+    def make(**kw: Any) -> Any:  # noqa: ANN401
+        from tests.unit.connectors.sources.test_salesforce_partial_sync import (
+            _FakeSalesforce,
+        )
+
+        class _Fake(_FakeSalesforce):
+            async def sobject_describe(self, api_version: str, sobject: str) -> SalesforceResponse:
+                if sobject in custom_fields.SOBJECTS:
+                    return SalesforceResponse(success=False, error="HTTP 503", status_code=503)
+                return await super().sobject_describe(api_version, sobject)
+
+        return _Fake(**kw)
+
+
+def _saved_points(connector: Any) -> set[str]:  # noqa: ANN401
+    return {c.args[0] for c in connector.records_sync_point.update_sync_point.await_args_list}
+
+
+async def test_a_run_that_could_not_read_the_values_keeps_the_deal_case_and_task_cursors(values_on) -> None:
+    connector = await _full_sync(_UndescribedOrg.make())
+    assert not connector._attribute_fields_read
+    assert not _saved_points(connector) & {"deals", "cases", "tasks"}
+
+
+async def test_while_values_are_off_an_unread_describe_moves_the_cursors_as_before() -> None:
+    connector = await _full_sync(_UndescribedOrg.make())
+    assert {"deals", "cases", "tasks"} <= _saved_points(connector)
+
+
+async def test_a_row_in_the_overlap_whose_values_were_never_saved_is_written(values_on) -> None:
+    connector = await TestRecordValues()._loaded()
+    connector._full_run_parents = None  # an incremental run
+    deal = connector._build_deal_record(SalesforceOpportunity.model_validate(
+        {"Id": "006A", "Name": "Renewal", "Region__c": "EMEA", "LastModifiedDate": "2026-01-01T00:00:00.000+0000"}))
+    stored = {"externalRevisionId": deal.external_revision_id, "externalGroupId": deal.external_record_group_id,
+              "recordName": deal.record_name, "externalParentId": deal.parent_external_record_id}
+
+    assert not connector._unchanged(stored, deal)
+    assert connector._unchanged({**stored, "sourceAttributes": encode_map(deal.source_attributes)}, deal)
+    # A run that reads no values compares as before.
+    deal.source_attributes = None
+    assert connector._unchanged(stored, deal)
+
+
+async def _indexed_then(failing: frozenset[str], read: frozenset[str]) -> dict[str, str]:
+    """Every fetched key indexed by a complete run, then a run whose describes of ``failing`` could not be read and whose
+    steps of ``read`` ran to the end."""
+    first = _connector(_Describes())
+    await first._load_attribute_fields("59.0")
+    await first._record_attribute_coverage(complete=True, read=custom_fields.SOBJECTS)
+    assert set((await CoverageStore(first.config_service).load(ORG, CONN)).values()) == {INDEXED}
+    second = _connector(_Describes(failing=failing))
+    second.config_service = first.config_service
+    await second._load_attribute_fields("59.0")
+    await second._record_attribute_coverage(complete=False, read=read)
+    return await CoverageStore(first.config_service).load(ORG, CONN)
+
+
+async def test_a_run_that_read_no_values_demotes_every_stored_key(values_on) -> None:
+    states = await _indexed_then(frozenset({"Task"}), frozenset(custom_fields.SOBJECTS))
+    assert states and set(states.values()) == {BUILDING}
+
+
+async def test_a_failed_step_keeps_no_earlier_indexed_for_its_object_s_keys(values_on) -> None:
+    states = await _indexed_then(frozenset(), frozenset({"Opportunity", "Task"}))
+    assert {k for k, v in states.items() if v == BUILDING} == {k for k in states if k.split("/", 1)[-1].startswith("Case.")}
+    assert any(k.split("/", 1)[-1].startswith("Opportunity.") and v == INDEXED for k, v in states.items())
