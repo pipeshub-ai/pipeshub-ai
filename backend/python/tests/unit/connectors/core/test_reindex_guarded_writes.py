@@ -74,7 +74,7 @@ ALLOWED: dict[str, str] = {
     "delete_edges_between_collections": INHERITED_EDGE,
     "_detach_live_children": SYNC_ONLY,
     "on_records_attached_to_parent": SYNC_ONLY,
-    "on_new_app_users": SYNC_ONLY,
+    "_link_people": SYNC_ONLY,
     "link_authenticator_to_source_user": SYNC_ONLY,
     "_hand_over_address": ADDRESS,
     "batch_upsert_user_groups": SYNC_ONLY,

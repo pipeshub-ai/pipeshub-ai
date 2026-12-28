@@ -536,6 +536,8 @@ _RECORDS_PER_TRANSACTION = 100
 # Records one content-state read or write covers: a large space is stated in bounded statements, and since only
 # changed states are written, a run stopped part way picks up where it stopped.
 CONTENT_STATE_BATCH = 1_000
+# People linked per transaction by on_new_app_users, for the same reason: thousands of them outlast the timeout.
+_PEOPLE_PER_TRANSACTION = 500
 # A slice runs in a real transaction even where they are off by default (NEO4J_EXPLICIT_TRANSACTIONS=false), so a
 # timeout rolls it back whole and it can be written again; its timeouts are classified with the same mode.
 _SLICE_EXPLICIT = True
@@ -7358,7 +7360,6 @@ class DataSourceEntitiesProcessor:
             )
         return bool(edges)
 
-    @retry_on_deadlock()
     async def on_new_app_users(self, users: list[AppUser]) -> None:
         _note_people_phase()
         try:
@@ -7372,10 +7373,15 @@ class DataSourceEntitiesProcessor:
             graph = await self._account_graph(users[0].connector_id) if directory else None
 
             async def link() -> None:
-                async with self.data_store_provider.transaction() as tx_store:
-                    await tx_store.batch_upsert_app_users(users, self.org_id)
-                    if graph:
-                        await graph.upsert(tx_store, users)
+                # In the order of the addresses, as every connector does it: two that link the same people wait for each other instead of
+                # each holding somebody the other needs next (a deadlock). A link only adds, so a stop in between leaves people unlinked
+                # until the next sync, never one linked wrongly. The accounts go last and together: two of them with one address have to
+                # be judged in one step.
+                people = sorted(users, key=lambda u: u.email.lower())
+                for start in range(0, len(people), _PEOPLE_PER_TRANSACTION):
+                    await self._link_people(people[start:start + _PEOPLE_PER_TRANSACTION])
+                if graph:
+                    await self._link_people(users, graph)
 
             if not directory:
                 await link()
@@ -7389,6 +7395,16 @@ class DataSourceEntitiesProcessor:
         except Exception as e:
             self._log_failure(f"Transaction on_new_users failed: {str(e)}", e)
             raise e
+
+    @retry_on_deadlock()
+    async def _link_people(self, users: list[AppUser], accounts: SourceAccountGraph | None = None) -> None:
+        """One transaction of ``on_new_app_users``, with tries of its own: another connector that links the same people can be met in
+        every part, and tries counted for the whole list ran out."""
+        async with self.data_store_provider.transaction() as tx_store:
+            if accounts:
+                await accounts.upsert(tx_store, users)
+            else:
+                await tx_store.batch_upsert_app_users(users, self.org_id)
 
     async def withdraw_reported_unusable(self, connector_id: str, source_ids: set[str]) -> None:
         """Withdraw the stored links of the accounts the source reported unusable (disabled, suspended, invited) on the
@@ -7942,11 +7958,13 @@ class DataSourceEntitiesProcessor:
         to_id = user_group.id
         to_collection = CollectionNames.GROUPS.value
 
+        # One read for all members: the transaction remembers each, and the lookups below find them there.
+        await tx_store.get_users_by_emails([m.email for m in members if m.email], raise_on_error=True, org_id=self.org_id)
         for member in members:
             resolved = await self._account_principal(tx_store, user_group.connector_id, member.source_user_id)
             if not resolved and member.email:
                 resolved = await self._resolve_principal(
-                    member.email, tx_store, account=(user_group.connector_id, member.source_user_id)
+                    member.email.lower(), tx_store, account=(user_group.connector_id, member.source_user_id)
                 )
 
             if not resolved:
