@@ -76,6 +76,14 @@ async def _whole(state: dict[str, Any]) -> bool:
     return label is not None and label["complete"] is True and label["unnamedReads"] is False
 
 
+async def _durable_label(state: dict[str, Any], *read: str) -> dict[str, Any] | None:
+    """What a durable run whose ledger holds those reads stamps on a skill it saves."""
+    provenance = RunSkillProvenance("run-1", "conv-1", state)
+    provenance.bind(SimpleNamespace(context_label=lambda _run: {
+        "complete": True, "sources": [{"kind": "indexed", "recordId": r} for r in read], "unnamedReads": False}))  # type: ignore[arg-type]
+    return (await provenance()).label
+
+
 class _Manager:
     """The store's reads under the manager's names."""
 
@@ -567,13 +575,7 @@ async def test_only_a_prompt_whose_every_part_is_known_makes_a_list_that_is_whol
     del state[PROMPT_PARTS_STATE]
     if parts is not None:
         state[PROMPT_PARTS_STATE] = parts
-    if durable:
-        provenance = RunSkillProvenance("run-1", "conv-1", state)
-        provenance.bind(SimpleNamespace(context_label=lambda _run: {
-            "complete": True, "sources": [{"kind": "indexed", "recordId": "rec-1"}], "unnamedReads": False}))  # type: ignore[arg-type]
-        label = (await provenance()).label
-    else:
-        label = (await RequestSkillProvenance(state)()).label
+    label = await _durable_label(state, "rec-1") if durable else (await RequestSkillProvenance(state)()).label
     assert label is not None
     assert ([s["recordId"] for s in label["sources"]], label["complete"]) == (["rec-1"], whole)
 
@@ -630,9 +632,10 @@ _LOOKED_BEFORE = {"previous_conversations": [
 
 @pytest.mark.parametrize(("chat", "whole"), [({}, True), (_LOOKED_BEFORE, False), ({"this_run_files_only": True}, False)],
                          ids=["its first turn", "an earlier answer", "earlier turns it is not given"])
-async def test_only_the_first_turn_of_a_chat_can_name_all_its_sources(chat: dict[str, Any], whole: bool) -> None:
+@pytest.mark.parametrize("durable", [False, True])
+async def test_only_the_first_turn_of_a_chat_can_name_all_its_sources(chat: dict[str, Any], whole: bool, durable: bool) -> None:
     state = {**_state("rec-1"), "sources_given": {"recordIds": ["rec-2"], "complete": True}, **chat}
-    label = (await RequestSkillProvenance(state)()).label
+    label = await _durable_label(state, "rec-1", "rec-2") if durable else (await RequestSkillProvenance(state)()).label
     assert label is not None and label["complete"] is whole
     assert [s["recordId"] for s in label["sources"]] == ["rec-1", "rec-2"]
 

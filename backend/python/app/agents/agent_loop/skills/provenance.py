@@ -105,15 +105,18 @@ def stored_label(name: Any, text: Any, validator: SkillValidator | None = None) 
 
 async def _shown_label(state: Mapping[str, Any]) -> dict[str, Any] | None:
     """The label of what the request's prompt and skill tools showed beside its reads. A request that doesn't say what
-    it was shown is not known, nor is one whose prompt had a part that isn't known to bring no source."""
+    it was shown is not known, nor is one whose prompt had a part that isn't known to bring no source, nor one in a chat
+    with earlier turns: what an answer says of its sources leaves out what else its run was given."""
     from app.agents.agent_loop.section_order import (
         PROMPT_PARTS_STATE,
         SOURCE_FREE_PARTS,
     )
+    from app.modules.agents.context.told_files import THIS_RUN_FILES_KEY
 
+    follows = bool(state.get("previous_conversations") or state.get(THIS_RUN_FILES_KEY))
     shown: dict[tuple[str, str | None], Any] | None = state.get(SHOWN_SKILLS_STATE)
     parts = state.get(PROMPT_PARTS_STATE)
-    known = shown is not None and bool(parts) and SOURCE_FREE_PARTS.issuperset(parts)
+    known = shown is not None and not follows and bool(parts) and SOURCE_FREE_PARTS.issuperset(parts)
     # Hundreds of texts with long lists of sources take seconds, which the other requests don't wait for.
     read, label = await asyncio.to_thread(_read_texts, dict(shown or {}), None if known else UNKNOWN_LABEL)
     if shown is not None:
