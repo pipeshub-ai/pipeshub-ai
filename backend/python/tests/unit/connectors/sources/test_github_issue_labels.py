@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -756,6 +757,55 @@ async def test_a_repository_past_the_fetched_window_owes_no_values(monkeypatch: 
     assert await sync.fetch_issues_batched(repo) is True
     assert c.label_attributes.found is not None and "901" not in c.label_attributes.found.fetched
     assert _watermark_moved(sync)
+
+
+@pytest.mark.parametrize(("deferred", "held"), [
+    # Holding every watermark would re-list every repository on the next run, spending more of the budget the pass
+    # was waiting for: the issues are stored with their values unknown instead.
+    (True, False),
+    # A pass that ran and failed still holds it.
+    (False, True),
+])
+async def test_a_pass_waiting_for_budget_moves_the_watermark_and_a_failed_one_holds_it(
+    claims_on: None, deferred: bool, held: bool,
+) -> None:
+    c = _connector()
+    repo = make_repo(repo_id=901, name="api")
+    sync = _sweep(c, repo, [_listed_issue(5, [_label(11, "bug")])],
+                  ok_response([_label(11, "bug")]) if deferred else failed_response("boom", 502))
+    window = AccountWindow(limit=100, remaining=5, reset_in_s=600.0, window_s=3600.0)
+    c.repos.git = SimpleNamespace(_account_window=lambda: window,
+                                  _outstanding=AsyncMock(return_value=5 if deferred else 0))
+    write = c.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock()
+
+    assert await sync.fetch_issues_batched(repo) is (not held)
+
+    assert _watermark_moved(sync) is (not held)
+    assert _stored(c)["901/issues/5"] == {}
+    write.assert_not_awaited()
+    labels_reads = [call for call in c.runtime.ds_call.await_args_list if call.args[0] is c.data_source.list_labels]
+    assert bool(labels_reads) is (not deferred)
+    assert c.label_attributes.deferred is deferred
+
+
+async def test_a_deferred_pass_is_logged_once_per_run_with_its_counts(
+    claims_on: None, caplog: pytest.LogCaptureFixture,
+) -> None:
+    c = _connector()
+    repos = [make_repo(repo_id=901, name="api"), make_repo(repo_id=902, name="web")]
+    sync = _sweep(c, repos[0], [_listed_issue(5, [_label(11, "bug")])], ok_response([]))
+    c.projects.last_scope = (repos, True)
+    window = AccountWindow(limit=100, remaining=5, reset_in_s=600.0, window_s=3600.0)
+    c.repos.git = SimpleNamespace(_account_window=lambda: window, _outstanding=AsyncMock(return_value=4))
+    c.logger = logging.getLogger("test.github.labels")
+
+    with caplog.at_level(logging.INFO, logger="test.github.labels"):
+        await sync.fetch_issues_batched(repos[0])
+        await sync.fetch_issues_batched(repos[1])
+
+    deferrals = [r for r in caplog.records if r.getMessage() == "github.labels.pass_deferred"]
+    assert len(deferrals) == 1
+    assert (deferrals[0].repos, deferrals[0].calls, deferrals[0].spare) == (2, 2, 1)
 
 
 # ---------------------------------------------------------------- the claim writer

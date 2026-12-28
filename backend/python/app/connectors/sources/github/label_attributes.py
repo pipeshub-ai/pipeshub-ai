@@ -6,8 +6,10 @@ scope that was not resolved completely, would drop attributes the catalog still 
 left as it was and this run's issues keep the values they hold.
 
 The pass runs only while records are written with their values, and only when the account can pay for it without
-spending the calls GitHub sync already owes on it. An issue stored while its values could not be told is owed: the issue
-sweep then holds its watermark, so the next sync lists the issue again.
+spending the calls GitHub sync already owes on it. An issue stored while a pass that ran could not tell its values is
+owed: the issue sweep then holds its watermark, so the next sync lists the issue again. A pass that waited for budget
+owes nothing: holding every watermark would make the next run re-list every repository and spend more of the budget the
+pass waited for, so those issues are stored with their values unknown and the keys are not marked ``indexed``.
 
 With the claim writer on, an issue's upsert records only the version it was read at, and its values are written after
 it as chunk 1 claims. An issue whose values could not be told stores an empty map, so its version moves past its claims
@@ -46,6 +48,7 @@ class LabelAttributes:
     def reset(self) -> None:
         """A new run: the next issue page reads the definitions again."""
         self.attempted = False
+        self.deferred = False  # the pass waited for budget this run
         self.found: DefinitionsPass | None = None
         # Repositories whose issues this run listed whole (from the first issue, not from a watermark or a saved
         # place) and stored with their values; coverage needs every fetched one.
@@ -93,6 +96,7 @@ class LabelAttributes:
     async def affordable(self, repos: Iterable[GhObject]) -> bool:
         """Whether the account can pay for one page of labels per repository without spending the calls GitHub sync
         already owes on it (an unreadable ledger counts as a full window, so the pass then waits)."""
+        repos = list(repos)
         calls = sum(1 for r in repos if getattr(r, "has_issues", True) is not False)
         git = getattr(getattr(self.c, "repos", None), "git", None)
         if calls == 0 or git is None:
@@ -101,8 +105,9 @@ class LabelAttributes:
         spare = window.usable_now - await git._outstanding(window)
         if spare >= calls:
             return True
-        log_event(self.c.logger, "github.labels.deferred_for_budget", level=logging.WARNING,
-                  connector_id=self.c.connector_id, calls=calls, spare=max(spare, 0))
+        self.deferred = True
+        log_event(self.c.logger, "github.labels.pass_deferred", level=logging.WARNING,
+                  connector_id=self.c.connector_id, repos=len(repos), calls=calls, spare=max(spare, 0))
         return False
 
     async def _read(self, repo: GhObject) -> list[Mapping[str, Any]] | None:
@@ -133,13 +138,14 @@ class LabelAttributes:
 
     def values_owed(self, repo: GhObject, issue_payload: Mapping[str, Any]) -> bool:
         """Whether storing this issue leaves values unwritten that a later read must write: records are written with
-        values, and this run has no definitions (the pass failed, waited or saw an incomplete scope), or the issue's
+        values, and this run has no definitions because the pass failed or saw an incomplete scope, or the issue's
         repository is fetched and its labels cannot be read. A repository past the fetched window owes nothing: no
-        read of its issues would write its values."""
+        read of its issues would write its values. Nor does a pass that waited for budget: re-listing every repository
+        next run would spend the budget it waited for."""
         if not entities.SOURCE_ATTRIBUTES_WRITE:
             return False
         if self.found is None:
-            return True
+            return not self.deferred
         return str(repo.id) in self.found.fetched and not issue_labels.labels_readable(issue_payload)
 
     def claims_on(self) -> bool:
