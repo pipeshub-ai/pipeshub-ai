@@ -267,6 +267,9 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
             h3: ({ node: _node, ...props }) => (
               <h3 style={{ maxWidth: TEXT_MAX_WIDTH, fontSize: '20px', fontWeight: 600, marginTop: 'var(--space-4)', marginBottom: 'var(--space-2)', color: 'var(--slate-12)' }} {...props} />
             ),
+            h4: ({ node: _node, ...props }) => <h4 style={{ maxWidth: TEXT_MAX_WIDTH }} {...props} />,
+            h5: ({ node: _node, ...props }) => <h5 style={{ maxWidth: TEXT_MAX_WIDTH }} {...props} />,
+            h6: ({ node: _node, ...props }) => <h6 style={{ maxWidth: TEXT_MAX_WIDTH }} {...props} />,
             p: ({ node: _node, ...props }) => (
               <p style={{ maxWidth: TEXT_MAX_WIDTH, marginBottom: 'var(--space-3)', lineHeight: 1.6, color: 'var(--slate-11)' }} {...props} />
             ),

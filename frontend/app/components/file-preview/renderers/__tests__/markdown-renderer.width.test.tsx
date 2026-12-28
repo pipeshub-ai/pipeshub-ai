@@ -24,4 +24,17 @@ describe('the width of a Markdown preview', () => {
     expect(table.style.maxWidth).toBe('');
     expect(table.parentElement?.style.maxWidth).toBe('');
   });
+
+  it('keeps headings of every level at the readable width, so a long one does not widen the page', async () => {
+    const levels = [1, 2, 3, 4, 5, 6];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(levels.map((n) => `${'#'.repeat(n)} Heading ${n}`).join('\n\n'))),
+    );
+    render(<MarkdownRenderer fileUrl="blob:headings" fileName="doc.md" />);
+    await screen.findByText('Heading 1');
+    for (const level of levels) {
+      expect(screen.getByRole('heading', { level }).style.maxWidth).toBe('736px');
+    }
+  });
 });
