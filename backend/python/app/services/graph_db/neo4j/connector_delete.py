@@ -156,7 +156,7 @@ class Neo4jEmptiesConnectors(EmptiesConnectors):
             total += removed
             if len(page) < self._delete_page_size:
                 break
-            if not removed and (await self._page_where(label, condition, parameters))[:1] == page[:1]:
+            if not removed and await self._stays(page, lambda: self._page_where(label, condition, parameters)):
                 raise RuntimeError(f"{len(page)} {label} nodes could not be removed")
         return total
 

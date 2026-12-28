@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.graph_db.arango.connector_delete import DELETE_NOTES, EDGES_PER_DELETE
+from app.services.graph_db.common import connector_delete
 from app.services.graph_db.common.cascade_retry import CASCADE_ATTEMPTS
 from app.services.graph_db.common.connector_delete import (
     RECORD_GROUP_IDS,
@@ -185,11 +186,33 @@ async def test_labels_that_cannot_be_deleted_are_tried_again_at_the_end_and_neve
     assert store.logger.warning.call_count + store.logger.error.call_count + store.logger.log.call_count == 1
 
 
-async def test_a_page_that_nothing_removes_ends_the_delete() -> None:
+async def test_a_page_that_nothing_removes_ends_the_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connector_delete, "_SAME_PAGE_WAITS_S", (0.0, 0.0))
     store = Memory()
     store._remove_page = AsyncMock(return_value=0)
     with pytest.raises(RuntimeError, match="3 records of the connector could not be removed"):
         await store.empty()
+
+
+async def test_a_page_that_a_rival_delete_is_committing_is_no_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neo4j lists its nodes for some milliseconds more, and this delete finds none of them."""
+    monkeypatch.setattr(connector_delete, "_SAME_PAGE_WAITS_S", (0.0, 0.0))
+    store = Memory(records=3)
+    page_of, remove, looks = store._connector_page, store._remove_page, 0
+
+    async def still_listed(collection, connector_id) -> list:
+        nonlocal looks
+        looks += collection == "records"
+        if looks == 3:      # the page, the same one again, and now the rival has committed
+            store.records.clear()
+        return await page_of(collection, connector_id)
+
+    async def finds_no_record(collection, connector_id, page, emptied) -> int:
+        return 0 if collection == "records" else await remove(collection, connector_id, page, emptied)
+
+    store._connector_page, store._remove_page = still_listed, finds_no_record
+    await store.empty()
+    assert looks == 4 and not store.records and not any(store.named.values())
 
 
 async def test_a_sync_that_keeps_writing_is_left_to_the_final_delete() -> None:

@@ -14,6 +14,7 @@ the next one.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -54,6 +55,9 @@ NOTE_CHUNK = 1000
 
 #: Pages that were not full before the rest is left to the final delete: a sync that did not stop in time adds a few as fast as they go.
 _LAST_LOOKS = 3
+#: Waits before a page of which nothing was removed is looked at again. While the delete that took it commits, Neo4j still lists its nodes
+#: for some milliseconds, without their properties.
+_SAME_PAGE_WAITS_S = (0.0, 0.1, 0.5, 2.0)
 #: Deleted nodes whose edges are swept once more at the end (ArangoDB): those of the last minutes, and all of a normal connector.
 _SWEPT_AGAIN = 100_000
 
@@ -168,11 +172,19 @@ class EmptiesConnectors:
 
     async def _remove(self, collection: str, connector_id: str, page: list[dict[str, Any]], emptied: Emptied) -> None:
         removed = await self._remove_page(collection, connector_id, page, emptied)
-        if not removed and (again := await self._connector_page(collection, connector_id)) and again[0]["ref"] == page[0]["ref"]:
-            # A rival delete may have taken the page first; the same page again means nothing takes it.
+        if not removed and await self._stays(page, lambda: self._connector_page(collection, connector_id)):
             raise RuntimeError(f"{len(page)} {collection} of the connector could not be removed")
         if key := _COUNTS[collection]:
             emptied.removed[key] += removed
+
+    async def _stays(self, page: list[dict[str, Any]], look: Callable[[], Awaitable[list[dict[str, Any]]]]) -> bool:
+        """Whether nothing takes ``page``, of which a delete removed nothing: a rival delete may have taken it first, or be about to commit."""
+        for wait in _SAME_PAGE_WAITS_S:
+            await asyncio.sleep(wait)
+            again = await look()
+            if not again or again[0]["ref"] != page[0]["ref"]:
+                return False
+        return True
 
     async def _before_labels_go(self, collection: str, keys: list[str], emptied: Emptied) -> None:
         """Called before labels no record links are deleted: a store whose delete can miss a link keeps what it needs to look again."""
