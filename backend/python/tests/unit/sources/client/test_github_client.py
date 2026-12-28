@@ -322,3 +322,20 @@ class TestBuildFromToolset:
             await GitHubClient.build_from_toolset(
                 {"credentials": None}, logger
             )
+
+
+class TestTokenThatCannotBeSent:
+    """httpx and requests quote a header they refuse, token included, in an error that callers log."""
+
+    @pytest.mark.parametrize("pasted", ["FAKE_abc\n", " FAKE_abc", "FAKE_abc\r\n"])
+    def test_whitespace_around_a_pasted_token_is_dropped(self, pasted: str) -> None:
+        client = GitHubClientViaToken(token=pasted)
+        assert client.get_token() == "FAKE_abc"
+        client.set_token(pasted)
+        assert client.get_token() == "FAKE_abc"
+
+    @pytest.mark.parametrize("broken", ["FAKE\nabc", "FAKE\x00abc", "FAKE\u2028abc"])
+    def test_any_other_broken_token_is_refused_without_quoting_it(self, broken: str) -> None:
+        with pytest.raises(ValueError, match="Copy it again") as refused:
+            GitHubClientViaToken(token=broken)
+        assert "FAKE" not in str(refused.value)

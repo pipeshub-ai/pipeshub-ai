@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -118,6 +119,16 @@ class TestResolveTargetOrgs:
         orgs, ok = await UsersSync(c)._list_all_visible_orgs(None)
         assert ok is False
         assert orgs == []
+
+    async def test_a_failed_listing_is_logged_without_the_error_text(self, caplog: pytest.LogCaptureFixture) -> None:
+        """The text can hold the request's header, and so the token."""
+        c = make_mock_connector()
+        c.logger = logging.getLogger("github-list-orgs-test")
+        c.runtime.ds_call.return_value = failed_response("Illegal header value b'Bearer FAKE'", status_code=403)
+        with caplog.at_level(logging.WARNING, logger=c.logger.name):
+            await UsersSync(c)._list_all_visible_orgs(None)
+        assert [r.getMessage() for r in caplog.records] == ["github.list_orgs.failed"]
+        assert "FAKE" not in str(vars(caplog.records[0]))
 
 
 class TestSyncUsersGuards:
