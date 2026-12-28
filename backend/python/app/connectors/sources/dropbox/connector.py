@@ -483,6 +483,17 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 self.connector_id, entry.id
             )
             is_file = isinstance(entry, FileMetadata)
+            if in_connector_trash(existing_record):
+                # Dropbox's answer for the id brings it back, not the entry alone: a listing can be older than the delete.
+                # Asked as the member and in the namespace listed now: the file may have moved since it was stored.
+                answer = await self.data_source.files_get_metadata(
+                    entry.id, team_member_id=user_id, team_folder_id=team_folder_id,
+                )
+                exists = item_still_exists(answer) and answer.data.id == entry.id
+                if exists is None:
+                    self._health.skipped(f"entry {entry.path_lower}", "could not be checked; read again on the next run")
+                if not exists:
+                    return None
             if existing_record is None:
                 # Another item stored at this path was replaced (deleted, and this one made in its place).
                 outcome = await apply_replaced_entry(

@@ -48,6 +48,7 @@ class _Dropbox:
         self.readers: Sequence[str] | None = (ANN, BEN)
         self.changes: list[list[object]] = [[self.file()]]
         self.exists = True
+        self.lookup_error = NOT_FOUND
         with patch("app.connectors.sources.dropbox.connector.DropboxApp"):
             self.connector = DropboxConnector(
                 logging.getLogger("test.dropbox"), self.trash.processor, self.trash.provider, AsyncMock(), "dbx-1", "team",
@@ -58,8 +59,8 @@ class _Dropbox:
         dropbox = self.connector.data_source = AsyncMock()
         dropbox.files_list_folder.side_effect = lambda **_: self._since(0)
         dropbox.files_list_folder_continue.side_effect = lambda cursor, **_: self._since(int(cursor))
-        dropbox.files_get_metadata.side_effect = lambda **_: (
-            _ok(self.file()) if self.exists else DropboxResponse(success=False, error=NOT_FOUND)
+        dropbox.files_get_metadata.side_effect = lambda *_, **__: (
+            _ok(self.file()) if self.exists else DropboxResponse(success=False, error=self.lookup_error)
         )
         dropbox.sharing_create_shared_link_with_settings.return_value = _ok(SimpleNamespace(url="https://dropbox.test/plan"))
 
@@ -114,6 +115,73 @@ class TestDropboxForATeam(RestoredItemContract):
         source.readers = (ANN,)
         await source.sync()      # the cursor waited for them
         assert source.trash.readers(source.item) == {ANN}
+
+    @pytest.mark.parametrize("rev", ["0123456789", "9876543210"], ids=["same revision", "new revision"])
+    async def test_an_entry_older_than_the_delete_does_not_bring_it_back(self, source: _Dropbox, rev: str) -> None:
+        await self.deleted_at_the_source(source)
+
+        source.changes.append([source.file(rev)])      # listed again, while Dropbox does not find its id
+        await source.sync()
+
+        assert source.trash.where(source.item) == TRASH
+        assert source.trash.events == []
+
+    async def test_an_id_that_now_answers_with_another_item_does_not_bring_it_back(self, source: _Dropbox) -> None:
+        await self.deleted_at_the_source(source)
+
+        source.changes.append([source.file()])
+        other = source.file()
+        other.id = "id:other"
+        source.connector.data_source.files_get_metadata.side_effect = lambda *_, **__: _ok(other)
+        await source.sync()
+
+        assert source.trash.where(source.item) == TRASH
+        assert source.trash.events == []
+
+    async def test_it_waits_while_dropbox_cannot_say_whether_it_exists(self, source: _Dropbox) -> None:
+        await self.deleted_at_the_source(source)
+
+        source.changes.append([source.file()])
+        source.lookup_error = "RateLimitError('r', None, 10)"
+        await source.sync()
+        assert source.trash.where(source.item) == TRASH
+
+        source.exists = True
+        await source.sync()      # the cursor waited for the answer
+        assert source.trash.where(source.item) == LIVE
+
+    async def test_a_file_moved_out_of_a_shared_folder_comes_back_where_it_is_listed(self, source: _Dropbox) -> None:
+        """The shared folder reports it gone before the member's own folder lists it. An id is found only in the
+        namespace the file is in."""
+        dropbox, shared = source.connector.data_source, "7777"
+        place, listings = shared, {shared: [[source.file()]], None: []}
+
+        def listed(cursor: str = "0", *, team_folder_id: str | None = None, **_: object) -> DropboxResponse:
+            changes = listings[team_folder_id]
+            entries = [entry for change in changes[int(cursor):] for entry in change]
+            return _ok(SimpleNamespace(entries=entries, cursor=str(len(changes)), has_more=False))
+
+        def found(*_: object, team_folder_id: str | None = None, **__: object) -> DropboxResponse:
+            return _ok(source.file()) if team_folder_id == place else DropboxResponse(success=False, error=NOT_FOUND)
+
+        dropbox.files_list_folder.side_effect = lambda **kwargs: listed(team_folder_id=kwargs["team_folder_id"])
+        dropbox.files_list_folder_continue.side_effect = listed
+        dropbox.files_get_metadata.side_effect = found
+
+        async def sync() -> None:
+            for folder in (shared, None):
+                await source.connector._sync_namespace(MEMBER, ANN, folder, frozenset())
+
+        await sync()
+        assert source.trash.where(source.item) == LIVE
+
+        place = None
+        listings[shared].append([DeletedMetadata(name="plan.txt", path_lower="/plan.txt", path_display="/plan.txt")])
+        listings[None].append([source.file()])
+        await sync()
+
+        assert source.trash.where(source.item) == LIVE
+        assert source.trash.row(source.item)["externalGroupId"] == MEMBER
 
     async def test_a_file_a_filter_now_leaves_out_stays(self, source: _Dropbox) -> None:
         await self.deleted_at_the_source(source)
