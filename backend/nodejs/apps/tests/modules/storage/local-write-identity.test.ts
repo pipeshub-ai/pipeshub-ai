@@ -42,7 +42,7 @@ describe('local provider write identity', () => {
     const atomic = sinon.spy(adapter as any, 'writeFileAtomically')
 
     const up = await adapter.uploadDocumentToStorageService(payload('org/doc/current/a.txt', 'aaaa'))
-    const doc = { local: { localPath: up.data } } as any
+    const doc = { orgId: 'org', local: { localPath: up.data } } as any
     const e1 = (await adapter.statObject(doc))!.etag
 
     await adapter.updateBuffer(Buffer.from('bbbb'), doc) // same size
