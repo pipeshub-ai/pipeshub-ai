@@ -256,7 +256,8 @@ def _entity_store(index: _EntityIndex, monkeypatch) -> tuple[Any, list[int]]:
     store._holds_entities = AsyncMock(return_value=True)
     store._guard = MagicMock(return_value=MagicMock(replace_stale_for_writer=AsyncMock()))
     store._drop_collection = AsyncMock(side_effect=index.vdb.delete_collection)
-    async def _run_under_lock(_name, action):
+
+    async def _run_under_lock(_name, action) -> object:
         return await action()
 
     store._under_recreate_lock = AsyncMock(side_effect=_run_under_lock)

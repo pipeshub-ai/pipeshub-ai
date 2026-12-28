@@ -29,7 +29,6 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from app.core.org_context import for_org, spawn_detached, spawn_in_request
-from app.services.vector_db.pgvector.scope import ambient_org
 from app.exceptions.indexing_exceptions import VectorStoreError
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.vector_db.collection_epoch import Fence
@@ -61,6 +60,7 @@ from app.services.vector_db.embedder_fingerprint import (
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.memory_fields import MEMORY_PAYLOAD_INDEXES
 from app.services.vector_db.models import CollectionConfig, MemoryTier
+from app.services.vector_db.pgvector.scope import ambient_org
 from app.services.vector_db.precision_guard import PrecisionGuard
 from app.services.vector_db.search_retry import store_unavailable
 from app.services.vector_db.strategy import (
