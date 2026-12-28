@@ -1099,7 +1099,7 @@ class TestAnIncludeChangeIsActedOnByTheRepositoryItChanged:
 
     @staticmethod
     def _checkpoint(repo_id: int, included: list[str] | None) -> dict:
-        return {"last_commit_sha": C, "default_branch": "main", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": included}
+        return {"builtin_rules": _RULES, "last_commit_sha": C, "default_branch": "main", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": included}
 
     async def _two_repositories(self, filters: FilterCollection | None, stored: dict[int, list[str] | None]) -> tuple[MagicMock, ReposSync]:
         c = _connector(_git(), filters)
