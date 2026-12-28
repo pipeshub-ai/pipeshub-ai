@@ -27,6 +27,7 @@ from app.services.janitor.tasks.conversation_record_redaction import (
     READ_PATH,
     REDACTED_PATH,
     UNFINISHED_PATH,
+    WITHDRAW_PATH,
     ConversationRecordRedactionTask,
     SweepFailedError,
 )
@@ -38,6 +39,8 @@ from tests.support.paid_cache import MemoryResultStore, record_in_flight
 from tests.unit.services.janitor.support import NOW, FakeGraph, make_ctx
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.services.janitor.task import BatchResult
 
 RECORDS = CollectionNames.RECORDS.value
@@ -79,6 +82,10 @@ class Node:
         self.fail = fail
         self.calls: list[tuple[str, str, dict]] = []
         self.redacted: list[tuple[str, list[str]]] = []
+        # The request that reached each of those records last (`request-<id>` unless a test makes a later one).
+        self.requests: dict[str, str | None] = {}
+        self.withdrawn: list[str] = []
+        self.on_redacted: Callable[[], Awaitable[None]] | None = None
 
     async def post(self, url: str, *, json: dict, headers: dict) -> tuple[int, Any]:
         path = url.removeprefix("http://node")
@@ -98,10 +105,22 @@ class Node:
             page = rest[:limit]
             return 200, {"recordIds": page, "next": page[-1] if len(rest) > limit else None}
         if path == REDACTED_PATH:
+            asked = [r for r in json["recordIds"] if r in self._requested(org)]
+            requests = [{"recordId": r, "request": self.requests.get(r, f"request-{r}")} for r in asked]
+            if self.on_redacted is not None:
+                await self.on_redacted()
             return 200, {
-                "redacted": [r for r in json["recordIds"] if r in self.redacted_before],
+                "redacted": asked,
+                "requests": requests,
                 "cited": [r for r in json["recordIds"] if r in self.cited.get(org, [])],
             }
+        if path == WITHDRAW_PATH:
+            for r in json["requests"]:
+                if self.requests.get(r["recordId"], f"request-{r['recordId']}") == r["request"]:
+                    self.withdrawn.append(r["recordId"])
+                    self.redacted_before.discard(r["recordId"])
+                    self.unfinished[org] = [u for u in self.unfinished.get(org, []) if u != r["recordId"]]
+            return 200, {"withdrawn": len(self.withdrawn)}
         if path == READ_PATH:
             return 200, {"recordIds": list(self.read.get(org, [])), "next": None}
         if path == UNFINISHED_PATH:
@@ -118,6 +137,9 @@ class Node:
         # The route runs every step and marks the records finished at the current version.
         self.unfinished[org] = [r for r in self.unfinished.get(org, []) if r not in json["recordIds"]]
         return 200, {"citations": len(json["recordIds"]), "messages": 0}
+
+    def _requested(self, org: str) -> set[str]:
+        return self.redacted_before | set(self.unfinished.get(org, []))
 
 
 @pytest.fixture(autouse=True)
@@ -804,6 +826,54 @@ async def test_a_redaction_asked_for_a_container_that_exists_is_not_run_again(ki
     await _drain(ConversationRecordRedactionTask(node), graph)
 
     assert node.redacted == [("org-a", ["gone-1"])]
+
+
+@pytest.mark.parametrize("kind", [GROUPS, APPS])
+@pytest.mark.parametrize("walk", ["read", "journal", "older", "unfinished"])
+async def test_a_redaction_asked_for_a_container_that_exists_is_taken_back(kind: str, walk: str) -> None:
+    """Left recorded, finished or not, Node would redact again every answer that names it when its chat is used or copied."""
+    graph = _graph("live-1")
+    graph.put(kind, "container-1", orgId="org-a")
+    node = Node({"org-a": []}, redacted_before={"container-1", "gone-1"}, **{walk: {"org-a": ["container-1", "gone-1"]}})
+
+    await _drain(ConversationRecordRedactionTask(node), graph)
+
+    assert node.withdrawn == ["container-1"]
+    assert node.redacted == [("org-a", ["gone-1"])]
+
+
+async def test_a_dry_run_takes_no_redaction_back() -> None:
+    graph = _graph("live-1")
+    graph.put(GROUPS, "group-1", orgId="org-a")
+    node = Node({"org-a": []}, unfinished={"org-a": ["group-1"]})
+
+    await _run(ConversationRecordRedactionTask(node), graph, dry_run=True)
+
+    assert [path for path, _org, _body in node.calls] == [UNFINISHED_PATH]
+
+
+async def test_the_redaction_of_a_container_deleted_meanwhile_is_not_taken_back() -> None:
+    graph = _graph("live-1")
+    graph.put(GROUPS, "group-1", orgId="org-a")
+    node = Node({"org-a": []}, unfinished={"org-a": ["group-1"]})
+
+    async def deleted() -> None:
+        graph.docs[GROUPS].pop("group-1", None)
+
+    node.on_redacted = deleted
+    await _run(ConversationRecordRedactionTask(node), graph)
+
+    assert node.withdrawn == [] and node.unfinished["org-a"] == ["group-1"]
+
+
+async def test_a_redaction_that_cannot_be_taken_back_keeps_the_cursor() -> None:
+    graph = _graph("live-1")
+    graph.put(GROUPS, "group-1", orgId="org-a")
+    node = Node({"org-a": []}, unfinished={"org-a": ["group-1", "zone-gone"]}, fail=WITHDRAW_PATH)
+
+    with pytest.raises(SweepFailedError):
+        await _drain(ConversationRecordRedactionTask(node), graph)
+    assert node.redacted == []
 
 
 async def test_an_unfinished_redaction_of_a_record_the_graph_holds_is_still_run_again() -> None:

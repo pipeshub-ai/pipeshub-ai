@@ -59,6 +59,7 @@ import {
   type EditionSessionFilter,
   type ConversationRepository,
   type QuestionWriter,
+  type RedactionRequestRef,
   type SessionScope,
 } from '../../../libs/repositories/conversation';
 import { earlierFileOwnersOf } from '../../../libs/repositories/conversation/chat-files';
@@ -7160,8 +7161,9 @@ export const unfinishedRecordsInternal = async (
 
 /**
  * The deleted-record sweep, in an org whose graph holds no record: which of these records a redaction was already asked
- * for (cited or only read), so their text is cleared again and no other record's is. And which of them an unredacted
- * citation still names (`cited`): redacting one of those empties the answers that cite it.
+ * for (cited or only read), so their text is cleared again and no other record's is; `requests` gives each one's last
+ * request. And which of them an unredacted citation still names (`cited`): redacting one of those empties the answers
+ * that cite it.
  */
 export const redactedRecordsInternal = async (
   req: AuthenticatedServiceRequest,
@@ -7172,7 +7174,8 @@ export const redactedRecordsInternal = async (
     const orgId = req.tokenPayload?.orgId as string | undefined;
     if (!orgId) throw new BadRequestError('Organization ID is required');
     const { recordIds } = req.body as { recordIds: string[] };
-    const redacted = await convRepo().listRedactedRecordIds(orgId, recordIds);
+    const requests = await convRepo().listRedactionRequests(orgId, recordIds);
+    const redacted = requests.map((r) => r.recordId);
     const cited: string[] = [];
     let after: string | null = null;
     do {
@@ -7186,7 +7189,27 @@ export const redactedRecordsInternal = async (
       cited.push(...page.recordIds);
       after = page.next;
     } while (after !== null);
-    res.status(HTTP_STATUS.OK).json({ redacted, cited });
+    res.status(HTTP_STATUS.OK).json({ redacted, requests, cited });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * The deleted-record sweep: these redactions were asked for something that still exists, so they are taken back in the
+ * token's org, each only while no later request replaced the one the sweep read.
+ */
+export const withdrawRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { requests } = req.body as { requests: RedactionRequestRef[] };
+    const withdrawn = await convRepo().withdrawRedactions(orgId, requests);
+    res.status(HTTP_STATUS.OK).json({ withdrawn });
   } catch (error) {
     next(error);
   }

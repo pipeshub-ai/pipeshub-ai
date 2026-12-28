@@ -137,6 +137,7 @@ import type {
   ErasureRequestDto,
   SessionDeletionDto,
   RecordRedactionDto,
+  RedactionRequestRef,
   UserSessionDto,
   ShareMarkRow,
   DeletedSessionCursor,
@@ -4677,6 +4678,42 @@ export class MongoConversationRepository implements ConversationRepository {
     ).lean();
     const redacted = new Set(found.map((r) => r.recordId));
     return ids.filter((id) => redacted.has(id));
+  }
+
+  async listRedactionRequests(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<RedactionRequestRef[]> {
+    const ids = redactableRecordIds(recordIds);
+    if (!validIds(orgId) || ids.length === 0) return [];
+    const org = String(oid(orgId));
+    const found = await RedactedRecord.find(
+      { _id: { $in: ids.map((id) => `${org}/${id}`) }, orgId: oid(orgId) },
+      { recordId: 1, request: 1 },
+    ).lean();
+    const requests = new Map(found.map((r) => [r.recordId, r.request ?? null]));
+    return ids.flatMap((recordId) => {
+      const request = requests.get(recordId);
+      return request === undefined ? [] : [{ recordId, request }];
+    });
+  }
+
+  async withdrawRedactions(
+    orgId: string,
+    requests: readonly RedactionRequestRef[],
+  ): Promise<number> {
+    if (!validIds(orgId) || requests.length === 0) return 0;
+    const org = String(oid(orgId));
+    const { deletedCount } = await RedactedRecord.bulkWrite(
+      requests.map(({ recordId, request }) => ({
+        deleteOne: {
+          // `null` matches a row without a request too (one an older release wrote).
+          filter: { _id: `${org}/${recordId}`, orgId: oid(orgId), request },
+        },
+      })),
+      { ordered: false, writeConcern: { w: 'majority' } },
+    );
+    return deletedCount;
   }
 
   async finishRedaction(

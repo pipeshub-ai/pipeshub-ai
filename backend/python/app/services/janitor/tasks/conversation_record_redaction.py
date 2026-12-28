@@ -17,8 +17,9 @@ journal's record index name (Node indexes a batch of those streams per call), th
 (``app.modules.indexing.conversation_redaction``).
 
 What an answer read, and the journal, also name record groups and apps: a listing shows them, and a record's header says
-where it is. One the graph holds is no deleted record: nothing that names it is redacted, nor is a redaction asked for it
-before run again. Once a container is deleted its id is in no collection, as a deleted record's is, and what names it is
+where it is. One the graph holds is no deleted record: nothing that names it is redacted, and a redaction asked for it before
+(earlier releases took it for a deleted record) is taken back, or Node would go on redacting the answers that name it as
+runs are admitted and chats copied. Once a container is deleted its id is in no collection, as a deleted record's is, and what names it is
 redacted: nothing tells the two apart, and a deleted record's text must go.
 
 It fails closed: a graph read or a Node call that fails raises, so the runner keeps the cursor and
@@ -66,6 +67,7 @@ CITED_PATH = "/api/v1/conversations/internal/records/cited"
 READ_PATH = "/api/v1/conversations/internal/records/read"
 REDACTED_PATH = "/api/v1/conversations/internal/records/redacted"
 UNFINISHED_PATH = "/api/v1/conversations/internal/records/unfinished"
+WITHDRAW_PATH = "/api/v1/conversations/internal/records/withdraw"
 # Record ids Node is asked about in one call (`REDACT_RECORDS_MAX`).
 REDACTED_PAGE = 200
 # Citations Node reads for one page; it answers the distinct record ids among them.
@@ -203,6 +205,8 @@ class ConversationRecordRedactionTask:
             # delete's. Any other: an outage is not a deletion, a failed graph read raises, and nothing is redacted.
             missing = ids if phase == "unfinished" else await gone_record_ids(graph, ids)
             containers = await container_ids(graph, missing)
+            if containers and not ctx.dry_run:
+                await self._take_back(ctx, graph, org, sorted(containers))
             gone = [r for r in missing if r not in containers]
             if gone and phase != "unfinished" and len(missing) == len(record_ids) and not await _holds_a_record(graph, org):
                 # An org whose graph holds no record: only the records a redaction was already requested for (its last
@@ -240,19 +244,45 @@ class ConversationRecordRedactionTask:
         asked: list[str] = []
         cited: list[str] = []
         for i in range(0, len(record_ids), REDACTED_PAGE):
+            answer = await self._redacted(ctx, org, record_ids[i:i + REDACTED_PAGE])
+            for key, found in (("redacted", asked), ("cited", cited)):
+                found.extend(r for r in answer[key] if isinstance(r, str))
+        return asked, cited
+
+    async def _redacted(self, ctx: JanitorContext, org: str, record_ids: list[str]) -> dict[str, list[Any]]:
+        """What Node keeps of one page of ids: ``redacted``, their ``requests``, and ``cited``."""
+        try:
+            answer: Any = await post_to_node(
+                ctx.raw_config_service, org, TokenScopes.CONVERSATION_PURGE, REDACTED_PATH, {"recordIds": record_ids},
+                self._transport,
+            )
+        except Exception as exc:
+            raise SweepFailedError("Node could not say which records it redacted") from exc
+        for key in ("redacted", "requests", "cited"):
+            if not isinstance(answer, dict) or not isinstance(answer.get(key), list):
+                raise SweepFailedError(f"Node answered no list of {key} records")
+        return answer
+
+    async def _take_back(self, ctx: JanitorContext, graph: IGraphDBProvider, org: str, containers: list[str]) -> None:
+        """Takes back the redactions asked for these containers, which the graph holds."""
+        for i in range(0, len(containers), REDACTED_PAGE):
+            requests = (await self._redacted(ctx, org, containers[i:i + REDACTED_PAGE]))["requests"]
+            if not requests:
+                continue
+            # The graph is asked again now that the requests are read: one made for a container deleted meanwhile stays.
+            # One made after this read stays too: Node takes back only the request it answered.
+            live = await container_ids(graph, [r["recordId"] for r in requests])
+            taken = [r for r in requests if r["recordId"] in live]
+            if not taken:
+                continue
             try:
-                answer: Any = await post_to_node(
-                    ctx.raw_config_service, org, TokenScopes.CONVERSATION_PURGE, REDACTED_PATH,
-                    {"recordIds": record_ids[i:i + REDACTED_PAGE]}, self._transport,
+                await post_to_node(
+                    ctx.raw_config_service, org, TokenScopes.CONVERSATION_PURGE, WITHDRAW_PATH, {"requests": taken},
+                    self._transport,
                 )
             except Exception as exc:
-                raise SweepFailedError("Node could not say which records it redacted") from exc
-            for key, found in (("redacted", asked), ("cited", cited)):
-                named = answer.get(key) if isinstance(answer, dict) else None
-                if not isinstance(named, list):
-                    raise SweepFailedError(f"Node answered no list of {key} records")
-                found.extend(r for r in named if isinstance(r, str))
-        return asked, cited
+                raise SweepFailedError("Node could not take back a redaction") from exc
+            ctx.logger.info("janitor.conversation_redaction.withdrawn", extra={"containers": len(taken)})
 
 
 async def _holds_a_record(graph: IGraphDBProvider, org: str) -> bool:
@@ -263,6 +293,6 @@ async def _holds_a_record(graph: IGraphDBProvider, org: str) -> bool:
 
 
 __all__ = [
-    "CITED_PATH", "NAME", "READ_PATH", "REDACTED_PATH", "UNFINISHED_PATH", "ConversationRecordRedactionTask",
-    "SweepFailedError",
+    "CITED_PATH", "NAME", "READ_PATH", "REDACTED_PATH", "UNFINISHED_PATH", "WITHDRAW_PATH",
+    "ConversationRecordRedactionTask", "SweepFailedError",
 ]

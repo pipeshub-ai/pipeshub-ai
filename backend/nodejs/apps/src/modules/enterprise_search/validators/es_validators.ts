@@ -2116,6 +2116,25 @@ export const finishRecordsSchema = z.object({
     .strict(),
 });
 
+/** `/internal/records/withdraw`: the redaction requests to take back, each as `/internal/records/redacted` answered it. */
+export const withdrawRecordsSchema = z.object({
+  body: z
+    .object({
+      requests: z
+        .array(
+          z
+            .object({
+              recordId: z.string().min(1).max(128),
+              request: z.string().min(1).max(64).nullable(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(REDACT_RECORDS_MAX),
+    })
+    .strict(),
+});
+
 /** Citations read in one page of the deleted-record sweep. */
 export const CITED_RECORDS_MAX = 5000;
 

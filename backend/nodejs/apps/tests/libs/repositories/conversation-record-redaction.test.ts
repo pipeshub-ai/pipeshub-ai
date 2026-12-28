@@ -28,6 +28,7 @@ import {
   redactedRecordsInternal,
   finishRecordsInternal,
   unfinishedRecordsInternal,
+  withdrawRecordsInternal,
   admittedHistoryCheck,
   redactRecordsEverywhere,
 } from '../../../src/modules/enterprise_search/controller/es_controller';
@@ -1301,12 +1302,12 @@ describe('conversation record redaction', () => {
     });
 
     it("answer which of the token's org's records a redaction already removed", async () => {
-      const redacted = sinon.stub().resolves(['r1']);
+      const redacted = sinon.stub().resolves([{ recordId: 'r1', request: 'q1' }]);
       const cited = sinon.stub();
       cited.onFirstCall().resolves({ recordIds: ['r1'], next: 'r1' });
       cited.onSecondCall().resolves({ recordIds: ['r2'], next: null });
       setConversationRepository({
-        listRedactedRecordIds: redacted,
+        listRedactionRequests: redacted,
         listCitedRecordIds: cited,
       } as never);
       const res = response();
@@ -1319,11 +1320,46 @@ describe('conversation record redaction', () => {
         nextStub(),
       );
       expect(redacted.calledOnceWithExactly('o1', ['r1', 'r2'])).to.equal(true);
-      expect(res.json.calledWith({ redacted: ['r1'], cited: ['r1', 'r2'] })).to.equal(true);
+      expect(
+        res.json.calledWith({
+          redacted: ['r1'],
+          requests: [{ recordId: 'r1', request: 'q1' }],
+          cited: ['r1', 'r2'],
+        }),
+      ).to.equal(true);
       expect(cited.args.map(([org, after, , among]) => [org, after, among])).to.deep.equal([
         ['o1', null, ['r1', 'r2']],
         ['o1', 'r1', ['r1', 'r2']],
       ]);
+    });
+
+    it("take back only the token's org's requests it was given", async () => {
+      const withdraw = sinon.stub().resolves(1);
+      setConversationRepository({ withdrawRedactions: withdraw } as never);
+      const requests = [{ recordId: 'group-1', request: null }];
+      const res = response();
+      await withdrawRecordsInternal(
+        { tokenPayload: { orgId: 'o1' }, body: { requests } } as any,
+        res,
+        nextStub(),
+      );
+      expect(withdraw.calledOnceWithExactly('o1', requests)).to.equal(true);
+      expect(res.json.calledWith({ withdrawn: 1 })).to.equal(true);
+      const refused = sinon.stub();
+      await withdrawRecordsInternal(
+        { tokenPayload: {}, body: { requests } } as any,
+        response(),
+        refused,
+      );
+      expect(refused.calledOnce && withdraw.calledOnce).to.equal(true);
+      withdraw.rejects(new Error('store down'));
+      const failed = sinon.stub();
+      await withdrawRecordsInternal(
+        { tokenPayload: { orgId: 'o1' }, body: { requests } } as any,
+        response(),
+        failed,
+      );
+      expect((failed.firstCall.args[0] as Error).message).to.equal('store down');
     });
 
     it('refuse a token without an org, and pass a store failure on', async () => {
@@ -1333,7 +1369,7 @@ describe('conversation record redaction', () => {
         requestRedaction: sinon.stub().resolves(),
         redactRecordText: redact,
         listCitedRecordIds: list,
-        listRedactedRecordIds: list,
+        listRedactionRequests: list,
       } as never);
       for (const handler of [
         redactRecordsInternal(),

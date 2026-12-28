@@ -872,6 +872,12 @@ export interface ErasureRequestDto {
   deletedBy?: string;
 }
 
+/** A record a redaction was asked for, and the request that reached it last. */
+export interface RedactionRequestRef {
+  recordId: string;
+  request: string | null;
+}
+
 /** A session's deletion fields and how many messages and citation links it holds (the erasure backfill). */
 /** What one `redactRecordText` call changed. */
 export interface RecordRedactionDto {
@@ -2120,6 +2126,20 @@ export interface ConversationRepository {
     /** `finished`: only those whose redaction is finished at `CURRENT_REDACTION_VERSION` (`finishRedaction`). */
     opts?: { finished?: boolean },
   ): Promise<string[]>;
+  /** Those of `recordIds` a redaction of the org was asked for, each with the request that reached it last (null: from before requests had one). */
+  listRedactionRequests(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<RedactionRequestRef[]>;
+  /**
+   * Takes back redaction requests made for something never deleted (a record group or an app that still exists), finished
+   * or not: a row naming it is no longer redacted when a run is admitted or a chat is copied. One a later request
+   * reached stays. How many were taken back; text already cleared stays cleared.
+   */
+  withdrawRedactions(
+    orgId: string,
+    requests: readonly RedactionRequestRef[],
+  ): Promise<number>;
   /**
    * Records the redaction request of the records (committed on its own): from here they are requested and unfinished
    * for `request`. A record delete records it before any step reads a store, so a concurrent delete and a run admitted

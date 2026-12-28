@@ -132,6 +132,7 @@ import type {
   ErasureRequestDto,
   SessionDeletionDto,
   RecordRedactionDto,
+  RedactionRequestRef,
   UserSessionDto,
   MessageLabelRow,
   RunStepsRow,
@@ -5309,6 +5310,51 @@ export class PgConversationRepository
       );
       const redacted = new Set(rows.map((r) => r.record_id));
       return ids.filter((id) => redacted.has(id));
+    });
+  }
+
+  async listRedactionRequests(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<RedactionRequestRef[]> {
+    const ids = redactableRecordIds(recordIds);
+    if (!oidOf(orgId) || ids.length === 0) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{
+        record_id: string;
+        request: string | null;
+      }>(
+        `/* pipeshub:conversation.redaction_requests */ SELECT r.record_id, r.request FROM conversation.redacted_records r
+          WHERE r.org_id = $1 AND r.id = ANY($2::text[])`,
+        [k.orgId, ids.map((id) => `${k.orgId}/${id}`)],
+      );
+      const requests = new Map(rows.map((r) => [r.record_id, r.request]));
+      return ids.flatMap((recordId) => {
+        const request = requests.get(recordId);
+        return request === undefined ? [] : [{ recordId, request }];
+      });
+    });
+  }
+
+  async withdrawRedactions(
+    orgId: string,
+    requests: readonly RedactionRequestRef[],
+  ): Promise<number> {
+    if (!oidOf(orgId) || requests.length === 0) return 0;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        `/* pipeshub:conversation.withdraw_redactions */ DELETE FROM conversation.redacted_records r
+          USING unnest($2::text[], $3::text[]) AS w(id, request)
+          WHERE r.org_id = $1 AND r.id = w.id AND r.request IS NOT DISTINCT FROM w.request`,
+        [
+          k.orgId,
+          requests.map((w) => `${k.orgId}/${w.recordId}`),
+          requests.map((w) => w.request),
+        ],
+      );
+      return rowCount ?? 0;
     });
   }
 

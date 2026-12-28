@@ -140,7 +140,7 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
         storeRawRedactionVersion: (orgId, recordId, version) =>
           stack.admin(async (c) => {
             const { rowCount } = await c.query(
-              'UPDATE conversation.redacted_records SET version = $3, done_at = now() WHERE org_id = $1 AND id = $1 || \'/\' || $2',
+              'UPDATE conversation.redacted_records SET version = $3, done_at = now(), request = NULL WHERE org_id = $1 AND id = $1 || \'/\' || $2',
               [orgId, recordId, version],
             );
             expect(rowCount).to.equal(1);

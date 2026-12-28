@@ -40,6 +40,7 @@ class NodeStub:
     def __init__(self, read: list[str], *, unfinished: list[str] | None = None) -> None:
         self.read, self.unfinished = read, unfinished or []
         self.redacted: list[str] = []
+        self.withdrawn: list[str] = []
 
     async def post(self, url: str, *, json: dict[str, Any], headers: dict[str, str]) -> tuple[int, Any]:
         path = url.removeprefix("http://node")
@@ -47,7 +48,11 @@ class NodeStub:
             self.redacted += json["recordIds"]
             return 200, {"citations": 0, "messages": len(json["recordIds"])}
         if path == tasks.REDACTED_PATH:
-            return 200, {"redacted": [], "cited": []}
+            asked = [r for r in json["recordIds"] if r in self.unfinished]
+            return 200, {"redacted": asked, "requests": [{"recordId": r, "request": "sweep"} for r in asked], "cited": []}
+        if path == tasks.WITHDRAW_PATH:
+            self.withdrawn += [r["recordId"] for r in json["requests"]]
+            return 200, {"withdrawn": len(json["requests"])}
         page = {
             tasks.READ_PATH: self.read,
             tasks.UNFINISHED_PATH: self.unfinished,
@@ -83,6 +88,7 @@ async def check_only_what_the_store_holds_as_nothing_goes(store: Store, monkeypa
         node = NodeStub([app, group, P1, TRASHED, GONE, *JUNK], unfinished=[app, group, GONE])
         await _sweep(store, node, config)
         assert set(node.redacted) == {GONE, *JUNK}, node.redacted
+        assert set(node.withdrawn) == {app, group}, node.withdrawn
 
         # Once a container is deleted nothing tells its id from a deleted record's.
         with store.scope(ORG_A):
