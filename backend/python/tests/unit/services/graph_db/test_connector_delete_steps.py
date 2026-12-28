@@ -26,6 +26,7 @@ from app.services.graph_db.common.connector_delete import (
 )
 from app.services.graph_db.neo4j import connector_delete as neo4j_steps
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils.store_deadline import store_timeout
 from tests.unit.services.graph_db.test_neo4j_connector_delete_phases import (
     _memory_bound_provider,
     _provider,
@@ -428,3 +429,15 @@ async def test_a_callers_transaction_keeps_everything_in_it() -> None:
     neo4j.kh_scope_forget.assert_not_awaited()
     assert neo4j.get_document.await_args.kwargs["transaction"] == "theirs"
     neo4j.delete_blocks_by_connector_id.assert_awaited_once_with(CONNECTOR, transaction="theirs")
+
+
+async def test_no_neo4j_statement_of_a_delete_waits_without_a_limit() -> None:
+    """A statement that waits for a lock another transaction holds has no limit on the server unless it brings one."""
+    neo4j, _ = _both()
+    limits: list[float | None] = []
+    neo4j._empty_connector = AsyncMock(side_effect=lambda *_, **__: limits.append(store_timeout(None)))
+    neo4j._delete_connector_with_its_delete_handles = AsyncMock(side_effect=lambda *_: limits.append(store_timeout(None)))
+    neo4j.kh_scope_forget = AsyncMock(side_effect=lambda *_: limits.append(store_timeout(None)))
+    assert (await neo4j.delete_connector_instance(CONNECTOR, ORG))["success"] is True
+    assert limits == [300.0, 300.0, 300.0]
+    assert store_timeout(None) is None

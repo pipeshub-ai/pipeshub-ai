@@ -263,6 +263,21 @@ class TestWhatIsStoppedFirst:
         assert stopped == [f"sync {CONNECTOR}", f"reindex:{CONNECTOR}:", f"sync elsewhere {CONNECTOR}", f"refresh {CONNECTOR}"]
         assert world.gone()
 
+    async def test_a_sync_here_that_does_not_stop_does_not_hold_the_delete(self, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        released = asyncio.Event()
+
+        async def never_ends(_connector: str) -> None:
+            await released.wait()
+
+        coordinator = MagicMock(cancel_and_wait=never_ends, request_stop=AsyncMock(return_value=False))
+        monkeypatch.setattr(event_service, "get_coordinator", lambda: coordinator)
+        monkeypatch.setattr(event_service, "stop_wait_sec", lambda _logger: 0.01)
+        try:
+            await asyncio.wait_for(world.delete(), 5)
+        finally:
+            released.set()
+        assert world.gone()
+
     def test_a_token_refresh_that_cannot_be_cancelled_does_not_stop_the_delete(self) -> None:
         service = EventService(MagicMock(), MagicMock(), MagicMock())
         refresh = MagicMock(cancel_connector_refresh=MagicMock(side_effect=RuntimeError("boom")))

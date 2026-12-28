@@ -438,6 +438,7 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j import kh_scope
 from app.services.graph_db.neo4j.connector_delete import (
+    CONNECTOR_DELETE_STATEMENT_SECONDS,
     DELETE_NOTE_LABEL,
     LINKS_PER_DELETE,
     NODE_DELETE_BATCH_SIZE,
@@ -545,6 +546,7 @@ from app.utils.env_config import env_int, env_seconds
 from app.utils.env_utils import env_bool
 from app.utils.logging_fields import log_event, log_once, shown_id
 from app.utils.request_deadline import seconds_left
+from app.utils.store_deadline import statement_limit
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
 from app.utils.user_messages import action_failed, folder_in_trash
@@ -16183,14 +16185,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         retry's result still names everything the connector had, not only what the failed
         attempt left. With one, all of it is in that transaction, which has to hold it.
         """
-        result = await self._delete_connector_instance(connector_id, org_id, transaction)
-        if result.get("success") and transaction is None:
-            try:
-                await self.kh_scope_forget(connector_id)
-            except Exception as e:
-                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                        op="delete_connector_instance", step="kh_scope_drop", connector_id=connector_id)
-        return result
+        with statement_limit(CONNECTOR_DELETE_STATEMENT_SECONDS):
+            result = await self._delete_connector_instance(connector_id, org_id, transaction)
+            if result.get("success") and transaction is None:
+                try:
+                    await self.kh_scope_forget(connector_id)
+                except Exception as e:
+                    error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                            op="delete_connector_instance", step="kh_scope_drop", connector_id=connector_id)
+            return result
 
     async def _delete_connector_instance(
         self,

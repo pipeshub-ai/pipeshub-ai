@@ -30,6 +30,9 @@ if TYPE_CHECKING:
 NODE_DELETE_BATCH_SIZE = 500
 #: Links one delete takes with its nodes: about 40 MiB, where a 4 GB server allows one transaction 200 MiB and all of them together 400 MiB.
 LINKS_PER_DELETE = 10_000
+#: The longest one statement of a delete may take. A lock wait has no limit of its own on the server; past this the try fails and the delete is
+#: tried again. Far above what a step needs, and as long as the ArangoDB client waits for any answer.
+CONNECTOR_DELETE_STATEMENT_SECONDS = 300.0
 #: Ids a connector's delete must still know when the nodes are gone, kept while its batches run. Deleted with the connector.
 DELETE_NOTE_LABEL = "ConnectorDeleteHandle"
 _OF_CONNECTOR = "n.connectorId = $connector_id"

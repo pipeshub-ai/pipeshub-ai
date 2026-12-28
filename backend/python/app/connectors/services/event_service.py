@@ -2398,7 +2398,7 @@ class EventService:
     async def _stop_work_on(self, org_id: str, connector_id: str, app: dict[str, Any]) -> None:
         """Stop any sync before the data underneath it is deleted.
 
-        Local tasks are cancelled and awaited. A sync on another process gets a stop flag and a bounded wait: if it does
+        Local tasks are cancelled, a sync on another process gets a stop flag, and each gets a bounded wait: if it does
         not stop in time the delete goes on and says so, since a wedged owner would never release before its TTL."""
         await self._write_cache_marks(org_id, connector_id)
         # Clear the owed resync before stopping anything. The finalizer of
@@ -2416,10 +2416,20 @@ class EventService:
         except Exception as clear_err:
             self.logger.warning(f"Could not clear pendingResync for {connector_id} before delete: {clear_err}")
 
-        coordinator = get_coordinator()
-        if coordinator is not None:
-            await coordinator.cancel_and_wait(connector_id)
-        await reindex_task_manager.cancel_by_prefix(f"reindex:{connector_id}:")
+        async def stop_here() -> None:
+            coordinator = get_coordinator()
+            if coordinator is not None:
+                await coordinator.cancel_and_wait(connector_id)
+            await reindex_task_manager.cancel_by_prefix(f"reindex:{connector_id}:")
+
+        # ``wait``, not ``wait_for``: the cancel is already on its way, and a task that does not end would hold ``wait_for`` too.
+        stopping = asyncio.ensure_future(stop_here())
+        wait_sec = stop_wait_sec(self.logger)
+        done, _ = await asyncio.wait({stopping}, timeout=wait_sec)
+        if done:
+            stopping.result()
+        else:
+            self.logger.warning("Connector %s was still at work in this process after %ss; continuing anyway", connector_id, wait_sec)
         await self._await_remote_sync_stop(connector_id)
         self._cancel_token_refresh(connector_id)
 
