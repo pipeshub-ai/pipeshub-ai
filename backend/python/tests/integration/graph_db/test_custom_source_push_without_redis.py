@@ -293,11 +293,13 @@ OPENED = {
     "a group that is sent after the item": ({"access": _to("late")}, _group("late", 1, "bob")),
     "a group that is back": ({"access": _to("gone")}, _group("gone", 3, "bob", restoreOf=2)),
     "a reader of the container": ({"access": INSIDE}, _added("container", "box", 1)),
-    "a container that is sent after the item": ({"container": "late", "access": INSIDE}, (
-        "/containers", {"containers": [{"id": "late", "name": "late", "version": 1, "access": access(1, "bob")}]})),
+    "another container": ({"access": INSIDE}, _item(3, container="other", access=access(3, "ann", inherit="container"))),
+    "an item above that is sent after the item": ({"access": access(2, "ann", inherit="parent"), "parent": "late"}, ("/items", {"items": [
+        {"id": "late", "version": 1, "title": "late", "container": "box", "access": access(1, "bob"), "content": {"text": "late"}}]})),
     "inherits from the item above": ({"access": access(2, "ann"), "parent": "top"}, _item(
         3, parent="top", access=access(3, "ann", inherit="parent"))),
-    "another item above": ({"access": access(2, "ann", inherit="parent"), "parent": "under"}, _item(3, parent="top")),
+    "another item above": ({"access": access(2, "ann", inherit="parent"), "parent": "under"}, _item(
+        3, parent="top", access=access(3, "ann", inherit="parent"))),
 }
 
 
@@ -324,6 +326,7 @@ async def test_who_is_given_access_finds_the_item_within_seconds(wired: Wired, m
             await pushed.send(path_before, **body_before)
     await pushed.item(1, "top", id="top", container="box", access=access(1, "bob"))
     await pushed.item(1, "under", id="under", container="box", access=access(1, "ann"))
+    pushed.world.made[C.RECORDS.value].add(pushed.id("late"))
     await pushed.item(2, **{"container": "box", **before})
     settling = hooks._state["invalidator"]._settling
     assert await _within(30, lambda: asyncio.sleep(0, not settling)), "a drop still owed for the steps above would hide a missing one"
