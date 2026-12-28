@@ -21,6 +21,7 @@ import { SessionWorkspaceKeys } from '../../../src/modules/agent-harness/applica
 import { WorkspaceService } from '../../../src/modules/agent-harness/application/workspace-service';
 import { FOREIGN_TURN_STUB } from '../../../src/modules/agent-harness/domain/session-audience';
 import {
+  foreignEarlier,
   forkTranscript,
   ForkSourceMessage,
 } from '../../../src/modules/agent-harness/domain/session-forks';
@@ -288,6 +289,25 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     expect(listOf(BOB, '0', 'earlier:0')).to.deep.equal({ ...sourcesRead, recordIds: ['rec-A', 'rec-C', 'rec-F'], counted: ['rec-C'] });
     message.fields = { sourcesRead };
     expect(listOf(OWNER), 'her own').to.deep.equal(sourcesRead);
+  });
+
+  it('the earlier replies of another person are checked against what their label names beside their lists', () => {
+    const none = { recordIds: [], complete: true };
+    const message: ForkSourceMessage = {
+      messageType: 'bot_response',
+      senderId: OWNER,
+      content: 'Two.',
+      citations: [],
+      fields: { sourcesRead: { recordIds: ['rec-A'], complete: true, callsCounted: true }, sourcesGiven: none },
+      earlier: [{ type: 'text', content: 'One.' }, { type: 'user_input', content: 'And?' }],
+    };
+    const label = { complete: true, sources: ['rec-A', 'rec-L'].map((recordId) => ({ kind: 'indexed' as const, recordId })) };
+    const checked = (over: Partial<ForkSourceMessage>) =>
+      foreignEarlier([{ ...message, ...over }], BOB, OWNER).map((turn) =>
+        turn.label?.sources.map((source) => ('recordId' in source ? source.recordId : source.kind)),
+      );
+    expect(checked({})).to.deep.equal([['rec-A']]);
+    expect(checked({ label })).to.deep.equal([['rec-A', 'rec-L']]);
   });
 
   it('FK-2: every marker form gives its artifact and version, once', () => {

@@ -415,6 +415,7 @@ if TYPE_CHECKING:
         PreRunGate,
         PreRunStep,
         RenderedInput,
+        RequestObserver,
         ResponseReview,
         RunEndingOutcome,
         RunPresenter,
@@ -722,6 +723,8 @@ class DurableKernel:
     mcp_pins: Callable[[], Mapping[str, Mapping[str, str]]] | None = None
     presenter: RunPresenter | None = None
     shaper: TurnShaper | None = None
+    # Sees each request as it is sent, on either path (memory's echo filter reads what the request holds).
+    request_observer: RequestObserver | None = None
     review: ResponseReview | None = None
     # What the run's verify gate (G-05) may look at; ``None``: every check that needs a port fails closed.
     verify: VerifyPorts | None = None
@@ -2447,6 +2450,11 @@ class _ClaimedRun:
         return messages
 
     async def _sample(self, call: ModelCall) -> SampledTurn:
+        if self.k.request_observer is not None:
+            try:
+                self.k.request_observer(call)
+            except Exception as exc:  # an observer's fault never fails the run
+                self.log.warning("model.request_observer_failed", errorType=type(exc).__name__)
         if self._policy is not None:
             return await self._sample_routed(call, self._policy)
         waited = 0

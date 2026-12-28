@@ -4372,6 +4372,14 @@
   },
   {
    "method": "POST",
+   "path": "/api/v1/conversations/internal/records/withdraw",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
    "path": "/api/v1/conversations/internal/stream",
    "middleware": [
     "handler",

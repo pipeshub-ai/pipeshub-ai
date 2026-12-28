@@ -297,7 +297,7 @@ async def test_chunk_one_stays_building_after_a_full_read_whose_claim_write_fail
 
 @pytest.mark.usefixtures("claims_on")
 def test_a_connector_without_a_claim_writer_keeps_writing_its_map_in_claims_mode() -> None:
-    record = _ticket("t1", {"k": 1}, updated=42).model_copy(update={"connector_name": Connectors.GITHUB})
+    record = _ticket("t1", {"k": 1}, updated=42).model_copy(update={"connector_name": Connectors.GITHUB_TEAMS})
     base = record.to_arango_base_record()
     assert json.loads(base["sourceAttributes"]) == {"k": 1}
     assert "sourceVersion" not in base

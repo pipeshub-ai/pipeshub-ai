@@ -355,7 +355,14 @@ describe('interruptedChats janitor task', () => {
     expect(await run([9, 20, 21, 22, 23], (m) => (m < 21 ? 8.5 : m - 0.5))).to.deep.equal([]);
   });
 
-  it('looks closer together than a heartbeat count once', async () => {
+  it('looks once a minute and never marks a run that beats once a minute, as the release before the 15 s heartbeat does', async () => {
+    expect(createInterruptedChatsTask().intervalMs).to.equal(MINUTE);
+    // Two of three beats fail: some looks find the run silent for two and a half minutes.
+    const hour = Array.from({ length: 60 }, (_, i) => i + 1);
+    expect(await run(hour, (m) => m - (m % 3) - 0.5)).to.deep.equal([]);
+  });
+
+  it('looks closer together than a minute count once', async () => {
     expect(await run([3, 3.1, 3.2, 3.3], () => 0)).to.deep.equal([]);
   });
 

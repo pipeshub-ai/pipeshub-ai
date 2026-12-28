@@ -145,6 +145,12 @@ describe('describeConnectorProgress', () => {
     expect(withFailures.text).toContain('withFailures');
   });
 
+  it('does not call a connector whose first sync is not searchable yet up to date', () => {
+    const line = describeIt(view({ awaitingFirstSync: true, lastRun: run({ outcome: 'succeeded', finishedAt: NOW }) }));
+    expect(line.text).toBe('settingUp');
+    expect(line.tone).toBe('busy');
+  });
+
   it('handles a connector that is off, being removed, queued or never synced', () => {
     expect(describeIt(view({ isActive: false })).tone).toBe('off');
     expect(describeIt(view({ status: 'DELETING' })).text).toBe('removing');

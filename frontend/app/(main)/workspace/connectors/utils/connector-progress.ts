@@ -274,17 +274,21 @@ export function describeConnectorProgress(
   }
   // A run that left part of the source unread is not "up to date", however recently it ended.
   const partial = lastRun?.outcome === 'partial';
+  // Nor is a connector whose first sync is not searchable yet, such as a repository nobody has pushed to.
+  const settingUp = !!lastRun && !partial && view.awaitingFirstSync;
   const base = !lastRun
     // Content synced before run history was kept is not "not synced yet".
     ? t(`${K}.noSyncRecorded`)
     : partial
       ? t(`${K}.partial`)
-      : lastRun.finishedAt
-        ? t(`${K}.upToDateAgo`, { time: formatRelativeTime(lastRun.finishedAt) })
-        : t(`${K}.upToDate`);
+      : settingUp
+        ? t(`${K}.settingUp`)
+        : lastRun.finishedAt
+          ? t(`${K}.upToDateAgo`, { time: formatRelativeTime(lastRun.finishedAt) })
+          : t(`${K}.upToDate`);
   const withFailures = indexing.failed > 0 ? t(`${K}.withFailures`, { base, n: indexing.failed }) : base;
   return {
-    tone: partial || indexing.failed > 0 ? 'warn' : 'ok',
+    tone: partial || indexing.failed > 0 ? 'warn' : settingUp ? 'busy' : 'ok',
     text: withFailures,
     percent: null,
     moving: false,

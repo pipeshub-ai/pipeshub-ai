@@ -2747,6 +2747,10 @@ components:
                   properties:
                     kind: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}$' }
                     state: { type: string, enum: [ok, action_needed, unknown] }
+                    reasonCode:
+                      type: string
+                      enum: [engine_profile_untrusted, engine_image_missing]
+                      description: "images only, while the engine is action_needed there and not waiting on engine_sandbox: why. engine_profile_untrusted: its profile is signed by no key this deployment trusts, whether or not its image is there. engine_image_missing: the broker reports it unrunnable here and not for its profile's signature (its image is absent and cannot be pulled, or is not the image the release pins, or no ACP profile for it is installed)"
               fix:
                 type: object
                 additionalProperties: false
@@ -6379,8 +6383,10 @@ components:
         egressHosts:
           type: array
           maxItems: 32
-          description: Custom STDIO only — the hosts its program calls (`host` or `host:port`), which its MCP
-            runner may reach when STDIO servers run in runners. Changing them signs everyone out of the server.
+          description: Custom STDIO only — the hosts its program calls, which its MCP runner may reach when STDIO
+            servers run in runners. The server's secrets go to `host` (port 443) and `host:port` over https only; a plain
+            http request that carries one is refused. `http://host[:port]` (port 80 without one, never 443) lets
+            them go over plain http. Changing the hosts signs everyone out of the server.
           items:
             type: string
             maxLength: 261
@@ -47543,6 +47549,12 @@ paths:
                     properties:
                       percentOff: { type: number }
                       endsAt: { type: string, format: date-time }
+        '400':
+          description: "`reasonCode` `no_address`: `FRONTEND_PUBLIC_URL` is not set, so nothing can be bought yet."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           $ref: '#/components/responses/LicenseUnauthorized'
         '403':
@@ -68834,7 +68846,8 @@ paths:
         only the text of records a redaction was requested for. An id here says the request was recorded, not that the
         text is gone: the request is recorded before the text is cleared. `cited` lists those among the asked ids that
         a citation of the org, not yet redacted, names: the sweep leaves such a record until its redaction was asked
-        for or an admin allowed it. Not callable with a user's bearer token.
+        for or an admin allowed it. `requests` gives the request that reached each of `redacted` last, which
+        `/conversations/internal/records/withdraw` takes. Not callable with a user's bearer token.
       operationId: internalRedactedConversationRecords
       security:
         - scopedToken: []
@@ -68865,12 +68878,27 @@ paths:
                 type: object
                 required:
                   - redacted
+                  - requests
                   - cited
                 properties:
                   redacted:
                     type: array
                     items:
                       type: string
+                  requests:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        - recordId
+                        - request
+                      properties:
+                        recordId:
+                          type: string
+                        request:
+                          type: string
+                          nullable: true
+                          description: Null for a record an older release requested.
                   cited:
                     type: array
                     items:
@@ -68890,7 +68918,9 @@ paths:
         requested for and has not finished at this release's version: a run that failed part way, or one an older
         release ran before a later step existed. At most `limit` records in id order after the record `after`; `next`
         is the record the following page starts after, null at the end. The connectors service's deleted-record sweep
-        runs them again. Not callable with a user's bearer token.
+        runs them again. With `finished: true` the page is of the other requested records, whose redaction is finished:
+        the sweep takes back those requested for a record group or an app that still exists. Not callable with a user's
+        bearer token.
       operationId: internalUnfinishedConversationRecords
       security:
         - scopedToken: []
@@ -68911,6 +68941,9 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 1000
+                finished:
+                  type: boolean
+                  description: List the requested records whose redaction is finished instead.
       responses:
         '200':
           description: A page of the records whose redaction is unfinished.
@@ -68931,6 +68964,68 @@ paths:
                     nullable: true
         '400':
           description: The body is not a cursor and a limit of 1 to 1000.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/withdraw:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Take back redactions asked for something that still exists (service-to-service)
+      description: |
+        The connectors service's deleted-record sweep once took the record groups and apps an answer lists for deleted
+        records and asked for their redaction (`/conversations/internal/records/redact`). While such a request stays
+        recorded, finished or not, an answer that names the group or app is redacted again when a run is admitted to
+        its conversation or the conversation is copied. This route removes those requests, in the org named by the
+        scoped token, each only while `request` is still the one that reached the id last. Text already cleared stays
+        cleared. Not callable with a user's bearer token.
+      operationId: internalWithdrawConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - requests
+              properties:
+                requests:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - recordId
+                      - request
+                    properties:
+                      recordId:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                      request:
+                        type: string
+                        nullable: true
+                        minLength: 1
+                        maxLength: 64
+      responses:
+        '200':
+          description: How many requests were taken back.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - withdrawn
+                properties:
+                  withdrawn:
+                    type: integer
+        '400':
+          description: The body is not a list of 1 to 200 requests.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 
@@ -84171,6 +84266,8 @@ paths:
           description: Unauthorized
         '403':
           description: The token lacks the required scope, or it is limited to some connections and the repository would be a new one or is outside its limit. Such a token cannot add a source.
+        '404':
+          description: The repository was deleted while this request was registering or updating it
         '409':
           description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged (`state_unreadable`). The refusal names which in `detail.reasonCode` (`repository_deleting`, `repository_limit`, `state_unreadable`)
           content:
@@ -84178,7 +84275,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: A newer release of the server wrote this repository (`state_newer_release`); nothing was changed. Retry after `Retry-After`.
+          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`). Retry after `Retry-After`.
           headers:
             Retry-After:
               schema:
@@ -84244,22 +84341,36 @@ paths:
       tags:
         - Local Repositories
       summary: Delete a local repository
-      description: Deletes the repository's connector (records, symbols, edges, vectors) and the server's copy of the files.
+      description: Deletes the repository's connector (records, symbols, edges, vectors) and the server's copy of the files. The files are removed only once a registration (`PUT`) of yours that is under way has finished. A first registration that has not recorded its connector yet is left in place; a repository that already has its connector is deleted even while a `PUT` of it runs.
       operationId: deleteLocalRepo
       security:
         - bearerAuth: []
         - oauth2: [code:write]
       responses:
         '202':
-          description: Deletion started
+          description: Deletion started, or a repository registered under the key since the request arrived was left in place, or the deletion was already under way. In the last case this request removes nothing; if that deletion could not be started, the connector and the files are kept, and the DELETE can be sent again. A deletion that was started runs in the background, and the files may be gone before the connector is, so a repeated DELETE can then answer 404. In the rare case that the connector is put back because its deletion keeps failing with nothing removed, files already removed stay removed. A deletion that was interrupted and left the connector marked as being deleted is finished by the connectors service, within about half an hour; until then a DELETE answers 202 and removes nothing.
         '401':
           description: Unauthorized
         '403':
           description: The token lacks the required scope
         '404':
           description: No such repository for this user, or one outside the token's connection limit
+        '409':
+          description: >-
+            The connector was not deleted: an agent uses it, or who uses it changed during the request, or another deletion of it was refused just
+            as this request met it. The message says which; nothing was removed.
         '500':
           description: The repository was removed from the index but its files could not be removed from the server
+        '503':
+          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`); nothing was deleted. Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}/manifest:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'

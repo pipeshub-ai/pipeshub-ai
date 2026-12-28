@@ -336,7 +336,7 @@ PROBE_URL=https://pipeshub.example.com bash deployment/docker-compose/tests/heal
 | Setting | Where | Why |
 |---------|-------|-----|
 | `DOCKERHUB_USERNAME` | Secrets | Pushing images |
-| `DOCKERHUB_TOKEN` | Secrets | Pushing images |
+| `DOCKERHUB_TOKEN` | Secrets of the `dockerhub-publish` and `release-signing` environments only | Pushing images, after a reviewer's approval |
 | `PIPESHUB_PROBE_URL` | Variables | The deployment to probe; the probe skips if unset |
 | `PIPESHUB_PROBE_TOKEN` | Secrets | Only if health needs auth |
 

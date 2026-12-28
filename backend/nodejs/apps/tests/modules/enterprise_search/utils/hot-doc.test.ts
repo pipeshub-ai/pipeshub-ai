@@ -5,6 +5,7 @@ import { EventEmitter } from 'events'
 import mongoose from 'mongoose'
 import {
   appendMessageFeedback,
+  aliveDuring,
   appendMessages,
   keepRunAlive,
   markConversationFailed,
@@ -74,20 +75,76 @@ describe('hot session document', () => {
       expect(update.called).to.equal(false)
     })
 
-    it('still beats every minute for a run without one', () => {
+    it('beats every 15 seconds for a run without one, until its stream closes', async () => {
       const clock = sinon.useFakeTimers()
       const update = sinon.stub(ChatSession, 'updateOne').resolves({ matchedCount: 1 } as never)
       const stream = new EventEmitter()
 
       // The beats run in the request's org, as the chat routes run them.
-      asRequestUser({ orgId: String(ORG), userId: String(OWNER) }, () => {
+      await asRequestUser({ orgId: String(ORG), userId: String(OWNER) }, async () => {
         keepRunAlive(stream, oid(), 'reservation-1')
-        clock.tick(2 * 60_000)
+        await clock.tickAsync(2 * 60_000)
         stream.emit('close')
-        clock.tick(2 * 60_000)
+        await clock.tickAsync(2 * 60_000)
       })
 
-      expect(update.callCount).to.equal(2)
+      expect(update.callCount).to.equal(8)
+    })
+
+    it('goes on after a failed write, which reaches nobody', async () => {
+      const clock = sinon.useFakeTimers()
+      const warn = sinon.stub(Logger.prototype, 'warn')
+      const update = sinon.stub(ChatSession, 'updateOne').rejects(new Error('database away'))
+      const stream = new EventEmitter()
+
+      const answer = await asRequestUser({ orgId: String(ORG), userId: String(OWNER) }, async () => {
+        keepRunAlive(stream, oid(), 'reservation-1')
+        const work = aliveDuring(new Promise((resolve) => setTimeout(() => { resolve('answer') }, 60_000)), oid())
+        await clock.tickAsync(60_000)
+        stream.emit('close')
+        return work
+      })
+
+      expect(answer).to.equal('answer')
+      expect(update.callCount).to.be.at.least(7)
+      expect(warn.callCount).to.equal(update.callCount)
+    })
+
+    it('stops when the work it covers fails', async () => {
+      const clock = sinon.useFakeTimers()
+      const update = sinon.stub(ChatSession, 'updateOne').resolves({ matchedCount: 1 } as never)
+
+      await asRequestUser({ orgId: String(ORG), userId: String(OWNER) }, async () => {
+        const failed = aliveDuring(Promise.reject(new Error('no answer')), oid()).catch(() => 'failed')
+        expect(await failed).to.equal('failed')
+        await clock.tickAsync(2 * 60_000)
+      })
+
+      expect(update.called).to.equal(false)
+    })
+
+    it('sends one write at a time, and another beside one that hangs for a minute', async () => {
+      const clock = sinon.useFakeTimers()
+      const settle: Array<() => void> = []
+      const update = sinon.stub(ChatSession, 'updateOne')
+        .callsFake((() => new Promise<void>((resolve) => { settle.push(resolve) })) as never)
+      const stream = new EventEmitter()
+
+      await asRequestUser({ orgId: String(ORG), userId: String(OWNER) }, async () => {
+        keepRunAlive(stream, oid(), 'reservation-1')
+        await clock.tickAsync(60_000)
+        expect(update.callCount).to.equal(1)
+        await clock.tickAsync(15_000)
+        expect(update.callCount).to.equal(2)
+        // The first one ends late: the second is still waited for.
+        settle[0]?.()
+        await clock.tickAsync(45_000)
+        expect(update.callCount).to.equal(2)
+        settle[1]?.()
+        await clock.tickAsync(15_000)
+        expect(update.callCount).to.equal(3)
+        stream.emit('close')
+      })
     })
   })
 

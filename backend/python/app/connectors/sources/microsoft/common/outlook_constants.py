@@ -318,6 +318,10 @@ class OutlookSyncPointKeys:
     SHARED_MAILBOX_IDS = "shared_mailbox_ids"
 
 
+# A picked shared mailbox's source user id is this and its address.
+SHARED_MAILBOX_PREFIX = "shared:"
+
+
 class OutlookODataFields:
     """OData / filter field names."""
     RECEIVED_DATE_TIME = "receivedDateTime"

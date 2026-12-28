@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import (
+    CollectionNames,
     Connectors,
     DeleteSource,
     OriginTypes,
@@ -23,7 +24,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
     RestoreRefused,
 )
-from app.models.entities import FileRecord, Record, RecordType
+from app.models.entities import FileRecord, Record, RecordType, TicketRecord
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
@@ -347,6 +348,57 @@ class TestSyncBringsBackWhatTheConnectorDeleted:
         store = _sync_store(existing)
         assert await proc._process_record(_incoming(), [], store, publishes_event=False) == (None, [])
         store.restore_records.assert_not_called()
+
+    @pytest.mark.parametrize(("group", "listed", "before_the_restore"), [
+        (None, True, ["replace_edges_to", "delete_inherit_permissions_relation_record_group",
+                      "delete_inherit_permissions_relation_record"]),
+        ("level-1", True, ["replace_edges_to"]),
+        ("", True, ["replace_edges_to"]),
+        (None, False, []),
+    ])
+    async def test_the_access_it_had_goes_before_it_is_restored(
+        self, group: str | None, listed: bool, before_the_restore: list[str],
+    ) -> None:
+        """Only when the save writes its access anew, and its access group stays for a later save that cannot read it."""
+        proc = _processor()
+        existing = _stored(
+            "stored-1", external_record_id="ext-1", is_deleted=True, delete_source=DeleteSource.CONNECTOR,
+            delete_batch_id="b-9",
+        )
+        store = _sync_store(existing)
+        store.get_edges_from_node = AsyncMock(return_value=[{"_to": "recordGroups/g1"}, {"_to": "records/folder"}])
+        store.restore_records = AsyncMock(side_effect=ConnectionError)
+        record = _incoming(rewrite_permissions=True)
+        record.access_group_external_id = group
+        with pytest.raises(ConnectionError):
+            await proc._process_record_body(record, [], store, replace_permissions=listed)
+        writes = [c[0] for c in store.method_calls if c[0].startswith(("replace", "delete", "restore"))]
+        assert writes == [*before_the_restore, "restore_records"]
+        if listed:
+            store.replace_edges_to.assert_awaited_once_with("stored-1", "records", [], "permission")
+
+    async def test_an_issue_that_returns_without_its_level_is_not_listed_under_it_either(self) -> None:
+        proc = _processor()
+        existing = _stored(
+            "stored-1", external_record_id="ext-1", is_deleted=True, delete_source=DeleteSource.CONNECTOR,
+            delete_batch_id="b-9", record_type=RecordType.TICKET, connector_name=Connectors.JIRA, record_group_id="project",
+        )
+        store = _sync_store(existing)
+        inherits, listed = ["level"], ["level", "project"]
+        store.get_edges_from_node = AsyncMock(side_effect=lambda _node, collection, **_kw: [
+            {"_to": f"recordGroups/{g}"} for g in inherits if collection == CollectionNames.INHERIT_PERMISSIONS.value])
+        store.get_edges_to_node = AsyncMock(side_effect=lambda _node, collection, **_kw: [
+            {"_from": f"recordGroups/{g}"} for g in listed if collection == CollectionNames.NODE_RELATIONS.value])
+        store.delete_inherit_permissions_relation_record_group = AsyncMock(side_effect=lambda _id, g: inherits.remove(g))
+        store.delete_edge = AsyncMock(side_effect=lambda g, *_rest: listed.remove(g))
+        issue = TicketRecord(**{
+            **_incoming().model_dump(include={"org_id", "external_record_id", "external_revision_id", "version", "origin", "connector_id"}),
+            "record_name": "[P-1] t", "record_type": RecordType.TICKET, "connector_name": Connectors.JIRA,
+            "access_group_external_id": "", "rewrite_permissions": True,
+        })
+        await proc._process_record(issue, [], store, replace_permissions=True)
+        store.restore_records.assert_awaited_once()
+        assert "level" not in (*inherits, *listed)
 
     async def test_a_restore_that_lost_a_race_fails_the_batch(self) -> None:
         proc = _processor()

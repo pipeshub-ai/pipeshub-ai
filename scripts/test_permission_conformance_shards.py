@@ -37,8 +37,8 @@ def _shards() -> tuple[list[int], dict[int, dict]]:
 
 
 def _once(shards: dict[int, dict]) -> dict[int, dict]:
-    """The shards of the once-each split. A shard with a `browse_mode` runs its tests a second time under that mode."""
-    return {shard: entry for shard, entry in shards.items() if not entry.get("browse_mode")}
+    """The shards of the once-each split. A shard with a `browse_mode` or `source_accounts` runs its tests a second time under that setting."""
+    return {shard: entry for shard, entry in shards.items() if not entry.get("browse_mode") and not entry.get("source_accounts")}
 
 
 def collected_problems() -> list[str]:
@@ -100,7 +100,7 @@ class PermissionConformanceShardsTest(unittest.TestCase):
                 if shard == rest[0]:
                     continue
                 for path in args:
-                    self.assertTrue(path.startswith(f"{folder}/test_") and path.endswith(".py"), path)
+                    self.assertRegex(path, rf"^{folder}/(\w+/)*test_\w+\.py$")
                     self.assertTrue((PYTHON / path).is_file(), path)
                     named.setdefault(path, []).append(shard)
             for path, shards in named.items():
@@ -121,14 +121,15 @@ class PermissionConformanceShardsTest(unittest.TestCase):
             # An ignore no other shard names would drop that file; a named file not ignored would run twice.
             self.assertEqual(set(ignored), set(named), suite)
 
-    def test_each_browse_mode_pass_runs_its_file_once(self) -> None:
-        """A second pass names a mode the listing has, runs one file, and its shards' -k expressions hold each of that file's tests once."""
+    def test_each_second_pass_runs_its_file_once(self) -> None:
+        """A second pass names a setting there is, runs one file, and its shards' -k expressions hold each of that file's tests once."""
         passes: dict[tuple[str, str], list[int]] = {}
         for shard, entry in self.shards.items():
-            if entry.get("browse_mode"):
-                self.assertEqual(entry["browse_mode"], "legacy", shard)
+            if shard not in _once(self.shards):
+                mode = (entry.get("browse_mode"), entry.get("source_accounts"))
+                self.assertIn(mode, [("legacy", None), (None, "1")], shard)
                 self.assertEqual(len(self.args[shard]), 1, f"shard {shard}: a second pass runs one file")
-                passes.setdefault((entry["browse_mode"], self.args[shard][0]), []).append(shard)
+                passes.setdefault((str(mode), self.args[shard][0]), []).append(shard)
         for (mode, path), shards in passes.items():
             self.assertTrue((PYTHON / path).is_file(), path)
             ks = [self.shards[shard].get("k") for shard in shards]
@@ -136,6 +137,15 @@ class PermissionConformanceShardsTest(unittest.TestCase):
                 self.assertIsNone(ks[0], f"{mode} {path}: one shard with -k drops tests")
             else:
                 self.assertTrue(all(ks) and _partition(ks), f"{mode} {path}: the -k expressions {ks} do not hold each test exactly once")
+
+    def test_the_source_account_step_leaves_out_only_what_its_own_shards_run(self) -> None:
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["graph"]["steps"]
+        step, = [s for s in steps if (s.get("env") or {}).get("PERM_SOURCE_ACCOUNTS") == "1"]
+        ignored = re.findall(r"--ignore=([^\s)]+)", step["run"])
+        self.assertEqual(len(ignored), len(set(ignored)))
+        self.assertEqual(set(ignored), {self.args[shard][0] for shard, e in self.shards.items() if e.get("source_accounts")})
+        run, = [s for s in steps if "matrix.tests" in str(s.get("env"))]
+        self.assertEqual(run["env"]["PERM_SOURCE_ACCOUNTS"], "${{ matrix.source_accounts }}")
 
     def test_each_allowed_skip_is_in_a_file_its_shard_runs(self) -> None:
         for shard, entry in self.shards.items():

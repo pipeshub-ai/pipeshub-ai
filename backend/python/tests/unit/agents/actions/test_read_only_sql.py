@@ -178,6 +178,43 @@ def test_anything_unsure_is_not_a_read(sql: str) -> None:
     assert read_only_statement(sql)[0] is None
 
 
+@pytest.mark.parametrize("sql", [
+    "SELECT 1.0INTO OUTFILE '/tmp/x' FROM t LIMIT 1",
+    "SELECT 1e1INTO OUTFILE '/tmp/x' FROM t LIMIT 1",
+    "SELECT 1.0INTO DUMPFILE '/tmp/x' FROM t LIMIT 1",
+    "SELECT 1e1INTO DUMPFILE '/tmp/x' FROM t LIMIT 1",
+    "SELECT 1.0into/**/outfile '/tmp/x' FROM t LIMIT 1",
+    "SELECT \\NINTO OUTFILE '/tmp/x' FROM t LIMIT 1",
+    "SELECT * FROM t WHERE a = 1.0LOCK IN SHARE MODE",
+    "SELECT * FROM t WHERE a = \\NLOCK IN SHARE MODE",
+])
+def test_a_keyword_right_after_a_number_is_seen(sql: str) -> None:
+    assert _is_query_safe(sql)[0] is False
+    assert read_only_statement(sql)[0] is None
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT 1.0INTO new_table FROM t",
+    "SELECT .5INTO new_table FROM t",
+    "SELECT 1.E1INTO new_table FROM t",
+    "SELECT 1e+1INTO new_table FROM t",
+    "SELECT 1INTO new_table FROM t",
+])
+def test_into_right_after_a_number_is_not_a_read(sql: str) -> None:
+    assert read_only_statement(sql)[0] is None
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT 1.0FROM t",
+    "SELECT a FROM t WHERE b > 1e3AND c < 2.5",
+    "SELECT a1into, x2.b FROM 2024_update",
+    "SELECT 0x41, 1e12, 1.5e-3 FROM t LIMIT 10",
+])
+def test_ordinary_numbers_are_still_reads(sql: str) -> None:
+    assert _is_query_safe(sql) == (True, "")
+    assert read_only_statement(sql) == (sql, "")
+
+
 def test_over_the_cap_is_not_a_read() -> None:
     assert read_only_statement("SELECT " + "a" * MAX_SQL_CHARS)[0] is None
 
@@ -217,7 +254,9 @@ HOSTILE = {
     "backslash_quote_pairs": "SELECT " + "'\\" * 4_900,
     "dash_lines": "SELECT " + "--\n" * 3_300,
     "name_paren_pairs": "SELECT " + "x(" * 4_900,
-    "past_the_cap": "SELECT " + "a " * 600_000,
+    "digits": "SELECT " + "1" * 9_900,
+    "number_word_pairs": "SELECT " + "1.0a " * 1_900,
+    "past_the_cap":"SELECT " + "a " * 600_000,
 }
 
 

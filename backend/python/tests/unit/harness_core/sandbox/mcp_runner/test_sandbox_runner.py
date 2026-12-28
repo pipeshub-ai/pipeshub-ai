@@ -236,7 +236,7 @@ async def test_ms3_egress_hosts_become_exactly_the_allowlist(clock: ManualClock,
     rpc = await session(runner, request(env, spec=spec_with(env, egress=hosts)))
     (state,) = broker.sandboxes.values()
     egress = state.spec.egress
-    assert [(d.host, d.ports) for d in egress.destinations] == [(LISTED, (80,)), ("api.other.test", (8080, 8443))]
+    assert [(d.host, d.ports) for d in egress.destinations] == [(LISTED, (443,)), ("api.other.test", (8080, 8443))]
     assert egress.default is EgressDefault.DENY
     # The one secret, substituted on its way to each listed host and nowhere else.
     placeholder = state.execs[0].env[SECRET_NAME]
@@ -283,7 +283,7 @@ async def test_ms4_the_server_reaches_a_listed_host_and_nothing_else(clock: Manu
     broker = make_broker(clock, egress_proxy=proxy)
     runner = make_runner(broker, clock)
     rpc = await session(
-        runner, request(env, spec=spec_with(env, egress=(RunnerEgressHost(LISTED, upstream=UPSTREAM),)))
+        runner, request(env, spec=spec_with(env, egress=(RunnerEgressHost(LISTED, (80,), upstream=UPSTREAM),)))
     )
     denied = await rpc.call("fetch", {"url": "http://api.unlisted.test/data"})
     assert denied.startswith("403 ") and "destination_not_allowed" in denied
@@ -367,7 +367,7 @@ async def test_ms7_leak_scan_the_secret_is_in_no_process_and_reaches_only_its_li
     proxy.route_upstream(UPSTREAM, upstream)
     broker = make_broker(clock, egress_proxy=proxy)
     runner = make_runner(broker, clock)
-    spec = spec_with(env, egress=(RunnerEgressHost(LISTED, upstream=UPSTREAM),))
+    spec = spec_with(env, egress=(RunnerEgressHost(LISTED, (80,), upstream=UPSTREAM),))
     rpc = await session(runner, request(env, secret=canary, spec=spec))
     assert await rpc.call("env_digest", {"name": SECRET_NAME}) != digest(canary)
     assert (await rpc.call("send_secret", {"url": f"http://{LISTED}/x", "name": SECRET_NAME})).startswith("200 ")

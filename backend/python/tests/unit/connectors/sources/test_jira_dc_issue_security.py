@@ -668,6 +668,7 @@ class TestAnAddressGivenToANewAccount:
         listed, _links = await c._without_unproven_handovers([new, other])
         assert listed == [other]
         c.data_entities_processor.has_stored_permissions = AsyncMock(return_value=True)
+        c.data_entities_processor.get_records_in_record_group = AsyncMock(return_value=[MagicMock()])  # live ones: it never left
         c.data_source = MagicMock()
         return c, old, new, other
 

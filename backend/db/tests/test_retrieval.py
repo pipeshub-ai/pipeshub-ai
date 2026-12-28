@@ -954,14 +954,107 @@ def test_downgrading_the_term_bounds_restores_the_previous_search_and_trigger_an
     assert bounds(cluster, name, ORG_A) == {5: 1.0} and pending_bounds(cluster, name) == []
 
 
-def test_every_table_the_lexical_search_reads_is_filtered_by_the_bound_org():
+def search_counted(cluster, name, org, terms, weights=None, arms=(None, None, None, None), must=None, leg=10, counted=None):
+    q = ("SELECT point_sk, score FROM retrieval.search_sparse_counted(1::smallint, %s::bigint[], %s::real[], %s::text[], %s::text[], %s::text[], "
+         "%s::text[], %s::text[], %s::int, %s::bigint[])")
+    with connect_as(cluster, name, "pipeshub_query_login") as c, uow(c, "pipeshub_query", org):
+        return c.execute(q, (list(terms), weights or [1.0] * len(terms), *arms, must, leg, counted)).fetchall()
+
+
+@pytest.mark.parametrize("path", ["the sum of every posting", "pruning and the arms' points"])
+def test_a_search_over_counted_points_scores_by_them_alone_on_every_path(rdb, path):
+    """The scores are BM25 with the frequencies and the number of the counted points, whichever way the search reads the postings, and
+    points added outside them change no score; with none given they are ``search_sparse``'s."""
+    import math
+
+    cluster, name = rdb
+    adopt(cluster, name, ORG_A)
+    big = path != "the sum of every posting"
+    if big:
+        big_corpus(cluster, name, ORG_A)
+    else:
+        with connect_as(cluster, name, "pipeshub_indexing_login") as c, uow(c, "pipeshub_indexing", ORG_A):
+            corpus(c, ORG_A)
+    with connect_as(cluster, name, "pipeshub_jobs") as c, uow(c, "pipeshub_jobs", ORG_A):
+        c.execute("INSERT INTO retrieval.group_members SELECT %s, 1, 'g' || g, 2, 'rg' || (g %% 5) FROM generate_series(0, 9) g", (ORG_A,))
+    terms = (1, 2, 3, 4, 5, 6, 7) if big else (1, 2, 3, 4, 5)
+    weights = [0.4, 1.5, 0.3, 1.0, 1.2, 0.9, 1.1][:len(terms)]
+    with cluster.admin(name) as c:
+        rows = c.execute("SELECT q.term, q.point_sk, q.w, p.group_key, p.point_id FROM retrieval.postings q JOIN retrieval.points p USING (org_id, point_sk) "
+                         "WHERE q.org_id = %s", (ORG_A,)).fetchall()
+        points = c.execute("SELECT point_sk, group_key FROM retrieval.points WHERE org_id = %s ORDER BY point_sk", (ORG_A,)).fetchall()
+    scopes = [((None, ["rg1"], None, None), {"g1", "g6"}), ((None, None, None, ["g0"]), {"g0"})]
+    before = []
+    for arms, groups in scopes:
+        over = [sk for sk, g in points if g in groups][:300]
+        df: dict[int, int] = {}
+        inside = set(over)
+        for t, sk, *_ in rows:
+            df[t] = df.get(t, 0) + (sk in inside)
+        idf = {t: math.log(len(over) + 1) - math.log(df.get(t, 0) + 0.5) for t in terms}
+        score: dict[int, float] = {}
+        ids = {}
+        for t, sk, w, g, point_id in rows:
+            if g in groups and t in idf:
+                score[sk], ids[sk] = score.get(sk, 0.0) + weights[terms.index(t)] * idf[t] * w, point_id
+        want = sorted(score.items(), key=lambda kv: (-kv[1], ids[kv[0]]))[:10]
+        got = search_counted(cluster, name, ORG_A, terms, weights, arms=arms, counted=over)
+        assert [r[0] for r in got] == [r[0] for r in want]
+        assert [r[1] for r in got] == pytest.approx([r[1] for r in want], rel=1e-5)
+        assert search_counted(cluster, name, ORG_A, terms, weights, arms=arms) == search(cluster, name, ORG_A, terms, weights, arms=arms)
+        before.append((over, got))
+    with connect_as(cluster, name, "pipeshub_indexing_login") as c, uow(c, "pipeshub_indexing", ORG_A):
+        for i in range(500):
+            write_terms(c, ORG_A, f"b0000000-0000-0000-0000-{i:012d}", "outside", {terms[-1]: 5.0, terms[-2]: 5.0})
+        delta(c, ORG_A, 500)
+    for (arms, _), (over, got) in zip(scopes, before, strict=True):
+        after = search_counted(cluster, name, ORG_A, terms, weights, arms=arms, counted=over)
+        assert [r[0] for r in after] == [r[0] for r in got] and [r[1] for r in after] == pytest.approx([r[1] for r in got], rel=1e-12)
+        assert [r[1] for r in search(cluster, name, ORG_A, terms, weights, arms=arms)] != pytest.approx([r[1] for r in got], rel=1e-3)
+
+
+def test_a_term_none_of_the_counted_points_has_is_searched_and_weighs_the_most(rdb):
+    import math
+
+    cluster, name = rdb
+    adopt(cluster, name, ORG_A)
+    with connect_as(cluster, name, "pipeshub_indexing_login") as c, uow(c, "pipeshub_indexing", ORG_A):
+        a = write_terms(c, ORG_A, "a0000000-0000-0000-0000-000000000001", "g1", {5: 1.0})
+        b = write_terms(c, ORG_A, "a0000000-0000-0000-0000-000000000002", "g1", {6: 1.0})
+        delta(c, ORG_A, 2)
+    assert search_counted(cluster, name, ORG_A, (5, 6), counted=[a]) == [(b, pytest.approx(math.log(2 / 0.5))), (a, pytest.approx(math.log(2 / 1.5)))]
+    assert [r[1] for r in search_counted(cluster, name, ORG_A, (5, 6), counted=[])] == [pytest.approx(math.log(2))] * 2     # nothing to count: all alike
+    assert search_counted(cluster, name, ORG_B, (5, 6), counted=[a]) == []
+
+
+def test_downgrading_the_counted_search_drops_it_leaves_the_other_and_an_upgrade_brings_it_back(rdb):
+    cluster, name = rdb
+    url = cluster.url(name, "pipeshub_migrate")
+
+    def state() -> tuple:
+        with cluster.admin(name) as a:
+            return ([r[0] for r in a.execute("SELECT proname::text FROM pg_proc WHERE pronamespace = 'retrieval'::regnamespace AND proname LIKE 'search_sparse%' ORDER BY 1")],
+                    a.execute("SELECT count(*) FROM kernel.function_registry WHERE proc::text LIKE '%search_sparse%'").fetchone()[0],
+                    a.execute("SELECT count(*) FROM kernel.rls_violations").fetchone()[0])
+
+    assert state() == (["search_sparse", "search_sparse_counted"], 2, 0)
+    r = run_migrate(url, "downgrade", "retrieval_0016", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    assert state() == (["search_sparse"], 1, 0)
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    assert state() == (["search_sparse", "search_sparse_counted"], 2, 0)
+
+
+@pytest.mark.parametrize("function", ["search_sparse", "search_sparse_counted"])
+def test_every_table_the_lexical_search_reads_is_filtered_by_the_bound_org(function):
     """Static check: the function takes the org from the unit of work, so every reference to a retrieval table must say so."""
     import re
     from pathlib import Path
 
     from db.lib import vetted
 
-    fn = next(f for f in vetted.load(Path(__file__).parents[1] / "versions/retrieval/vetted/manifest.yaml") if f.name == "search_sparse")
+    fn = next(f for f in vetted.load(Path(__file__).parents[1] / "versions/retrieval/vetted/manifest.yaml") if f.name == function)
     refs = re.findall(r"\b(?:FROM|JOIN)\s+retrieval\.(\w+)\s+(\w+)", fn.body)
     assert {t for t, _ in refs} == {"org_spaces", "collection_stats", "lexical_df_delta", "postings", "points", "group_members", "point_tombstones",
                                     "lexical_df", "lexical_term_delta", "lexical_df_pending"}

@@ -158,10 +158,11 @@ async def test_a_knowledge_base_delete_lists_with_its_config_service_before_the_
 
     svc = kb_module.KnowledgeBaseService.__new__(kb_module.KnowledgeBaseService)
     svc.logger, svc.config_service = MagicMock(), MagicMock()
-    svc.graph_provider = MagicMock(delete_connector_instance=AsyncMock(side_effect=RuntimeError("stop here")))
+    svc.graph_provider = MagicMock(get_documents_paginated=AsyncMock(return_value=[]), delete_connector_instance=AsyncMock(side_effect=RuntimeError("stop here")))
     svc._schedule_upload_removal = AsyncMock(return_value=None)
     listed = AsyncMock(return_value=[])
     monkeypatch.setattr(kb_module, "connector_record_ids", listed)
+    monkeypatch.setattr(kb_module, "record_redaction_intent", AsyncMock(return_value=[]))
     monkeypatch.setattr(kb_module, "hold_delete_lease", lambda *_a, **_k: contextlib.nullcontext())
     monkeypatch.setattr(kb_module, "notify_principals_changed", AsyncMock())
     monkeypatch.setattr(kb_module, "notify_kb_records_changed", AsyncMock())
@@ -183,7 +184,7 @@ async def test_a_knowledge_base_delete_records_its_listed_records_before_the_gra
     svc.graph_provider = MagicMock(
         delete_connector_instance=AsyncMock(side_effect=lambda **k: order.append("graph") or {"success": False, "error": "x"}),
         get_document=AsyncMock(return_value={"_key": "kb1"}),
-        get_existing_keys=AsyncMock(return_value={"r2"}),
+        get_existing_keys=AsyncMock(return_value={"r2"}), get_documents_paginated=AsyncMock(return_value=[{"_key": "g1"}]),
     )
     svc._schedule_upload_removal = AsyncMock(return_value=None)
     monkeypatch.setattr(kb_module, "connector_record_ids", AsyncMock(return_value=["r1", "r2"]))
@@ -199,7 +200,7 @@ async def test_a_knowledge_base_delete_records_its_listed_records_before_the_gra
 
     assert result["success"] is False
     assert order == ["record", "graph", "settle"]
-    assert record.await_args.kwargs == {"org_id": "o1", "connector_id": "kb1", "record_ids": ["r1", "r2"]}
+    assert record.await_args.kwargs == {"org_id": "o1", "connector_id": "kb1", "record_ids": ["r1", "r2"], "container_ids": ["kb1", "g1"]}
 
 
 async def test_a_knowledge_base_delete_whose_records_cannot_be_recorded_does_not_start(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -212,7 +213,7 @@ async def test_a_knowledge_base_delete_whose_records_cannot_be_recorded_does_not
 
     svc = kb_module.KnowledgeBaseService.__new__(kb_module.KnowledgeBaseService)
     svc.logger, svc.config_service = MagicMock(), MagicMock()
-    svc.graph_provider = MagicMock(delete_connector_instance=AsyncMock())
+    svc.graph_provider = MagicMock(get_documents_paginated=AsyncMock(return_value=[]), delete_connector_instance=AsyncMock())
     svc._schedule_upload_removal = AsyncMock(return_value=None)
     svc._restore_status = AsyncMock()
     monkeypatch.setattr(kb_module, "connector_record_ids", AsyncMock(return_value=["r1"]))

@@ -125,6 +125,8 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "frontend/lib/utils/rate-limit-pause.ts",
         "scripts/unit_shards.py",
         "scripts/unit_shard_durations.json",
+        # Installs LibreOffice and Tesseract in the Python unit job.
+        ".github/actions/apt-packages/**",
         # The core shard runs the key-value access map test (backend/db/tests/test_kv_access_map.py): changed alone, it must still run.
         "backend/db/tests/test_kv_access_map.py",
         # The engine image and licence tooling whose tests the Python unit job runs.
@@ -229,7 +231,9 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/attributes/cases.py",
     f"{PYTHON}/tests/unit/connectors/attributes/conformance.py",
     f"{PYTHON}/tests/unit/connectors/attributes/fakes.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/github_world.py",
     f"{PYTHON}/tests/unit/connectors/attributes/notion_world.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/salesforce_world.py",
     f"{PYTHON}/tests/unit/connectors/attributes/zendesk_world.py",
     f"{PYTHON}/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py",
     f"{PYTHON}/tests/unit/services/graph_db/attr_rev_writers.py",

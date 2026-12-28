@@ -77,6 +77,8 @@ describe('ADR-SCH-02 D3: a scheduled classic turn', () => {
   })
 
   it('a turn still going at its deadline is stopped there and its conversation saved, so the firing sees it end', async () => {
+    // The test moves the time: on a busy machine a real deadline can pass before the turn has written anything.
+    const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     let ended = 0
     const deadlineAt = Date.now() + 80
     const started = await turns.start({
@@ -92,7 +94,7 @@ describe('ADR-SCH-02 D3: a scheduled classic turn', () => {
     ai.send('TEXT_MESSAGE_CONTENT', { delta: 'Why did the' })
     const conversations = new RepositoryClassicConversations(getConversationRepository)
     expect((await asFiringOrg(() => conversations.read(String(ORG), id)))?.status).to.equal('in_progress')
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    clock.tick(deadlineAt - Date.now())
     await settle(10)
     // Saved as stopped with what it wrote; the firing reads it as ended at its deadline, not cancelled by a person.
     expect((await asFiringOrg(() => conversations.read(String(ORG), id)))?.status).to.equal('stopped')

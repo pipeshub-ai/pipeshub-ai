@@ -797,6 +797,8 @@ export type PlansAnswer = z.infer<typeof plansAnswer>;
 
 /** The plans' prices per seat and the launch offer while it runs, shown on the buy form. Display only: Stripe charges. */
 export async function plans(): Promise<PlansAnswer> {
+  // A purchase needs it, so the buy form says so when it opens, not after the emailed code.
+  installUrl();
   const answer = plansAnswer.safeParse(await call('GET', '/v1/plans'));
   if (!answer.success) throw unusable();
   return answer.data;
