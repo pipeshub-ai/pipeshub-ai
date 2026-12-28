@@ -204,7 +204,8 @@ class Hiding:
 
     async def push(self, seconds: float = 25) -> list:
         items = [Change("item", "i0", version=1, content=Of(title="t", body=Body("none")))]
-        return await self.made.apply(CONTEXT, items, deadline=time.monotonic() + seconds)
+        # The writer's clock reads the deadline, whichever one that is here.
+        return await self.made.apply(CONTEXT, items, deadline=writer.time.monotonic() + seconds)
 
 
 @pytest.mark.parametrize("pages", [("last",), ("more", "more", "held", "last")], ids=["at once", "what got done is no waiting"])
