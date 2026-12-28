@@ -7,15 +7,15 @@ step by step, deletes, restores and syncs. Three things are compared:
 * whoever gains access, at every step, also halfway through a long list, must be somebody who may read it;
 * after a last full sync, everything with the made-up system itself.
 
-A pull request runs CUSTOM_SOURCE_RANDOM_RUNS=2000 runs in all (the default); the full gate is 20000. A failure prints
-its seed; CUSTOM_SOURCE_RANDOM_SEED=<seed> CUSTOM_SOURCE_RANDOM_RUNS=1 repeats exactly that run.
+A pull request plays the same 2000 runs each time (the defaults of CUSTOM_SOURCE_RANDOM_SEED and CUSTOM_SOURCE_RANDOM_RUNS), so
+that a red run is about the change it tests. ``harness-properties-nightly.yml`` plays 20000 from a fresh seed each night. A failure
+prints its seed; CUSTOM_SOURCE_RANDOM_SEED=<seed> CUSTOM_SOURCE_RANDOM_RUNS=1 repeats exactly that run.
 """
 
 from __future__ import annotations
 
 import os
 import random
-import secrets
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -38,7 +38,7 @@ from tests.unit.connectors.sources.custom_source.reference_model import (
 
 SHARDS = 20
 RUNS = int(os.environ.get("CUSTOM_SOURCE_RANDOM_RUNS", "2000"))
-SEED = os.environ.get("CUSTOM_SOURCE_RANDOM_SEED")
+SEED = int(os.environ.get("CUSTOM_SOURCE_RANDOM_SEED", "1000000"))
 STEPS = 40
 # What is "long" and "large" here. With the real limits no run would ever start a job by itself.
 LONG_LISTS, LARGE_MOVES = (0, 1, 1, 2, 1_000), (0, 0, 0, 1, 10_000)
@@ -864,9 +864,7 @@ def test_a_job_cut_by_a_delete_above_does_not_hold_back_the_next_removal() -> No
 
 
 def seeds(shard: int) -> list[int]:
-    if SEED is not None:
-        return list(range(int(SEED) + shard, int(SEED) + RUNS, SHARDS))
-    return [secrets.randbits(48) for _ in range(shard, RUNS, SHARDS)]
+    return list(range(SEED + shard, SEED + RUNS, SHARDS))
 
 
 @pytest.mark.timeout(600)
