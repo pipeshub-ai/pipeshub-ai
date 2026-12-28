@@ -997,7 +997,7 @@ async def test_what_one_orgs_sync_moves_asks_about_or_waits_for_changes_nothing_
     ours.http.fail("GET", "/drive/v3/files/(asked|waits)(/permissions)?", 500, "backendError",
                    when=lambda r: r.identity != ALICE and not google["answers"])
     await ours.full_resync(unlink=False)
-    assert await held(theirs) == before, "the other org is as it was"
+    assert await held(theirs) == before and await p.crossings() == [], "the other org is as it was"
     assert (await held(ours))[1] == ["asked::round"], "the question about Bob is owed"
     assert calls(CAROL, "moves") and calls(ALICE, "asked") and calls(BOB, "asked"), "each was asked about by its id"
     assert (await ours.record("moves")).external_record_group_id == two
@@ -1005,18 +1005,18 @@ async def test_what_one_orgs_sync_moves_asks_about_or_waits_for_changes_nothing_
 
     world.move("beside", f"picked-{two}")
     await ours.sync()
-    assert await held(theirs) == before, "the other org is as it was"
+    assert await held(theirs) == before and await p.crossings() == [], "the other org is as it was"
     assert ours.incomplete and not await ours.opens(CAROL, "waits")
     waited = calls(CAROL, "waits")
     await ours.sync()
-    assert await held(theirs) == before, "the other org is as it was"
+    assert await held(theirs) == before and await p.crossings() == [], "the other org is as it was"
     assert calls(CAROL, "waits") > waited, "nothing changed at Google: it is on the list of those to read again"
     assert ours.incomplete
 
     google["answers"] = True
     for _ in range(2):
         await ours.sync()
-        assert await held(theirs) == before, "the other org is as it was"
+        assert await held(theirs) == before and await p.crossings() == [], "the other org is as it was"
     assert not ours.incomplete and (await held(ours))[1] == []
     assert [await ours.opens(*x) for x in ((CAROL, "moves"), (ALICE, "asked"), (CAROL, "waits"))] == [True, False, True]
     await theirs.sync()
