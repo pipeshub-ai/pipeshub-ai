@@ -2,6 +2,8 @@ import { NextFunction, Request, Response } from 'express';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
 import { loadConfigurationManagerConfig } from '../config/config';
+import { flagSafeValue } from '../../../libs/secrets/secretKeys';
+import { PLATFORM_FEATURE_FLAGS } from '../constants/constants';
 import { getPlatformSettingsFromStore } from './util';
 
 const logger = Logger.getInstance({ service: 'LabsFlag' });
@@ -31,26 +33,27 @@ export function setLabsFlagSettingsSource(
 }
 
 /**
- * The flag's effective value. When the settings cannot be read it answers `whenUnreadable`: a switch that guards a
- * feature people already use passes `true`, so a store outage never takes the feature away.
+ * The flag's effective value: the admin's choice, else its Labs default. Settings that cannot be read answer the
+ * flag's safe value (`flagSafeValue`), as `PlatformFeatureFlags` does, so an admin's opt-out is never undone.
  */
-export async function isLabsFlagOn(
-  key: string,
-  whenUnreadable: boolean,
-): Promise<boolean> {
+export async function isLabsFlagOn(key: string): Promise<boolean> {
   try {
     const source = resolveSource();
-    if (!source) return whenUnreadable;
+    if (!source) return flagSafeValue(key) === true;
     const { featureFlags } = await getPlatformSettingsFromStore(
       await source.store(),
     );
-    return featureFlags[key] ?? whenUnreadable;
+    return (
+      featureFlags[key] ??
+      PLATFORM_FEATURE_FLAGS.find((d) => d.key === key)?.defaultEnabled ??
+      false
+    );
   } catch (error) {
     logger.warn('labs_flag.read_failed', {
       flag: key,
       error_class: error instanceof Error ? error.name : typeof error,
     });
-    return whenUnreadable;
+    return flagSafeValue(key) === true;
   }
 }
 
@@ -63,17 +66,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * caller's workspace).
  */
 export const dropBodyFieldWhileLabsFlagOff =
-  (key: string, field: string, whenUnreadable: boolean, holder?: string) =>
+  (key: string, field: string, holder?: string) =>
   async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
     try {
       const body: unknown = req.body;
       const target =
         holder === undefined ? body : isRecord(body) ? body[holder] : undefined;
-      if (
-        isRecord(target) &&
-        field in target &&
-        !(await isLabsFlagOn(key, whenUnreadable))
-      ) {
+      if (isRecord(target) && field in target && !(await isLabsFlagOn(key))) {
         Reflect.deleteProperty(target, field);
       }
       next();
@@ -86,13 +85,11 @@ export const dropBodyFieldWhileLabsFlagOff =
 export const reasoningEffortChoice = dropBodyFieldWhileLabsFlagOff(
   'ENABLE_REASONING_EFFORT_CHOICE',
   'reasoningEffort',
-  true,
 );
 
 /** The same for the chat a new schedule starts: its effort sits in the schedule's `input`. */
 export const scheduleReasoningEffortChoice = dropBodyFieldWhileLabsFlagOff(
   'ENABLE_REASONING_EFFORT_CHOICE',
   'reasoningEffort',
-  true,
   'input',
 );

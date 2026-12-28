@@ -7,9 +7,15 @@ import { Server } from 'http';
 import { EncryptionService } from '../../../src/libs/encryptor/encryptor';
 import { loadConfigurationManagerConfig } from '../../../src/modules/configuration_manager/config/config';
 import { createOpenAICompatRouter } from '../../../src/modules/openai_compat/routes/openai_compat.routes';
+import { setLabsFlagSettingsSource } from '../../../src/modules/configuration_manager/utils/labs-flag';
 
 /** Where the router reads the AI models config: the stored key by default, or a reader bound in the container. */
+
 describe('openai_compat models reader', () => {
+  // Nothing saved: the Labs switches read their defaults (on). Without a source they would take their safe value, off.
+  before(() => setLabsFlagSettingsSource(() => ({ store: async () => ({ get: async () => null }) })));
+  after(() => setLabsFlagSettingsSource());
+
   const saved = { key: process.env.SECRET_KEY, alg: process.env.ALGORITHM };
   // The service is a process-wide singleton that keeps the first algorithm and key it was given;
   // another test may have left one behind, so it is reset around this file.

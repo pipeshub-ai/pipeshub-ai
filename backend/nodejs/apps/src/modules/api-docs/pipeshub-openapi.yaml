@@ -25444,8 +25444,8 @@ components:
             - ENABLE_ACTIONS: Allow agents to use toolset actions and show Actions management in the UI
             - ENABLE_VECTOR_STORE_REBUILD: Allow admins to clean up and reindex the vector store
             - ENABLE_PROJECTS: Organize conversations, files and instructions into project workspaces (default: false)
-            - ENABLE_OPENAI_COMPATIBLE_API: Serve the OpenAI-compatible API under /api/v1/openai; off refuses every signed-in request there with 403 `openai_api_disabled` (signed-out callers still get 401; while the settings cannot be read the API stays on) (default: true)
-            - ENABLE_REASONING_EFFORT_CHOICE: Let people choose a reasoning effort; off ignores the reasoningEffort a chat request or a new schedule sends (while the settings cannot be read it is kept) (default: true)
+            - ENABLE_OPENAI_COMPATIBLE_API: Serve the OpenAI-compatible API under /api/v1/openai; off refuses every signed-in request there with 403 `openai_api_disabled` (signed-out callers still get 401; while the settings cannot be read it is off, its safe value) (default: true)
+            - ENABLE_REASONING_EFFORT_CHOICE: Let people choose a reasoning effort; off ignores the reasoningEffort a chat request or a new schedule sends (while the settings cannot be read the choice is off, its safe value) (default: true)
             - ENABLE_CHAT_COMPARE: Let users send one question to two models and choose the better answer (default: false)
             - ENABLE_CODING_SESSIONS: Let people upload their own Claude Code sessions and find them in search and chat (default: false)
             - ENABLE_SKILLS: Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them (default: true)
@@ -38840,7 +38840,8 @@ paths:
         While an admin has turned off `ENABLE_OPENAI_COMPATIBLE_API` in Labs (on
         by default), every `/openai/...` route answers a signed-in caller 403 in
         the OpenAI error shape, code `openai_api_disabled`. A signed-out caller
-        still gets 401, and while the settings cannot be read the API stays on.
+        still gets 401. While the settings cannot be read the switch takes its safe
+        value, off, so an admin's opt-out is never undone.
 
         The `id` is the model name (`gpt-5`). A name configured under more than
         one provider is listed as `provider/name` (`azureOpenAI/gpt-5`), and as
@@ -101232,8 +101233,8 @@ paths:
         - ENABLE_SKILLS: Enable Skills — SKILL.md packages agents can load (default: true)
         - ENABLE_USER_CONTEXT: Include user name, email, and organization in default assistant / Universal Agent system prompts (default: true)
         - ENABLE_PROJECTS: Enable Projects — project workspaces for conversations, files and instructions (default: false)
-        - ENABLE_OPENAI_COMPATIBLE_API: The OpenAI-compatible API under /api/v1/openai; off refuses every signed-in request there with 403 (stays on while the settings cannot be read) (default: true)
-        - ENABLE_REASONING_EFFORT_CHOICE: People may choose a reasoning effort; off ignores the one a chat request or a new schedule sends (kept while the settings cannot be read) (default: true)
+        - ENABLE_OPENAI_COMPATIBLE_API: The OpenAI-compatible API under /api/v1/openai; off refuses every signed-in request there with 403 (off while the settings cannot be read, its safe value) (default: true)
+        - ENABLE_REASONING_EFFORT_CHOICE: People may choose a reasoning effort; off ignores the one a chat request or a new schedule sends (off while the settings cannot be read, its safe value) (default: true)
         - ENABLE_CHAT_COMPARE: Compare models in chat — one question answered by two models side by side (default: false)
         - ENABLE_CODING_SESSIONS: Let people upload their own Claude Code sessions and find them in search and chat (default: false)
         - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)

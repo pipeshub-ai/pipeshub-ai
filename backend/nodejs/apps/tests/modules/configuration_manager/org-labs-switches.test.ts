@@ -63,19 +63,20 @@ describe('Labs switches for the OpenAI-compatible API and the reasoning effort c
 
     it('reads on when nothing was ever saved', async () => {
       setLabsFlagSettingsSource(settingsSource(null));
-      expect(await isLabsFlagOn(OPENAI, true)).to.equal(true);
-      expect(await isLabsFlagOn(REASONING, true)).to.equal(true);
+      expect(await isLabsFlagOn(OPENAI)).to.equal(true);
+      expect(await isLabsFlagOn(REASONING)).to.equal(true);
     });
 
     it("reads an admin's off", async () => {
       setLabsFlagSettingsSource(savedWith({ [OPENAI]: false }));
-      expect(await isLabsFlagOn(OPENAI, true)).to.equal(false);
-      expect(await isLabsFlagOn(REASONING, true)).to.equal(true);
+      expect(await isLabsFlagOn(OPENAI)).to.equal(false);
+      expect(await isLabsFlagOn(REASONING)).to.equal(true);
     });
 
-    it('answers whenUnreadable while no store can be read, or the read fails', async () => {
+    it("answers the flag's safe value (off) while no store can be read, or the read fails", async () => {
+      // An admin's opt-out must not come undone while the settings cannot be read.
       setLabsFlagSettingsSource(() => null);
-      expect(await isLabsFlagOn(OPENAI, true)).to.equal(true);
+      expect(await isLabsFlagOn(OPENAI)).to.equal(false);
       setLabsFlagSettingsSource(() => ({
         store: async () => ({
           get: async () => {
@@ -83,8 +84,8 @@ describe('Labs switches for the OpenAI-compatible API and the reasoning effort c
           },
         }),
       }));
-      expect(await isLabsFlagOn(OPENAI, true)).to.equal(true);
-      expect(await isLabsFlagOn(OPENAI, false)).to.equal(false);
+      expect(await isLabsFlagOn(OPENAI)).to.equal(false);
+      expect(await isLabsFlagOn(REASONING)).to.equal(false);
     });
 
   });
@@ -108,9 +109,9 @@ describe('Labs switches for the OpenAI-compatible API and the reasoning effort c
       expect(await send({ query: 'hi', reasoningEffort: 'high', modelKey: 'm1' })).to.deep.equal({ query: 'hi', modelKey: 'm1' });
     });
 
-    it('keeps it when the settings cannot be read', async () => {
+    it('drops it while the settings cannot be read (the safe value is off)', async () => {
       setLabsFlagSettingsSource(() => null);
-      expect(await send({ reasoningEffort: 'low' })).to.deep.equal({ reasoningEffort: 'low' });
+      expect(await send({ reasoningEffort: 'low' })).to.deep.equal({});
     });
 
     it('leaves a request without one, or without a body, alone and reads no settings', async () => {

@@ -86,7 +86,7 @@ export function createOpenAICompatRouter(container: Container): Router {
   const signIn = authMiddleware.authenticate.bind(authMiddleware);
   // Refused in the OpenAI error shape, which OpenAI clients read and every route here documents for 403.
   const apiOn: RequestHandler = (_req, res, next) =>
-    void isLabsFlagOn('ENABLE_OPENAI_COMPATIBLE_API', true).then((on) =>
+    void isLabsFlagOn('ENABLE_OPENAI_COMPATIBLE_API').then((on) =>
       on
         ? next()
         : sendError(
