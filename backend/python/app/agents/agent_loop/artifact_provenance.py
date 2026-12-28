@@ -46,6 +46,7 @@ from app.harness.labels import (
     derived_output,
     label_from_wire,
     label_wire,
+    named_in,
     own_record_ids,
     tool_kind,
     unknown_label,
@@ -83,6 +84,7 @@ __all__ = [
     "answer_names_all",
     "answer_sources_read",
     "bind_session_records",
+    "named_sources",
     "names_own_reads",
     "note_artifact_inputs",
     "note_given_inputs",
@@ -291,6 +293,15 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     # The answers before this turn may have been written with an agent's own access: what they used counts for everyone
     # the file is shared with, and for its owner as far as they could open it (`_owner_view`).
     return union_sources(earlier, _own_sources(state)) if earlier is not None else None
+
+
+def named_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str]:
+    """Those of `request_sources` that are named, whatever else the request showed the model."""
+    state = state_of(holder)
+    given = frozenset(s.record_id for s in named_in(state.get("history_label")) if s.record_id)
+    reads: list[frozenset[str] | None] = state.get(_READS_KEY) or []
+    cited = own_record_ids(CitationJournal(_StateView(state)).delta() or {})
+    return given.union(_answers_used(state), cited, *(read for read in reads if read))
 
 
 def names_own_reads(state: Mapping[str, Any]) -> bool:

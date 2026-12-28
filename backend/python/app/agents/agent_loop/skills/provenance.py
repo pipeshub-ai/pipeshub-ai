@@ -41,23 +41,31 @@ def content_label(metadata: SkillMetadata) -> dict[str, Any] | None:
     """The label ``metadata``'s content carries; None for a person's skill. Agent-written content that recorded
     none (written before labels, or where no label could be read) is unknown."""
     if metadata.label is not None:
-        from app.harness.labels import label_from_wire, label_wire
-
-        parsed = label_from_wire(metadata.label)
-        return {**label_wire(parsed), **_statement([metadata.label])} if parsed is not None else dict(UNKNOWN_LABEL)
+        return join_wire([metadata.label])
     return dict(UNKNOWN_LABEL) if metadata.source == SkillSource.AGENT_CREATED else None
 
 
 def join_wire(labels: Iterable[dict[str, Any] | None]) -> dict[str, Any] | None:
-    """The join of the present labels, in wire form (an unreadable one is unknown); None when none is present."""
-    from app.harness.labels import label_from_wire, label_wire, unknown_label
+    """The join of the present labels, in wire form (an unreadable one is unknown); None when none is present. One that
+    is not complete still names what is known, so a deletion of it finds what was made with it."""
+    from app.harness.labels import (
+        MAX_LABEL_SOURCES,
+        label_from_wire,
+        label_wire,
+        named_in,
+        unknown_label,
+    )
     from harness_core.security.labels import join_labels
 
     present = [label for label in labels if label is not None]
     if not present:
         return None
     joined = join_labels(label_from_wire(label) or unknown_label() for label in present)
-    return {**label_wire(joined), **_statement(present)}
+    wire = {**label_wire(joined), **_statement(present)}
+    if not joined.complete:
+        named = sorted(frozenset().union(*(named_in(label) for label in present)))
+        wire["sources"] = [source.to_wire() for source in named[:MAX_LABEL_SOURCES]]
+    return wire
 
 
 def _statement(labels: Iterable[dict[str, Any]]) -> dict[str, Any]:
@@ -100,21 +108,26 @@ class RunSkillProvenance:
 
 class RequestSkillProvenance:
     """What the skill writes of a request that is no durable run are stamped with: the records the request's tools have
-    read by the write, or unknown where something they read names no record."""
+    read by the write, and "not known" beside them where something they read names no record."""
 
     def __init__(self, tool_state: Mapping[str, Any]) -> None:
         self._state = tool_state
 
     def __call__(self) -> SkillProvenance:
-        from app.agents.agent_loop.artifact_provenance import request_sources
-        from app.harness.labels import MAX_LABEL_SOURCES, UNNAMED_READS_KEY
+        from app.agents.agent_loop.artifact_provenance import (
+            named_sources,
+            request_sources,
+        )
+        from app.harness.labels import UNNAMED_READS_KEY
 
         try:
             records = request_sources(self._state)
+            named = named_sources(self._state) if records is None else records
         except Exception as exc:
             log_failure(logger, "skills.sources_unreadable", exc, include_error_text=False)
-            records = None
-        if records is None or len(records) > MAX_LABEL_SOURCES:
             return SkillProvenance()
-        sources = [{"kind": "indexed", "recordId": record_id} for record_id in sorted(records)]
-        return SkillProvenance(label={"complete": True, "sources": sources, UNNAMED_READS_KEY: False})
+        sources = [{"kind": "indexed", "recordId": record_id} for record_id in sorted(named)]
+        # The join bounds the list.
+        return SkillProvenance(label=join_wire([
+            {"complete": records is not None, "sources": sources, UNNAMED_READS_KEY: records is None},
+        ]))

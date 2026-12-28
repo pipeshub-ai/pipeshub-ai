@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 
-from app.agent_loop_lib.modules.providers.skills.base import SkillProvenance
 from app.agent_loop_lib.modules.providers.skills.bundle import SkillBundleResolver
 from app.agent_loop_lib.modules.providers.skills.loader import (
     parse_skill_md,
@@ -38,6 +37,12 @@ BY_A_RUN = f"---\nname: {NAME}\ndescription: d\nmetadata:\n  agent-loop:\n    so
 
 def _state(*records: str, calls: tuple[str, ...] = ()) -> dict[str, Any]:
     return {"all_tool_results": [{"tool_name": c, "status": "success"} for c in calls], "known_record_ids": set(records)}
+
+
+def _whole(state: dict[str, Any]) -> bool:
+    """Whether a skill the request saves now says that it names all it was written from."""
+    label = RequestSkillProvenance(state)().label
+    return label is not None and label["complete"] is True and label["unnamedReads"] is False
 
 
 class _Manager:
@@ -156,7 +161,7 @@ async def test_a_run_that_loads_a_skill_of_a_deleted_record_saves_one_whose_sour
     state, graph = _state(), FakeGraphProvider()
     await _run_store(graph, _state("rec-1")).create_skill(NAME, BY_A_RUN)
     _ = await RequestSkillManager(_Manager(GraphSkillStore(graph, ORG, "u1")), state, _Records({})).activate_skill(NAME)
-    assert RequestSkillProvenance(state)().label is None
+    assert _whole(state) is False
 
 
 @pytest.mark.parametrize(("action", "status", "known"), [
@@ -166,7 +171,7 @@ async def test_a_run_that_loads_a_skill_of_a_deleted_record_saves_one_whose_sour
 def test_a_skill_write_that_answers_with_the_runs_own_words_adds_nothing(action: str | None, status: str, known: bool) -> None:
     state = _state("rec-1")
     state["all_tool_results"] = [{"tool_name": "skill_manage", "status": status, "args": {"action": action}}]
-    assert (RequestSkillProvenance(state)().label is not None) is known
+    assert _whole(state) is known
 
 
 async def test_a_copy_that_leaves_says_it_has_sources_and_not_which() -> None:
@@ -253,7 +258,27 @@ async def test_a_run_that_loads_and_then_saves_hands_the_sources_on() -> None:
 
 @pytest.mark.parametrize("state", [{}, _state("rec-1", calls=("jira__search_issues",))], ids=["no calls kept", "a call that names no record"])
 def test_what_is_not_known_is_never_none(state: dict[str, Any]) -> None:
-    assert RequestSkillProvenance(state)() == SkillProvenance(label=None)
+    stamped = RequestSkillProvenance(state)().label
+    assert stamped is not None
+    assert (stamped["complete"], stamped["unnamedReads"]) == (False, True)
+
+
+async def test_a_source_that_is_known_is_named_beside_one_that_is_not() -> None:
+    graph = FakeGraphProvider()
+    await _run_store(graph, _state("rec-1", calls=("jira__search_issues",))).create_skill(NAME, BY_A_RUN)
+    read = await _read_by_the_answer_of_a_run_that_loads_it(graph)
+    assert (read["recordIds"], read["complete"]) == (["rec-1"], False)
+    # A later save that knows all it read doesn't speak for the text that was there.
+    await _run_store(graph, _state("rec-2")).update_skill(NAME, BY_A_RUN.replace("kind", "brief"))
+    read = await _read_by_the_answer_of_a_run_that_loads_it(graph)
+    assert (sorted(read["recordIds"]), read["complete"]) == (["rec-1", "rec-2"], False)
+
+
+async def test_more_sources_than_a_label_holds_are_named_as_far_as_it_goes() -> None:
+    ids = [f"rec-{n:05d}" for n in range(MAX_LABEL_SOURCES + 1)]
+    stamped = RequestSkillProvenance(_state(*ids))().label
+    assert stamped is not None
+    assert (stamped["complete"], [s["recordId"] for s in stamped["sources"]]) == (False, ids[:-1])
 
 
 async def test_sources_that_cannot_be_read_are_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -289,7 +314,7 @@ async def test_what_the_answers_before_the_turn_used_counts() -> None:
     assert stamped is not None
     assert [s["recordId"] for s in stamped["sources"]] == ["rec-1"]
     state["sources_given"]["complete"] = False
-    assert RequestSkillProvenance(state)().label is None
+    assert _whole(state) is False
 
 
 async def test_a_sub_agents_reads_count_and_one_that_failed_is_unknown() -> None:
@@ -298,4 +323,4 @@ async def test_a_sub_agents_reads_count_and_one_that_failed_is_unknown() -> None
     assert stamped is not None
     assert [s["recordId"] for s in stamped["sources"]] == ["rec-1"]
     state["all_tool_results"][0]["status"] = "error"
-    assert RequestSkillProvenance(state)().label is None
+    assert _whole(state) is False

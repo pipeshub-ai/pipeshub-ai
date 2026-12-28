@@ -915,11 +915,16 @@ def _pins_history(spec: object) -> bool:
     return isinstance(history, dict) and history.get("earlierTurns") == "pinned"
 
 
-def _wire_records(label: object) -> frozenset[str]:
-    """The records a label's wire form names, whether or not it is complete."""
+def named_in(label: object) -> frozenset[LabelSource]:
+    """The sources a label's wire form names, whether or not it is complete (``label_from_wire`` keeps none then)."""
     listed = label.get("sources") if isinstance(label, dict) else None
     sources = [LabelSource.from_wire(s) for s in listed if isinstance(s, dict)] if isinstance(listed, list) else []
-    return frozenset(s.record_id for s in sources if s is not None and s.record_id)
+    return frozenset(s for s in sources if s is not None)
+
+
+def _wire_records(label: object) -> frozenset[str]:
+    """The records a label's wire form names, whether or not it is complete."""
+    return frozenset(s.record_id for s in named_in(label) if s.record_id)
 
 
 def spec_pins_history(spec: RunSpec) -> bool:
