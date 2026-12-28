@@ -39,7 +39,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from harness_core.engines.durable.inputs import input_name
 from harness_core.workspace.safe_names import safe_name
 
-from .access import AccessPolicy
+from .access import AccessPolicy, looking_up
 from .models import Actor, ArtifactMetadata, ArtifactVersion, written_by_service_agent
 
 if TYPE_CHECKING:
@@ -608,7 +608,10 @@ class VersionManager:
         record = await self._access.authorize_write(actor, artifact_id)
         if record.get("reason") == PENDING_RECONCILE_REASON:
             record = await self._complete_pending(actor, artifact_id, record)
-        artifact_doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value)
+        with looking_up():
+            artifact_doc = await self._graph_provider.get_document(
+                artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True,
+            )
         if not artifact_doc:
             from .access import ArtifactNotFoundError
             raise ArtifactNotFoundError(f"Artifact metadata missing for: {artifact_id}")

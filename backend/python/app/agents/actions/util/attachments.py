@@ -25,6 +25,7 @@ import aiohttp
 
 from app.agent_loop_lib.tools.base import ParameterType, ToolParameter
 from app.agents.actions.util.blob_staging import DEFAULT_MAX_STAGE_BYTES
+from app.modules.agents.context.told_files import own_files_only
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.services.artifact_registry.models import Actor, artifact_owner
 from app.services.record_content import (
@@ -255,6 +256,7 @@ async def resolve_attachments(
         connection_sources=connection_sources_of(state.get("filters")),
     )
 
+    told = own_files_only(state)
     per_ref_max = max_single_bytes or max_total_bytes
     sem = asyncio.Semaphore(_MAX_CONCURRENT)
     as_asker: set[str] = set()
@@ -274,6 +276,7 @@ async def resolve_attachments(
                     max_bytes=per_ref_max,
                     session=session,
                     artifact_actor=artifact_actor,
+                    **({"told": told} if told is not None else {}),
                 )
             except RecordNotFoundError as exc:
                 return AttachmentFailure(ref=ref, error=str(exc), error_type="RecordNotFoundError")

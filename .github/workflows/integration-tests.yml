@@ -419,8 +419,9 @@ jobs:
       # The local_fs_sim suite runs the desktop app's real Local FS code headless, on shard 1 next to local_fs:
       # connectors-simulator's desktop_agent.ts loads this checkout's frontend/electron/local-sync under Node,
       # so it needs no image or dataset, only this checkout's Node dependencies. CONNSIM_LOCALFS_REF is
-      # connectors-simulator's main with the Local FS harness (#9).
-      CONNSIM_LOCALFS_REF: c36cf2a33d1f0db73211ab529781ad03a42bbfa6
+      # connectors-simulator's main with the agent that approves its folder, as the desktop app asks since #9050
+      # (pipeshub-ai/connectors-simulator#154). An older one starts no folder: "this.approveRoot is not a function".
+      CONNSIM_LOCALFS_REF: fed6b387a43cbb76f79be54efd78666ec433c7a2
       NEEDS_LOCAL_FS_SIM: ${{ (matrix.shard == 'connectors-1' || (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'local_fs_sim')) && 'true' || 'false' }}
       # The bookstack_sim suite runs against the BookStack simulator on shard 1, beside the live bookstack suite
       # (the connector reaches it by service name; nothing else changes). CONNSIM_BOOKSTACK_REF is a

@@ -6989,7 +6989,9 @@ fi
 # --print-env-only: show the compose command and exit
 if $FLAG_PRINT_ENV_ONLY; then
   persist_requested_image_source
-  _ca_image="${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}"
+  # The image the printed command starts: the digest .env pins, else the tag.
+  _ca_image="$(env_resolved PIPESHUB_APP_PINNED)"
+  _ca_image="${_ca_image:-${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}}"
   _ca_bundle_step=""
   if [[ -f "$CA_COMPOSE_FILE" ]] && ! ca_bundle_is_current "$CA_DIR"; then
     if docker image inspect "$_ca_image" >/dev/null 2>&1; then
@@ -6997,7 +6999,7 @@ if $FLAG_PRINT_ENV_ONLY; then
     else
       # This mode starts nothing, so it does not pull either; the bundle is
       # built by the printed command once the image is on this host.
-      _ca_bundle_step="docker run --rm -i --network none --entrypoint python3 ${_ca_image} -c '${CA_BUNDLE_PY}' <${CA_DIR}/custom-ca.pem >${CA_DIR}/ca-bundle.pem.tmp && chmod 644 ${CA_DIR}/ca-bundle.pem.tmp && mv ${CA_DIR}/ca-bundle.pem.tmp ${CA_DIR}/ca-bundle.pem && cp ${CA_DIR}/custom-ca.pem ${CA_DIR}/ca-bundle.src.pem || rm -f ${CA_DIR}/ca-bundle.pem.tmp"
+      _ca_bundle_step="docker run --rm -i --network none --entrypoint python3 $(printf '%q' "$_ca_image") -c '${CA_BUNDLE_PY}' <${CA_DIR}/custom-ca.pem >${CA_DIR}/ca-bundle.pem.tmp && chmod 644 ${CA_DIR}/ca-bundle.pem.tmp && mv ${CA_DIR}/ca-bundle.pem.tmp ${CA_DIR}/ca-bundle.pem && cp ${CA_DIR}/custom-ca.pem ${CA_DIR}/ca-bundle.src.pem || { rm -f ${CA_DIR}/ca-bundle.pem.tmp; false; }"
     fi
   fi
   _build_flag=""
@@ -8821,7 +8823,7 @@ else
     pin_release_image app "$_app_pin_before" require true >/dev/null || exit 1
   fi
   # After the signature check, so the bundle is never cut from an image that failed it.
-  ensure_ca_bundle "$_APP_IMAGE"
+  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
   # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.

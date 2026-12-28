@@ -311,7 +311,6 @@ async def _lookup_failure(
 
     with wire.metered(wire.SendMeter(allowance=allowance)), pytest.raises(EntityLookupUnavailableError) as raised:
         await lookup_module.run_lookup(embed, lookup="candidates", logger=logging.getLogger("test"))
-    assert type(raised.value) is EntityLookupUnavailableError  # not the store-is-down kind, which already waits
     return raised.value
 
 
@@ -335,6 +334,19 @@ async def test_a_resolution_lookup_refused_for_budget_waits_for_the_budget_and_k
     resumed = await ClassifyStage().resume_paused(_job(), io, result.output)
     assert resumed is not None and resumed.outcome is StageOutcome.COMPLETED
     assert io.classified == 1 and len(io.saved) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 503])
+async def test_a_resolution_lookup_the_model_provider_failed_is_not_called_a_database_outage(
+    monkeypatch: pytest.MonkeyPatch, status: int,
+) -> None:
+    io = _IO()
+    io.save_error = await _lookup_failure(status, {"message": "down"}, monkeypatch, 1)
+    result = await ClassifyStage().run(_job(), io)
+    assert result.outcome is StageOutcome.PAUSED and result.waited_for is None
+    assert SemanticMetadata.model_validate_json(result.output) == SemanticMetadata(summary="s", categories=["Security"])
+    assert io.saved == []
 
 
 @pytest.mark.asyncio

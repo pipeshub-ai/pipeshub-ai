@@ -773,7 +773,8 @@
         "backend/nodejs/apps/tests/modules/agent-harness/lc2fix-review-message.mongo.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/lc2fix-error-answer.mongo.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/pinned-history.test.ts",
-        "backend/nodejs/apps/tests/modules/agent-harness/session-routes-chat-only-turns.test.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/session-routes-chat-only-turns.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/thread-turn.test.ts"
       ]
     },
     {

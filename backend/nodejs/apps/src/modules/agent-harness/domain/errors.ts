@@ -33,6 +33,8 @@ export class HarnessConflictError extends Error {
     message: string,
     /** A finer machine reason the caller may read (an extension's own, WP-51); relayed as the error's `reasonCode`. */
     public readonly reasonCode?: string,
+    /** `RUN_ACTIVE`: the run in the way, where the store read it. Never relayed. */
+    public readonly blockedBy?: string,
   ) {
     super(message);
     this.name = 'HarnessConflictError';

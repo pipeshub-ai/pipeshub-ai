@@ -18,7 +18,7 @@ import {
 } from '../../agent-harness/domain/session-audience';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import {
-  messageActor,
+  askerOnPage,
   newReadable,
   redactConversationFor,
   redactMessagesFor,
@@ -163,6 +163,10 @@ import {
 } from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
+import {
+  carriesThreadText,
+  typedQuestion,
+} from '../../../libs/utils/thread-text';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
 import {
@@ -785,7 +789,8 @@ export const redactRunConversationFor = async (
 ): Promise<Record<string, unknown>> => {
   const owner = String(conversation.initiator);
   const messages = (conversation.messages ?? []) as ViewerMessage[];
-  const ownerOf = (m: ViewerMessage): string => messageActor(m, owner);
+  // Whose a row is as a fetch takes it: a copied answer is whoever's asked for it, not the copy's owner's.
+  const ownerOf = (m: ViewerMessage): string => askerOnPage(m, owner);
   const { userId, orgId } = viewer;
   // As a fetch judges them: the reader check over the per-record view, so another person's answer after one hidden from
   // the watcher is hidden too, and their failed run says only that it failed.
@@ -1603,7 +1608,12 @@ const historyTurn = (
       ? [...toolResultsFromParts(parts), ...askResults]
       : [];
   return {
-    content: removed ? '' : msg.content,
+    // A question stored with what its Slack thread said is given as it was typed.
+    content: removed
+      ? ''
+      : msg.messageType === 'user_query' && carriesThreadText(msg.content)
+        ? typedQuestion(msg.content)
+        : msg.content,
     role: msg.messageType,
     // Whose turn it is when not the owner's (SS2): history read for another
     // actor stubs it.
