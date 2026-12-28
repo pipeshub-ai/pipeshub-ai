@@ -30,17 +30,18 @@ export async function findUserId(apiContext: APIRequestContext, email: string): 
 
 /** Lets the person with this email open the collection, once the graph knows them (it learns of a new member a moment later). */
 export async function shareKbWith(apiContext: APIRequestContext, kbId: string, email: string): Promise<void> {
-  let id: string | undefined;
+  // `userId` is the account's id, which sharing takes; the list's `id` is the person's key in the graph.
+  let userId: string | undefined;
   await expect
     .poll(async () => {
       const list = await apiContext.get('/api/v1/users/graph/list', { params: { search: email.split('@')[0], limit: 50 } });
       if (!list.ok()) return `HTTP ${list.status()}`;
-      const users: Array<{ id?: string; email?: string }> = (await list.json()).users ?? [];
-      id = users.find((u) => u.email?.toLowerCase() === email.toLowerCase())?.id;
-      return id ? 'known' : 'not known yet';
+      const users: Array<{ userId?: string; email?: string }> = (await list.json()).users ?? [];
+      userId = users.find((u) => u.email?.toLowerCase() === email.toLowerCase())?.userId;
+      return userId ? 'known' : 'not known yet';
     }, { message: `${email} in the graph`, timeout: 60_000 })
     .toBe('known');
-  const response = await apiContext.post(`/api/v1/knowledgeBase/${kbId}/permissions`, { data: { userIds: [id], role: 'READER' } });
+  const response = await apiContext.post(`/api/v1/knowledgeBase/${kbId}/permissions`, { data: { userIds: [userId], role: 'READER' } });
   const body = await response.text();
   if (!response.ok()) throw new Error(`sharing ${kbId} with ${email} failed [${response.status()}]: ${body}`);
   const granted = (JSON.parse(body) as { permissionResult?: { grantedCount?: number } }).permissionResult?.grantedCount;
