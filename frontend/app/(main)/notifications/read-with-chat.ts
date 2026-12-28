@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { notificationExtension } from '@/config';
 import { useChatStore } from '@/chat/store';
 import { NotificationsApi, type NotificationListItem, type NotificationRequestOptions } from './api';
+import { takeUnreadAtStart } from './catch-up';
 import { CHAT_SHARED_TYPE } from './chat-shared';
 import { useNotificationStore } from './store';
 
@@ -39,12 +40,26 @@ export function markNoticesRead(ids: readonly string[], ...request: [Notificatio
 const readByOpening = (n: NotificationListItem): unknown =>
   n.type === CHAT_SHARED_TYPE ? n.payload?.conversationId : notificationExtension.chatReadBy(n);
 
+/**
+ * The newest UNREAD_PAGE unread notices. The chat the app opens on goes by the page the first connect reads: only what
+ * that page left out is asked for, and what came live since, or was read here, is in the store.
+ */
+async function newestUnread(): Promise<NotificationListItem[]> {
+  const ask = async (params: { limit: number; cursor?: string }) =>
+    (await NotificationsApi.list({ status: 'unread', ...params }, QUIET)).notifications;
+  const atStart = await takeUnreadAtStart();
+  if (!atStart) return ask({ limit: UNREAD_PAGE });
+  const { notifications: first, hasMore, cursor } = atStart;
+  const rest = hasMore && cursor ? await ask({ limit: UNREAD_PAGE - first.length, cursor }) : [];
+  const known = [...first, ...rest, ...useNotificationStore.getState().notifications];
+  return [...new Map(known.map((n) => [n._id, n])).values()].filter((n) => n.status === 'unread');
+}
+
 async function readNoticesOf(chatId: string): Promise<void> {
   const { statsLoaded, unreadCount, notifications: listed } = useNotificationStore.getState();
   // Nothing is unread. A notice that arrived since the counts were read is in the list before they are read again.
   if (statsLoaded && unreadCount === 0 && !listed.some((n) => n.status === 'unread')) return;
-  const { notifications } = await NotificationsApi.list({ status: 'unread', limit: UNREAD_PAGE }, QUIET);
-  const ids = notifications.filter((n) => readByOpening(n) === chatId).map((n) => n._id);
+  const ids = (await newestUnread()).filter((n) => readByOpening(n) === chatId).map((n) => n._id);
   markNoticesRead(ids, QUIET);
 }
 

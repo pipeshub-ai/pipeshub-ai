@@ -137,7 +137,10 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 from app.services.notification.types import (
     NotificationOutcome,
     NotificationSeverity,
@@ -891,7 +894,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
 
             # Detect changes
-            is_new = existing_record is None
+            # An item back from the recycle bin is written as new: only that write takes its record out of our trash.
+            is_new = existing_record is None or in_connector_trash(existing_record)
             is_updated = False
             metadata_changed = False
             content_changed = False
@@ -902,7 +906,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 hasattr(item, 'shared') and item.shared is not None  # Has shared property
             )
 
-            if existing_record:
+            if not is_new:
                 # Check for metadata changes
                 if (existing_record.external_revision_id != item.e_tag or
                     existing_record.record_name != item.name or
@@ -994,7 +998,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     self.logger.warning(str(permission_failure))
                     file_record.adds_permissions = True     # what it has stored stays, and was not read
 
-            if permission_failure and existing_record is None:
+            if permission_failure and is_new:
                 # A new file saved with no access stays that way until it next changes.
                 if not permission_failure.permanent and hold_page_on_incomplete_walk:
                     raise DrivePageIncompleteError(f"access of new item {item.id} could not be read")
@@ -1034,17 +1038,17 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 # A stored inherit edge would keep the folder's audience; without it the stored
                 # grants (none, if it inherited) stand until its own list can be read.
                 file_record.inherit_permissions = False
-                if existing_record:
+                if not is_new:
                     metadata_changed = True
                     is_updated = True
                     if unresolved_access is not None and item.id:
                         unresolved_access.append(item.id)
             else:
                 file_record.inherit_permissions = await self.data_entities_processor.inheritance_when_unreadable(
-                    CollectionNames.RECORDS.value, existing_record.id if existing_record else None
+                    CollectionNames.RECORDS.value, None if is_new else existing_record.id
                 )
 
-            if existing_record and existing_record.is_shared != is_shared_folder:
+            if not is_new and existing_record.is_shared != is_shared_folder:
                 metadata_changed = True
                 is_updated = True
                 if item.folder is not None:
@@ -1077,7 +1081,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             return RecordUpdate(
                 record=file_record,
                 is_new=is_new,
-                is_updated=is_updated,
+                is_updated=is_updated and not is_new,
                 is_deleted=False,
                 metadata_changed=metadata_changed,
                 content_changed=content_changed,

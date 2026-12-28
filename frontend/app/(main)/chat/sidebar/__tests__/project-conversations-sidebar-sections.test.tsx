@@ -10,12 +10,13 @@ const h = vi.hoisted(() => ({
   post: vi.fn(),
   // Who is signed in, as the rail reads it when a load starts and when it lands.
   uid: 'u-me',
+  search: '',
 }));
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   usePathname: () => '/chat',
-  useSearchParams: () => new URLSearchParams(''),
+  useSearchParams: () => new URLSearchParams(h.search),
 }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -184,6 +185,7 @@ const sharedChats = (count: number, before = NOW) =>
   Array.from({ length: count }, (_, i) => row(`Shared ${i + 1}`, { isShared: true, lastActivityAt: before - i * 1000 }));
 
 beforeEach(() => {
+  h.search = '';
   vi.clearAllMocks();
   clearSessionCache();
   useChatStore.getState().reset();
@@ -536,6 +538,16 @@ describe('each section shows its first chats, then More, as the main rail does',
     expect(more(yourSection())).not.toBeNull();
     // One page of each section is all the rail reads, whatever it holds.
     expect(requests().sort()).toEqual(['own:1', 'shared:1']);
+  });
+
+  it('keeps the row of the open chat when others move up past it, and More for the rest', async () => {
+    listRows([...privateChats(7), ...sharedChats(6)]);
+    h.search = 'conversationId=Shared 5';
+    renderRail();
+
+    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Shared 1', 'Shared 2', 'Shared 3', 'Shared 5']));
+    expect(titlesIn(yourSection())).toEqual(privateChats(5).map((r) => r.title));
+    expect(more(sharedSection())).not.toBeNull();
   });
 
   it('gives no More to a section whose chats all show', async () => {
