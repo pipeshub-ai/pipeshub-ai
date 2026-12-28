@@ -3734,7 +3734,7 @@ export class MongoConversationRepository implements ConversationRepository {
     if (!validIds(orgId) || ids.length === 0) return [];
     const aggregate = ChatSessionMessage.aggregate<{
       _id: mongoose.Types.ObjectId;
-      h?: { rows: number; live: number; revs: number };
+      h?: { rows: number; live: number; revs: number; unplaced: number };
     }>([
       {
         $match: {
@@ -3751,10 +3751,24 @@ export class MongoConversationRepository implements ConversationRepository {
           foreignField: 'sessionId',
           let: { seq: '$seq' },
           pipeline: [
-            { $match: { $expr: { $lt: ['$seq', '$$seq'] } } },
+            // A row with no numeric seq has no place in the order: a missing seq even sorts below every number. Any
+            // such row in the conversation leaves the anchor out (unknown), never counted or skipped.
+            {
+              $match: {
+                $expr: {
+                  $or: [
+                    { $not: [{ $isNumber: '$seq' }] },
+                    { $lt: ['$seq', '$$seq'] },
+                  ],
+                },
+              },
+            },
             {
               $group: {
                 _id: null,
+                unplaced: {
+                  $sum: { $cond: [{ $isNumber: '$seq' }, 0, 1] },
+                },
                 rows: { $sum: 1 },
                 live: {
                   $sum: {
@@ -3769,6 +3783,7 @@ export class MongoConversationRepository implements ConversationRepository {
         },
       },
       { $project: { _id: 1, h: { $arrayElemAt: ['$h', 0] } } },
+      { $match: { 'h.unplaced': { $not: { $gt: 0 } } } },
     ]).read('primary');
     const session = sessionOf(tx);
     if (session) aggregate.session(session);

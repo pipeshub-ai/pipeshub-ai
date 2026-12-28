@@ -1151,7 +1151,8 @@ under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet'
   (`contentRev` only rises), retired (`live` drops, an empty row too) or deleted (`rows` drops), and not for a later
   row, feedback or a mark. The contract suite pins what this rests on: a row's `seq` never changes, nothing is inserted
   below an existing row, and `contentRev` never goes down. A v1 mark is never servable (`answerMark` reads v2 only; no
-  backfill), and a row the read leaves out (no `seq`, another org) is never marked or served.
+  backfill), and a row the read leaves out (no `seq`, a conversation holding a row with no `seq`, another org) is
+  never marked or served.
 - **The admission value.** While answers are served, admission reads the question's own rows ahead in the unit that
   stores it and keeps them on the run (`HarnessRun.answerHistory`, `admittedHistory`), before the run can be claimed.
   At the run's end the marker reads question and answer in one `historyRevisions` call: no admission value, or the

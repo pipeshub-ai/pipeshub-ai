@@ -1638,31 +1638,36 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     });
   }
 
-  it('memory v2: historyRevisions leaves out a row with no seq, and reads 50 anchors in one aggregate', async () => {
+  it('memory v2: historyRevisions leaves out a row with no seq and every anchor of its conversation, and reads 50 anchors in one aggregate', async () => {
     const repo = new MongoConversationRepository();
     const org = new mongoose.Types.ObjectId().toHexString();
     const user = new mongoose.Types.ObjectId().toHexString();
     const asOrg = <T>(fn: () => Promise<T>): Promise<T> =>
       runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt' }), fn);
-    const { session, ids } = await asOrg(async () => {
-      const opened = await repo.openSession(
+    const chat = (first: string) =>
+      repo.openSession(
         { orgId: org, userId: user, initiator: user, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' },
-        { messageType: 'user_query', content: 'start', createdAt: new Date(), updatedAt: new Date() },
+        { messageType: 'user_query', content: first, createdAt: new Date(), updatedAt: new Date() },
       );
+    const { ids, unplacedChat, placed } = await asOrg(async () => {
+      const full = await chat('start');
       const rows = await repo.appendMessages(
-        opened._id,
+        full._id,
         org,
         Array.from({ length: 49 }, (_, i) => ({ messageType: 'user_query', content: `m${i}`, createdAt: new Date(), updatedAt: new Date() })) as never,
       );
-      return { session: opened._id, ids: rows.map((r) => r._id) };
+      const other = await chat('elsewhere');
+      const [later] = await repo.appendMessages(other._id, org, [{ messageType: 'user_query', content: 'later', createdAt: new Date(), updatedAt: new Date() }] as never);
+      return { ids: rows.map((r) => r._id), unplacedChat: other._id, placed: later!._id };
     });
     const unseq = new mongoose.Types.ObjectId();
     // row-writer-exempt: a row no writer can store any more (no seq), to pin that the read leaves it out
-    await ChatSessionMessage.collection.insertOne({ _id: unseq, sessionId: new mongoose.Types.ObjectId(session), orgId: new mongoose.Types.ObjectId(org), messageType: 'user_query', content: 'old' });
+    await ChatSessionMessage.collection.insertOne({ _id: unseq, sessionId: new mongoose.Types.ObjectId(unplacedChat), orgId: new mongoose.Types.ObjectId(org), messageType: 'user_query', content: 'old' });
     const aggregate = sinon.spy(ChatSessionMessage, 'aggregate');
     try {
-      const read = await repo.historyRevisions(org, [...ids, unseq.toHexString()]);
+      const read = await repo.historyRevisions(org, [...ids, unseq.toHexString(), placed]);
       expect(aggregate.callCount).to.equal(1);
+      // Its place in the order is unknown, so a numbered row of its conversation is unknown too: never counted around it.
       expect(read.map((r) => r.messageId)).to.have.members(ids);
       expect(read.find((r) => r.messageId === ids[48])?.rows).to.equal(49);
     } finally {

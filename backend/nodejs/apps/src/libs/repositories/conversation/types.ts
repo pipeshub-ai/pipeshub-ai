@@ -2012,7 +2012,8 @@ export interface ConversationRepository {
   ): Promise<boolean>;
   /**
    * Each message's `HistoryRevisions`, in one batched read from the primary (counts only, never text). A message the
-   * org does not hold, a malformed id, or one with no `seq` is left out: the caller reads it as unknown. `tx`: inside
+   * org does not hold, a malformed id, one with no `seq`, or one whose conversation holds a row with no `seq` (its place
+   * in the order is unknown) is left out: the caller reads it as unknown. `tx`: inside
    * the caller's unit, which sees its own writes (admission reads the question it just stored).
    */
   historyRevisions(
