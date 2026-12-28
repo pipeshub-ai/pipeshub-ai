@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import signal
 import subprocess
@@ -14,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import docker.errors
 import docker.types
 import pytest
+from requests.utils import super_len
 
 from app.harness.sandbox import docker_broker as docker_broker_module
 from app.harness.sandbox.docker_broker import (
@@ -403,7 +405,14 @@ def _broker_on(provider: object, caps: DockerCapabilities = CAPS, **kwargs: Any)
 async def test_large_uploads_take_turns_on_the_disk_and_small_ones_never_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     """The broker's disk is the host's: only so many uploads are on it at once, however many arrive."""
     monkeypatch.setattr(docker_broker_module, "_ARCHIVE_SPOOL_BYTES", 4)
-    disk = asyncio.Semaphore(1)
+    asked = asyncio.Queue[None]()
+
+    class _Places(asyncio.Semaphore):
+        async def acquire(self) -> bool:
+            asked.put_nowait(None)
+            return await super().acquire()
+
+    disk = _Places(1)
     spooled = docker_broker_module._spooled_archive
 
     async def of(data: bytes) -> AsyncIterator[bytes]:
@@ -418,10 +427,13 @@ async def test_large_uploads_take_turns_on_the_disk_and_small_ones_never_wait(mo
             return file.read()
 
     async with spooled(of(b"first!"), disk) as file:
+        await asked.get()
         waiting = asyncio.create_task(second())
         async with spooled(of(b"tiny"), disk) as small:
+            # What requests does to find a body's length: a spooled file would move to disk, with no place there.
+            assert super_len(small) == 4 and isinstance(small, io.BytesIO)
             assert small.read() == b"tiny"
-        await asyncio.sleep(0.05)
+        await asked.get()
         assert not entered.is_set() and file.read() == b"first!"
     assert await waiting == b"second"
 

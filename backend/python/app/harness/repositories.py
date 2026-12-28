@@ -777,7 +777,7 @@ class RepositoryFetchTools:
                 raise RepositoryRefused(
                     "repository_hand_off_failed",
                     f"The repository takes {max(1, exc.size_bytes // MIB)} MB checked out, and this sandbox keeps checkouts "
-                    f"in its memory, which has {exc.left_bytes // MIB} MB left for them. Nothing was copied. Ask for the "
+                    f"in its memory, which has room for {exc.left_bytes // MIB} MB of them. Nothing was copied. Ask for the "
                     "latest commit only, or a smaller repository. An administrator can keep checkouts on disk instead "
                     "(SANDBOX_DATA_VOLUME set, SANDBOX_WARM_POOL_MAX=0).",
                 ) from None

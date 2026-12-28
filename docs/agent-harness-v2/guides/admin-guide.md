@@ -172,7 +172,8 @@ tunes storage with `HARNESS_REPO_CACHE_MAX_MB`, `HARNESS_REPO_MAX_MB`, `HARNESS_
 most 4096) and restarts what reads it, and on Helm it is `agentHarness.repositoryMaxMb`. A cloned repository is held in
 the Docker host's memory while its sandbox lives, so leave that much free. On Compose its checkout is on disk by default; where
 sandboxes have no persistent folders (`SANDBOX_DATA_VOLUME` empty, or a warm pool on), the checkout is in the sandbox's
-own memory, and a repository that would not fit there is refused before it is copied, whatever the limit. When the worker cannot write its cache folder (a data volume another user owns, or
+own memory, all but 256 MB of it at most. A repository that would not fit there is refused before it is copied,
+whatever the limit, and several that do not fit together end in git's "No space left on device". When the worker cannot write its cache folder (a data volume another user owns, or
 one mounted read-only) every clone is refused until the operator makes `/data/pipeshub` writable by the app's user
 (uid 1000 in the shipped image); the worker logs `repository.cache_unwritable` with the folder. Proven by
 `backend/python/tests/unit/harness/test_wp84_repository_cache_unwritable.py` (WP84-GITH-1..4).

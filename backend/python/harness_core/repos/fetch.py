@@ -148,6 +148,8 @@ class FetchedRepository:
     address: str | None = None
     # The bytes its checked-out files take; ``None``: not measured.
     tree_bytes: int | None = None
+    # When the cache's entry was fetched: which of a commit's archives this is.
+    fetched_at: float = 0.0
 
     @property
     def hand_off_name(self) -> str:
@@ -156,7 +158,7 @@ class FetchedRepository:
 
     @property
     def copy(self) -> HandedCopy:
-        return HandedCopy(f"{self.hand_off_name}@{self.head}", self.tree_bytes)
+        return HandedCopy(f"{self.hand_off_name}@{self.head}@{self.fetched_at}", self.tree_bytes)
 
 
 def git_config_args(address: str, host: str, ca_file: str | None, port: int = HTTPS_PORT) -> list[str]:
@@ -472,7 +474,7 @@ class RepositoryFetcher:
                 public = hit.public if hit.public is not None else not self.private_allow
                 return FetchedRepository(
                     location, key, hit.tar, hit.size_bytes, hit.head, ref, full, cached=True, public=public,
-                    address=hit.address, tree_bytes=hit.tree_bytes,
+                    address=hit.address, tree_bytes=hit.tree_bytes, fetched_at=hit.fetched_at,
                 )
             await self._check_git()
             known = await asyncio.to_thread(self.cache.known_size, key)
@@ -509,7 +511,7 @@ class RepositoryFetcher:
         self.log.info("repository.fetched", host=location.host, bytes=entry.size_bytes, full=full)
         return FetchedRepository(
             location, key, entry.tar, entry.size_bytes, head, ref, full, cached=False, public=public, address=address,
-            tree_bytes=entry.tree_bytes,
+            tree_bytes=entry.tree_bytes, fetched_at=entry.fetched_at,
         )
 
     @staticmethod

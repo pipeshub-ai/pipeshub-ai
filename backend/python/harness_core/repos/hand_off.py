@@ -8,7 +8,8 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class HandedCopy:
-    """One repository at one commit. Handing the same one over again writes the same files, so it takes no more room.
+    """One fetch of a repository. Handing the same one over again writes the same files, so it takes no more room; a later
+    fetch may not, even at the same commit, once its host has packed the objects anew.
     ``tree_bytes``: its checked-out files; ``None`` when they were not measured."""
 
     key: str

@@ -1142,14 +1142,15 @@ async def test_a_checkout_that_would_not_fit_in_the_sandbox_s_memory_is_refused_
     sandbox = _LosesItsFirstAnswer()
     sandbox.seeded = 1
     endpoint = _endpoint(sandbox, 1000)
-    endpoint.checkout_left = 100
-    for copy in (HandedCopy("a.git@1", 61), HandedCopy("unmeasured.git@1")):
+    endpoint.checkout_room = 100
+    for copy, size in ((HandedCopy("a.git@1", 61), 40), (HandedCopy("unmeasured.git@1"), 51)):
         with pytest.raises(CheckoutTooLarge):
-            _ = await endpoint.hand_off(_tar(), 40 if copy.tree_bytes else 51, copy=copy)
-    assert (sandbox.seeded, endpoint.repos_left, endpoint.checkout_left) == (1, 1000, 100), "nothing was written or taken"
-    assert await endpoint.hand_off(_tar(), 40, copy=HandedCopy("b.git@1", 60)) == "/pipeshub/repos"
-    assert endpoint.checkout_left == 0
-    endpoint.checkout_left = None
+            _ = await endpoint.hand_off(_tar(), size, copy=copy)
+    assert (sandbox.seeded, endpoint.repos_left) == (1, 1000), "nothing was written or taken"
+    # One that fits is never refused for what the sandbox may hold already, such as a refresh of it (``ph git fetch``).
+    for key in ("b.git@1", "b.git@2"):
+        assert await endpoint.hand_off(_tar(), 40, copy=HandedCopy(key, 60)) == "/pipeshub/repos"
+    endpoint.checkout_room = None
     assert await endpoint.hand_off(_tar(), 40, copy=HandedCopy("a.git@1", 10**9)) == "/pipeshub/repos", "on disk"
 
 
@@ -1162,17 +1163,20 @@ def test_only_checkouts_held_in_memory_are_bound_by_the_sandbox_s_memory() -> No
     assert config.references_mount is not None
     target = config.references_mount[0]
 
-    def room(source: str | None, subpath: str) -> int | None:
+    def room(source: str | None, subpath: str) -> tuple[int | None, int | None]:
         spec = engine_sandbox_spec(
             config, image="i", mode=RuntimeMode.DOCKER_HARDENED, workspace=MountSpec("/workspace", source=source),
             labels={}, placeholders=("m", "t"), tools_upstream="http://t",
         )
         assert (spec.resources.memory_mb, spec.resources.scratch_mb) == (1024, 512)
-        return checkout_room(spec, target, BrokerHealth(ok=True, modes=frozenset(), active=0, detail={"subpath": subpath}))
+        mount = spec.mount_for(target)
+        assert mount is not None
+        health = BrokerHealth(ok=True, modes=frozenset(), active=0, detail={"subpath": subpath})
+        return checkout_room(spec, target, health), mount.size_mb
 
-    assert room("o/s", "true") is None, "a persistent folder is on disk"
-    assert room(None, "true") == 768 * MIB, "the 1 GB sandbox less what the engine keeps"
-    assert room("o/s", "false") == 512 * MIB, "copied into a memory folder of the scratch size"
+    assert room("o/s", "true") == (None, None), "a persistent folder is on disk"
+    assert room(None, "true") == (768 * MIB, 768), "the 1 GB sandbox less what the engine keeps, and no larger a mount"
+    assert room("o/s", "false") == (512 * MIB, None), "copied into a memory folder of the scratch size"
 
 
 async def test_a_fetch_measures_what_its_checkout_takes_and_the_cache_keeps_it(
@@ -1184,7 +1188,12 @@ async def test_a_fetch_measures_what_its_checkout_takes_and_the_cache_keeps_it(
     first = await fetcher.fetch("org-1", location, ref=None, full=False)
     again = await fetcher.fetch("org-1", location, ref=None, full=False)
     assert again.cached and first.tree_bytes == again.tree_bytes == 4 * 4096, "four small files, a page each"
-    assert first.copy == again.copy
+    assert first.copy == again.copy, "the same archive"
+    location_key = fetcher.key_for("org-1", location, None, full=False)
+    meta = fetcher.cache.root / location_key / "meta.json"
+    meta.write_text(json.dumps({**json.loads(meta.read_text()), "fetchedAt": 0}))
+    later = await fetcher.fetch("org-1", location, ref=None, full=False)
+    assert not later.cached and later.head == first.head and later.copy != first.copy, "fetched anew, maybe packed anew"
 
 
 async def test_a_checkout_too_large_for_the_sandbox_is_answered_with_what_to_do(

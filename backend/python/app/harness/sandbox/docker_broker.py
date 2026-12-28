@@ -2711,7 +2711,8 @@ def _kept_member(member: tarfile.TarInfo, rest: str, links: set[str]) -> bool:
 @contextlib.asynccontextmanager
 async def _spooled_archive(stream: AsyncIterator[bytes], disk: asyncio.Semaphore) -> AsyncIterator[IO[bytes]]:
     """``stream`` as a rewound temporary file. One larger than the part kept in memory holds a place in ``disk`` from
-    before its first byte on disk until the file is gone."""
+    before its first byte on disk until the file is gone; a smaller one is given as plain memory, since an HTTP client
+    that asks a spooled file for its descriptor moves it to disk."""
     on_disk = False
 
     async def counted() -> AsyncIterator[bytes]:
@@ -2727,7 +2728,7 @@ async def _spooled_archive(stream: AsyncIterator[bytes], disk: asyncio.Semaphore
     try:
         with tempfile.SpooledTemporaryFile(max_size=_ARCHIVE_SPOOL_BYTES) as file:
             _ = await spool(counted(), file, in_memory_bytes=_ARCHIVE_SPOOL_BYTES, max_bytes=MAX_ARCHIVE_BYTES)
-            yield file
+            yield file if on_disk else io.BytesIO(file.read())
     finally:
         if on_disk:
             disk.release()

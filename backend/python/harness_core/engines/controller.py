@@ -755,28 +755,33 @@ async def adopt_references(sandbox: SandboxHandle, root: str, references: tuple[
             log.warning("engine.reference_adopt_failed", exitCode=code, stderrBytes=len(err))
 
 
-def references_mount_for(workspace: MountSpec, target: str, size_mb: int) -> MountSpec:
-    """The references mount beside ``workspace`` (ADR-RUN-02): a scratch one of ``size_mb`` beside a scratch workspace
-    (a warm sandbox holds it), the workspace's own persistent folder's sibling beside a persistent one (on disk,
-    measured by the broker's quota guard, erased with the session)."""
-    if workspace.source is None:
-        return MountSpec(target, size_mb=size_mb)
-    return MountSpec(target, source=f"{workspace.source}-references")
-
-
 # What a sandbox's memory keeps for the engine and its commands when checkouts are held in it too.
 ENGINE_MEMORY_RESERVE_MB = 256
 
 
+def _checkout_memory_mb(memory_mb: int) -> int:
+    """How much of a sandbox's memory its checkouts may take: all but the engine's reserve, half of a small one."""
+    return max(memory_mb - ENGINE_MEMORY_RESERVE_MB, memory_mb // 2, 1)
+
+
+def references_mount_for(workspace: MountSpec, target: str, size_mb: int, memory_mb: int) -> MountSpec:
+    """The references mount beside ``workspace`` (ADR-RUN-02): a scratch one of ``size_mb`` beside a scratch workspace
+    (a warm sandbox holds it), the workspace's own persistent folder's sibling beside a persistent one (on disk,
+    measured by the broker's quota guard, erased with the session). A scratch one is memory charged to the sandbox, so
+    it is never larger than checkouts may take of it: however many there are, git then runs out of space, where the
+    kernel would end the engine."""
+    if workspace.source is None:
+        return MountSpec(target, size_mb=min(size_mb, _checkout_memory_mb(memory_mb)))
+    return MountSpec(target, source=f"{workspace.source}-references")
+
+
 def checkout_room(spec: SandboxSpec, target: str, health: BrokerHealth) -> int | None:
-    """The bytes checkouts at ``target`` may take in ``spec``'s sandbox, or ``None`` when they are on disk. A scratch
-    mount is memory charged to the sandbox, and so is a persistent one a broker without subpath volumes copies in:
-    past the sandbox's limit the kernel ends the engine, whatever the mount's own size allows."""
+    """The most one checkout at ``target`` may take in ``spec``'s sandbox, in bytes, or ``None`` when it is on disk. A
+    scratch mount is in the sandbox's memory, and so is a persistent one a broker without subpath volumes copies in."""
     mount = spec.mount_for(target)
     if mount is None or (mount.source is not None and health.detail.get("subpath") != "false"):
         return None
-    mount_mb = mount.size_mb or spec.resources.scratch_mb
-    return max(0, min(spec.resources.memory_mb - ENGINE_MEMORY_RESERVE_MB, mount_mb)) * MIB
+    return min(mount.size_mb or spec.resources.scratch_mb, _checkout_memory_mb(spec.resources.memory_mb)) * MIB
 
 
 def engine_sandbox_spec(
@@ -811,10 +816,11 @@ def engine_sandbox_spec(
         ),
         token_routes=(*model_route, TokenRoute(tools_ph, tools_host, TOOLS_ROUTE)),
     )
+    resources = (resource_caps or ResourceCaps()).apply(config.resources_for(image))
     return SandboxSpec(
         image_digest=image,
         mode=mode,
-        resources=(resource_caps or ResourceCaps()).apply(config.resources_for(image)),
+        resources=resources,
         egress=egress,
         mounts=(
             workspace,
@@ -823,7 +829,7 @@ def engine_sandbox_spec(
             MountSpec(SEALED_DIR, read_only=True),
             *(() if config.tool_folder is None else (config.tool_folder.mount(),)),
             *(() if config.repos_mount is None else (MountSpec(config.repos_mount[0], read_only=True, size_mb=config.repos_mount[1]),)),
-            *(() if config.references_mount is None else (references_mount_for(workspace, *config.references_mount),)),
+            *(() if config.references_mount is None else (references_mount_for(workspace, *config.references_mount, resources.memory_mb),)),
         ),
         labels=labels,
         image_pin=image_pin,
@@ -900,8 +906,8 @@ class _SavingEndpoint:
         # the bytes it can still take (a hand-off that would not fit is refused before anything is written).
         self.repos: str | None = None
         self.repos_left = 0
-        # What checkouts can still take where they are held in the sandbox's memory; ``None``: they are on disk.
-        self.checkout_left: int | None = None
+        # The most one checkout may take where they are held in the sandbox's memory; ``None``: they are on disk.
+        self.checkout_room: int | None = None
         # The copies room was taken for, by ``HandedCopy.key``.
         self._handed: set[str] = set()
         # ADR-RUN-01 D2: the session's references as the turn's workspace revision records them (earlier turns'
@@ -980,11 +986,11 @@ class _SavingEndpoint:
         if size_bytes > self.repos_left:
             raise HandOffTooLarge(size_bytes, self.repos_left)
         if copy is not None:
-            if self.checkout_left is not None:
-                checkout = copy.checkout_bytes(size_bytes)
-                if checkout > self.checkout_left:
-                    raise CheckoutTooLarge(checkout, self.checkout_left)
-                self.checkout_left -= checkout
+            # Only what could never fit: which checkouts the sandbox holds already is its own to know, and the mount's
+            # size bounds them together.
+            checkout = copy.checkout_bytes(size_bytes)
+            if self.checkout_room is not None and checkout > self.checkout_room:
+                raise CheckoutTooLarge(checkout, self.checkout_room)
             self._handed.add(copy.key)
         self.repos_left -= size_bytes
 
@@ -1765,7 +1771,7 @@ class EngineController:
                 span.set({"pipeshub.sandbox.id": sandbox.id})
             log = log.bind(sandboxId=sandbox.id)
             if self._config.references_mount is not None:
-                endpoint.checkout_left = checkout_room(spec, self._config.references_mount[0], health)
+                endpoint.checkout_room = checkout_room(spec, self._config.references_mount[0], health)
             await afailpoint("engine.turn.after_acquire")
             parking = _Parking()
             try:

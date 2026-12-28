@@ -542,7 +542,7 @@ async def test_gitf_d8_wp98_fu1_a_clone_lives_on_the_references_mount_and_a_save
         image_digest=IMAGE, mode=mode, labels={"pxh.test": "gitf"},
         mounts=(
             MountSpec(WORKSPACE), MountSpec(SESSION, read_only=True), MountSpec(REPOS, read_only=True, size_mb=32),
-            references_mount_for(MountSpec(WORKSPACE), REFERENCES_DIR, 64),
+            references_mount_for(MountSpec(WORKSPACE), REFERENCES_DIR, 64, 1024),
         ),
     )
     sandbox = await broker.acquire(spec, lease=LeaseRef("worker-1", 1), idempotency_key=f"gitf-{uuid.uuid4().hex[:8]}")
