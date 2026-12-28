@@ -2384,28 +2384,40 @@ def test_the_planner_is_told_how_many_ids_the_graph_holds(rdb):
 
 def test_an_upgrade_analyzes_the_graph_after_its_commit_and_its_writers_do_not_wait_for_it(rdb):
     """graph_0053 gives graph.nodes triggers, whose lock lasts to the commit; graph_0054's ANALYZE, minutes on a large graph on a slow disk, must not be inside it.
-    A session that keeps every ANALYZE from storing its result stands in for the long one."""
+    A revision's expression index (graph_0056) has graph.nodes analyzed too, before the upgrade's transaction. Writers wait for neither.
+    A session that keeps every ANALYZE from storing its result stands in for the long one; one that holds the schema epochs lets the first ANALYZE end while the upgrade
+    stays uncommitted."""
     from .conftest import run_migrate, start_migrate
     from .test_integration import MIGRATE, _holder, _upgrade_waits_on
     cluster, name = rdb
     url = cluster.url(name, MIGRATE)
+    epoch = "SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'"
     with connect(cluster, name) as c:
-        head = c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0]
+        head = c.execute(epoch).fetchone()[0]
         c.execute(NODE, (A, "records", "r1", "{}"))      # ANALYZE stores nothing of an empty table
         c.execute(EDGE, (A, "USER"))
     r = run_migrate(url, "downgrade", "graph_0052", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout
-    with _holder(cluster, name, "LOCK TABLE pg_catalog.pg_statistic IN SHARE MODE") as h, connect(cluster, name) as c:
+    stats = "LOCK TABLE pg_catalog.pg_statistic IN SHARE MODE"
+    with _holder(cluster, name, stats) as h, connect(cluster, name) as c:
         p = start_migrate(url)
         try:
-            _upgrade_waits_on(cluster, name, h.info.backend_pid)
             c.execute("SET lock_timeout = '500ms'")
+            _upgrade_waits_on(cluster, name, h.info.backend_pid)      # the ANALYZE for the expression index, before the transaction
             c.execute(NODE, (A, "records", "r2", "{}"))
-            assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0] == head
+            assert c.execute(epoch).fetchone()[0] < head
+            with _holder(cluster, name, "SELECT 1 FROM kernel.schema_epoch FOR UPDATE") as gate:
+                h.rollback()
+                _upgrade_waits_on(cluster, name, gate.info.backend_pid)
+                h.execute(stats)
+                gate.rollback()
+            _upgrade_waits_on(cluster, name, h.info.backend_pid)      # the ANALYZE after the commit
+            c.execute(NODE, (A, "records", "r3", "{}"))
+            assert c.execute(epoch).fetchone()[0] == head
         finally:
             h.rollback()
             out = p.communicate(timeout=300)[0]
-    assert p.returncode == 0 and "graph.nodes (id): analyzed in" in out, out
+    assert p.returncode == 0 and "table graph.nodes: analyzed in" in out and "graph.nodes (id): analyzed in" in out, out
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM pg_stats WHERE schemaname = 'graph' AND tablename = 'nodes' AND attname = 'id' AND inherited AND n_distinct = -0.5").fetchone()[0] == 1
 
