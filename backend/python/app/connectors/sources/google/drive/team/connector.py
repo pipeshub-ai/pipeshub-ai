@@ -40,8 +40,10 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
     ReindexSuperseded,
     members_with_grants,
+    removals_refused_after_a_sync,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.data_store.graph_data_store import retry_on_deadlock
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
@@ -216,7 +218,7 @@ from app.connectors.core.base.error.stream_errors import (
     not_downloadable,
     to_stream_error,
 )
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import error_text, log_skipped_part
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.streaming import create_stream_record_response
@@ -319,6 +321,28 @@ class _SyncWithdrawals:
 
 
 _withdrawals: ContextVar[_SyncWithdrawals | None] = ContextVar("drive_sync_withdrawals", default=None)
+
+
+@dataclass
+class _ItemNotes:
+    """What a sync, or a re-index, notes about the items it reads. Each has its own: a re-index can run beside a sync on
+    the same connector, and neither may take the other's list, or place, for its own."""
+
+    # Whether access was written when it began: it can stop being written in the middle.
+    access_written: bool = False
+    # Files whose sharing list it read and stored: their stored grants are that list, not to be settled by asking.
+    sharing_read: set[str] = field(default_factory=set)
+    # Files whose list it read and has not stored yet, with the shared drive they were in (None: a My Drive).
+    sharing_not_stored: dict[str, str | None] = field(default_factory=dict)
+    # The shared drive (None: a My Drive) a file was in when its sharing was read, or its holders were asked.
+    asked_in: dict[str, str | None] = field(default_factory=dict)
+    # Files nobody could read the list of, whose holders were asked instead, with the sync that had stored a list of theirs
+    # by then (`_list_stored_by_sync`).
+    holders_asked: dict[str, object | None] = field(default_factory=dict)
+
+
+# The notes of the re-index this runs in; a sync's are on the connector (`_notes`).
+_reindex_notes: ContextVar[_ItemNotes | None] = ContextVar("drive_reindex_notes", default=None)
 
 
 def _random_record_id() -> str:
@@ -647,9 +671,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._refreshed_folders: set[str] = set()
         # My Drive records whose holders were asked this run whether they can still open them, and the sources asked.
         self._holders_checked: set[str] = set()
-        # Files whose sharing list someone read this run: their stored grants are that list, not to be settled by asking.
-        self._sharing_read: set[str] = set()
+        # The check a refused re-index owes per file, until the list has it (`_owe_check_of_refused_write`).
+        self._checks_to_list: dict[str, str] = {}
+        self._sync_notes = _ItemNotes()
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
+        self._holder_recheck_lock = asyncio.Lock()
+        # The checks owed for items that changed drives, as stored; None until the list is read in this run.
+        self._owed_after_move: set[str] | None = None
+        self._owed_at_start: frozenset[str] = frozenset()
         # Whose listings this run read to their end: a user's address for their My Drive, a shared drive's id.
         self._listed_to_end: set[str] = set()
         # Record id -> what asking its holders said this run (`_still_open_by_asking`).
@@ -836,7 +865,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             admin = await self.admin_data_source.users_get(userKey=admin_email)
             email, source_user_id = admin.get("primaryEmail"), admin.get("id")
         except Exception as e:
-            self.logger.debug("Could not read the Google Workspace admin %s: %s", admin_email, e)
+            self.logger.debug("Could not read the Google Workspace admin: %s", error_text(e))
             return
         await self.register_authenticated_source_user(email, source_user_id, listing=self._user_listing)
 
@@ -981,7 +1010,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._run_started_at = get_epoch_timestamp_in_ms()
         self._refreshed_folders = set()
         self._holders_checked = set()
-        self._sharing_read = set()
+        self._sync_notes = _ItemNotes(access_written=not await self._copies_no_source_access())
+        self._owed_after_move = None
+        self._owed_at_start = await self._checks_owed_at_start()
         self._holder_sources = {}
         self._listed_to_end = set()
         self._places_owed = None
@@ -1160,7 +1191,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                 try:
                                     source_created_at = parse_timestamp(creation_time)
                                 except Exception as e:
-                                    self.logger.warning(f"Failed to parse creation time for user {email}: {e}")
+                                    self.logger.warning(f"Failed to parse creation time for user {user.get('id')}: {e}")
 
                             app_user = AppUser(
                                 app_name=self.connector_name,
@@ -1294,7 +1325,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             except HttpError as e:
                 if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
                     # An account Drive refuses has no Drive to share with now; not a part this run failed to read.
-                    self.logger.warning("Drive refused the permission id of user %s: %s", user.source_user_id, e)
+                    self.logger.warning("Drive refused the permission id of user %s: %s", user.source_user_id, error_text(e))
                     (noted if accounts.other_id(user.email, user.source_user_id) else unread).add(user.source_user_id)
                     continue
                 failure = e
@@ -1385,7 +1416,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._returning_emails = change.restore
         for email in sorted(change.withdraw):
             removed = await self.data_entities_processor.remove_user_access_to_connector(self.connector_id, email)
-            self.logger.debug(f"{email} can no longer sign in to Google Workspace; removed {removed} grant(s)")
+            self.logger.debug(f"An account can no longer sign in to Google Workspace; removed {removed} grant(s)")
 
     async def _load_audience_groups(self) -> None:
         """The audience groups the store holds, when this process has not written them (a reindex or a failed
@@ -1431,7 +1462,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             ]
             for key in keys:
                 await self.drive_delta_sync_point.delete_sync_point(key)
-            self.logger.debug(f"{user.email}: their Drive is read in full this run")
+            self.logger.debug(f"User {user.source_user_id}: their Drive is read in full this run")
         if read_all:
             # Without a checkpoint a user's read starts over until it completes, so marking it now is enough.
             await self.drive_delta_sync_point.update_sync_point(
@@ -1818,7 +1849,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     # pass to its children.
                     if user_email and not (inherited_permissions_disabled and not can_list_children):
                         self.logger.debug(
-                            f"Added single user permission for file {resource_id}: {user_email}"
+                            f"Added single user permission for file {resource_id}"
                         )
                         return (
                             await restrict([Permission(
@@ -1862,7 +1893,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         if not permissions and user_email:
             self.logger.debug(
                 f"Empty permission list for file {resource_id}; "
-                f"falling back to read access for {user_email}"
+                "falling back to read access for the user reading it"
             )
             return (
                 await restrict([Permission(
@@ -2451,7 +2482,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     if self._run_report is not None and self._run_report.note_user_failure(e, user.email):
                         continue
                     log_skipped_part(
-                        self.logger, e, f"Failed to create 'My Drive' record group for user {user.email}: {e}"
+                        self.logger, e, f"Failed to create 'My Drive' record group for user {user.source_user_id}: {e}"
                     )
                     continue
 
@@ -2593,7 +2624,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if not drive_id:
                 raise HTTPException(
                     status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                    detail=f"Failed to get drive ID for user {user.email}"
+                    detail=f"Failed to get drive ID for user {user.source_user_id}"
                 )
             self._my_drive_root_ids.add(drive_id)
 
@@ -2633,7 +2664,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             await self.data_entities_processor.on_new_record_groups(
                 [(my_drive_record_group, [owner_permission]), (shared_with_me_record_group, [owner_permission])]
             )
-            self.logger.debug(f"Created 'My Drive' and 'Shared with Me' record groups for user {user.email} with drive ID {drive_id}")
+            self.logger.debug(f"Created 'My Drive' and 'Shared with Me' record groups for user {user.source_user_id} with drive ID {drive_id}")
 
         except Exception:
             # The caller decides how to report it: once per run for a setup problem.
@@ -2718,7 +2749,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         w = _withdrawals.get()
         if w is None or not (w.deleted or w.lost or w.unsettled):
             if batch_records:
-                await self.data_entities_processor.on_new_records(batch_records)
+                await self._store_new_records(batch_records)
             return
         parents = {record.external_record_id: record.parent_external_record_id for record, _ in batch_records}
         stored: dict[str, Record | None] = {}
@@ -2751,7 +2782,34 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 continue
             kept.append((record, perms))
         if kept:
-            await self.data_entities_processor.on_new_records(kept)
+            await self._store_new_records(kept)
+
+    async def _store_new_records(self, records: list[tuple[FileRecord, list[Permission]]]) -> None:
+        saved = await self.data_entities_processor.on_new_records(records)
+        # One left out (rejected, or in the trash) is not stored.
+        await self._note_sharing_stored({record.external_record_id for record in saved or []})
+
+    @property
+    def _notes(self) -> _ItemNotes:
+        return _reindex_notes.get() or self._sync_notes
+
+    async def _note_sharing_stored(self, file_ids: set[str]) -> None:
+        """The one place a sharing list read in this run starts to count: one never stored, for any reason, does not.
+        A check still owed for the item leaves the list now, not at the end of the run: a later run would ask, and
+        drop the people the list names who can't be asked."""
+        read = {file_id for file_id in file_ids if file_id in self._notes.sharing_not_stored}
+        if read and await self._copies_no_source_access():
+            return  # the write left the stored grants as they are
+        for file_id in read:
+            self._notes.asked_in[file_id] = self._notes.sharing_not_stored.pop(file_id)
+            self._notes.sharing_read.add(file_id)
+        try:
+            if read and (settled := await self._checks_owed_after_move(read)):
+                await self._change_owed_checks(answered=settled)
+        except ReindexSuperseded:
+            raise
+        except Exception as e:
+            self.logger.warning(f"The checks owed for {len(read)} item(s) stay listed ({type(e).__name__})")
 
     async def _another_can_open_unstored(self, record: Record, perms: list, reporter: str) -> bool | None:
         """Whether someone other than the reporter can still open the file of a new record the sync's own removal
@@ -3185,7 +3243,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # access intact, and stale access is the worse way to be wrong here.
         if user is None:
             return None
-        self.logger.debug(f"Removing permission from record {record.record_name} for user {user.email}")
+        self.logger.debug(f"Removing permission from record {record.record_name} for user {user.source_user_id}")
         await self._drop_reporters_grant(record, user, owner_sources, drive_id, own_feed=True)
         return _Withdrawal.LOST
 
@@ -3221,17 +3279,17 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             await self._save_held_removed_changes(held, sync_point_key)
             if runs < MAX_UNRECOGNISED_403_RUNS:
                 self.logger.warning(
-                    f"Could not tell whether file {file_id}, which {user.email} can no longer open, "
+                    f"Could not tell whether file {file_id}, which user {user.source_user_id} can no longer open, "
                     "was deleted: Google Drive refused the check with no reason this connector "
                     "recognises (HTTP 403). The change is read again next run "
                     f"(attempt {runs} of {MAX_UNRECOGNISED_403_RUNS})."
                 )
                 return e
             log_skipped_part(
-                self.logger, e, f"Removing only {user.email}'s access to file {file_id}: Google Drive has refused "
+                self.logger, e, f"Removing only user {user.source_user_id}'s access to file {file_id}: Google Drive has refused "
                 f"the check with no reason this connector recognises (HTTP 403) on {MAX_UNRECOGNISED_403_RUNS} "
                 "runs in a row. The file stays indexed for anyone else who has access, so "
-                f"{user.email}'s other changes can sync. A file still in the trash is removed by a "
+                f"that user's other changes can sync. A file still in the trash is removed by a "
                 "full sync; one deleted for good stays indexed until another user's sync reports the delete."
             )
             record = await self.data_entities_processor.get_record_by_external_id(
@@ -3728,7 +3786,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     raise
                 if metadata.get("trashed"):
                     return False
-                self.logger.debug(f"Keeping {item.record_name}: {candidate.email} can still open it")
+                self.logger.debug(f"Keeping {item.record_name}: user {candidate.source_user_id} can still open it")
                 opened_by[item.external_record_id] = candidate.email.lower()
                 return True
             if drive_id in self._drive_members_unread:
@@ -3802,7 +3860,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """The folders waiting for their descendants to be settled: whether their members' own grants were taken
         off yet ("stripped"), the last descendant read since ("after"), and the descendants whose read failed, read
         again first ("retry")."""
-        stored = await self.drive_delta_sync_point.read_sync_point(LIMITED_SUBTREES_SYNC_POINT_KEY) or {}
+        return self._limited_pending_in(await self.drive_delta_sync_point.read_sync_point(LIMITED_SUBTREES_SYNC_POINT_KEY) or {})
+
+    @staticmethod
+    def _limited_pending_in(stored: dict[str, object]) -> dict[tuple[str, str], dict[str, object]]:
         raw = stored.get("pending") or "[]"
         try:
             entries = json.loads(raw) if isinstance(raw, str) else raw
@@ -3816,9 +3877,26 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             for entry in entries or [] if isinstance(entry, dict) and entry.get("drive") and entry.get("folder")
         }
 
-    async def _save_limited_pending(self, entries: list[dict[str, object]]) -> None:
-        await self.drive_delta_sync_point.update_sync_point(
-            LIMITED_SUBTREES_SYNC_POINT_KEY, {"pending": json.dumps(entries, sort_keys=True)}
+    async def _save_limited_pending(
+        self, entries: list[dict[str, object]], *, read: dict[tuple[str, str], dict[str, object]] | None = None
+    ) -> None:
+        """Store what is left of the folders ``read``. One listed since, by another process too, stays as listed."""
+        def left(stored: dict[tuple[str, str], dict[str, object]]) -> list[dict[str, object]]:
+            since = {key: state for key, state in stored.items() if read is not None and read.get(key) != state}
+            return [e for e in entries if (e["drive"], e["folder"]) not in since] + [
+                {"drive": d, "folder": f, **state} for (d, f), state in since.items()]
+        await self._rewrite_limited_pending(left)
+
+    @retry_on_deadlock()
+    async def _rewrite_limited_pending(
+        self, change: Callable[[dict[tuple[str, str], dict[str, object]]], list[dict[str, object]]]
+    ) -> None:
+        """Every write of the list, on what it holds now. Not refused to a re-index after a sync: a folder listed once too
+        often is only checked again, and once the folder inherits nothing no later sync would list it."""
+        await self.drive_delta_sync_point.rewrite_sync_point(
+            LIMITED_SUBTREES_SYNC_POINT_KEY,
+            lambda stored: {"pending": json.dumps(
+                sorted(change(self._limited_pending_in(stored)), key=lambda e: (e["drive"], e["folder"])), sort_keys=True)},
         )
 
     async def _is_drive_member(self, drive_id: str, email: str) -> bool:
@@ -4156,7 +4234,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 return True
             if is_permission_denied_403(e):
                 self.logger.debug(
-                    f"{owner.email} can no longer open {record.record_name}; keeping the record"
+                    f"User {owner.source_user_id} can no longer open {record.record_name}; keeping the record"
                 )
                 return False
             raise
@@ -4761,6 +4839,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 file_id, metadata, file_record, existing_record, user_email, drive_data_source, owner_emails,
                 folder_unknown=folder_unknown, told_its_folder=told_its_folder,
             )
+            if (
+                existing_record is not None and self._notes.access_written and await self._copies_no_source_access()
+                and (joins_its_drive or await self._moved_between_drives(metadata, existing_record))
+            ):
+                # Its new place is stored, its new access may not be: the place alone would make the move look settled.
+                await self._park_holder_recheck(file_id, None, changed_drive=True)
             is_updated = is_updated or access_updated
             metadata_changed = metadata_changed or access_metadata_changed
 
@@ -4784,8 +4868,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     # them here instead of letting every later sync log a permanent "not found".
                     if shared_email.lower() not in self.synced_user_emails:
                         self.logger.debug(
-                            "Skipping shared-with-me link for %s on file %s. User not part of the synced workspace",
-                            shared_email, file_record.record_name
+                            "Skipping a shared-with-me link on file %s. User not part of the synced workspace",
+                            file_record.record_name
                         )
                         continue
                     group_id = f"0S:{shared_email.lower()}"
@@ -4815,7 +4899,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             )
 
         except ReindexSuperseded:
-            # Not a file that could not be read: the record must not be counted failed.
+            # Not a file that could not be read: the record must not be counted failed, and its own shares stay.
+            await self._stop_inheriting_of_unreadable_limited_item(metadata, shares_too=False)
             raise
         except Exception as ex:
             log_skipped_part(self.logger, ex, f"Error processing Google Drive file {metadata.get('id', 'unknown')}: {ex}")
@@ -4827,7 +4912,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 raise _ItemReadFailed(str(metadata.get('id', 'unknown'))) from ex
             return None
 
-    async def _stop_inheriting_of_unreadable_limited_item(self, metadata: dict) -> None:
+    async def _stop_inheriting_of_unreadable_limited_item(self, metadata: dict, *, shares_too: bool = True) -> None:
         """An item that is limited-access, whose permissions could not be read, inherits nothing: that is known from
         its own metadata, not from the unreadable list. What a folder above it shares (a discoverable share's audience
         included) must stop reaching it now. Its own stored grants stay, and the next successful read rewrites
@@ -4840,6 +4925,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         file_id = metadata.get("id")
         if not (file_id and metadata.get("inheritedPermissionsDisabled")):
             return
+        applied = removals_refused_after_a_sync.set(False)
         try:
             existing = await self.data_entities_processor.get_record_by_external_id(
                 connector_id=self.connector_id, external_record_id=file_id
@@ -4847,6 +4933,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if existing is None:
                 return
             await self.data_entities_processor.stop_inheriting_permissions(existing.id, self.connector_id)
+            if not shares_too:
+                return
             try:
                 parent = existing.parent_external_record_id and await self.data_entities_processor.get_record_by_external_id(
                     connector_id=self.connector_id, external_record_id=existing.parent_external_record_id
@@ -4861,6 +4949,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 await self.data_entities_processor.delete_group_permission_from_record(existing.id, group_id, self.connector_id)
         except Exception as e:
             log_skipped_part(self.logger, e, f"Could not stop the inheritance of unreadable limited item {file_id}: {e}")
+        finally:
+            removals_refused_after_a_sync.reset(applied)
 
     async def _process_drive_items_generator(
         self,
@@ -4959,6 +5049,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         record_update.record,
                         record_update.new_permissions
                     )
+                    await self._note_sharing_stored({record_update.external_record_id})
 
                 if record_update.content_changed:
                     self.logger.debug(f"Content changed for record: {record_update.record.record_name}")
@@ -5169,7 +5260,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if backfills:
                 # Creates/updates the ancestors and, via _handle_parent_record, materializes
                 # the next level's parent stubs so we can pick them up below.
-                await self.data_entities_processor.on_new_records(backfills)
+                await self._store_new_records(backfills)
 
             next_frontier = await settle_ancestor_level(
                 self.data_entities_processor, self.connector_id, frontier,
@@ -5228,7 +5319,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 drive_data_source = await self._build_user_drive_data_source(user)
             except Exception as e:
                 self.logger.warning(
-                    f"Could not impersonate {user.email} to resolve folder scope: {e}"
+                    f"Could not impersonate user {user.source_user_id} to resolve folder scope: {error_text(e)}"
                 )
                 continue
 
@@ -5305,7 +5396,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """
         try:
             _withdrawals.set(_SyncWithdrawals(user.email.lower()))  # its own task: other users' syncs keep theirs
-            self.logger.debug(f"Starting Google Drive sync for user {user.email}")
+            self.logger.debug(f"Starting Google Drive sync for user {user.source_user_id}")
 
             # 1-2. Create a Drive data source impersonating this user
             user_drive_data_source = await self._build_user_drive_data_source(user)
@@ -5317,7 +5408,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             user_about.get('user', {}).get('emailAddress')
 
             if not user_permission_id:
-                self.logger.warning(f"Failed to get user permissionId for {user.email}")
+                self.logger.warning(f"Failed to get user permissionId for {user.source_user_id}")
                 self._sync_ledger.note_incomplete()
                 return
 
@@ -5389,7 +5480,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 synced_drive_ids={drive_id} | synced_shared_drive_ids,
             )
 
-            self.logger.debug(f"Completed Google Drive sync for user {user.email}")
+            self.logger.debug(f"Completed Google Drive sync for user {user.source_user_id}")
 
         except Exception:
             # The batch that ran this user decides how to report it: once per run for a setup problem.
@@ -5450,14 +5541,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # 6. If pageToken doesn't exist (full sync)
         if not page_token:
             self._sync_ledger.note_full_listing()
-            self.logger.debug(f"🆕 Starting full sync for user {user.email}")
+            self.logger.debug(f"🆕 Starting full sync for user {user.source_user_id}")
 
             # Get start page token for future incremental syncs
             start_token_response = await user_drive_data_source.changes_get_start_page_token()
             start_page_token = start_token_response.get("startPageToken")
 
             if not start_page_token:
-                self.logger.warning(f"Failed to get start page token for user {user.email}")
+                self.logger.warning(f"Failed to get start page token for user {user.source_user_id}")
                 self._sync_ledger.note_incomplete()
                 return
 
@@ -5496,8 +5587,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 files = [f for f in files_response.get("files", []) if not f.get("driveId")]
                 if files_response.get("incompleteSearch") is True:
                     self.logger.warning(
-                        "Google Drive reported incompleteSearch while listing files for %s",
-                        user.email,
+                        "Google Drive reported incompleteSearch while listing files for user %s",
+                        user.source_user_id,
                     )
                     walk.incomplete = True
 
@@ -5508,7 +5599,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     user_email=user.email,
                     drive_id=drive_id,
                     is_shared_drive=False,
-                    context_name=f"user {user.email}",
+                    context_name=f"user {user.source_user_id}",
                     batch_records=batch_records,
                     batch_count=batch_count,
                     total_counter=total_files,
@@ -5523,7 +5614,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
             # Process remaining records
             batch_records, batch_count = await self._process_remaining_batch_records(
-                batch_records, f"user {user.email}"
+                batch_records, f"user {user.source_user_id}"
             )
             await self._delete_trashed_records(user_drive_data_source)
 
@@ -5560,8 +5651,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         sync_point_key, {**holds.changes(), **(hold or {})}
                     )
                 self.logger.warning(
-                    "Full sync listing for %s was incomplete; page token not saved, the next run lists again",
-                    user.email,
+                    "Full sync listing for user %s was incomplete; page token not saved, the next run lists again",
+                    user.source_user_id,
                 )
                 return
 
@@ -5583,7 +5674,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # 7. If pageToken exists (incremental sync)
         else:
             self._sync_ledger.note_incremental()
-            self.logger.debug(f"🔄 Starting incremental sync for user {user.email}")
+            self.logger.debug(f"🔄 Starting incremental sync for user {user.source_user_id}")
 
             current_page_token = page_token
             total_changes = 0
@@ -5604,7 +5695,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     user_email=user.email,
                     drive_id=drive_id,
                     is_shared_drive=False,
-                    context_name=f"user {user.email}",
+                    context_name=f"user {user.source_user_id}",
                     batch_records=batch_records,
                     batch_count=batch_count,
                     total_counter=total_changes,
@@ -5616,7 +5707,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     user=user,
                     user_permission_id=user_permission_id,
                     personal_drive_id=drive_id,
-                    context_name=f"shared with me for user {user.email}",
+                    context_name=f"shared with me for user {user.source_user_id}",
                     batch_records=batch_records,
                     batch_count=batch_count,
                     total_counter=total_changes,
@@ -5711,7 +5802,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         user_email=user.email,
                         drive_id=drive_id,
                         is_shared_drive=False,
-                        context_name=f"user {user.email}",
+                        context_name=f"user {user.source_user_id}",
                         batch_records=batch_records,
                         batch_count=batch_count,
                         total_counter=total_changes,
@@ -5725,7 +5816,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         user=user,
                         user_permission_id=user_permission_id,
                         personal_drive_id=drive_id,
-                        context_name=f"shared with me for user {user.email}",
+                        context_name=f"shared with me for user {user.source_user_id}",
                         batch_records=batch_records,
                         batch_count=batch_count,
                         total_counter=total_changes,
@@ -5752,7 +5843,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
             # Process remaining records
             batch_records, batch_count = await self._process_remaining_batch_records(
-                batch_records, f"user {user.email}"
+                batch_records, f"user {user.source_user_id}"
             )
             # The whole feed is read first, so removed changes refused alike use their runs together.
             if removal_retry_error is not None:
@@ -5776,14 +5867,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                             user=user,
                             user_permission_id=user_permission_id,
                             personal_drive_id=drive_id,
-                            context_name=f"shared with me for user {user.email}",
+                            context_name=f"shared with me for user {user.source_user_id}",
                             batch_records=[],
                             batch_count=0,
                             total_counter=0,
                             drive_data_source=user_drive_data_source,
                             tracked_folder_ids=tracked_folder_ids,
                         )
-                        await self._process_remaining_batch_records(batch_records, f"user {user.email}")
+                        await self._process_remaining_batch_records(batch_records, f"user {user.source_user_id}")
                     else:
                         await self.sync_shared_with_me(
                             user=user,
@@ -5813,11 +5904,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if hold is not None:
                     await self.drive_delta_sync_point.update_sync_point(sync_point_key, {**hold, **reseeded})
                     self.logger.warning(
-                        f"Some changes for {user.email} could not be stored; they are read again next run"
+                        f"Some changes for user {user.source_user_id} could not be stored; they are read again next run"
                     )
                     return
                 self.logger.error(
-                    f"Some changes for {user.email} failed on {MAX_HELD_RUNS} runs in a row; moving on. They are "
+                    f"Some changes for user {user.source_user_id} failed on {MAX_HELD_RUNS} runs in a row; moving on. They are "
                     "read again by id on later runs."
                 )
             # Past the cap they wait on the user's queue: the feed moves on, never read again in full for them.
@@ -6022,9 +6113,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         if walk is None:
             walk = DrivePageWalk()
         seen_page_tokens: set[str] = set()
-        self.logger.debug(f"Syncing shared with me items for user {user.email}")
+        self.logger.debug(f"Syncing shared with me items for user {user.source_user_id}")
 
-        context_name = f"shared with me for user {user.email}"
+        context_name = f"shared with me for user {user.source_user_id}"
         batch_records: List = []
         batch_count = 0
         total_files = 0
@@ -6051,7 +6142,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 list_params["pageToken"] = current_page_token
 
             self.logger.debug(
-                f"📥 Fetching shared with me page for {user.email} "
+                f"📥 Fetching shared with me page for user {user.source_user_id} "
                 f"(token: {current_page_token[:20] if current_page_token else 'initial'}...)"
             )
             files_response = await user_drive_data_source.files_list(**list_params)
@@ -6060,8 +6151,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 break
             if files_response.get("incompleteSearch") is True:
                 self.logger.warning(
-                    "Google Drive reported incompleteSearch while listing files shared with %s",
-                    user.email,
+                    "Google Drive reported incompleteSearch while listing files shared with user %s",
+                    user.source_user_id,
                 )
                 walk.incomplete = True
 
@@ -6113,7 +6204,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self._sync_ledger.note_incomplete()
 
         self.logger.debug(
-            f"✅ Synced {total_files} shared with me item(s) for user {user.email}"
+            f"✅ Synced {total_files} shared with me item(s) for user {user.source_user_id}"
         )
 
     async def _note_foreign_drives_reached(self, user: AppUser, listed: list[dict]) -> None:
@@ -6195,12 +6286,28 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 # Its members lost their own grants below it, and no feed reports those files again.
                 if drive_id not in reopened:
                     reopened.append(drive_id)
-            await self.drive_delta_sync_point.update_sync_point(
-                FOREIGN_LIMITED_SUBTREES_SYNC_POINT_KEY,
-                {"known": json.dumps(sorted(known)), "folders": json.dumps(sorted(pending)),
-                 "reopened": json.dumps(sorted(reopened))},
-            )
+            try:
+                await self.drive_delta_sync_point.update_sync_point(
+                    FOREIGN_LIMITED_SUBTREES_SYNC_POINT_KEY,
+                    {"known": json.dumps(sorted(known)), "folders": json.dumps(sorted(pending)),
+                     "reopened": json.dumps(sorted(reopened))},
+                    unless_synced=True,
+                )
+            except ReindexSuperseded:
+                # What a re-index read before a sync does not say that it is limited now, so it is not kept as known;
+                # only its check is left, and a check too many takes nothing Google still gives.
+                if limited:
+                    await self._add_foreign_limited_check(item)
+                raise
             return limited
+
+    @retry_on_deadlock()
+    async def _add_foreign_limited_check(self, item: list[str]) -> None:
+        await self.drive_delta_sync_point.rewrite_sync_point(
+            FOREIGN_LIMITED_SUBTREES_SYNC_POINT_KEY,
+            lambda stored: {"folders": json.dumps(sorted([
+                *(f for f in json.loads(stored.get("folders") or "[]") if f != item), item]))},
+        )
 
     async def _read_reopened_drives_again(self) -> None:
         """Once a run, after every user's pass: the members of a foreign drive one of whose limited folders was opened
@@ -6709,7 +6816,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         Returns:
             The ids of the shared drives this user reached, for the placeholder sweep.
         """
-        self.logger.debug(f"Syncing shared drives for user {user.email}")
+        self.logger.debug(f"Syncing shared drives for user {user.source_user_id}")
         synced_drive_ids: set = set()
         try:
             if user_drives is None:
@@ -6718,9 +6825,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             all_user_drives = [d for d in user_drives if self._pass_drive_ids_filter(d.get("id", ""))]
 
             if not all_user_drives:
-                self.logger.debug(f"No shared drives found for user {user.email}")
+                self.logger.debug(f"No shared drives found for user {user.source_user_id}")
             else:
-                self.logger.debug(f"Found {len(all_user_drives)} shared drives for user {user.email}")
+                self.logger.debug(f"Found {len(all_user_drives)} shared drives for user {user.source_user_id}")
 
                 # Process each shared drive
                 for drive in all_user_drives:
@@ -6733,7 +6840,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                     await self._note_kept_shared_drive(drive_id)
                     try:
-                        self.logger.debug(f"Syncing shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}")
+                        self.logger.debug(f"Syncing shared drive '{drive_name}' (ID: {drive_id}) for user {user.source_user_id}")
 
                         # Generate sync point key for this specific user-drive pair
                         sync_point_key = generate_record_sync_point_key(
@@ -6769,7 +6876,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         # If pageToken doesn't exist (full sync)
                         if not page_token:
                             self._sync_ledger.note_full_listing()
-                            self.logger.debug(f"🆕 Starting full sync for shared drive '{drive_name}' for user {user.email}")
+                            self.logger.debug(f"🆕 Starting full sync for shared drive '{drive_name}' for user {user.source_user_id}")
 
                             # Get start page token for future incremental syncs (with driveId)
                             start_token_response = await user_drive_data_source.changes_get_start_page_token(
@@ -6779,7 +6886,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                             start_page_token = start_token_response.get("startPageToken")
 
                             if not start_page_token:
-                                self.logger.warning(f"Failed to get start page token for shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}")
+                                self.logger.warning(f"Failed to get start page token for shared drive '{drive_name}' (ID: {drive_id}) for user {user.source_user_id}")
                                 self._sync_ledger.note_skipped_drive()
                                 continue
 
@@ -6815,7 +6922,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                                     # Fetch files from shared drive
                                     self.logger.debug(
-                                        f"📥 Fetching files page from drive '{drive_name}' for user {user.email} "
+                                        f"📥 Fetching files page from drive '{drive_name}' for user {user.source_user_id} "
                                         f"(token: {current_page_token[:20] if current_page_token else 'initial'}...)"
                                     )
                                     files_response = await user_drive_data_source.files_list(**list_params)
@@ -6835,7 +6942,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                         user_email=user.email,
                                         drive_id=drive_id,  # Use drive ID as external record group ID
                                         is_shared_drive=True,
-                                        context_name=f"drive '{drive_name}' for user {user.email}",
+                                        context_name=f"drive '{drive_name}' for user {user.source_user_id}",
                                         batch_records=batch_records,
                                         batch_count=batch_count,
                                         total_counter=total_files,
@@ -6856,7 +6963,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                             # Process remaining records
                             batch_records, batch_count = await self._process_remaining_batch_records(
-                                batch_records, f"drive '{drive_name}' for user {user.email}"
+                                batch_records, f"drive '{drive_name}' for user {user.source_user_id}"
                             )
                             await self._delete_trashed_records(
                                 user_drive_data_source,
@@ -6882,7 +6989,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                     self._sync_ledger.note_skipped_drive()
                                 self.logger.warning(
                                     f"Full listing of shared drive '{drive_name}' was incomplete for user "
-                                    f"{user.email}; it will be listed again on the next run"
+                                    f"{user.source_user_id}; it will be listed again on the next run"
                                 )
                                 synced_drive_ids.add(drive_id)
                                 continue
@@ -6896,14 +7003,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                             )
 
                             self.logger.debug(
-                                f"✅ Full sync completed for shared drive '{drive_name}' for user {user.email}. "
+                                f"✅ Full sync completed for shared drive '{drive_name}' for user {user.source_user_id}. "
                                 f"Processed {total_files} files. Saved page token: {start_page_token[:20]}..."
                             )
 
                         # If pageToken exists (incremental sync)
                         else:
                             self._sync_ledger.note_incremental()
-                            self.logger.debug(f"🔄 Starting incremental sync for shared drive '{drive_name}' for user {user.email}")
+                            self.logger.debug(f"🔄 Starting incremental sync for shared drive '{drive_name}' for user {user.source_user_id}")
 
                             current_page_token = page_token
                             total_changes = 0
@@ -6921,7 +7028,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                         user_email=user.email,
                                         drive_id=drive_id,
                                         is_shared_drive=True,
-                                        context_name=f"drive '{drive_name}' for user {user.email}",
+                                        context_name=f"drive '{drive_name}' for user {user.source_user_id}",
                                         batch_records=batch_records,
                                         batch_count=batch_count,
                                         total_counter=total_changes,
@@ -6948,7 +7055,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                                     # Fetch changes
                                     self.logger.debug(
-                                        f"📥 Fetching changes page from drive '{drive_name}' for user {user.email} "
+                                        f"📥 Fetching changes page from drive '{drive_name}' for user {user.source_user_id} "
                                         f"(token: {current_page_token[:20]}...)"
                                     )
                                     changes_response = await user_drive_data_source.changes_list(**changes_params)
@@ -7007,7 +7114,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                             user_email=user.email,
                                             drive_id=drive_id,  # Use drive ID as external record group ID
                                             is_shared_drive=True,
-                                            context_name=f"drive '{drive_name}' for user {user.email}",
+                                            context_name=f"drive '{drive_name}' for user {user.source_user_id}",
                                             batch_records=batch_records,
                                             batch_count=batch_count,
                                             total_counter=total_changes,
@@ -7048,7 +7155,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                             # Process remaining records
                             batch_records, batch_count = await self._process_remaining_batch_records(
-                                batch_records, f"drive '{drive_name}' for user {user.email}"
+                                batch_records, f"drive '{drive_name}' for user {user.source_user_id}"
                             )
 
                             # Update sync point with latest page token, unless a change on it
@@ -7091,7 +7198,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                      **({HELD_REMOVED_CHANGES: []} if drive_held.folder_ids() else {})}
                                 )
                                 self.logger.debug(
-                                    f"✅ Incremental sync completed for shared drive '{drive_name}' for user {user.email}. "
+                                    f"✅ Incremental sync completed for shared drive '{drive_name}' for user {user.source_user_id}. "
                                     f"Processed {total_changes} changes."
                                 )
                             else:
@@ -7115,20 +7222,20 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                         if error_reason == "teamDriveMembershipRequired":
                             self.logger.warning(
-                                f"⚠️ User {user.email} does not have access to shared drive '{drive_name}' (ID: {drive_id}). "
+                                f"⚠️ User {user.source_user_id} does not have access to shared drive '{drive_name}' (ID: {drive_id}). "
                                 f"Skipping this drive."
                             )
                         else:
                             log_skipped_part(
-                                self.logger, e, f"❌ Error syncing files from shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}: {e}"
+                                self.logger, e, f"❌ Error syncing files from shared drive '{drive_name}' (ID: {drive_id}) for user {user.source_user_id}: {e}"
                             )
                         # Continue processing other drives
                         continue
 
-                self.logger.debug(f"✅ Completed syncing shared drives for user {user.email}")
+                self.logger.debug(f"✅ Completed syncing shared drives for user {user.source_user_id}")
 
         except Exception as e:
-            log_skipped_part(self.logger, e, f"❌ Error syncing shared drives for user {user.email}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Error syncing shared drives for user {user.source_user_id}: {e}")
             self._sync_ledger.note_incomplete()
             # Don't raise - continue with user sync completion
 
@@ -7189,7 +7296,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         continue
                     other_failures += 1
                     log_skipped_part(
-                        self.logger, result, f"❌ Error in Google Drive sync for user {user.email}: {result}"
+                        self.logger, result, f"❌ Error in Google Drive sync for user {user.source_user_id}: {error_text(result)}"
                     )
                 if failed:
                     # A user whose sync raised was not fully listed; stale-record
@@ -7240,7 +7347,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             await self.admin_data_source.users_get(userKey=admin_email)
             about = await self.drive_data_source.about_get(fields="user(emailAddress)")
         except Exception as e:
-            self.logger.error("Google Workspace refused the connection test: %s", e)
+            self.logger.error("Google Workspace refused the connection test: %s", error_text(e))
             message = message_for_connection_failure(e, personal=False, admin_email=admin_email, scopes=_delegated_scopes(),
                                                      client_id=self._service_account_client_id())
             if message:
@@ -7701,9 +7808,13 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
     async def reindex_records(self, records: List[Record]) -> None:
         """Reindex records for Google Drive enterprise."""
+        notes, refused = _reindex_notes.set(_ItemNotes()), removals_refused_after_a_sync.set(True)
+        superseded: ReindexSuperseded | None = None
         try:
+            self._notes.access_written = not await self._copies_no_source_access()
             # Folder sharing, and where a file is, may have changed since an earlier call cached it.
             self._parent_grant_cache = {}
+            self._owed_after_move = None
             self._grant_emails_this_run = {}
             self._manager_parents = {}
             self._not_asked_for_folders = set()
@@ -7741,11 +7852,15 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                             non_updated_records.append(record)
                     except _ItemReadFailed:
                         unreadable.append(record)
-                    except ReindexSuperseded:
-                        raise
+                    except ReindexSuperseded as e:
+                        # The others are still read: one that turned limited stops inheriting all the same.
+                        superseded = superseded or e
+                        await self._owe_check_of_refused_write(record.external_record_id)
                     except Exception as e:
                         log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                         continue
+                if superseded:
+                    raise superseded
 
                 if unreadable:
                     # Skipped, not processed: the caller marked them NOT_STARTED for this run. FAILED is what a
@@ -7757,16 +7872,21 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                 # Update DB only for records that changed at source
                 if updated_records:
-                    await self.data_entities_processor.on_new_records(updated_records)
+                    await self._store_new_records(updated_records)
                     self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
                 self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             self.logger.error(f"Error during Google Drive enterprise reindex: {e}", exc_info=True)
             raise
+        finally:
+            _reindex_notes.reset(notes)
+            removals_refused_after_a_sync.reset(refused)
 
     async def _check_and_fetch_updated_record(
         self, org_id: str, record: Record
@@ -7839,7 +7959,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             user_id = api_user_id or ""
 
             if not user_id:
-                self.logger.warning(f"Failed to get user permissionId for {user_email}")
+                self.logger.warning(f"Failed to get the permissionId of the user reading record {record.id}")
 
             if not file_metadata:
                 self.logger.warning(f"File {file_id} not found at source")

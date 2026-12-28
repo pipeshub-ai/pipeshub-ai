@@ -31,6 +31,9 @@ from packaging.version import Version
 from requests.structures import CaseInsensitiveDict
 
 from app.config.configuration_service import NO_CHANGE
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    SavedRecords,
+)
 from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
 from app.services.graph_db.common.record_visibility import is_live_record
 
@@ -431,15 +434,19 @@ class FakeRecordsDb:
         records_with_permissions: list[tuple[Any, list[Any]]],
         *,
         replace_permissions: bool = False,
-    ) -> None:
+        report: bool = False,
+    ) -> SavedRecords | None:
         del replace_permissions
         self.record_batches.append([rec for rec, _ in records_with_permissions])
+        saved: list[Any] = []
         for record, permissions in records_with_permissions:
             if self._stays_in_trash(record):
                 continue
+            saved.append(record)
             self.records[record.external_record_id] = record
             self.record_permissions[record.external_record_id] = list(permissions)
             self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)
+        return SavedRecords(saved=saved, quarantined=[]) if report else None
 
     async def on_record_metadata_update(self, record: Record, *, content_follows: bool = False) -> None:
         self.metadata_updates.append(record)

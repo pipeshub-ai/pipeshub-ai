@@ -161,6 +161,7 @@ def _make_connector(existing_record=None, user_with_permission=None, user_by_id=
         mock_sync_point = AsyncMock()
         mock_sync_point.read_sync_point = AsyncMock(return_value=None)
         mock_sync_point.update_sync_point = AsyncMock()
+        mock_sync_point.rewrite_sync_point = AsyncMock(return_value={})
         MockSyncPoint.return_value = mock_sync_point
 
         from app.connectors.sources.google.drive.team.connector import (
@@ -181,6 +182,7 @@ def _make_connector(existing_record=None, user_with_permission=None, user_by_id=
         dep.on_record_content_update = AsyncMock()
         dep.on_updated_record_permissions = AsyncMock()
         dep.add_permission_to_record = AsyncMock()
+        dep.replace_record_grants = AsyncMock()
         dep.get_roles_on_record = AsyncMock(return_value=({}, {}))
         dep.inheritance_when_unreadable = AsyncMock(return_value=False)
         dep.get_all_active_users = AsyncMock(return_value=[])

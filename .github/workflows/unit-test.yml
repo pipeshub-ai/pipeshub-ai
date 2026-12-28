@@ -101,6 +101,13 @@ concurrency:
   group: unit-test-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+# A fetch of the repository can stall: it took 12 to 20 minutes instead of seconds, and the job then hit its own time
+# limit. A stalled git fetch does not fail by itself, so actions/checkout never got to its retries. With these two, git
+# gives up on a transfer that stays below 100 kB/s for a minute, and the action fetches again (three attempts).
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   # Which of the jobs below this pull request's changes can affect
   # (scripts/pr_changes.py). Every other event runs them all.

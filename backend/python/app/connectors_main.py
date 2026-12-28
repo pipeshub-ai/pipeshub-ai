@@ -1857,9 +1857,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Before the refresh services: their first scan starts in the background right away, and a
     # personal action's OAuth endpoints come only from this registry.
+    # In a thread, as in the query service: it imports every toolset's module, and the background tasks the container
+    # started have store queries in flight on this loop.
     logger.info("Initializing in-memory toolset registry...")
     toolset_registry = get_toolset_registry()
-    toolset_registry.auto_discover_toolsets()
+    await asyncio.to_thread(toolset_registry.auto_discover_toolsets)
     app.state.toolset_registry = toolset_registry
     logger.info(f"Loaded {len(toolset_registry.list_toolsets())} toolsets in memory")
 

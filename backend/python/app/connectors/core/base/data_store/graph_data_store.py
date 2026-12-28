@@ -2178,7 +2178,7 @@ class GraphTransactionStore(TransactionStore):
                     from_collection = CollectionNames.USERS.value
                 else:
                     self.logger.warning(
-                        f"User not found for email: {permission.email}"
+                        f"User not found for a permission of record group {record_group_id}"
                     )
                     continue
 
@@ -2195,7 +2195,7 @@ class GraphTransactionStore(TransactionStore):
                     from_collection = CollectionNames.GROUPS.value
                 else:
                     self.logger.warning(
-                        f"Group not found for external_id: {permission.external_id}"
+                        f"Group not found for a permission of record group {record_group_id}"
                     )
                     continue
 
