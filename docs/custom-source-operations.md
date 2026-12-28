@@ -31,7 +31,7 @@ In the Docker Compose setup, run them in a one-off container of the same image, 
 docker compose run --rm --no-deps -u 1000:1000 -w /app/python --entrypoint python pipeshub-ai -m app.connectors.sources.custom_source.restore mark
 ```
 
-`mark` prints nothing when it succeeds: check that it ended with exit code 0 (`echo $?`) before you start the services.
+`mark` prints only log lines when it succeeds: check that it ended with exit code 0 (`echo $?`) before you start the services.
 
 The `restore` commands need the graph store and the configuration store running; `--no-deps` starts neither. `busiest` reads
 standard input, so add `-T`:
@@ -169,7 +169,7 @@ that was copied from MongoDB by an earlier release, or is older than this releas
 
     python -m app.connectors.sources.custom_source.restore sources
 
-prints every custom source as `<organisation>/<source>`. Then look in the database, as a superuser:
+prints every custom source as `<organisation>/<source>`, one to a line among its log lines. Then look in the database, as a superuser:
 
     SELECT o.org_id, EXISTS (SELECT 1 FROM oauth.apps a WHERE a.org_id = o.org_id AND 'connector:ingest' = ANY(a.allowed_scopes))
         OR EXISTS (SELECT 1 FROM ingest.ingest_ledger l WHERE l.org_id = o.org_id) AS had_one
