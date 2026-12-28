@@ -710,7 +710,7 @@ class TestBoxReconcileDeletedGroups:
 
         box_connector.data_entities_processor.get_all_user_groups = AsyncMock(return_value=[stale_group])
 
-        await box_connector._reconcile_deleted_groups({"active-1", "active-2"})
+        await box_connector._reconcile_deleted_groups({"active-1", "active-2"}, {})
         box_connector.data_entities_processor.on_user_group_deleted.assert_called_once()
 
     async def test_no_stale_groups(self, box_connector):
@@ -719,7 +719,7 @@ class TestBoxReconcileDeletedGroups:
 
         box_connector.data_entities_processor.get_all_user_groups = AsyncMock(return_value=[group])
 
-        await box_connector._reconcile_deleted_groups({"active-1"})
+        await box_connector._reconcile_deleted_groups({"active-1"}, {})
         box_connector.data_entities_processor.on_user_group_deleted.assert_not_called()
 
 
@@ -1088,13 +1088,15 @@ def mock_data_store_provider():
 @pytest.fixture()
 def mock_config_service():
     svc = AsyncMock()
-    svc.get_config = AsyncMock(return_value={
+    settings = {
         "auth": {
             "clientId": "box-client-id",
             "clientSecret": "box-client-secret",
             "enterpriseId": "box-ent-123",
         },
-    })
+    }
+    # Only the connector's settings are stored: any other key, such as the changes still to apply, is absent.
+    svc.get_config = AsyncMock(side_effect=lambda key, default=None, **_: settings if key.endswith("/config") else default)
     return svc
 
 
