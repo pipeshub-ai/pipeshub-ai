@@ -355,6 +355,10 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
+        """The ``keys`` that exist in ``collection``, as this transaction sees them; raises when the read fails."""
+
+    @abstractmethod
     async def create_edges_if_absent(self, edges: list[dict], collection: str) -> None:
         pass
 

@@ -1,6 +1,7 @@
 import type { NotificationEventDefinition } from './notification-event.registry';
 import { minuteBucket } from './audiences';
 import { notify } from './notifier';
+import { CHAT_NOTICES, chatNotice } from '../../../libs/utils/shown-notice';
 
 export const COLLECTION_SHARED = 'collection.shared';
 export const COLLECTION_ACCESS_CHANGED = 'collection.accessChanged';
@@ -33,6 +34,12 @@ const key = (type: string) => (d: AccessEventData) =>
   `${type}:${d.subjectId}:${d.bucket}`;
 const named = (d: AccessEventData, kind: string): string =>
   d.name ? `the ${kind} "${d.name}"` : `a ${kind}`;
+
+/** A sentence that names a chat, or `unnamed` where the request does not carry the name. */
+const chatSentence =
+  (sentence: readonly [string, string], unnamed: string) =>
+  (d: AccessEventData): string =>
+    d.name ? chatNotice(sentence, d.name) : unnamed;
 
 const event = (
   type: string,
@@ -112,7 +119,7 @@ export const ACCESS_EVENTS: readonly NotificationEventDefinition<AccessEventData
       ...event(
         SHARED_CHAT_EMAIL,
         'A chat was shared with you',
-        (d) => `You can now open ${named(d, 'chat')}.`,
+        chatSentence(CHAT_NOTICES.openedShared, 'You can now open a chat.'),
         true,
       ),
       inbox: false,
@@ -120,23 +127,22 @@ export const ACCESS_EVENTS: readonly NotificationEventDefinition<AccessEventData
     event(
       SHARED_CHAT_ACCESS_REMOVED,
       'Chat access removed',
-      (d) => `Your access to ${named(d, 'chat')} was removed.`,
+      chatSentence(CHAT_NOTICES.removed, 'Your access to a chat was removed.'),
     ),
     event(
       SHARED_CHAT_ARCHIVED,
       'A shared chat was archived',
-      (d) => `The owner archived ${named(d, 'chat')}.`,
+      chatSentence(CHAT_NOTICES.archived, 'The owner archived a chat.'),
     ),
     event(
       SHARED_CHAT_UNARCHIVED,
       'A shared chat was restored',
-      (d) => `The owner restored ${named(d, 'chat')}.`,
+      chatSentence(CHAT_NOTICES.restored, 'The owner restored a chat.'),
     ),
     event(
       SHARED_CHAT_DELETED,
       'A shared chat was deleted',
-      (d) =>
-        `${d.name ? `The chat "${d.name}"` : 'A shared chat'} was deleted.`,
+      chatSentence(CHAT_NOTICES.deleted, 'A shared chat was deleted.'),
     ),
     event(
       SEARCH_SHARED,

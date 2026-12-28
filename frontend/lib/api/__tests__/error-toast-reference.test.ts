@@ -4,10 +4,11 @@ import deDE from '@/lib/i18n/locales/de-DE.json';
 import { ErrorType, type ProcessedError } from '../api-error';
 
 const errorToast = vi.fn(() => 'toast-1');
+const renewToast = vi.fn();
 const openToasts: Array<{ id: string; isExiting: boolean }> = [];
 
 vi.mock('@/lib/store/toast-store', () => ({
-  toast: { error: (...args: unknown[]) => errorToast(...args) },
+  toast: { error: (...args: unknown[]) => errorToast(...args), renew: (...args: unknown[]) => renewToast(...args) },
   useToastStore: { getState: () => ({ toasts: openToasts }) },
   isToastActive: (id: string) => openToasts.some((t) => t.id === id && !t.isExiting),
 }));
@@ -174,6 +175,7 @@ describe('an error toast that is already open', () => {
     showErrorToast(smtpFailure('ref-d'));
 
     expect(errorToast).toHaveBeenCalledTimes(1);
+    expect(renewToast).toHaveBeenCalledWith('smtp-1', { description: expect.stringContaining('ref-d') });
   });
 });
 

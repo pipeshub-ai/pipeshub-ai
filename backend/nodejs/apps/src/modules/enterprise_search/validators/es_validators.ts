@@ -472,7 +472,7 @@ export const enterpriseSearchStreamCreateSchema = z.object({
 });
 
 /**
- * The Slack bot's own fields on its internal stream routes, the assistant's and an agent's alike: who is
+ * The Slack bot's own fields on its internal routes, the assistant's and an agent's alike: who is
  * behind its service credential (the caller context), the thread the turn came from (ADR-OWD-09 D-SLACK-ASK), and the
  * Agent mode's request for the agent harness. Without them the validation dropped each one before the route read it.
  */

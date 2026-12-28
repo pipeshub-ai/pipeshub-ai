@@ -45,6 +45,10 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.data_store.graph_data_store import (
+    is_retryable,
+    is_timeout,
+)
 from app.connectors.core.base.error.stream_errors import (
     not_found_at_source,
     to_stream_error,
@@ -1077,7 +1081,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 raise DrivePageIncompleteError(f"access limit unreadable for item {item.id}") from e
             raise
         except Exception as ex:
-            if hold_page_on_incomplete_walk and retry_later(ex):
+            if hold_page_on_incomplete_walk and self._may_pass(ex):
                 # Not skipped with the page saved past it: delta lists the item again only once it changes.
                 raise DrivePageIncompleteError(f"item {item.id} could not be processed just now") from ex
             log_skipped_part(self.logger, ex, f"❌ Error processing delta item {item.id}: {ex}")
@@ -1263,6 +1267,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 pending.append(child.external_record_id)
         return found
 
+    def _may_pass(self, error: Exception) -> bool:
+        """Whether reading the page again may bring the change through. ``retry_later`` knows a store that did not answer;
+        the store itself knows a write that lost to another writer or ran out of time waiting for its lock."""
+        processor = self.data_entities_processor
+        return retry_later(error) or is_retryable(processor, error) or is_timeout(processor, error, explicit=True)
+
     async def _handle_record_updates(self, record_update: RecordUpdate, *, hold_page_on_failure: bool = False) -> None:
         """
         Handle different types of record updates (new, updated, deleted).
@@ -1308,7 +1318,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
         except Exception as e:
-            if hold_page_on_failure and retry_later(e):
+            if hold_page_on_failure and self._may_pass(e):
                 raise DrivePageIncompleteError(
                     f"the change of item {record_update.external_record_id} could not be saved just now"
                 ) from e

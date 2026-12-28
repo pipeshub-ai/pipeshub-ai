@@ -745,6 +745,8 @@ async def _agent_environment(
         "query": run.query,
         "messages": [],
         "previous_conversations": previous_conversations,
+        # A host that gives the turn none of the chat's earlier turns has it told of none of their files either.
+        "thisRunFilesOnly": run.history_pinned and not run.previous_conversations,
         "chatMode": run.chat_mode,
         "filters": filters,
         "systemPrompt": (agent or {}).get("systemPrompt"),

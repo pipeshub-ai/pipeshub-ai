@@ -106,6 +106,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import note_unread_parts, unread_parts
 from app.connectors.core.sync.sync_progress import report_throttled
 from app.connectors.core.work_periods import is_work_period, stream_work_period
 from app.connectors.sources.atlassian.core.adf_markdown import adf_to_markdown
@@ -212,7 +213,7 @@ from app.models.entities import (
     SourcePerson,
     TicketRecord,
 )
-from app.models.permission import EntityType, Permission
+from app.models.permission import EntityType, Permission, PermissionType
 from app.modules.attributes.values_pass import ChunkRead
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import (
@@ -614,6 +615,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Keys of the projects whose scheme grants an application role the unread role list
         # could not map: their access list may be partial this sync.
         self._projects_naming_unread_roles: set[str] = set()
+        # Per project, the connected account's grant that stands in for a refused role list.
+        self._refused_role_grants: dict[str, Permission] = {}
         # The role list security levels apply: the one read this sync, or the last one kept (``roles_for_levels``).
         self._level_roles: dict[str, list[dict[str, Any]]] = {}
         # Members of each group (by id and name) and role (``<key>_<role id>``, ``<key>_projectLead``) read in full by the
@@ -1258,6 +1261,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     "The next sync reads it again"
                 )
             self._app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
+            if self._app_roles_forbidden:
+                note_unread_parts()  # access that depends on the refused list may be out of date: not a plain success
             licensed_users = await self._keep_licensed_users(jira_users, self._app_roles_mapping)
             unlicensed_ids = self._unlicensed_ids(jira_users, licensed_users)
             jira_users = licensed_users
@@ -1393,7 +1398,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 raise incomplete
 
             self.logger.info(
-                f"✅ Jira sync completed. Total: {sync_stats['total_synced']} issues "
+                f"✅ Jira sync {'finished in part' if unread_parts() else 'completed'}. Total: {sync_stats['total_synced']} issues "
                 f"(New: {sync_stats['new_count']}, Updated: {sync_stats['updated_count']})"
             )
 
@@ -1842,12 +1847,17 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self, projects: list[tuple[RecordGroup, list[Permission]]]
     ) -> list[tuple[RecordGroup, list[Permission]]]:
         """Leave out the projects whose access list may be partial this sync and that already
-        have stored access, so their stored list is kept. The rest are saved as read."""
+        have stored access, so their stored list is kept. The rest are saved as read, and so is one
+        held back only by a refused role list (403), together with its stored groups."""
         kept: list[tuple[RecordGroup, list[Permission]]] = []
         for group, permissions in projects:
             if self._project_access_may_be_partial(group.short_name) and await self._has_stored_access(
                 "record_group", str(group.external_group_id)
             ):
+                # A user list not read in full can miss a person who still has access, so it keeps the whole list.
+                if self._app_roles_forbidden and self._directory_read_complete():
+                    kept.append((group, await self._with_stored_groups(group, permissions)))
+                    continue
                 self.logger.warning(
                     "Keeping the stored access of project %s: its access list may be incomplete this sync",
                     group.short_name,
@@ -1855,6 +1865,46 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 continue
             kept.append((group, permissions))
         return kept
+
+    async def _with_stored_groups(self, group: RecordGroup, permissions: list[Permission]) -> list[Permission]:
+        """What was read of a project's access, plus every group already stored on it.
+
+        An application role only ever grants groups, so after a refused role list any stored group may
+        come from it and is kept. People, project roles and everyone else were read, removals included.
+        """
+        external_id = str(group.external_group_id)
+        processor = self.data_entities_processor
+        collection = CollectionNames.RECORD_GROUPS.value
+        try:
+            stored = await processor.get_record_group_by_external_id(self.connector_id, external_id)
+            groups = await processor.get_groups_with_permission_to_node(stored.id, collection, raise_on_error=True)
+            users = await processor.get_users_with_permission_to_node(stored.id, collection, raise_on_error=True)
+        except Exception as e:
+            raise StoredAccessReadError(f"Could not read the stored access of project {external_id}: {e}") from e
+        # The connected account's fallback grant is for a project with nothing stored. Here it keeps the grant it had,
+        # also when Jira now hides its email: its stored link still holds the address.
+        fallback = self._refused_role_grants.get(group.short_name)
+        permissions = [p for p in permissions if p is not fallback]
+        own_id = self._authenticated_jira_account_id
+        own_emails = {(u.email or "").lower() for u in self._stored_app_users if own_id and u.source_user_id == own_id}
+        own_emails = (own_emails | {(self._authenticated_jira_email or "").lower()}) - {""}
+        own_stored = next((u.email for u in users if (u.email or "").lower() in own_emails), None)
+        if own_stored and not any(
+            p.entity_type == EntityType.USER and (p.email or "").lower() in own_emails for p in permissions
+        ):
+            permissions.append(Permission(
+                entity_type=EntityType.USER, email=own_stored, external_id=own_id, type=PermissionType.READ,
+            ))
+        read = {p.external_id for p in permissions if p.entity_type == EntityType.GROUP}
+        unread = [g.source_user_group_id for g in groups if g.source_user_group_id not in read]
+        if unread:
+            self.kept_unread_access = True
+            self.logger.info("Keeping %d stored group(s) of project %s that this sync could not confirm",
+                             len(unread), group.short_name)
+        return permissions + [
+            Permission(entity_type=EntityType.GROUP, external_id=group_id, type=PermissionType.READ)
+            for group_id in unread
+        ]
 
     async def _update_issues_sync_checkpoint(self, stats: dict[str, int], project_count: int) -> None:
         """
@@ -2528,14 +2578,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
     # Bookkeeping a full sync reads at its end; a link pass must leave it as it found it.
     _SYNC_STATE = (
         "_kept_unread_access", "kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
-        "_group_bulk_forbidden", "_app_roles_unread", "_projects_naming_unread_roles", "_app_roles_mapping",
+        "_group_bulk_forbidden", "_app_roles_unread", "_projects_naming_unread_roles", "_refused_role_grants",
+        "_app_roles_mapping",
         "_licensed_account_ids", "_app_roles_read",
     )
     user_link_steps = ("_link_users_groups_and_roles",)
     # What a read of the application roles sets: a confirming read is adopted only when it agrees.
     _ROLE_READ_STATE = (
         "_app_roles_mapping", "_app_roles_forbidden", "_app_roles_unread", "_app_roles_read",
-        "_projects_naming_unread_roles",
+        "_projects_naming_unread_roles", "_refused_role_grants",
     )
 
 
@@ -3008,6 +3059,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._app_roles_unread = False
         self._app_roles_read = False
         self._projects_naming_unread_roles = set()
+        self._refused_role_grants = {}
 
         try:
             response = await self._call_with_retry(
@@ -3018,18 +3070,21 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 if response.status == HttpStatusCode.FORBIDDEN.value:
                     self._app_roles_forbidden = True
                     self.logger.warning(
-                        "⚠️ Application roles API returned 403 — configuring user is not a Jira admin. "
-                        "Projects whose permission scheme uses applicationRole holders will "
-                        "grant the configuring user direct access instead."
+                        "⚠️ Jira refused the application role list (403): the connected account needs the "
+                        "Administer Jira global permission. Projects that grant access through an application "
+                        "role keep their stored groups; one with nothing stored is saved with the grants that "
+                        "were read and, when its email is known, the connected account"
                     )
                     await self.notify(
                         type=NotificationType.CONNECTOR_WARNING,
                         severity=NotificationSeverity.WARNING,
                         title=self._notification_title("is missing the admin permission for application roles"),
                         message=(
-                            "The connector's Jira account doesn't have Jira admin access, "
-                            "so some users may not see all the Jira issues they can access "
-                            "in Jira. Ask a Jira admin to grant it."
+                            "Jira refused to share its list of application roles, so the sync can finish only in "
+                            "part. Projects that depend on that list stay open to every group that could open "
+                            "them, even a group since taken off the project in Jira. A project synced for the first time may be "
+                            "open to fewer people than in Jira. Ask a Jira admin to give the connector's Jira "
+                            "account the \"Administer Jira\" global permission; the next sync then updates access."
                         ),
                         payload={
                             "redirect_link": None

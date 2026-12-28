@@ -13,6 +13,7 @@ import {
   PrologueFailed, SchemaNotReady, SessionRoleLeak, UowUsageError, createPgPool, generateTypes, readProfileEpoch,
   registerLockKey, waitForSchema,
 } from '../../../src/libs/db'
+import { lintSql } from '../../../src/libs/db/lint'
 import { UniqueConstraintError } from '../../../src/libs/errors/database.errors'
 import { MissingOrgContext, makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext'
 
@@ -212,7 +213,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         await tx.query(Q('t.bump', 'UPDATE kt.counter SET n = n + 1 WHERE k = $1'), [k])
         if (first) {
           await sync()
-          await tx.query(Q('t.fail', "DO $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$"))
+          await tx.query(Q('t.fail', "SELECT kt.raise('40001')"))
         }
       }))
       await Promise.all([bump('a'), bump('b')])
@@ -277,7 +278,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     })
 
     describe('a statement that ends the transaction early is never reported as success', () => {
-      // each passes the text guard (it does not parse quoting the way the server does); the server runs the COMMIT
+      // forms that hide the COMMIT from a reader that does not parse quoting the way the server does; the server runs it
       const bypasses: Record<string, string> = {
         'E-string with an escaped quote': "SELECT E'\\''; COMMIT; BEGIN; SELECT '--'",
         'comment opener inside a string': "SELECT '/*'; COMMIT; BEGIN; SELECT '*/'",
@@ -306,7 +307,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           let after: unknown
           const e = await inOrg(A, () => rt.withUow({ write: true }, async (tx) => {
             await insert(tx, `${tag}-before`)
-            await tx.query(Q('t.g60', sql))
+            // the text guard refuses it; `exec` goes past the guard, to show what the runtime does with one it did not see
+            expect(await tx.query(Q('t.g60', sql)).catch((x) => x)).to.be.instanceOf(UowUsageError)
+            await tx.exec({ text: Q('t.g60', sql) })
             // the new transaction has no role and no org: the policy layer refuses what follows
             after = await insert(tx, `${tag}-after`).catch((x: unknown) => x)
           })).catch((x) => x)
@@ -321,18 +324,18 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       it('a bare COMMIT leaves the connection idle: caught right after that statement (transaction status), later statements never run', async () => {
         const { rt } = rtOn(reset.port)
         const e = await inOrg(A, () => rt.withUow({ write: true }, async (tx) => {
-          await tx.query(Q('t.g60', "SELECT '--'; COMMIT\n"))
+          await tx.exec({ text: Q('t.g60', "SELECT '--'; COMMIT\n") })
           await insert(tx, 'g60-bare-after')
         })).catch((x) => x)
         expect(e).to.be.instanceOf(FailedTransaction)
         expect(await rowsOf('g60-bare')).to.deep.equal([])
       })
 
-      it('a DO block cannot end the transaction: the server refuses it and the unit fails', async () => {
+      it('a function cannot end the transaction: the server refuses it and the unit fails', async () => {
         const { rt } = rtOn(reset.port)
         const e = await inOrg(A, () => rt.withUow({ write: true }, async (tx) => {
           await insert(tx, 'g60-do-before')
-          await tx.query(Q('t.g60', 'DO $$ BEGIN COMMIT; END $$'))
+          await tx.query(Q('t.g60', 'SELECT kt.commits()'))
           await insert(tx, 'g60-do-after')
         })).catch((x) => x)
         expect(e).to.be.instanceOf(Error)
@@ -371,6 +374,30 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect([during, other, after]).to.deep.equal([false, true, true])
       const left = await cluster.admin(async (c) => Number((await c.query("SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory'")).rows[0].n))
       expect(left).to.equal(0)
+    })
+
+    it('what the server runs as a change of a setting is refused: random texts, judged by the server', async () => {
+      // what decides where a string, a comment or a name ends, and what may stand around it
+      const pieces = ["E'", "e'", "'", "'", "''", "U&'", 'U&"', "N'", "B'", '\\', "\\'", '\\\\', '"', '""', '$$', '$a$', '$é$', '$1$', '$', '/*', '*/', '/', '*', '--', '-', '\n', '\r', '\t',
+        '\v', ' ', 'x', 'a', 'é', '1', '1e', '0x1', '::text', '::', ',', '||', ' AS a', "E'x'", "'y'", "'\n'", "'\r\n'"]
+      const hidden = ["SET LOCAL app . x='hit'", 'RESET ALL', `SET"app.x"='hit'`, `SET LOCAL"app"."x"='hit'`, `SET LOCAL U&"app\\002ex"='hit'`,
+        "SELECT set_config('app.x','hit',false)", `SELECT"set_config"('app.x','hit',true)`, "DO$q$BEGIN EXECUTE 'SET LOCAL ap'||'p.x=1';END$q$"]
+      let seed = 20261227
+      const below = (n: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return Math.floor((seed / 2 ** 32) * n) }
+      const some = () => Array.from({ length: 1 + below(8) }, () => pieces[below(pieces.length)]).join('')
+      let changed = 0
+      const missed: string[] = []
+      await cluster.admin(async (c) => {
+        for (let i = 0; i < 15_000; i++) {
+          const sql = `SELECT ${some()};${hidden[below(hidden.length)]};SELECT ${some()}`
+          await c.query("BEGIN; SET LOCAL app.x = 'no'")
+          const hit = await c.query(sql).then(() => c.query("SELECT current_setting('app.x') AS v")).then((r) => r.rows[0].v !== 'no', () => false)
+          if (hit && ++changed && !lintSql(sql).length) missed.push(sql)
+          await c.query('ROLLBACK')
+        }
+      }, 'rt_app')
+      expect(missed).to.deep.equal([])
+      expect(changed).to.be.greaterThan(50)
     })
 
     describe('write fence', () => {

@@ -248,6 +248,13 @@ describe('R40-SLACK SEC-B-03: no Slack control syntax from untrusted text', () =
       expect(link?.text).to.not.contain('pipeshub');
     });
 
+    it('a segment that converts to no text gives no section, which Slack would refuse', async () => {
+      expect(JSON.stringify(await buildFinalSlackChunks('## ##'))).to.contain('The answer has no text to show.');
+      expect(await buildFinalSlackChunks('')).to.deep.equal([]);
+      const chunks = await buildFinalSlackChunks('## ##\n\n| a |\n|---|\n| b |');
+      expect(JSON.stringify(chunks)).not.to.contain('"text":""');
+    });
+
     it('the final answer blocks carry no token: mrkdwn is escaped, rich text holds no mention element', async () => {
       const chunks = await buildFinalSlackChunks('Hi <!channel>\n\n| a |\n|---|\n| <@U1> |\n\n<!here>');
       const json = JSON.stringify(chunks);

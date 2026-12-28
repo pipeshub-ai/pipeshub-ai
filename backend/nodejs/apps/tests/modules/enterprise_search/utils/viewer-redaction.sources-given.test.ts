@@ -110,6 +110,16 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await inHerCopy(settled('rec-1'), inCopy(CAROL, { sourcesGiven: undefined }))).to.deep.equal(LOST)
   })
 
+  it("a copy of an answer whose question keeps what its Slack thread said is not known, whatever it lists", async () => {
+    const asked = { ...ask(1), content: 'Slack thread context:\nBob: 40.\n\nCurrent slack message/query: which?', copied: true, authorUserId: undefined }
+    for (const over of [{}, { sourcesGiven: undefined }]) {
+      const rows = await redactMessagesFor(
+        appConfig, viewerOf(DANA, ORG), [asked, answer(2, inCopy(CAROL, over))], () => DANA, { known: settled('rec-1', 'rec-2'), whole: true },
+      )
+      expect((rows[1] as { answerHidden?: unknown }).answerHidden).to.deep.equal(UNNAMED)
+    }
+  })
+
   describe('an answer after a copied one that is not shown', () => {
     const shownBy = async (known: Readable, rows: Row[], opts: object = { whole: true }) =>
       (await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, () => DANA, { known, ...opts })).map((m) => (m as { answerHidden?: unknown }).answerHidden)
@@ -201,6 +211,19 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const over = { sourcesRead: NONE, sourcesGiven: { ...FROM_1, readCut: true } }
     expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(UNNAMED)
     expect(await verdict(DANA, settled('rec-1'), over)).to.equal(undefined)
+    const told = async (known: Readable) => (await view(CAROL, known, ask(1), answer(2, over)))[1]!.content
+    expect(await told(settled('rec-1'))).to.equal("Only the person who asked can see this answer, because its sources aren't known.")
+    expect(await told(settled())).to.contain("it used a source you don't have access to")
+  })
+
+  it("one's own card beside such an answer of someone else's stays hidden for the same reason, and does not say that only its asker sees it", async () => {
+    const over = { sourcesRead: NONE, sourcesGiven: { ...FROM_1, readCut: true } }
+    const card = { ...answer(2, { content: 'search_mail' }), messageType: 'tool_call' }
+    const seen = async (who: string) => (await view(who, settled('rec-1'), ask(1), card, answer(3, { ...over, requestedBy: CAROL }))) as unknown as Array<{ content: string; answerHidden?: unknown }>
+    const danas = await seen(DANA)
+    expect(danas[2]!.answerHidden).to.deep.equal(UNNAMED)
+    expect(danas[1]!.answerHidden).to.deep.equal(UNNAMED)
+    expect(danas[1]!.content).to.equal("This step is hidden because the sources of an answer in the same turn aren't known.")
   })
 
   it('more than could be kept: its asker reads it while the earlier answers of the chat show; nobody else does', async () => {
