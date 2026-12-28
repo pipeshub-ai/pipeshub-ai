@@ -1949,14 +1949,14 @@ pg_stores_blocked() {
 }
 # What Compose hands the app service for KEY (an environment name, or image) once every file is read: a later override
 # wins over an earlier one. Nothing when Compose cannot say. Before .env is written (a new install) nothing has the passwords
-# the files require nor the profiles that start their services, so the files are read with a stand-in for each and every profile on.
+# the files require nor the profiles that start their services, so the files are read with a stand-in for each the caller has not set, and every profile on.
 app_service_config() { # args: key
   local -a options=() required=()
   local name
   if [[ -f "$ENV_FILE" ]]; then options=(--env-file "$ENV_FILE")
   else
     options=(--profile '*')
-    while IFS= read -r name; do required+=("${name}=unset"); done < <(
+    while IFS= read -r name; do [[ -n "$(printenv "$name")" ]] || required+=("${name}=unset"); done < <(
       for name in "${COMPOSE_FILES[@]}"; do [[ "$name" == -f ]] || cat "$name" 2>/dev/null; done \
         | grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*:?\?' | grep -oE '[A-Za-z_][A-Za-z0-9_]*' | sort -u)
   fi
@@ -1976,22 +1976,27 @@ store_layout_override() {
 # Whether a file in the list other than the PostgreSQL store overrides shipped here sets DATA_STORE or DOC_STORE as an entry of its own (a
 # file of the operator's, for one): a block entry (- KEY=v, KEY: v) or one in a flow map or list ({KEY: v}, [KEY=v]), quoted
 # or not. A reference to the variable sets nothing, and one read from an env_file is not seen.
-override_sets_store() {
-  local f
+override_sets_store() { # args: [DATA_STORE|DOC_STORE] (either by default)
+  local f key="${1:-DATA_STORE|DOC_STORE}"
   local -a list=()
   IFS=':' read -r -a list <<< "${PIPESHUB_COMPOSE_OVERRIDES:-}"
   for f in ${list[@]+"${list[@]}"}; do
     case "${f##*/}" in docker-compose.postgres-docstore.yml|docker-compose.postgres-graph.yml|docker-compose.postgres-only.yml|docker-compose.postgres-only.parsing.yml) continue ;; esac
     [[ -n "$f" && -f "$f" ]] || continue
-    grep -Eq '(^[[:space:]]*(-[[:space:]]*)?|(^|[^$])[{[,][[:space:]]*)["'"'"']?(DATA_STORE|DOC_STORE)["'"'"']?[[:space:]]*[:=]' "$f" && return 0
+    grep -Eq '(^[[:space:]]*(-[[:space:]]*)?|(^|[^$])[{[,][[:space:]]*)["'"'"']?('"$key"')["'"'"']?[[:space:]]*[:=]' "$f" && return 0
   done
   return 1
 }
-# Where the override list puts documents and the graph: postgres (both on PostgreSQL), classic (MongoDB and a graph server,
+# Where the files this run hands Compose put documents and the graph: postgres (both on PostgreSQL), classic (MongoDB and a graph server,
 # bundled or the operator's) or other (one of them on PostgreSQL, or the shadow docstore). A file that sets them itself is
 # judged by what Compose hands the app once every file is read; unknown when Compose cannot say.
 store_layout() {
-  local docs graph
+  local docs graph i files=""
+  # Judged as the override list is: with engines, a file can also come from the COMPOSE_FILE saved in .env.
+  for ((i = 1; i < ${#COMPOSE_FILES[@]}; i += 2)); do
+    [[ "${COMPOSE_FILES[i]}" -ef "${BASE_COMPOSE_FILES[1]}" ]] || files+="${files:+:}${COMPOSE_FILES[i]}"
+  done
+  local PIPESHUB_COMPOSE_OVERRIDES="$files"
   if [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.docstore-shadow.yml* ]]; then echo other
   elif override_sets_store; then
     docs="$(app_service_config DOC_STORE)" graph="$(app_service_config DATA_STORE)"
@@ -5686,6 +5691,8 @@ refuse_unapplied_stores_request() {
     why="$(pg_stores_blocked)" || return 0
     die "PIPESHUB_STORES=postgres ${why} Nothing was changed."
   fi
+  # The engine steps read the admin's COMPOSE_FILE, which they otherwise select only later.
+  if $ENGINES_ONLY; then engines_compose_files no-ca; fi
   kept="$(store_layout)"
   [[ "$kept" != "$asked" ]] || return 0
   [[ "$kept" != unknown ]] \
@@ -6026,7 +6033,7 @@ if ! ${SKIP_WIZARD:-false}; then
   if pg_only_override; then _kv_label="PostgreSQL"; _broker_label="PostgreSQL"; fi
   # A file of the operator's that sets the graph: what Compose hands the app, for the menu here and the graph server below.
   _custom_graph=""
-  ! override_sets_store || _custom_graph="$(app_service_config DATA_STORE)"
+  ! override_sets_store DATA_STORE || _custom_graph="$(app_service_config DATA_STORE)"
   case "$_custom_graph" in
     neo4j) _graph_label="Neo4j" ;;
     arangodb) _graph_label="ArangoDB" ;;

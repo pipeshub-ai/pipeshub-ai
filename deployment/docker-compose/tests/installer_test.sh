@@ -1912,6 +1912,8 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
 # A new install built from a repository checkout puts documents and graph on PostgreSQL (the docstore and graph overrides), with
 # Qdrant and Redis kept; a curl install, prebuilt images, eval, PIPESHUB_STORES=classic and an existing .env keep MongoDB and Neo4j.
 (
+  cores="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 0)"
+  if (( cores > 0 && cores < 4 )); then pass "the store default cases (skipped: ${cores} CPU cores, the installer needs 4)"; exit 0; fi
   root="$TMP_ROOT/pg-default"; work="$root/deployment/docker-compose"; mkdir -p "$work" "$root/backend/db"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR"/docker-compose.yml "$COMPOSE_DIR"/docker-compose.postgres-*.yml "$COMPOSE_DIR/docker-compose.https.yml" "$COMPOSE_DIR/env.template" "$work/"
@@ -1969,6 +1971,16 @@ STUB
   printf 'services:\n  pipeshub-ai:\n    environment:\n      DOC_STORE: "mongo"\n' >"$work/custom-docs.yml"
   fresh PIPESHUB_COMPOSE_OVERRIDES=custom-docs.yml >/dev/null
   check_exact "one that sets DOC_STORE as a map entry too" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=custom-docs.yml"
+  fresh PIPESHUB_COMPOSE_OVERRIDES=custom-docs.yml PIPESHUB_GRAPH_DB=arango >/dev/null
+  check "and leaves the graph to PIPESHUB_GRAPH_DB" "$(saved COMPOSE_PROFILES)" "graph-arango"
+  if docker compose version >/dev/null 2>&1; then
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      DOC_STORE: mongo\n      DATA_STORE: ${GRAPH_CHOICE:?choose graph}\n' >"$work/custom-choice.yml"
+    fresh PIPESHUB_COMPOSE_OVERRIDES=custom-choice.yml GRAPH_CHOICE=arangodb PIPESHUB_STORES=classic >/dev/null \
+      && pass "a required variable the caller set is read with its value" || fail "a required variable the caller set is read with its value"
+    rm "$work/custom-choice.yml"
+  else
+    pass "a required variable the caller set is read with its value (skipped: no docker compose here)"
+  fi
   out="$(fresh PIPESHUB_COMPOSE_OVERRIDES=custom-stores.yml PIPESHUB_STORES=postgres)" \
     && fail "PIPESHUB_STORES=postgres with an override that sets the stores stops the run" \
     || check "PIPESHUB_STORES=postgres with an override that sets the stores stops the run" "$out" "PIPESHUB_STORES=postgres cannot be applied: PIPESHUB_COMPOSE_OVERRIDES already says where the stores are"
@@ -2099,6 +2111,7 @@ STUB
     check "a refused run keeps it as it was" "$(cat "$work/docker-compose.ca.yml")" $'\n  parsing:'
     reuse PIPESHUB_COMPOSE_OVERRIDES= bash ./install.sh --replace-overrides --ca-cert "$work/ca.pem" >/dev/null
     check_exact "without the parsing file, --ca-cert leaves no parsing entry" "$(grep -c '^  parsing:' "$work/docker-compose.ca.yml")" "0"
+    printf 'services:\n  parsing:\n    image: x\n' >"$work/docker-compose.ca.yml"
     reuse bash ./install.sh >/dev/null
     check_exact "nor does the next run's rewrite" "$(grep -c '^  parsing:' "$work/docker-compose.ca.yml")" "0"
     rm -rf "$work/docker-compose.ca.yml" "$work/certs" "$work/ca.pem" "$work/ca.key" "$work/parsing.yml"

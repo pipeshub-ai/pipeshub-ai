@@ -1023,6 +1023,21 @@ run_install --upgrade --enable-engines --remove-ca-certs --no-pull
 eq "--remove-ca-certs with COMPOSE_FILE naming the CA override: exits 0" "$RC" "0"
 eq "and removes it" "$(ls "$WORK/docker-compose.ca.yml" 2>/dev/null)" ""
 eq "and no compose call names it" "$(compose_calls | grep -c -- 'docker-compose.ca.yml')" "0"
+# The stores a request is judged by are the ones those saved files set, for the upgrade and for the engine steps alone.
+new_install upgrade-stores repo
+upgrade_ready
+printf 'services: {}\n' | tee "$WORK/docker-compose.postgres-docstore.yml" >"$WORK/docker-compose.postgres-graph.yml"
+echo "COMPOSE_FILE=docker-compose.yml:docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml" >>"$WORK/.env"
+for up in "" --upgrade; do
+  RUN_ENV=(PIPESHUB_STORES=classic)
+  run_install $up --enable-engines --no-pull
+  lacks "PIPESHUB_STORES=classic with COMPOSE_FILE naming the PostgreSQL stores: refused ${up}" "$RC" "0"
+  contains "naming the stores there are ${up}" "$OUT" "and they are postgres"
+  RUN_ENV=(PIPESHUB_STORES=postgres)
+  run_install $up --enable-engines --no-pull
+  eq "and PIPESHUB_STORES=postgres goes on ${up}" "$RC" "0"
+done
+RUN_ENV=()
 new_install upgrade-plain repo
 upgrade_ready
 sed -i.bak 's|^qdrant qdrant/qdrant:v1.20.2$|qdrant qdrant/qdrant:v1.17.0|' "$STATE/config_images" && rm -f "$STATE/config_images.bak"
