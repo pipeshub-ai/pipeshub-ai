@@ -2217,22 +2217,25 @@ class EventService:
     async def _run_delete(self, run: _DeleteRun) -> None:
         """One run of a connector's delete, until its rows are gone and cleaned up after, the connector is put back, or
         the storage-release loop has it for a later turn."""
-        async with contextlib.AsyncExitStack() as held:
-            async with _delete_turn(run.org_id):
-                # Taken when the turn comes, so another replica can take over a delete that only waits here.
-                if not await held.enter_async_context(self._delete_lease(run)):
-                    return
-                outcome = await self._delete_rows(run)
-            # After the turn: what follows can take hours and hardly touches the graph.
-            if outcome is _DeleteOutcome.ROWS_GONE:
-                await self._clean_up_after_delete(run)
-        if outcome is _DeleteOutcome.FAILED:
-            # Only the records the graph no longer holds are redacted. A task of its own: a connector that was put back takes
-            # events again, and the next run of a delete that goes on need not wait for this.
-            await connector_delete_task_manager.start_if_idle(
-                f"{_delete_task_key(run.org_id, run.connector_id)}:text",
-                settle_after_delete(self.app_container.config_service(), self.graph_provider, self.logger, run.redaction_keys),
-            )
+        try:
+            async with contextlib.AsyncExitStack() as held:
+                async with _delete_turn(run.org_id):
+                    # Taken when the turn comes, so another replica can take over a delete that only waits here.
+                    if not await held.enter_async_context(self._delete_lease(run)):
+                        return
+                    outcome = await self._delete_rows(run)
+                # After the turn: what follows can take hours and hardly touches the graph.
+                if outcome is _DeleteOutcome.ROWS_GONE:
+                    await self._clean_up_after_delete(run)
+            if outcome is _DeleteOutcome.FAILED:
+                # Only the records the graph no longer holds are redacted. A task of its own: a connector that was put back takes
+                # events again, and the next run of a delete that goes on need not wait for this.
+                await connector_delete_task_manager.start_if_idle(
+                    f"{_delete_task_key(run.org_id, run.connector_id)}:text",
+                    settle_after_delete(self.app_container.config_service(), self.graph_provider, self.logger, run.redaction_keys),
+                )
+        finally:
+            _restored_here.discard((run.org_id, run.connector_id))
 
     @contextlib.asynccontextmanager
     async def _delete_lease(self, run: _DeleteRun) -> AsyncIterator[bool]:
@@ -2308,8 +2311,8 @@ class EventService:
 
         # Recorded before the graph rows go: a lost deleteConnectorEntities is then still reconciled by the indexing
         # service, and what indexing writes after the delete by this service. Each raises when it cannot be recorded.
-        # An intent without a state is an earlier version's, which may have stopped before it recorded them.
-        if intent.get("state") in (None, ASKED) and not run.recorded:
+        # A run puts its name on the intent (``begunBy``) after that: an earlier version's and a newer request have none.
+        if (intent.get("state") == ASKED or not intent.get("begunBy")) and not run.recorded:
             await record_pending_entity_cleanup(
                 config_service, org_id=org_id, connector_id=connector_id, connector_name=_stored_type(run.app) or run.connector_name,
             )
@@ -2499,21 +2502,17 @@ class EventService:
                 {connector_id: {"status": None, "isActive": was_active, **numbers, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}},
                 [Cond("status", NOT_NULL), Cond("toggleSeq", IS_NULL) if stored is None else Cond("toggleSeq", EQ, stored)],
             )
-        here = (org_id, connector_id)
-        try:
-            if restored:
-                self.logger.info(f"Reverted status for connector {connector_id}")
-                # People use it again from here on, so an event that comes while the rest is done is a new one.
-                _restored_here.add(here)
-                await self._clear_cache_marks(org_id, connector_id)
-                if was_active:
-                    await self._queue_parked_records(org_id, connector_id, app)
-                await self._delete_notices().reverted(
-                    org_id, app, run.intent.get("initiatedBy"), dedupe_key=f"connectorDeleteReverted:{connector_id}:{number}",
-                )
-            await clear_pending_storage_release(self.app_container.config_service(), run.intent)
-        finally:
-            _restored_here.discard(here)
+        if restored:
+            self.logger.info(f"Reverted status for connector {connector_id}")
+            # People use it again from here on, so an event that comes while the rest is done is a new one.
+            _restored_here.add((org_id, connector_id))
+            await self._clear_cache_marks(org_id, connector_id)
+            if was_active:
+                await self._queue_parked_records(org_id, connector_id, app)
+            await self._delete_notices().reverted(
+                org_id, app, run.intent.get("initiatedBy"), dedupe_key=f"connectorDeleteReverted:{connector_id}:{number}",
+            )
+        await clear_pending_storage_release(self.app_container.config_service(), run.intent)
 
     async def _queue_parked_records(self, org_id: str, connector_id: str, app: dict[str, Any]) -> None:
         """Turning the connector off for its delete parked its queued files; this queues them again, without a sync. Best

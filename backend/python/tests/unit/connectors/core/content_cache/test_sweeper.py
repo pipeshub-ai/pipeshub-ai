@@ -134,7 +134,7 @@ async def test_remove_gone_takes_what_no_sync_will_and_leaves_a_live_connector_w
     live = layout.listing_version(cache, RepoKey("o1", "live", "r1"), "old")
     live.mkdir(parents=True)
     _old(live)  # an old version is its own sync's to remove, with the pointer that sync writes
-    (cache / layout.TRASH_DIR / "x").mkdir(parents=True)
+    (cache / layout.TRASH_DIR / ("a" * 16)).mkdir(parents=True)
     index = scratch / "index.run.sqlite"
     index.parent.mkdir()
     index.write_text("paths")

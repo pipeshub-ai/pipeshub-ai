@@ -50,6 +50,28 @@ async def test_a_folder_that_is_not_named_like_a_connector_is_never_removed(cach
     assert (project / "important.pdf").read_text() == "pdf" and (project / "staging").is_dir()
 
 
+async def test_the_trash_of_somebody_else_stays(cache: Path) -> None:
+    ours, theirs = (cache.parent / layout.TRASH_DIR / name for name in ("0123456789abcdef", "holiday-photos"))
+    for folder in (ours, theirs):
+        folder.mkdir(parents=True)
+        (folder / "a.jpg").write_text("jpg")
+
+    await ConnectorCacheOrphansTask().run_batch(make_ctx(FakeGraph()))
+
+    assert not ours.exists() and (theirs / "a.jpg").read_text() == "jpg"
+
+
+@pytest.mark.parametrize("left", ["r2/owner.json", "r2/owner.4711.json", ".refused.r1"])
+async def test_a_small_file_of_the_cache_does_not_keep_the_other_repositories(cache: Path, left: str) -> None:
+    """A clean-up cut short leaves a repository with its owner file only; GitLab marks a project it may not read any more."""
+    (cache / DELETED / left).parent.mkdir(exist_ok=True)
+    (cache / DELETED / left).write_text("{}")
+
+    result = await ConnectorCacheOrphansTask().run_batch(make_ctx(FakeGraph()))
+
+    assert result.deleted == 2 and not any(cache.iterdir())
+
+
 async def test_a_graph_that_cannot_be_read_and_a_dry_run_remove_nothing(cache: Path) -> None:
     graph = FakeGraph()
     graph.fail_on = {"get_document"}

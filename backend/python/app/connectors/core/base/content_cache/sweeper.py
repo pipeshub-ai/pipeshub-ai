@@ -24,6 +24,7 @@ import contextlib
 import errno
 import logging
 import os
+import re
 import shutil
 import socket
 from dataclasses import dataclass, field
@@ -61,6 +62,7 @@ GONE_TOMBSTONE_TTL_S: Final = 7 * 86400.0
 OWED_ROOT: Final = ledger_root("github")
 _RETRY: Final = {errno.EBUSY, errno.ENOTEMPTY, errno.EACCES, errno.ESTALE}
 _REPO_PARTS: Final = {"listing", "content.git", "history.git", "staging"}
+_TRASHED: Final = re.compile(r"[0-9a-f]{16}")  # as ``access`` names what it moves into the trash
 
 
 @dataclass(slots=True)
@@ -175,7 +177,7 @@ class Sweeper:
     def _empty_trash(self, connectors: list[tuple[str, str, Path]]) -> None:
         """Repositories the access check could not delete in place (``.trash`` of the cache, ``.trash.*`` beside the
         repositories): removed here, with write permission given back to what the sweeper's own user owns."""
-        paths = _children(self.cache / layout.TRASH_DIR) + [
+        paths = [p for p in _children(self.cache / layout.TRASH_DIR) if _TRASHED.fullmatch(p.name)] + [
             e for _o, _c, directory in connectors for e in _children(directory) if e.name.startswith(f"{layout.TRASH_DIR}.")
         ]
         for path in paths:
@@ -407,10 +409,10 @@ def _children(directory: Path) -> list[Path]:
 def _is_cache(connector_dir: Path) -> bool:
     """Whether each repository dir has a part only this cache writes (or is empty), and each hidden entry is the cache's own:
     the operator chooses the cache root, and a folder of something else looks like a connector the graph does not know."""
-    hidden = (layout.IDLE_AGE_FILE, f"{layout.TRASH_DIR}.", STAMP_FILE, ".claim-")  # the last two: ``access``
+    hidden = (layout.IDLE_AGE_FILE, f"{layout.TRASH_DIR}.", STAMP_FILE, ".claim-", ".refused.")  # the last three: ``access``, GitLab's sync
     return all(
         repo.name.startswith(hidden) if repo.name.startswith(".")
-        else repo.is_dir() and (not (parts := {e.name for e in _children(repo)}) or bool(parts & _REPO_PARTS))
+        else repo.is_dir() and (not (parts := {e.name for e in _children(repo) if not e.name.startswith("owner.")}) or bool(parts & _REPO_PARTS))
         for repo in _children(connector_dir)
     )
 

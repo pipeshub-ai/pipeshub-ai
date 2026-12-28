@@ -114,7 +114,7 @@ class _StorageReleases(ConnectorIntentStore):
         """A delete can be asked for again while an earlier request's run has begun: a sync wrote over the mark. What that
         run removed is gone whatever the newer entry says, so together they are a delete that has begun."""
         combined = super()._combined(entries)
-        if combined.get("state") == ASKED and any(e.get("state") in (DELETE_BEGUN, ROWS_GONE) for e in entries):
+        if combined.get("state") == ASKED and any(e.get("state") in (None, DELETE_BEGUN, ROWS_GONE) for e in entries):
             combined["state"] = DELETE_BEGUN
         return combined
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -29,6 +30,7 @@ from app.modules.indexing import replay_set
 from tests.support.connector_delete_world import (
     CONNECTOR,
     CREDENTIALS,
+    MINUTE_MS,
     ORG,
     USER,
     World,
@@ -38,6 +40,7 @@ from tests.support.connector_delete_world import (
 from tests.support.eventually import until
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
 ENTITY_NOTE, STORAGE_NOTE, LATE_NOTE = (
@@ -138,6 +141,32 @@ class TestTheEventIsAcknowledgedAtOnce:
             go_on.set()
             await runs_end()
         assert world.untouched() and world.owed() == [] and not event_service._restored_here
+
+    async def test_an_event_that_comes_while_the_run_gives_its_lease_back_is_handled(
+        self, world: World, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The last thing a run does, with the connector back and its record settled."""
+        world.refusals = 3
+        assert await world.ask()
+        back, go_on, hold = asyncio.Event(), asyncio.Event(), event_service.hold_delete_lease
+
+        @contextlib.asynccontextmanager
+        async def slow_to_give_back(*args: object, **kwargs: object) -> AsyncIterator[bool]:
+            async with hold(*args, **kwargs) as ours:
+                yield ours
+                back.set()
+                await go_on.wait()
+
+        monkeypatch.setattr(event_service, "hold_delete_lease", slow_to_give_back)
+        with patch.object(EventService, "_handle_start_sync", new_callable=AsyncMock, return_value=True) as started:
+            await _handle(_service(world))
+            await asyncio.wait_for(back.wait(), 5)
+            assert world.untouched() and world.owed() == []
+            assert await _handle(_service(world), "start") is True
+            started.assert_awaited_once()
+            go_on.set()
+            await runs_end()
+        assert not event_service._restored_here
 
     async def test_deletes_take_turns_by_org_first_so_one_org_never_takes_them_all(self) -> None:
         running: list[str] = []
@@ -319,6 +348,15 @@ class TestWhatIsRecordedFirst:
         # Late links carry a record group and no connector, and the groups go with the delete.
         [late] = _notes(world, LATE_NOTE)
         assert late["recordGroupIds"] == ["g1"]
+
+    @pytest.mark.parametrize("earlier", [storage_release.DELETE_BEGUN, storage_release.ROWS_GONE])
+    async def test_a_second_request_owes_every_cleanup_again(self, world: World, earlier: str) -> None:
+        """What the first run recorded is long settled, say because the graph came back from a backup."""
+        await record_pending_storage_release(
+            world.settings, org_id=ORG, connector_id=CONNECTOR, state=earlier, begunBy="the first run", now_ms=world.now - 60 * MINUTE_MS,
+        )
+        await world.delete()
+        assert world.gone() and len(_notes(world, ENTITY_NOTE)) == len(_notes(world, LATE_NOTE)) == 1
 
     async def test_the_tries_of_a_run_and_the_runs_after_it_add_no_records(self, world: World) -> None:
         world.part_ways = 5
