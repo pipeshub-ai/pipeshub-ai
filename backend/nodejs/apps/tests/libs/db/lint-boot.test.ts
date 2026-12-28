@@ -46,6 +46,8 @@ describe('libs/db lint', () => {
       // it would outlast the unit
       "SELECT set_config('jit', 'off', false)", "SELECT set_config('jit', $1, $2)", "SELECT set_config('jit', 'off', 'f')", "SELECT set_config('jit', 'off', NOT true)",
       "SELECT set_config('jit', 'off', /* true) */ false)", 'SET jit = off', 'SET SESSION jit = off',
+      // stricter than needed, on purpose: a value with a doubled quote is passed as a parameter, a name that contains one of the words is renamed
+      "SELECT set_config('application_name', 'worker''s job', true)", 'SELECT 1 AS data$set_config', 'SELECT 1 AS pg_settings$metadata', 'SELECT 1 AS éset_config',
       // statements that change a setting without naming it, or run a text
       'RESET/**/app.org_id', 'reset -- x\n role', 'DISCARD PLANS', 'DO $$BEGIN END$$', 'DO/**/$x$BEGIN END$x$', "DO LANGUAGE plpgsql 'BEGIN END'",
       "UPDATE pg_settings SET setting = 'x' WHERE name = 'jit'", `UPDATE ONLY pg_catalog."pg_settings" SET setting = 'x'`,
@@ -71,6 +73,7 @@ describe('libs/db lint', () => {
       'INSERT INTO t (id) VALUES ($1) ON CONFLICT ON CONSTRAINT webhook_endpoints_state_check DO NOTHING',
     ]
     for (const s of runs) expect(lintSql(s), s).to.deep.equal([])
+    expect(lintSql("SELECT 'pg_settings'")).to.deep.equal(['pg_settings, query_to_xml, ts_stat, ts_rewrite and U&".." may not stand in a statement of a unit'])
   })
 
   it('scanSource finds untagged, interpolated and banned SQL in source text', () => {

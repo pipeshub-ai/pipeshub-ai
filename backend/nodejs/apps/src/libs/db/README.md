@@ -48,7 +48,10 @@ Event listeners that outlive a request must capture the org (from the event payl
 - Every statement is checked by `lintSql`: no session `SET`/`RESET`, `set_config(..., false)`, cursors, `LISTEN`, SQL
   `PREPARE`, `DISCARD`, session advisory locks, `CREATE TEMP` without `ON COMMIT DROP`, or transaction control.
   A setting is changed only by its plain name and only for the unit: `SET LOCAL name = ..` or `set_config('name', value, true)`,
-  where value is a parameter or a string. The unit's own (`app.*`, role) are not changed, and statements that run other SQL (`DO`, ..) are refused.
+  where value is a parameter or a string without a doubled quote (pass any other text as a parameter). The unit's own (`app.*`, `role`,
+  `session_authorization`, `standard_conforming_strings`) are not changed, and statements that run other SQL (`DO`, ..) are refused.
+  `set_config`, `pg_settings`, `query_to_xml`, `ts_stat` and `ts_rewrite` are looked for in the whole text, on purpose more widely than
+  the server reads a name: `data$set_config` or `'pg_settings'` is refused too. Use another name, or pass the text as a parameter.
 - Statements carry a constant tag `/* pipeshub:<module>.<fn> */`. Attach a `QueryCatalog` to export them (tag, SQL, sample
   args) for the planner gate. `scanSource` finds untagged, interpolated or banned SQL in source files.
 - `tx.db<DB>(tag)` returns a Kysely builder bound to the transaction (same guards, tag added). Kysely cannot begin or commit.

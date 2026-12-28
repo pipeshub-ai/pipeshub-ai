@@ -50,6 +50,8 @@ const HIDES_A_SETTING =
 const OWN_BINDINGS =
   'the org, user, request and role bindings belong to the unit prologue';
 const PLAIN_NAME = 'a setting is changed only by its plain name';
+const HIDDEN_NAME =
+  'pg_settings, query_to_xml, ts_stat, ts_rewrite and U&".." may not stand in a statement of a unit';
 const LASTS =
   "a setting lasts only as long as the unit: set_config('name', value, true)";
 
@@ -118,7 +120,7 @@ export function lintSql(text: string): string[] {
   for (const [re, msg] of ANYWHERE_RULES)
     if (re.test(stripped)) problems.push(msg);
   // on the whole text, comments and strings included: a setting is changed by its plain name or not at all
-  if (HIDES_A_SETTING.test(text)) problems.push(PLAIN_NAME);
+  if (HIDES_A_SETTING.test(text)) problems.push(HIDDEN_NAME);
   for (const m of text.matchAll(SET_CONFIG)) {
     const problem = settingProblem(m[1]) ?? (m[2] ? undefined : LASTS);
     if (problem) problems.push(problem);
