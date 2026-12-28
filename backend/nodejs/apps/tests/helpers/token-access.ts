@@ -82,8 +82,12 @@ export function routeAccess(router: Router, method: string, path: string): Token
   return guards.flatMap((g) => (Array.isArray(g.requiredScopes) ? [...g.requiredScopes] : []))
 }
 
+/** Keys that would reach an object's prototype instead of the object, if copied. */
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 const merge = (into: any, from: any): any => {
   for (const [key, value] of Object.entries<any>(from)) {
+    if (UNSAFE_KEYS.has(key)) continue
     const both = [value, into[key]].every((v) => v !== null && typeof v === 'object' && !Array.isArray(v))
     into[key] = both ? merge(into[key], value) : value
   }
