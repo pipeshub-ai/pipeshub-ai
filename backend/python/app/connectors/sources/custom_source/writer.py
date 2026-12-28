@@ -122,6 +122,10 @@ _PAGE = 500
 MAX_CASCADE = 500  # the most entries under one that a delete takes with it; more is a job
 _BROKER_SECONDS = 2.0  # the longest a push waits for the broker to take what is owed
 _BROKER_PAUSE = 30.0  # after a failure, before the next try
+# The longest a group keeps its source's turn once it is committed, for the caches, the broker and its pacing together.
+# A removal of the same source waits behind it, and either has 38 seconds to be answered: no group begins after the 25th.
+_HELD_SECONDS = 10.0
+_CACHE_SECONDS = 3.0  # of those, for dropping cached access: that goes on without the turn, so nobody needs to wait long
 _GROUPS = CollectionNames.GROUPS.value
 _RECORD_GROUPS = CollectionNames.RECORD_GROUPS.value
 _DETAIL_FIELDS = ("type", "people", "links", "fields")
@@ -301,6 +305,50 @@ class _Request:
 
     # Access that reaches further than one item changed: a text replaced after that is new to somebody.
     widened: bool = False
+    late: set[str] = field(default_factory=set)  # what a group waited for in vain: the later ones do not wait again
+
+
+class _Held:
+    """What is left of the time in which a committed group may keep its source's turn."""
+
+    def __init__(self, request: _Request) -> None:
+        self._late, self._begun = request.late, time.monotonic()
+        self._until = self._begun + _HELD_SECONDS
+
+    def _left(self, until: float) -> float:
+        return max(0.0, until - time.monotonic())
+
+    async def dropped(self, drop: Coroutine) -> bool:
+        """Whether ``drop`` ended in time. It is never cut off or left out: what is cached of access has to go, and what
+        fails in there is tried again until the entries expire."""
+        task = spawn_in_request(drop, name="custom-source-drop-access")
+        _DROPPING.add(task)
+        task.add_done_callback(_DROPPING.discard)
+        seconds = 0.0 if "cache" in self._late else self._left(min(self._until, self._begun + _CACHE_SECONDS))
+        done, _ = await asyncio.wait([task], timeout=seconds)
+        if done:
+            task.result()
+        else:
+            self._late.add("cache")
+        return bool(done)
+
+    async def sent(self, send: Callable[[], Awaitable[object]]) -> bool:
+        """Whether ``send`` ended in time; it is cut off when it did not."""
+        seconds = 0.0 if "broker" in self._late else self._left(self._until)
+        if not seconds:
+            return False
+        try:
+            async with asyncio.timeout(seconds) as limit:
+                await send()
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            self._late.add("broker")
+            return False
+        return True
+
+
+_DROPPING: set[asyncio.Task] = set()  # kept here so that they are not collected while they run
 
 
 @dataclass
@@ -364,6 +412,7 @@ def _may_relink(work: _Work, row: LedgerRow | None) -> bool:
 
 class _Narrowed:
     narrowed = False
+    held: _Held | None = None
 
 
 @dataclass(frozen=True)
@@ -573,12 +622,13 @@ class Writer:
             yield state
         finally:
             if state.narrowed:
-                await self._drop_quietly(ctx)
+                await self._drop_quietly(ctx, state.held)
 
-    async def _drop_quietly(self, ctx: IngestContext) -> None:
+    async def _drop_quietly(self, ctx: IngestContext, held: _Held | None = None) -> None:
         """What narrowed is committed: a cache that cannot be dropped expires by itself, the write did not fail."""
         try:
-            await self._drop(ctx.org_id, ctx.connector_id)
+            if not await (held or _Held(_Request())).dropped(self._drop(ctx.org_id, ctx.connector_id)):
+                logger.warning("custom source %s: cached access is still being dropped", ctx.connector_id)
         except Exception as error:
             logger.error(
                 "custom source %s: cached access was not dropped (%s)", ctx.connector_id, type(error).__name__
@@ -719,18 +769,20 @@ class Writer:
         holders: dict[str, people.Holder], uploads: dict[str, Stored | Problem],
     ) -> dict[int, Outcome]:
         """One transaction, and what follows from its commit."""
+        request = group[0].request
         try:
             async with self.dropping_access(ctx) as access:
                 with watch.timed_commit():
                     outcomes, tell, access.narrowed = await self._transaction(ctx, group, guard, holders, uploads)
+                access.held = held = _Held(request)
         except Exception as error:
             # It may be committed: the next try would answer "unchanged", and nothing would be dropped.
             if getattr(error, "commit_outcome_unknown", False):
-                await self._drop_quietly(ctx)
+                await self._drop_quietly(ctx, _Held(request))
             raise
         # A process that dies here leaves new content NOT_STARTED, which the stranded-record sweep sends again, and the
         # rest owed on the entries' rows.
-        await self._tell(ctx.org_id, ctx.connector_id, tell, holders)
+        await self._tell(ctx.org_id, ctx.connector_id, tell, holders, held)
         return outcomes
 
     @property
@@ -746,10 +798,22 @@ class Writer:
 
     async def _tell(
         self, org_id: str, connector_id: str, tell: _Tell, holders: Mapping[str, people.Holder],
+        held: _Held | None = None,
     ) -> None:
         """What follows a commit. Each step on its own, and none raises: the write stands, and the next try would find
-        everything "unchanged" and tell nobody. What is owed stays on the rows until it is sent."""
-        processor = self._processor_of(org_id)
+        everything "unchanged" and tell nobody. What is owed stays on the rows until it is sent. The turn is held, so
+        all of it together takes at most what ``held`` has left: access goes first, new content last. What of that was
+        not sent stays NOT_STARTED for the sweep; what arrived all the same is read as it is stored then."""
+        processor, held = self._processor_of(org_id), held or _Held(_Request())
+
+        async def access_changed() -> None:
+            if not await held.dropped(processor._access_changed([connector_id])):
+                logger.warning("custom source %s: cached access is still being dropped", connector_id)
+
+        async def new_content() -> None:
+            if not await held.sent(lambda: processor.publish_record_events(tell.events)):
+                logger.warning("custom source %s: %d new texts are left to the sweep for stranded records, the broker takes too long",
+                               connector_id, len(tell.events))
 
         async def open_people() -> None:
             # Whoever is still closed, because what opens people at a source's creation was cut short, reads this soon too.
@@ -758,10 +822,10 @@ class Writer:
                 self._open_people(org_id, sorted(closed))
 
         steps: list[tuple[bool, str, Callable[[], Awaitable[object]]]] = [
-            (bool(tell.events), "new content", lambda: processor.publish_record_events(tell.events)),
-            (bool(tell.moved), "a change of access", lambda: processor._access_changed([connector_id])),
+            (bool(tell.moved), "a change of access", access_changed),
             (bool(tell.owed), "what is owed", lambda: self._send_owed(org_id, connector_id, tell.owed)),
             (True, "people to open", open_people),
+            (bool(tell.events), "new content", new_content),
         ]
         for due, what, step in steps:
             if not due:
