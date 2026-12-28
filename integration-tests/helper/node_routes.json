@@ -385,6 +385,7 @@
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",
+    "<anonymous>",
     "validateRequest"
    ]
   },
@@ -618,6 +619,7 @@
     "rejectClientConversationHistory",
     "validateRequest",
     "<anonymous>",
+    "<anonymous>",
     "caller"
    ]
   },
@@ -700,6 +702,7 @@
     "requireScopes",
     "validateRequest",
     "<anonymous>",
+    "<anonymous>",
     "refuseNonOwnerTurn",
     "<anonymous>",
     "<anonymous>",
@@ -716,6 +719,7 @@
     "requireScopes",
     "validateRequest",
     "<anonymous>",
+    "<anonymous>",
     "refuseNonOwnerTurn",
     "authorize",
     "runLease"
@@ -729,6 +733,7 @@
     "requireScopes",
     "<anonymous>",
     "validateRequest",
+    "<anonymous>",
     "<anonymous>",
     "refuseNonOwnerTurn",
     "keepChatScopeForMcp",
@@ -909,6 +914,7 @@
     "handler",
     "requireScopes",
     "requireIdentifiedCaller",
+    "<anonymous>",
     "<anonymous>",
     "validateRequest"
    ]
@@ -1297,6 +1303,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "<anonymous>",
     "threadTurn",
     "<anonymous>",
     "<anonymous>",
@@ -1331,6 +1338,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "<anonymous>",
     "threadTurn",
     "caller",
     "<anonymous>",
@@ -1357,6 +1365,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "<anonymous>",
     "caller",
     "<anonymous>",
     "<anonymous>"
@@ -1381,6 +1390,7 @@
     "handler",
     "requireScopes",
     "requireIdentifiedCaller",
+    "<anonymous>",
     "<anonymous>",
     "validateRequest"
    ]
@@ -3667,6 +3677,7 @@
     "<anonymous>",
     "<anonymous>",
     "<anonymous>",
+    "<anonymous>",
     "refuseNonOwnerTurn",
     "<anonymous>",
     "authorize",
@@ -3682,6 +3693,7 @@
     "validateRequest",
     "refuseNonOwnerTurn",
     "<anonymous>",
+    "<anonymous>",
     "authorize",
     "runLease"
    ]
@@ -3696,6 +3708,7 @@
     "validateRequest",
     "refuseNonOwnerTurn",
     "keepChatScopeForMcp",
+    "<anonymous>",
     "<anonymous>",
     "<anonymous>",
     "refuseNonOwnerTurn",
@@ -3905,6 +3918,7 @@
     "handler",
     "requireScopes",
     "requireIdentifiedCaller",
+    "<anonymous>",
     "<anonymous>",
     "validateRequest"
    ]
@@ -4294,6 +4308,7 @@
     "rejectClientConversationHistory",
     "validateRequest",
     "<anonymous>",
+    "<anonymous>",
     "caller"
    ]
   },
@@ -4304,6 +4319,7 @@
     "handler",
     "<anonymous>",
     "validateRequest",
+    "<anonymous>",
     "<anonymous>",
     "threadTurn",
     "authorize",
@@ -4317,6 +4333,7 @@
     "handler",
     "<anonymous>",
     "validateRequest",
+    "<anonymous>",
     "<anonymous>",
     "threadTurn",
     "<anonymous>",
@@ -4351,6 +4368,7 @@
     "rejectClientConversationHistory",
     "<anonymous>",
     "validateRequest",
+    "<anonymous>",
     "<anonymous>",
     "threadTurn",
     "caller"
@@ -4437,6 +4455,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "<anonymous>",
     "threadTurn",
     "caller",
     "<anonymous>",
@@ -4452,6 +4471,7 @@
     "handler",
     "requireScopes",
     "requireIdentifiedCaller",
+    "<anonymous>",
     "<anonymous>",
     "validateRequest"
    ]
@@ -4485,6 +4505,7 @@
     "rejectClientConversationHistory",
     "<anonymous>",
     "validateRequest",
+    "<anonymous>",
     "<anonymous>",
     "caller",
     "<anonymous>",

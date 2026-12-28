@@ -42,6 +42,7 @@ vi.mock('../utils/export-conversation', () => ({
 }));
 
 import { findModel, runBuiltin, type BuiltinDeps } from '../builtin-actions';
+import { builtinReasonText } from '../components/chat-panel/slash-command-menu';
 
 const REGISTRY = JSON.parse(
   readFileSync(
@@ -183,6 +184,9 @@ describe('the menu', () => {
     expect(builtinReason(get('effort'), { ...ALL, reasoningModel: true })).toBeNull();
     expect(builtinReason(get('effort'), { ...ALL, reasoningModel: false, reasoningChoice: true })).toBe('noEffort');
     expect(enUS.slashCommands.builtin.effort.reason.off).toBeTruthy();
+    // The menu says why, not the skills switch's words.
+    const t = ((key: string) => key) as unknown as Parameters<typeof builtinReasonText>[0];
+    expect(builtinReasonText(t, get('effort'), 'off')).toBe('slashCommands.builtin.effort.reason.off');
   });
 });
 

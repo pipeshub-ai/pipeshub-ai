@@ -98,9 +98,10 @@ export function createOpenAICompatRouter(container: Container): Router {
     );
   // The flag is read after sign-in: a build with settings per workspace reads the caller's workspace.
   const authenticate: RequestHandler = (req, res, next) =>
-    void signIn(req, res, (error?: unknown) =>
-      error ? next(error) : apiOn(req, res, next),
-    );
+    void signIn(req, res, (error?: unknown) => {
+      if (error) next(error);
+      else void apiOn(req, res, next);
+    });
   const guards = [
     authenticate,
     requireScopes(OAuthScopeNames.CONVERSATION_CHAT),
