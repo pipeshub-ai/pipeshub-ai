@@ -68,6 +68,7 @@ NO_RECORD_WRITE = frozenset("""
     create_kb_permissions create_named_entities_if_absent create_organization_if_absent create_record_group_relation
     create_record_groups_relation create_record_relation delete_agent delete_agent_template delete_all_team_permissions
     delete_blocks_for_records delete_connector_instance delete_connector_sync_edges delete_dangling_edges
+    delete_orphan_blocks
     delete_access_edges_of_missing_records
     delete_dangling_named_entity_mentions delete_dangling_named_entity_values delete_inherit_permissions_relation_record_group
     delete_kb_hub_app delete_org_data_page delete_orphan_named_entities delete_parent_child_edge_to_record
