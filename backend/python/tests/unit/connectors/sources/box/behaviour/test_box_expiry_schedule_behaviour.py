@@ -54,6 +54,7 @@ from box_walk_worlds import platform_full_sync_ends as platform_full_sync
 
 from app.connectors.sources.box import expiry
 from app.connectors.sources.box.events import MAX_MARK_ATTEMPTS
+from tests.support.log_capture import logged_line
 
 
 @pytest.fixture
@@ -199,7 +200,7 @@ class TestTheSchedule:
             box_api.collaborate(item, BOB, expires_at=base + timedelta(days=n))
         with caplog.at_level(logging.WARNING, logger="test.box"):
             connector = await synced(box_api, db, checkpoints)
-        assert "box.expiry.schedule_full" in caplog.text
+        logged_line(caplog.records, logging.WARNING, "box.expiry.schedule_full")
         assert db.readable(BOB_EMAIL) & set(files) == set(files[:2])
         assert sorted(scheduled(checkpoints)) == sorted(files[:2])
         clock.now = base + timedelta(minutes=5)
@@ -452,8 +453,7 @@ class TestTheScheduleCannotBeRead:
         assert other in db.readable(BOB_EMAIL)  # waits for its key, as the share of a key that cannot be read does
         assert connector._read_complete is False
         assert len(fault_notices(connector)) == 1
-        assert [r.shards for r in caplog.records if r.getMessage() == "box.expiry.schedule_shape_unknown"] == [
-            [expiry.shard_of(other)]]
+        assert logged_line(caplog.records, logging.WARNING, "box.expiry.schedule_shape_unknown").shards == [expiry.shard_of(other)]
         assert checkpoints.kv[key_of(other)] == foreign
 
     async def test_after_a_full_sync_a_share_in_a_key_of_another_shape_ends_at_its_date(

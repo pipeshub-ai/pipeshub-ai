@@ -397,20 +397,31 @@ class TestAReindexAtTheSameTime:
     async def in_this_order(connector: Any, monkeypatch: pytest.MonkeyPatch, order: tuple[str, ...], **readers: Any) -> dict[str, Any]:  # noqa: ANN401
         """Both start, and their requests to SharePoint for the library are answered in this order, one at a time."""
         ask, turns = connector._sharepoint_rest_pages, {name: asyncio.Semaphore(0) for name in readers}
+        waits = {name: asyncio.Event() for name in readers}  # for its next turn, or it is through
+        given, taken = [], []
 
         async def pages(url: str, **options: Any) -> Any:  # noqa: ANN401
-            if (turn := turns.get(asyncio.current_task().get_name())) and "/lists(" in url and "roleassignments" not in url:
-                await turn.acquire()
+            if (name := asyncio.current_task().get_name()) in turns and "/lists(" in url and "roleassignments" not in url:
+                waits[name].set()
+                await turns[name].acquire()
+                taken.append(name)
             async for body in ask(url, **options):
                 yield body
 
         monkeypatch.setattr(connector, "_sharepoint_rest_pages", pages)
         tasks = {name: asyncio.create_task(reader, name=name) for name, reader in readers.items()}
-        for name in (None, *order):
-            if name:
+        for name, task in tasks.items():
+            task.add_done_callback(lambda _, name=name: waits[name].set())
+        for name in order:
+            for waiting in waits.values():
+                await asyncio.wait_for(waiting.wait(), 5)
+            if not tasks[name].done():
+                waits[name].clear()
                 turns[name].release()
-            for _ in range(300):  # until both wait again
-                await asyncio.sleep(0)
+                given.append(name)
+        for name in given[-1:]:
+            await asyncio.wait_for(waits[name].wait(), 5)
+        assert taken == given, "in the order asked for"
         for turn in turns.values():
             for _ in range(9):  # whoever has to ask again may
                 turn.release()

@@ -259,8 +259,8 @@ class World(MicrosoftCloudStub):
             pool = self.files if rng.random() < 0.7 or not self.pages else self.pages
             lib = self.lib if pool is self.files else self.pages_lib
             if op < 0.07:
+                self.clock += 1  # first: what is made in the moment of the last sync is not in its changes
                 self.new_item(pool, lib, "f" if pool is self.files else "p")
-                self.clock += 1
                 done.append("new")
                 continue
             if op < 0.17:

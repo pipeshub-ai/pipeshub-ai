@@ -32,6 +32,7 @@ from app.connectors.sources.box.expiry import Entry, ExpirySchedule
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.box.box import BoxResponse
 from app.utils.encryption.encryption_service import EncryptionService
+from tests.support.log_capture import logged_line
 
 NOW = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
 NOW_S = int(NOW.timestamp())
@@ -288,11 +289,14 @@ class TestAKeyOfAnotherShape:
         assert held.unwritable == {shard} and held.faulted
         assert store.kv[held.path(shard)] == OTHER_SHAPES[shape]
         assert stand_ins(store) == {"f-1": expiry.EXPIRY_UNWRITTEN}
-        assert [(r.getMessage(), r.shards) for r in caplog.records] == [("box.expiry.schedule_shape_unknown", [shard])]
+        assert len(caplog.records) == 1
+        assert logged_line(caplog.records, logging.WARNING, "box.expiry.schedule_shape_unknown").shards == [shard]
         held.start_run()
         assert not held.faulted
+        caplog.clear()
         await held.due(NOW_S)
-        assert len(caplog.records) == 2
+        assert len(caplog.records) == 1
+        assert logged_line(caplog.records, logging.WARNING, "box.expiry.schedule_shape_unknown").shards == [shard]
 
 
 class TestAReadKeptWithAMark:

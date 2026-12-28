@@ -44,6 +44,7 @@ from app.models.entities import RecordType
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient  # captured before any test patches it
 SEED = int(os.environ.get("SHAREPOINT_DRAFT_SEED", "92122201"))
+_texts = random.Random(SEED)  # its own: the shared one keeps its state for the tests after these
 WORLDS = int(os.environ.get("SHAREPOINT_DRAFT_WORLDS", "300"))
 HOST = "fabrikam.sharepoint.com"
 SITE = f"https://{HOST}/sites/legal"
@@ -80,7 +81,7 @@ class Item:
 
     def _text(self, kind: str) -> str:
         self.n += 1
-        return f"T{kind}{self.n}x{random.getrandbits(32):08x}"
+        return f"T{kind}{self.n}x{_texts.getrandbits(32):08x}"
 
     @property
     def current(self) -> Version:
@@ -418,7 +419,7 @@ def describe(item: Item) -> str:
 @pytest.mark.parametrize("kind", ["file", "page"])
 async def test_generated_worlds_never_serve_a_version_readers_do_not_see(kind, monkeypatch) -> None:
     rng = random.Random(SEED + (0 if kind == "file" else 1))
-    random.seed(SEED)
+    _texts.seed(SEED)
     results, over = [], []
     for _ in range(WORLDS):
         item = generate(rng)

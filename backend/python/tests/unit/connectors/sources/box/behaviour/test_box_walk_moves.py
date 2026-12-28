@@ -38,6 +38,7 @@ from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.box import connector as box_connector_module
 from app.connectors.sources.box.state import OwedWalk, WalkCheckpoint, WalkState
+from tests.support.log_capture import logged_line
 
 PEOPLE = ["u-ann", "u-bob", "u-dee"]
 
@@ -1274,7 +1275,7 @@ class TestKeptPlaces:
         assert db.records["s"].parent_external_record_id is None
         assert differences(box_api, db, PEOPLE) == {}
         graph.unlink_nodes_missed_by_full_sync.assert_not_awaited()
-        assert [r.place_unknown for r in caplog.records if r.getMessage() == "box.walk.done"] == [1], "the log says why"
+        assert logged_line(caplog.records, logging.INFO, "box.walk.done").place_unknown == 1, "the log says why"
         graph = await platform_full_sync(connector, checkpoints, db)
         assert graph.unlink_nodes_missed_by_full_sync.await_count == 1
         assert differences(box_api, db, PEOPLE) == {}

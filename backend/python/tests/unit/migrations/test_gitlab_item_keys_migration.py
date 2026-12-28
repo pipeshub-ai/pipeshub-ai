@@ -14,6 +14,7 @@ from app import connectors_main
 from app.connectors.sources.gitlab.item_keys import LAST_SYNC, last_sync
 from app.core.org_context import current_org_id
 from app.migrations import gitlab_item_keys_migration as migration
+from tests.support.log_capture import assert_event_absent, failure_line
 
 APPS = [
     {"_key": "off", "orgId": "org-1", "type": "GitLab", "isActive": False},
@@ -105,7 +106,7 @@ async def test_one_that_fails_holds_up_no_other_and_is_reported(service, caplog)
 
     assert [c for c, *_ in service.done] == ["on", "own"]
     assert all(p.cleanup.await_count == 1 for p in service.processors)
-    assert "migration.gitlab_item_keys.failed" in caplog.text
+    failure_line(caplog.records, "migration.gitlab_item_keys.failed", "unavailable", logging.WARNING, "store unavailable")
 
 
 async def test_one_process_at_a_time_and_the_next_finds_it_done(service, monkeypatch) -> None:
@@ -143,7 +144,10 @@ async def test_the_lease_is_given_back_and_nothing_is_raised_into_the_service(se
     await migration.run_gitlab_item_keys_at_startup(object(), object(), object(), logging.getLogger("item-keys"), redis_config=object())
 
     assert lease.given_back == 1 and bool(service.done) is not broken
-    assert ("migration.gitlab_item_keys.failed" in caplog.text) is broken
+    if broken:
+        failure_line(caplog.records, "migration.gitlab_item_keys.failed", "unavailable", logging.WARNING, "store unavailable")
+    else:
+        assert_event_absent(caplog.records, "migration.gitlab_item_keys.failed")
 
 
 def test_the_service_starts_it_beside_itself_and_stops_it_when_it_ends() -> None:

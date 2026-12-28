@@ -14,6 +14,7 @@ fake do what Box does there (``remove_ended``), unless the test is about Box bei
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -51,6 +52,7 @@ from box_walk_worlds import platform_full_sync_ends as platform_full_sync
 
 from app.connectors.core.base.connector import connector_service
 from app.connectors.sources.box import expiry
+from tests.support.log_capture import logged_line
 
 TEAM = {"f-team", "doc-team"}
 LISTED_PAST_END = "Box still lists shares past their end date"
@@ -266,7 +268,10 @@ class TestTheShareEnds:
             caplog.clear()
             await connector.run_sync()
             await asyncio.gather(*connector._background_tasks)
-            counted = [(r.items, r.shares, r.item_ids) for r in caplog.records if r.getMessage() == "box.expiry.listed_past_end"]
+            counted = [
+                (r.items, r.shares, r.item_ids) for r in caplog.records
+                if (r.levelno, r.getMessage()) == (logging.INFO, "box.expiry.listed_past_end")
+            ]
             sent = [c.kwargs for c in broker.publish_notification.await_args_list]
             assert {n["title"] for n in sent} <= {connector._notification_title(LISTED_PAST_END)}
             return counted, len(sent)
@@ -1019,8 +1024,8 @@ class TestTheCost:
         reads = item_reads(box_api, since)
         ended = {f"doc-{n}" for n in range(40) if n % 4 == 0}
         # What the run says those reads cost, beside the calls Box saw.
-        cost = [(r.items, r.calls) for r in caplog.records if r.getMessage() == "box.expiry.reads"]
-        assert cost == [(len(ended), 2 * len(ended))]
+        cost = logged_line(caplog.records, logging.INFO, "box.expiry.reads")
+        assert (cost.items, cost.calls) == (len(ended), 2 * len(ended))
         assert {p.split("/")[3] for p, _ in reads if p.startswith("/2.0/files/")} == ended
         assert len([p for p, _ in reads if p.startswith("/2.0/files/")]) == 2 * len(ended)
         # Bob's root once for all of them.
