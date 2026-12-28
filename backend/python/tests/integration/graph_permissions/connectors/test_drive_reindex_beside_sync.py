@@ -19,7 +19,10 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     unless_synced_since,
 )
 from app.connectors.core.constants import ConnectorStateKeys
-from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
+from app.connectors.sources.google.drive.team.connector import (
+    GoogleDriveTeamConnector,
+    _reindex_notes,
+)
 from app.ee.permission_sync.google_drive_workspace import (
     HOLDER_RECHECK_SYNC_POINT_KEY,
 )
@@ -107,6 +110,8 @@ async def _reindex(
     real = GoogleDriveTeamConnector._file_state_for
 
     async def state(self: GoogleDriveTeamConnector, record: object, user: object, sources: dict) -> str:
+        if _reindex_notes.get() is None:
+            return await real(self, record, user, sources)  # asked by the sync
         found = None if user.email == no_answer_for else await real(self, record, user, sources)
         asked.add(user.email)
         if asked >= {ALICE, CAROL}:
