@@ -2,6 +2,7 @@
 other: from a My Drive to a shared drive, the way back, and between shared drives."""
 
 import pytest
+from google_behaviour_fakes import ApiRequest
 from test_drive_workspace_sync_behaviour import (  # noqa: F401
     ALICE,
     BOB,
@@ -217,3 +218,31 @@ async def test_each_stored_person_is_asked_once_for_each_item(drives: Workspace)
     assert asked() == len(people) * len(files)
     await _full_sync(ws)
     assert asked() == len(people) * len(files)
+
+
+@pytest.mark.parametrize("to", ["another shared drive", "a My Drive"])
+async def test_a_move_in_the_run_that_read_the_item_before_is_asked_about_again(drives: Workspace, to: str) -> None:
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"][ALICE] = "organizer"
+    ws.world.folder("place", "Place", parent="sd-1", drive_id="sd-1")
+    ws.world.add_item("f", "f.txt", parent="place", drive_id="sd-1", perms=[reader(CAROL)])
+    await ws.sync()
+    assert CAROL in _people(ws, "f") and ws.records.records["f"].inherit_permissions
+    moved = []
+
+    def as_it_moves(request: ApiRequest) -> object:
+        """It moves in the run, when the place it goes to is about to be listed."""
+        there = request.query.get("driveId") == "sd-2" if to == "another shared drive" else (
+            request.identity == BOB and not request.query.get("driveId"))
+        if there and not moved:
+            moved.append("f" in (ws.connector._sharing_read if ws.connector else ()))
+            _to(ws, "f", *(("sd-2", "sd-2") if to == "another shared drive" else ("private", None)), perms=[])
+            ws.http.fail("GET", "/drive/v3/files/f/permissions", 403, "insufficientFilePermissions")
+        return ws.world._files_list(request)
+
+    ws.http.route("GET", "/drive/v3/files", as_it_moves)
+    await _full_sync(ws)
+    assert moved == [True]  # its sharing was read in this run, while it was still there
+    for _ in range(3):
+        assert CAROL not in _people(ws, "f") and ws.records.records["f"].external_record_group_id != "sd-1"
+        await ws.sync()

@@ -1766,23 +1766,14 @@ class GoogleDriveWorkspacePermissionsMixin:
         return None
 
     async def _moved_between_drives(self, metadata: dict, existing_record: Record | None) -> bool:
-        """Moved into its shared drive from another drive, or out of a shared drive into a My Drive. A record a grantee
+        """Moved into its shared drive from another drive, or out of a listed shared drive into a My Drive. A record a grantee
         stored is filed under no group: when the reader is not shown its folder, one stored under a folder that is not
         stored in this drive counts as moved."""
         drive_id = metadata.get("driveId")
         if existing_record is None:
             return False
         if not drive_id:
-            stored = existing_record.external_record_group_id
-            if stored in self._listed_shared_drive_ids:
-                return True
-            # A My Drive item inherits nothing (`item_inherits_parent`), so one stored as inheriting was in a shared drive
-            # that is no longer listed. Not asked of what is known to be in a My Drive.
-            return stored not in self._my_drive_root_ids and not (stored or "").startswith("0S:") and (
-                await self.data_entities_processor.inheritance_when_unreadable(
-                    CollectionNames.RECORDS.value, existing_record.id, raise_on_error=True, written_back=False
-                )
-            )
+            return existing_record.external_record_group_id in self._listed_shared_drive_ids
         if existing_record.external_record_group_id is not None:
             return existing_record.external_record_group_id != drive_id
         if metadata.get("parents") or not existing_record.parent_external_record_id:
@@ -2114,9 +2105,17 @@ class GoogleDriveWorkspacePermissionsMixin:
                 elif moved_between_drives or folder_unknown:
                     # What it inherited where it was stored says nothing of where it is now.
                     file_record.inherit_permissions = False
-                else:
+                elif item_drive_id:
                     file_record.inherit_permissions = await self.data_entities_processor.inheritance_when_unreadable(
                         CollectionNames.RECORDS.value, existing_record.id if existing_record else None
+                    )
+                else:
+                    # A My Drive item inherits nothing (`item_inherits_parent`), so one stored as inheriting was in a
+                    # shared drive that is no longer listed.
+                    file_record.inherit_permissions = False
+                    moved_between_drives = await self.data_entities_processor.inheritance_when_unreadable(
+                        CollectionNames.RECORDS.value, existing_record.id if existing_record else None,
+                        raise_on_error=True, written_back=False,
                     )
                 if existing_record is not None:
                     if new_permissions:
@@ -2135,14 +2134,16 @@ class GoogleDriveWorkspacePermissionsMixin:
                             existing_record.id, user_email, self.connector_id
                         )
                     await self._drop_grants_the_drive_keeps_out(existing_record, item_drive_id)
-                    if (
-                        moved_between_drives
-                        # A grantee stored it, in no drive: it joins this one now.
-                        or (item_drive_id and existing_record.external_record_group_id is None
-                            and file_record.external_record_group_id == item_drive_id)
-                    ) and existing_record.id not in self._holders_checked and file_id not in self._sharing_read:
-                        # The grants stored are those of the drive it was in: only what Drive confirms now stays. An
-                        # answer that fails raises, so the item stays as stored and is read again.
+                    stored_in_no_drive = existing_record.external_record_group_id is None
+                    if (moved_between_drives and not stored_in_no_drive) or (
+                        # A grantee stored it, in no drive: it joins this one now, or its folder is not known here.
+                        stored_in_no_drive
+                        and (moved_between_drives or (item_drive_id and file_record.external_record_group_id == item_drive_id))
+                        and existing_record.id not in self._holders_checked and file_id not in self._sharing_read
+                    ):
+                        # The grants stored are those of the drive it was in: only what Drive confirms now stays,
+                        # whatever was asked earlier in this run, while it was still there. An answer that fails
+                        # raises, so the item stays as stored and is read again.
                         await self._settle_stored_grants(existing_record, reader=user_email)
                         if await self._settles_stored_grants():
                             self.data_entities_processor.note_records_grants_read(self.connector_id, [existing_record.id])
