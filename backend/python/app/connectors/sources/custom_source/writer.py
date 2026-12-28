@@ -122,10 +122,13 @@ _PAGE = 500
 MAX_CASCADE = 500  # the most entries under one that a delete takes with it; more is a job
 _BROKER_SECONDS = 2.0  # the longest a push waits for the broker to take what is owed
 _BROKER_PAUSE = 30.0  # after a failure, before the next try
-# The longest a group keeps its source's turn once it is committed, for the caches, the broker and its pacing together.
-# A removal of the same source waits behind it, and either has 38 seconds to be answered: no group begins after the 25th.
-_HELD_SECONDS = 10.0
-_CACHE_SECONDS = 3.0  # of those, for dropping cached access: that goes on without the turn, so nobody needs to wait long
+# The longest a push waits after each commit for the caches, the broker and its pacing together. It holds no turn then.
+_AFTER_SECONDS = 10.0
+_CACHE_SECONDS = 3.0  # of those, for dropping cached access: the push goes on, and waits for the rest before its answer
+# The longest it waits for that rest. The saved lists get a full try in it (8 seconds); counters on a Redis that does not
+# answer are tried for 40, which no answer can wait for.
+_DROP_SECONDS = 10.0
+_ANSWER_SECONDS = 11.0  # a push is answered this long after its ``deadline``, the last moment at which a group begins
 _GROUPS = CollectionNames.GROUPS.value
 _RECORD_GROUPS = CollectionNames.RECORD_GROUPS.value
 _DETAIL_FIELDS = ("type", "people", "links", "fields")
@@ -222,23 +225,35 @@ class Turns:
         self._samples: deque[tuple[float, int]] = deque()
 
     @asynccontextmanager
-    async def take(self, source: str, *, background: bool = False, removal: bool = False) -> AsyncIterator[None]:
+    async def take(
+        self, source: str, *, background: bool = False, removal: bool = False,
+    ) -> AsyncIterator[Callable[[], None]]:
+        """Gives what returns the turn before the end of the block."""
         waiter = _Waiter(
             (not removal, background, next(self._order)), source, background,
             asyncio.get_running_loop().create_future(),
         )
-        self._waiting.append(waiter)
-        self._grant()
-        try:
-            await waiter.granted
-            yield
-        finally:
+        returned = False
+
+        def give_back() -> None:
+            nonlocal returned
+            if returned:
+                return
+            returned = True
             if waiter in self._waiting:  # given up before its turn
                 self._waiting.remove(waiter)
             else:
                 self._busy.discard(source)
                 self._background_used -= waiter.background
             self._grant()
+
+        self._waiting.append(waiter)
+        self._grant()
+        try:
+            await waiter.granted
+            yield give_back
+        finally:
+            give_back()
 
     def _grant(self) -> None:
         for waiter in sorted(self._waiting, key=lambda w: w.rank):
@@ -306,21 +321,25 @@ class _Request:
     # Access that reaches further than one item changed: a text replaced after that is new to somebody.
     widened: bool = False
     late: set[str] = field(default_factory=set)  # what a group waited for in vain: the later ones do not wait again
+    answer_by: float | None = None  # of ``time.monotonic``
+    dropping: set[asyncio.Task] = field(default_factory=set)  # cached access still being dropped
 
 
-class _Held:
-    """What is left of the time in which a committed group may keep its source's turn."""
+class _After:
+    """What is left of the time a push may wait for what follows one of its commits."""
 
     def __init__(self, request: _Request) -> None:
-        self._late, self._begun = request.late, time.monotonic()
-        self._until = self._begun + _HELD_SECONDS
+        self._request, self._late, self._begun = request, request.late, time.monotonic()
+        self._until = self._begun + _AFTER_SECONDS
+        if request.answer_by is not None:
+            self._until = min(self._until, request.answer_by)
 
     def _left(self, until: float) -> float:
         return max(0.0, until - time.monotonic())
 
     async def dropped(self, drop: Coroutine) -> bool:
-        """Whether ``drop`` ended in time. It is never cut off or left out: what is cached of access has to go, and what
-        fails in there is tried again until the entries expire."""
+        """Whether ``drop`` ended in time. It is not cut off: what is cached of access has to go, so the push waits for it
+        again before it is answered. What fails in there is tried again until the entries expire."""
         task = spawn_in_request(drop, name="custom-source-drop-access")
         _DROPPING.add(task)
         task.add_done_callback(_DROPPING.discard)
@@ -330,11 +349,12 @@ class _Held:
             task.result()
         else:
             self._late.add("cache")
+            self._request.dropping.add(task)
         return bool(done)
 
-    async def sent(self, send: Callable[[], Awaitable[object]]) -> bool:
-        """Whether ``send`` ended in time; it is cut off when it did not."""
-        seconds = 0.0 if "broker" in self._late else self._left(self._until)
+    async def sent(self, what: str, send: Callable[[], Awaitable[object]]) -> bool:
+        """Whether ``send`` ended in time; it is cut off when it did not, and ``what`` is not tried again for this push."""
+        seconds = 0.0 if what in self._late else self._left(self._until)
         if not seconds:
             return False
         try:
@@ -343,7 +363,7 @@ class _Held:
         except TimeoutError:
             if not limit.expired():
                 raise
-            self._late.add("broker")
+            self._late.add(what)
             return False
         return True
 
@@ -412,7 +432,7 @@ def _may_relink(work: _Work, row: LedgerRow | None) -> bool:
 
 class _Narrowed:
     narrowed = False
-    held: _Held | None = None
+    after: _After | None = None
 
 
 @dataclass(frozen=True)
@@ -622,13 +642,12 @@ class Writer:
             yield state
         finally:
             if state.narrowed:
-                await self._drop_quietly(ctx, state.held)
+                await self._drop_quietly(ctx, state.after)
 
-    async def _drop_quietly(self, ctx: IngestContext, held: _Held | None = None) -> None:
+    async def _drop_quietly(self, ctx: IngestContext, after: _After | None = None) -> None:
         """What narrowed is committed: a cache that cannot be dropped expires by itself, the write did not fail."""
         try:
-            if not await (held or _Held(_Request())).dropped(self._drop(ctx.org_id, ctx.connector_id)):
-                logger.warning("custom source %s: cached access is still being dropped", ctx.connector_id)
+            await (after or _After(_Request())).dropped(self._drop(ctx.org_id, ctx.connector_id))
         except Exception as error:
             logger.error(
                 "custom source %s: cached access was not dropped (%s)", ctx.connector_id, type(error).__name__
@@ -645,7 +664,7 @@ class Writer:
             await self.send_unsent(ctx.org_id, ctx.connector_id, limit=10)
         except Exception as error:
             logger.warning("custom source %s: unsent events were not retried (%s)", ctx.connector_id, type(error).__name__)
-        request = _Request()
+        request = _Request(answer_by=None if deadline is None else deadline + _ANSWER_SECONDS)
         work = [_Work(i, e, request) for i, e in enumerate(entries)]
         seen = Counter((w.entity, w.external_id) for w in work)
         out: dict[int, Outcome] = {
@@ -667,9 +686,27 @@ class Writer:
                 raise (refused.error if isinstance(refused, _GuardRefused) else refused) from None
         finally:
             self._log_unwritten(ctx, work)
+        await self._dropped(ctx, request)
         for entry in work:
             out.setdefault(entry.index, entry.refused("not_processed", retryable=True))
         return [out[w.index] for w in work]
+
+    async def _dropped(self, ctx: IngestContext, request: _Request) -> None:
+        """Nobody is told that access is gone while what is cached of it is still being dropped, as long as time allows.
+        The write stands whatever becomes of that, so nothing here fails it."""
+        if not request.dropping:
+            return
+        seconds = _DROP_SECONDS
+        if request.answer_by is not None:
+            seconds = max(0.0, min(seconds, request.answer_by - time.monotonic()))
+        done, late = await asyncio.wait(request.dropping, timeout=seconds)
+        for task in done:
+            # Cancelled: the service stops.
+            error = asyncio.CancelledError() if task.cancelled() else task.exception()
+            if error is not None:
+                logger.error("custom source %s: cached access was not dropped (%s)", ctx.connector_id, type(error).__name__)
+        if late:
+            logger.error("custom source %s: answered while cached access is still being dropped", ctx.connector_id)
 
     def _log_unwritten(self, ctx: IngestContext, work: list[_Work]) -> None:
         """One line for the request. A busy row is no fault: the client repeats those entries."""
@@ -723,11 +760,11 @@ class Writer:
                 if not removal:
                     await self._turns.before_content()
                     await self._store_content(ctx, group, uploads)
-                async with self._turns.take(ctx.connector_id, background=background, removal=removal):
+                async with self._turns.take(ctx.connector_id, background=background, removal=removal) as give_back:
                     if deadline is not None and time.monotonic() >= deadline:
                         return {w.index: w.refused("not_processed", retryable=True) for w in group}
                     tries.begin()  # neither the texts stored nor the turn waited for was a refused write
-                    return await _to_the_end(self._commit(ctx, group, guard, holders, uploads))
+                    return await _to_the_end(self._commit(ctx, group, guard, holders, uploads, give_back))
             except (RequestRefused, _GuardRefused):
                 raise
             except Exception as error:
@@ -767,22 +804,27 @@ class Writer:
     async def _commit(
         self, ctx: IngestContext, group: list[_Work], guard: Guard | None,
         holders: dict[str, people.Holder], uploads: dict[str, Stored | Problem],
+        give_back: Callable[[], None],
     ) -> dict[int, Outcome]:
-        """One transaction, and what follows from its commit."""
+        """One transaction, and what follows from its commit. The turn is given back in between: caches and the broker may
+        be slow, and a removal, or another source, must not wait for them."""
         request = group[0].request
         try:
             async with self.dropping_access(ctx) as access:
-                with watch.timed_commit():
-                    outcomes, tell, access.narrowed = await self._transaction(ctx, group, guard, holders, uploads)
-                access.held = held = _Held(request)
+                try:
+                    with watch.timed_commit():
+                        outcomes, tell, access.narrowed = await self._transaction(ctx, group, guard, holders, uploads)
+                finally:
+                    give_back()
+                access.after = after = _After(request)
         except Exception as error:
             # It may be committed: the next try would answer "unchanged", and nothing would be dropped.
             if getattr(error, "commit_outcome_unknown", False):
-                await self._drop_quietly(ctx, _Held(request))
+                await self._drop_quietly(ctx, _After(request))
             raise
         # A process that dies here leaves new content NOT_STARTED, which the stranded-record sweep sends again, and the
         # rest owed on the entries' rows.
-        await self._tell(ctx.org_id, ctx.connector_id, tell, holders, held)
+        await self._tell(ctx.org_id, ctx.connector_id, tell, holders, after)
         return outcomes
 
     @property
@@ -798,20 +840,25 @@ class Writer:
 
     async def _tell(
         self, org_id: str, connector_id: str, tell: _Tell, holders: Mapping[str, people.Holder],
-        held: _Held | None = None,
+        after: _After | None = None,
     ) -> None:
         """What follows a commit. Each step on its own, and none raises: the write stands, and the next try would find
-        everything "unchanged" and tell nobody. What is owed stays on the rows until it is sent. The turn is held, so
-        all of it together takes at most what ``held`` has left: access goes first, new content last. What of that was
-        not sent stays NOT_STARTED for the sweep; what arrived all the same is read as it is stored then."""
-        processor, held = self._processor_of(org_id), held or _Held(_Request())
+        everything "unchanged" and tell nobody. What is owed stays on the rows until it is sent. All of
+        it together takes at most what ``after`` has left: access goes first, new content last. What of that was not sent
+        stays NOT_STARTED for the sweep. No turn orders the messages of two pushes: whoever gets one reads the item as it
+        is stored by then."""
+        processor, after = self._processor_of(org_id), after or _After(_Request())
 
         async def access_changed() -> None:
-            if not await held.dropped(processor._access_changed([connector_id])):
-                logger.warning("custom source %s: cached access is still being dropped", connector_id)
+            await after.dropped(processor._access_changed([connector_id]))
+
+        async def owed() -> None:
+            # Cut off, also in the write that forgets what was sent: it is still owed, and sent again.
+            if not await after.sent("owed", lambda: self._send_owed(org_id, connector_id, tell.owed)):
+                logger.warning("custom source %s: what is owed is sent later, the broker takes too long", connector_id)
 
         async def new_content() -> None:
-            if not await held.sent(lambda: processor.publish_record_events(tell.events)):
+            if not await after.sent("content", lambda: processor.publish_record_events(tell.events)):
                 logger.warning("custom source %s: %d new texts are left to the sweep for stranded records, the broker takes too long",
                                connector_id, len(tell.events))
 
@@ -823,7 +870,7 @@ class Writer:
 
         steps: list[tuple[bool, str, Callable[[], Awaitable[object]]]] = [
             (bool(tell.moved), "a change of access", access_changed),
-            (bool(tell.owed), "what is owed", lambda: self._send_owed(org_id, connector_id, tell.owed)),
+            (bool(tell.owed), "what is owed", owed),
             (True, "people to open", open_people),
             (bool(tell.events), "new content", new_content),
         ]

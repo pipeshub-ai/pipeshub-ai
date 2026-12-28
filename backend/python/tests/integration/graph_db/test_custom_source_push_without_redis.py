@@ -47,7 +47,7 @@ DB = 12
 FACTORY = MessagingFactory.__dict__["create_producer"]
 PRODUCER_CONFIG = MessagingUtils.__dict__["create_producer_config_from_service"]
 NAMES = [f"n{n}" for n in range(25)]
-# One held turn of the push (at most 10 s after its commit), as long for the removal itself, and the writes around them.
+# The removal waits for its own drop and its own messages, never for those of the push.
 MOST = 25.0
 logger = logging.getLogger("custom-source-without-redis")
 
@@ -120,7 +120,8 @@ class Wired:
 
 
 @pytest.fixture
-async def wired(p: Pushed, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Wired]:  # noqa: F811
+async def wired(p: Pushed, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> AsyncIterator[Wired]:  # noqa: F811
+    """With the parameter "own cache", the saved lists are on a Redis that is always there."""
     host, port = it_backends.endpoint("REDIS_IT_HOST"), int(os.environ.get("REDIS_IT_PORT", "6379"))
     redis = aioredis.Redis(host=host, port=port, db=DB, decode_responses=True)
     await redis.flushdb()
@@ -129,16 +130,19 @@ async def wired(p: Pushed, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Wir
     config.put(config_node_constants.REDIS.value, {"host": "127.0.0.1", "port": line.port, "db": DB})
     config.get_redis_config = types.MethodType(ConfigurationService.get_redis_config, config)
     monkeypatch.setenv("MESSAGE_BROKER", "redis")
+    if getattr(request, "param", None) == "own cache":
+        monkeypatch.setenv("REDIS_CACHE_URL", f"redis://{host}:{port}/{DB}")
     monkeypatch.setattr(MessagingFactory, "create_producer", FACTORY)
     monkeypatch.setattr(MessagingUtils, "create_producer_config_from_service", PRODUCER_CONFIG)
     monkeypatch.setitem(hooks._state, "invalidator", None)
     monkeypatch.setitem(hooks._epochs, "counters", None)
     reset_redis_provider_registry()
     cache = await AccessibleRecordsCache.create(logger, config)
-    assert cache.enabled
+    searching = await AccessibleRecordsCache.create(logger, config)  # a search runs in another process
+    assert cache.enabled and searching.enabled
     hooks.init_accessible_records_invalidator(logger, cache, p.provider)
     hooks.init_permission_epochs(await create_epoch_counters(config))
-    monkeypatch.setattr(p.provider, "accessible_records_cache", cache, raising=False)  # used on Neo4j only
+    monkeypatch.setattr(p.provider, "accessible_records_cache", searching, raising=False)  # used on Neo4j only
     content = state.custom_source_writer._content
     await connectors_main.start_custom_source_writer(connectors_main.app, content.store, config, logger)
     state.custom_source_writer._content = content
@@ -147,6 +151,7 @@ async def wired(p: Pushed, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Wir
     finally:
         await line.close()
         await cache.close()
+        await searching.close()
         await redis.flushdb()
         await redis.aclose()
         reset_redis_provider_registry()
@@ -202,6 +207,30 @@ async def test_a_removal_beside_a_large_push_holds_while_redis_is_away(
             assert not any((await wired.reads()).values())
             await asyncio.sleep(0.2)
     assert not any((await wired.reads()).values())
+
+
+@pytest.mark.parametrize("wired", ["own cache"], indirect=True)
+@pytest.mark.parametrize("remove", [_revoked, _deleted])
+async def test_a_removal_is_gone_from_the_lists_on_a_redis_of_their_own_while_the_other_is_silent(
+    wired: Wired, remove: Callable[[Pushed], Awaitable[None]],
+) -> None:
+    pushed = wired.p
+    await pushed.boxes({"id": "shelf", "version": 1, "access": access(1, "ann")})
+    await pushed.item(2, container="shelf", access=access(2, "ann"))
+    assert await wired.reads() == {"search": True, "link": True, "listing": True}
+    lists = [key async for key in wired.redis.scan_iter("*:cusr:*")]
+    if type(pushed.provider).__name__.startswith("Neo4j"):
+        assert lists, "the search was to save its list"
+    await wired.line.leave("silent")
+    started = time.monotonic()
+
+    await remove(pushed)
+
+    answered = time.monotonic() - started
+    assert [key async for key in wired.redis.scan_iter("*:cusr:*")] == []
+    assert not any((await wired.reads()).values()), "read after the removal was answered"
+    logger.warning("MEASURED own cache %s: removal %.1f s", remove.__name__, answered)
+    assert answered < LIMITS["serverSeconds"]
 
 
 async def test_with_redis_there_the_push_is_announced_once_and_queued(wired: Wired) -> None:

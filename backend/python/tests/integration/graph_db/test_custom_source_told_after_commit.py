@@ -202,7 +202,7 @@ async def test_new_content_cut_off_after_the_broker_took_it_is_indexed_once_howe
     s: Source, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:
     """The broker has the message and its answer never comes: the item is not marked as queued, so the sweep sends it again."""
-    monkeypatch.setattr(writer, "_HELD_SECONDS", 0.5)
+    monkeypatch.setattr(writer, "_AFTER_SECONDS", 0.5)
     await set_up(s)
     taken: list[dict] = []
 
