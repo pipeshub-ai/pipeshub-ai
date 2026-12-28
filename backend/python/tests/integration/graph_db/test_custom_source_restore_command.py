@@ -22,12 +22,12 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.registry.connector_registry import _org_app_edge
 from app.connectors.sources.custom_source import restore
 from app.core.org_context import bound_org_id, for_org
+from app.edition_config import build_graph_data_store
 from tests.integration.graph_db.test_custom_source_graph_writes import (
     ARANGO_DB,
     _connect,
     _disconnect,
     logger,
-    store_of,
 )
 from tests.integration.graph_db.test_custom_source_writer import (
     CLIENT,
@@ -146,7 +146,7 @@ async def r(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
 async def test_mark_closes_the_sources_of_every_organisation_as_the_service_would(r: Restored) -> None:
     assert await r.run("mark") == 0
 
-    classes = (edition_services.get_data_entities_processor_cls(), type(store_of(r.a.provider)),
+    classes = (edition_services.get_data_entities_processor_cls(), type(build_graph_data_store(logger, r.a.provider, None)),
                getattr(edition_services, PROVIDERS[r.store]))
     assert sorted(r.wrote, key=str) == sorted(((*classes, o.conn, o.org, o.org, o.org) for o in (r.a, r.b)), key=str)
     for org in (r.a, r.b):
