@@ -99,7 +99,7 @@ from app.connectors.sources.localKB.handlers.delete_lease import (
     hold_delete_lease,
 )
 from app.containers.connector import ConnectorAppContainer
-from app.core.org_context import org_of, spawn_detached, spawn_in_request
+from app.core.org_context import current_org_id, org_of, spawn_detached, spawn_in_request
 from app.edition_services import (
     get_data_entities_processor_cls,
     sync_executor_enabled,
@@ -2194,7 +2194,7 @@ class EventService:
     async def _retry_busy_delete(self, connector_name: str, payload: dict[str, Any]) -> None:
         """Run the delete again until its pushed files are free. Each try is what a redelivery would do; past the last one,
         or after any other failure, the finisher has it."""
-        org_id, connector_id = str(payload["orgId"]), str(payload["connectorId"])
+        org_id, connector_id = current_org_id(), str(payload["connectorId"])
         for delay in _BUSY_DELETE_RETRY_SECONDS:
             await asyncio.sleep(delay)
             try:

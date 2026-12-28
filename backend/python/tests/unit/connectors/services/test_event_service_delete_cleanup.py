@@ -13,6 +13,7 @@ from app.connectors.sources.localKB.handlers.delete_lease import (
     FINISHER_OWNER,
     lease_key,
 )
+from app.core.org_context import for_org
 from app.modules.indexing import replay_set
 
 MODULE = "app.connectors.services.event_service"
@@ -495,7 +496,8 @@ class TestADeleteThatMayHaveRemovedSomething:
         svc.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "status": "DELETING", "createdBy": "u1"})
         removed = AsyncMock(side_effect=[event_service.MirrorBusy(), event_service.MirrorBusy(), True])
 
-        with patch(f"{MODULE}.get_coordinator", return_value=None), patch(f"{MODULE}.remove_mirror", removed), \
+        # The broker consumer binds the message's org.
+        with for_org("o1", job="test"), patch(f"{MODULE}.get_coordinator", return_value=None), patch(f"{MODULE}.remove_mirror", removed), \
                 patch(f"{MODULE}.reindex_task_manager", MagicMock(cancel_by_prefix=AsyncMock())):
             # The event is settled at once: tried without a wait, with the intent that lets the finisher complete it recorded.
             assert await svc._handle_delete(
@@ -517,7 +519,8 @@ class TestADeleteThatMayHaveRemovedSomething:
         svc._delete_connector = AsyncMock()
         for app in (None, {"id": "c1", "orgId": "o1", "status": None}):
             svc.graph_provider.get_document = AsyncMock(return_value=app)
-            await svc._retry_busy_delete("localrepository", {"orgId": "o1", "connectorId": "c1"})
+            with for_org("o1", job="test"):
+                await svc._retry_busy_delete("localrepository", {"orgId": "o1", "connectorId": "c1"})
         svc._delete_connector.assert_not_awaited()
 
     @pytest.mark.asyncio
