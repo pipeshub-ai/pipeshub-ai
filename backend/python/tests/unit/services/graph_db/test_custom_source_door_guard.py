@@ -463,3 +463,20 @@ def test_the_closed_door_comparison_notices_what_search_lost() -> None:
     assert sweep._closed_findings(world, {"S"}, kept, twin) == []
     assert sweep._closed_findings(world, {"S"}, nothing, twin) == ["search_vrids: loses ['both', 'v-alone'] of other connectors"]
 
+
+@pytest.mark.parametrize("model", [None, "APP_LEVEL"])
+def test_a_name_the_viewer_may_not_read_is_excused_only_where_the_walks_reach_it_without_a_custom_source(model) -> None:
+    apps = [SimpleNamespace(id="S", connector=None, vrid=None, kind="app", model=None),
+            SimpleNamespace(id="O", connector=None, vrid=None, kind="app", model=model)]
+    world = SimpleNamespace(nodes=[*apps, *(SimpleNamespace(id=i, connector=c, vrid=None, kind="record")
+                                            for i, c in (("closed", "S"), ("reached", "O"), ("not_reached", "O")))])
+    twin = {"check": set(), "search": {"reached"}, "search_copies": {"closed", "reached"}}
+
+    def found(name: str, *, exact: bool) -> list[str]:
+        return sweep._closed_findings(world, {"S"}, {"check": set(), "search": {name}}, twin, exact=exact)
+
+    refused = "search: names ['{}'], which the viewer may not read"
+    assert found("reached", exact=False) == ([] if model is None else [refused.format("reached")])
+    assert found("reached", exact=True) == [refused.format("reached")]
+    assert found("not_reached", exact=False) == [refused.format("not_reached")]
+    assert found("closed", exact=False) == ["search: leaks ['closed']"]
