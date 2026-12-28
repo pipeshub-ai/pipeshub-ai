@@ -894,15 +894,15 @@ async def _stored(sim: Sim, *files: str) -> str:
 
 
 async def _a_folder_filed_nowhere(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`dir`, with `inside`, is stored in no folder. Bob, who has a share on it, is not told where it is, and nobody else can
-    be asked in that run. Its change is on an earlier page of his feed than that of `mid`, the folder above it: once Bob is
-    refused `mid`, that is stored as open to nobody, and an item can stay there."""
+    """`dir`, with `inside`, has moved from the open folder `mid` to `closed`, a limited one, and is stored in no folder: Bob, who
+    has a share on it, is not told where it is, and nobody else can be asked in that run."""
     world = sim.world
     world.limited_folders_keep_members_out = True
     sim.config["filters"] = {"sync": {"values": {"folder_ids": {"operator": "in", "type": "list", "value": ["selected"]}}}}
     own(sim, {ALICE: "organizer", BOB: "reader"}, files=0)
-    for folder, parent in (("selected", OWN), ("elsewhere", OWN), ("mid", "selected")):
+    for folder, parent in (("selected", OWN), ("elsewhere", OWN), ("mid", "selected"), ("closed", "selected")):
         world.folder(folder, folder, parent=parent)
+    world.files["closed"].meta["inheritedPermissionsDisabled"] = True
     world.folder("dir", "dir", parent="mid", perms=[_person(BOB)])
     world.add_item("inside", "inside.txt", parent="dir")
     world.add_item("beside", "beside.txt", parent="selected")
@@ -910,21 +910,18 @@ async def _a_folder_filed_nowhere(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> 
     assert (await sim.record("dir")).parent_external_record_id == "mid" and await sim.opens(ALICE, "inside"), (
         f"start: {await _stored(sim, 'mid', 'dir')}")
 
-    in_batches, page_size = sim.connector._process_users_in_batches, world.change_page_size
+    in_batches = sim.connector._process_users_in_batches
 
     async def bob_first(users: list) -> None:
         await in_batches(sorted(users, key=lambda u: u.email != BOB))
 
     monkeypatch.setattr(sim.connector, "_process_users_in_batches", bob_first)
-    world.rename("dir", "renamed")
-    world._mutate("mid", lambda: world._bump("mid", inheritedPermissionsDisabled=True))
-    world.change_page_size = 1
+    world.move("dir", "closed")
     for path in ("/drive/v3/files/dir", "/drive/v3/changes"):
         sim.http.fail("GET", path, 503, "backendError", when=lambda req: world._caller(req) in (ADMIN, ALICE))
     await sim.sync()
     assert (await sim.record("dir")).parent_external_record_id is None, f"start: {await _stored(sim, 'mid', 'dir')}"
     sim.http.clear_faults()
-    world.change_page_size = page_size
 
 
 @pytest.mark.parametrize("moved", ["the folder", "the folder above it", "nothing"])
@@ -935,13 +932,13 @@ async def test_a_folder_filed_nowhere_that_leaves_the_selection_goes_with_its_fi
     await _a_folder_filed_nowhere(sim, monkeypatch)
     items = ("dir", "inside")
     if moved != "nothing":
-        sim.world.move("dir" if moved == "the folder" else "mid", "elsewhere")
+        sim.world.move("dir" if moved == "the folder" else "closed", "elsewhere")
     for step in ("sync", "sync", "full_resync"):
         await run(sim, step)
         records = [await sim.record(f) for f in items]
-        found = f"after {step}: {await _stored(sim, 'mid', *items)}"
+        found = f"after {step}: {await _stored(sim, 'closed', *items)}"
         if moved == "nothing":
-            assert [r.parent_external_record_id for r in records] == ["mid", "dir"], found
+            assert [r.parent_external_record_id for r in records] == ["closed", "dir"], found
             assert await sim.wrong(["dir", "inside"]) == [], found
         else:
             assert all(in_connector_trash(r) for r in records), found
