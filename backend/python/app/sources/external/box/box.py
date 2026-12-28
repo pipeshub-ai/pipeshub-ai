@@ -7,6 +7,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Executor
 from typing import TYPE_CHECKING, BinaryIO, Dict, List, Optional, TypeVar, Union
+from urllib.parse import urlparse
 
 from box_sdk_gen import BoxClient  # type: ignore
 from box_sdk_gen.box.errors import BoxAPIError  # type: ignore
@@ -30,14 +31,15 @@ from box_sdk_gen.managers.uploads import (  # type: ignore
 )
 from box_sdk_gen.managers.users import GetUsersUserType  # type: ignore
 
-from app.sources.client.box.box import BoxClient as CustomBoxClient
 from app.sources.client.box.box import (
+    CALLER_REFUSALS,
     BoxResponse,
     IdentityUnusable,
     SignInRefused,
     SingleFlightCCGAuth,
     seconds,
 )
+from app.sources.client.box.box import BoxClient as CustomBoxClient
 
 if TYPE_CHECKING:
     from app.connectors.sources.box.governor import RateGovernor
@@ -47,6 +49,15 @@ T = TypeVar("T")
 # Tries for a throttled (429) call that a person waits for, Box's SDK default; Box advises no more than 5. Every other
 # retry rule is the governor's (app/connectors/sources/box/governor.py).
 MAX_ATTEMPTS = 5
+# The folder every Box account has, its All Files.
+ALL_FILES_ID = "0"
+# The reads whose refusal is judged (``_judge_refusal``).
+_COLLABORATOR_READS = frozenset({"collaborations_get_file_collaborations", "collaborations_get_folder_collaborations"})
+_CONTENT_READS = _COLLABORATOR_READS | {"files_get_file_by_id", "folders_get_folder_by_id", "folders_get_folder_items"}
+# How long an account's All Files, once read after a refusal, answers for its later refused collaborator lists. A share
+# that hides its collaborators refuses the list of every item in it, and each would cost a second call. Such a refusal
+# drops nothing that is stored; an item or a folder's listing is asked about each time.
+ALL_FILES_ANSWERS_FOR = 60.0
 
 
 def _without_credentials(error: Exception) -> Exception:
@@ -101,9 +112,25 @@ class OwnIdRefused(Exception):
         super().__init__("Box refused As-User with what may be the app's own id; nothing is settled about the item")
 
 
+class _RefusalNotJudged(Exception):
+    """Box refused a read, and the read that would have said whom the refusal is about failed too (``answer``)."""
+
+    def __init__(self, answer: BoxResponse) -> None:
+        super().__init__("Box refused a read, and could not say whether it refuses the account all of its files")
+        self.answer = answer
+
+
+def _of_all_files(error: BoxAPIError) -> bool:
+    """Whether the failed request was for the account's All Files, or for what is in it."""
+    path = urlparse(str(getattr(getattr(error, "request_info", None), "url", "") or "")).path
+    return path.endswith((f"/folders/{ALL_FILES_ID}", f"/folders/{ALL_FILES_ID}/items"))
+
+
 def _failure(error: Exception) -> BoxResponse:
     """A failed call, with Box's status and Retry-After kept for callers to decide on. A call the governor did not
     send (the bulk cap, an open breaker, a preview that would wait too long) carries the governor's code instead."""
+    if isinstance(error, _RefusalNotJudged):
+        return error.answer
     refusal_code = getattr(error, "governor_refusal", None)
     if isinstance(refusal_code, str):
         return BoxResponse(
@@ -120,6 +147,7 @@ def _failure(error: Exception) -> BoxResponse:
         retry_after=_retry_after_of(error),
         identity_unusable=isinstance(error, IdentityUnusable),
         code=_code_of(error),
+        about_caller=getattr(error, "about_caller", False) is True,
     )
 
 
@@ -195,6 +223,7 @@ class BoxDataSource:
         service_account_id: Optional[str] = None,
         keep_service_account_id: Optional[Callable[[str], Awaitable[None]]] = None,
         governor: Optional["RateGovernor"] = None,
+        judge_refusals: bool = False,
     ) -> None:
         """
         Initialize the Box SDK wrapper.
@@ -207,6 +236,8 @@ class BoxDataSource:
                 it for its next run instead of asking Box again.
             governor: Admits every Box call, once per attempt, and owns every retry of a 429 or a 5xx. Without one,
                 each data source gets its own, with Box's default rates and no budget, for calls a person waits on.
+            judge_refusals: Tell a refused read of content that is about the caller from one about the item
+                (``BoxResponse.about_caller``), at the cost of one more call for a refusal whose code does not say.
         """
         if governor is None:
             # Imported here: the governor's package imports the connector, which imports this module.
@@ -223,6 +254,9 @@ class BoxDataSource:
         # its holder each time.
         self._client: Optional[BoxClient] = None
         self._chosen_by: Optional[str] = None
+        self._judge_refusals = judge_refusals
+        # When each account's All Files last answered after a refusal, by the governor's clock; every view shares it.
+        self._all_files_answered: dict[Optional[str], float] = {}
 
     def for_user(self, user_id: Optional[str]) -> "BoxDataSource":
         """A view whose calls act as the Box user ``user_id`` (As-User), or as the app's service account for None.
@@ -325,7 +359,8 @@ class BoxDataSource:
         """Run a blocking SDK call on this data source's thread pool, in a copy of the caller's context, through the
         governor: each attempt is admitted there, and a 429 or 5xx goes back to it at once, so no call is retried twice
         over. ``attempts`` bounds the tries (1: none again). A 403 to As-User with what may be the app's own id is
-        raised as OwnIdRefused, which settles nothing; it is checked outside the governor, which it calls again.
+        raised as OwnIdRefused, which settles nothing; it is checked outside the governor, which it calls again. So is
+        whom a refused read of content is about (``_judge_refusal``).
         """
         loop = asyncio.get_running_loop()
         # The data source method that called: the route its calls are counted under.
@@ -339,7 +374,35 @@ class BoxDataSource:
         except BoxAPIError as error:
             if _status_of(error) == 403 and await self._refused_its_own_id(error):
                 raise OwnIdRefused() from _without_credentials(error)
+            if self._judge_refusals and route in _CONTENT_READS:
+                await self._judge_refusal(error, route)
             raise
+
+    async def _judge_refusal(self, error: BoxAPIError, route: str) -> None:
+        """Mark a refused read as about the caller (``BoxResponse.about_caller``) when it is: Box's code says so, or, since
+        Box answers a token without the right scope with the code of an item someone lost, Box refuses this account its
+        own All Files too. That is asked after the refusal, so one that began part way through a run is told as well.
+        When that read fails for another reason nobody knows, and its failure is raised in place of the refusal."""
+        status = _status_of(error)
+        if status not in (400, 403):
+            # A 429 carries one of these codes too, and passes.
+            return
+        if (_code_of(error) or "").lower() in CALLER_REFUSALS or (status == 403 and _of_all_files(error)):
+            error.about_caller = True
+            return
+        if status != 403:
+            return
+        identity, clock = self._identity(), self._governor.clock
+        answered = self._all_files_answered.get(identity)
+        if route in _COLLABORATOR_READS and answered is not None and clock.monotonic() - answered < ALL_FILES_ANSWERS_FOR:
+            return
+        all_files = await self.folders_get_folder_by_id(ALL_FILES_ID, fields="id")
+        if all_files.success:
+            self._all_files_answered[identity] = clock.monotonic()
+        elif all_files.about_caller:
+            error.about_caller = True
+        else:
+            raise _RefusalNotJudged(all_files) from _without_credentials(error)
 
     async def files_get_file_by_id(self, file_id: str, fields: Optional[str] = None, **kwargs) -> BoxResponse:
         """Get file information by ID

@@ -52,6 +52,7 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
     SharePointConnector,
     SharePointSubscriptionManager,
 )
+from app.connectors.sources.microsoft.sharepoint_online.draft_visibility import CURRENT
 from app.models.entities import (
     RecordType,
 )
@@ -63,6 +64,10 @@ from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
 # ===========================================================================
 # Helpers
 # ===========================================================================
+
+# Draft settings of a library with neither minor versions nor approval: readers see every current version.
+NO_DRAFTS = {"EnableMinorVersions": False, "EnableModeration": False, "DraftVersionVisibility": 0}
+
 
 def _make_connector():
     logger = logging.getLogger("test.sharepoint.ext")
@@ -96,6 +101,8 @@ def _make_connector():
     cs.get_config = AsyncMock()
 
     c = stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-ext", "team", "test-user-id"))
+    c._library_draft_settings = AsyncMock(return_value=NO_DRAFTS)  # libraries without drafts (draft_visibility)
+    c._note_draft_settings = AsyncMock()  # and no stored draft settings to compare
     c.sync_filters = FilterCollection()
     c.indexing_filters = FilterCollection()
     return c
@@ -916,6 +923,8 @@ class TestGetSignedUrl:
     async def test_file_record(self):
         c = _make_connector()
         c._reinitialize_credential_if_needed = AsyncMock()
+        # The library shows readers the current version (draft_visibility).
+        c._shown_file_version = AsyncMock(return_value=CURRENT)
         c.msgraph_client = MagicMock()
         c.msgraph_client.get_signed_url = AsyncMock(return_value="https://signed.com/file")
 

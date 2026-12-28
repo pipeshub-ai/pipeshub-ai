@@ -450,7 +450,7 @@ if bash -n "$SMOKE" 2>/dev/null; then pass "published_hub_smoke.sh parses"; else
 ROOT_INSTALLER="$COMPOSE_DIR/../../install.sh"
 STAGE_FN="$(sed -n '/^stage_install_downloads() {/,/^}/p' "$SMOKE")"
 stage() { bash -c "$STAGE_FN; stage_install_downloads '$ROOT_INSTALLER' '$1' '$2' '$3'" 2>&1; }
-listed() { bash -c "$(sed -n '/^compose_download_files() {/,/^}/p' "$ROOT_INSTALLER"); compose_download_files '$1'"; }
+listed() { bash -c "$(sed -n '/^compose_download_files() {/,/^}/p;/^store_override_files() {/,/^}/p' "$ROOT_INSTALLER"); { compose_download_files '$1'; store_override_files '$COMPOSE_DIR/install.sh'; } | sort"; }
 
 STAGE_WORK="$(mktemp -d)"
 if [[ -n "$STAGE_FN" ]] && stage "$COMPOSE_DIR" "$COMPOSE_DIR/docker-compose.yml" "$STAGE_WORK" >/dev/null; then

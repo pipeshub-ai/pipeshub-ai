@@ -329,6 +329,20 @@ export function withUnnamedWords(given: SourcesGiven): SourcesGiven {
 }
 
 /**
+ * A copied answer after one the copy leaves out. `olderText` lets others read it while each answer before it is shown to
+ * them, and nothing in the copy tells of that one any more, so for them what it was given is not known in full. Its asker
+ * reads it as before.
+ */
+export function withoutOlderText<T extends { sourcesGiven?: unknown }>(
+  answer: T,
+): T {
+  const given = parseSourcesGiven(answer.sourcesGiven);
+  if (given?.olderText !== true) return answer;
+  const { olderText: _olderText, ...rest } = given;
+  return { ...answer, sourcesGiven: rest };
+}
+
+/**
  * A copied answer after a question whose words of others the copy leaves out: it may repeat them, and in the copy nothing
  * before it tells of them any more. One with no list gets one that says so, and that its asker is still judged by the
  * answers before it (`tooMany`).
