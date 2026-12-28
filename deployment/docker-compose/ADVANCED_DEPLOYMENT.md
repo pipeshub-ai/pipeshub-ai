@@ -111,7 +111,8 @@ requires a full clone — see [Developer / local build](#developer--local-build)
 |---|---|---|---|
 | Image | `pipeshubai/pipeshub-ai:slim` | `pipeshubai/pipeshub-ai:latest` | `pipeshubai/pipeshub-ai:slim` |
 | Embedding model | Downloaded on first use | Bundled in image (~1.3 GB extra) | Downloaded on first use |
-| Graph DB (default) | Neo4j | Neo4j | Neo4j (required) |
+| Documents (default) | PostgreSQL with `--build`, else MongoDB | PostgreSQL with `--build`, else MongoDB | MongoDB |
+| Graph DB (default) | PostgreSQL with `--build`, else Neo4j | PostgreSQL with `--build`, else Neo4j | Neo4j (required) |
 | Broker (default) | Redis Streams | Kafka + Zookeeper | Redis Streams |
 | KV store (default) | Redis | Redis | Redis |
 | Coding sandbox | Sandbox broker + egress proxy (`sandbox` profile) | Same | **Omitted** — `run_code` unavailable |
@@ -127,8 +128,27 @@ without it. Do not drop Neo4j to save RAM.
 PIPESHUB_DEPLOY_TYPE=eval ./install.sh --yes
 ```
 
-Both slim and full default to **Neo4j** for the graph DB and **Redis** for the
-KV store; the difference is the bundled embedding model and the message broker
+A new install built from source (`./install.sh --build`, or "Build from source"
+at the prompt) puts documents and the graph in **PostgreSQL**
+(`docker-compose.postgres-docstore.yml` and `docker-compose.postgres-graph.yml`,
+saved in `PIPESHUB_COMPOSE_OVERRIDES`), with **Qdrant** for vectors and **Redis**
+for the KV store and broker. The installer asks first; `PIPESHUB_STORES=classic`
+keeps MongoDB and Neo4j. These keep **MongoDB** and **Neo4j** unless
+`PIPESHUB_STORES=postgres` asks otherwise:
+
+- **Prebuilt images.** The PostgreSQL migration job is always built from the
+  checkout (`pull_policy: build`), so under a released app image it would apply
+  the checkout's schema. With `PIPESHUB_STORES=postgres`, check the repository
+  out at the release you run.
+- **Eval.** Search on eval is proven on Neo4j.
+
+These always keep MongoDB and Neo4j: a curl install (no checkout to build the
+migration job from; `PIPESHUB_STORES=postgres` stops there), an offline bundle
+(it carries no PostgreSQL or migration image), a directory that already has
+MongoDB or graph data volumes, an explicit `PIPESHUB_GRAPH_DB`, and an existing
+`.env` (`--reconfigure` included).
+
+The difference between slim and full is the bundled embedding model and the message broker
 (Redis Streams for slim, Kafka for full). ArangoDB and etcd are opt-in — choose
 them at the prompts or via `PIPESHUB_GRAPH_DB` / `PIPESHUB_KV_STORE`.
 
@@ -145,7 +165,8 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | Variable | Values | Default |
 |----------|--------|---------|
 | `PIPESHUB_DEPLOY_TYPE` | `full` \| `slim` \| `eval` | interactive |
-| `PIPESHUB_GRAPH_DB` | `arango` \| `neo4j` | per deploy type |
+| `PIPESHUB_STORES` | `postgres` (documents and graph on PostgreSQL, Qdrant, Redis) \| `classic` (MongoDB and Neo4j or ArangoDB) | `postgres` for a new install built from source, `classic` otherwise (prebuilt images, eval, curl installs, offline bundles) ([details](#deployment-types-slim-vs-full-vs-eval)); an existing `.env` keeps its stores |
+| `PIPESHUB_GRAPH_DB` | `arango` \| `neo4j` (setting it picks `classic`) | per deploy type |
 | `PIPESHUB_BROKER` | `kafka` \| `redis` | per deploy type |
 | `PIPESHUB_KV_STORE` | `etcd` \| `redis` | per deploy type |
 | `PIPESHUB_VERSION` | image tag, e.g. `latest`, `slim`, `0.7.0` | `latest` / `local` |
@@ -599,6 +620,16 @@ COMPOSE_PROFILES=graph-neo4j \
   docker compose -p pipeshub-ai up -d
 ```
 
+### PostgreSQL documents and graph (Qdrant, Redis Streams, Redis KV)
+
+What `install.sh` runs for a new install built from source (`--build`). Needs the `PG_*_PASSWORD` values in `.env` (see `env.template`):
+
+```bash
+COMPOSE_PROFILES=sandbox,postgres,postgres-migrate \
+  docker compose -f docker-compose.yml -f docker-compose.postgres-docstore.yml \
+  -f docker-compose.postgres-graph.yml -p pipeshub-ai up -d --build
+```
+
 ### Full (ArangoDB, Kafka, etcd)
 
 ```bash
@@ -631,7 +662,7 @@ docker compose -p pipeshub-ai exec -T pipeshub-ai bash
 | `broker-kafka` | Kafka + Zookeeper | `MESSAGE_BROKER=kafka` |
 | `sandbox` | sandbox image pull, `docker-socket-proxy` (the only container with the Docker socket), `sandbox-broker`, `egress-proxy`; `-f docker-compose.sandbox-legacy.yml` (`SANDBOX_MODE=docker`) lets the app reach the same proxy | `SANDBOX_MODE=broker` (slim/full); **eval omits this** |
 
-Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`.
+Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`. `docker-compose.postgres-graph.yml` (a new install built from source) removes `mongodb` and the graph servers, and the `postgres` and `postgres-migrate` profiles start PostgreSQL, PgBouncer and the migration job.
 
 > **A profile and its variable must be set together.** `COMPOSE_PROFILES` only decides
 > which containers start. Which backend the application talks to comes from the variable
@@ -647,8 +678,11 @@ Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`.
 > | `KV_STORE_TYPE` | `redis` |
 > | `MESSAGE_BROKER` | `redis` |
 >
-> `install.sh` also chooses Neo4j and writes `DATA_STORE=neo4j` into `.env`, so an install it
-> made already sets all three. A stack that runs ArangoDB must keep `DATA_STORE=arangodb`.
+> `install.sh` writes all three into `.env`, so an install it made already sets them. On the
+> classic stores it writes `DATA_STORE=neo4j`; a stack that runs ArangoDB must keep
+> `DATA_STORE=arangodb`. On PostgreSQL documents and graph (the default for a new install built
+> from source) `.env` still says `DATA_STORE=neo4j`, but `docker-compose.postgres-graph.yml` sets
+> `DATA_STORE=postgres` in the app and wins over it.
 
 ### Durable agent harness topology
 

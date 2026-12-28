@@ -163,7 +163,7 @@ _env_advice() { # args: file key
 # What the installer runs as a command, evals, decides by or puts in arithmetic. A file it loads may name one (a later line can use the value,
 # and Compose reads the file), but never sets it. installer_day2_test.sh checks this list against the script.
 _ENV_SWITCHES="BANNER_IN_CLONE CHECK_EVERY CONTAINER_HEALTHY CRASH_LOOP_THRESHOLD DESIRED_PORT DETECTED_ARANGO DETECTED_ETCD \
-DETECTED_KAFKA DETECTED_NEO4J DETECTED_POSTGRES DO_CUSTOMIZE ELAPSED ENGINES_CHECK_BROKER_AFTER_LAUNCH \
+DETECTED_KAFKA DETECTED_MONGO DETECTED_NEO4J DETECTED_POSTGRES DO_CUSTOMIZE ELAPSED ENGINES_CHECK_BROKER_AFTER_LAUNCH \
 ENGINES_ENV_CHANGED ENGINES_ONLY ENGINES_REQUESTED ENV_EXISTS ETCD_CAN_GO ETCD_COPY_PENDING \
 FLAG_ADD_CLAUDE_CODE FLAG_ALLOW_HTTP FLAG_BUILD FLAG_DELETE_POSTGRES FLAG_DISABLE_ENGINES FLAG_DOCTOR \
 FLAG_ENABLE_ENGINES FLAG_INSTALL_GVISOR FLAG_JSON FLAG_LOGS FLAG_NO_PULL FLAG_PRINT_ENV_ONLY FLAG_RECONFIGURE \
@@ -178,7 +178,7 @@ _bind_kept _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has 
 _engines_app_running _engines_broker_registry_differs _engines_broker_release_differs _engines_broker_started \
 _engines_migrated _engines_plane_changed _engines_plane_down _engines_proxy_has_token _ep _ep_max _ep_port \
 _has_arango _has_neo4j _heal_wait _healed_deadline _is_tty _keep_pg _le_export _llm_mem_mb _mem_bytes \
-_mongo_restarts _neo4j_heap_init _neo4j_heap_max _spin _val _vm_mb at available_mb bad base base_count began bytes \
+_mongo_restarts _neo4j_heap_init _neo4j_heap_max _pg_default_ok _spin _stores_new _val _vm_mb at available_mb bad base base_count began bytes \
 count cp cpus derived distinct do_backup docker_ok elapsed every floor_mb found free from from_minor guessed have hex \
 hops how i key label left length limit_mb line llm llm_mb lo mark marked_here mb mongo_tuned n need next ok poll rc \
 reply rerank restarts rocksdb since skip st started status target target_minor text timeout took total wait waited x y MONGO_CONVERT_WAIT_SECS deadline"
@@ -342,7 +342,7 @@ if [[ $EUID -ne 0 ]] && \
     # sudo resets the environment, so every setting read below that is set here is named to keep. --preserve-env=list, not
     # `sudo env NAME=value`: it keeps the values off sudo's logged command line and also works where sudo allows only this script.
     _keep=""
-    for _v in PIPESHUB_DEPLOY_TYPE PIPESHUB_GRAPH_DB PIPESHUB_BROKER PIPESHUB_KV_STORE PIPESHUB_VERSION PIPESHUB_IMAGE_SOURCE \
+    for _v in PIPESHUB_DEPLOY_TYPE PIPESHUB_STORES PIPESHUB_GRAPH_DB PIPESHUB_BROKER PIPESHUB_KV_STORE PIPESHUB_VERSION PIPESHUB_IMAGE_SOURCE \
               PIPESHUB_NO_PULL PIPESHUB_PORT PIPESHUB_PROJECT PIPESHUB_PUBLIC_URL PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES \
               PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES PIPESHUB_DATA_DIR PIPESHUB_WEB_FETCH_VIA_PROXY HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
               APP_MEMSWAP_LIMIT APP_VERSION GIT_COMMIT IMAGE_TAG DEPLOY_TYPE DATA_STORE KV_STORE_TYPE MESSAGE_BROKER \
@@ -736,24 +736,30 @@ SAVED_COMPOSE_PATH_SEPARATOR="$(_unquote "$(_saved_env_val COMPOSE_PATH_SEPARATO
 # Every compose call reads docker-compose.yml plus the files listed in
 # PIPESHUB_COMPOSE_OVERRIDES (colon-separated; relative paths start here). Every later
 # choice of files starts from BASE_COMPOSE_FILES, so none of them drops the overrides.
-BASE_COMPOSE_FILES=(-f "$COMPOSE_FILE")
-if [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]]; then
-  IFS=':' read -r -a _compose_overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"
-  for _override in "${_compose_overrides[@]}"; do
-    [[ -n "$_override" ]] || continue
-    if [[ ! -f "$_override" ]]; then
-      # Stopping needs no file of the stack: `down --remove-orphans` removes its containers and keeps every volume.
-      $_STOP_ONLY || die "PIPESHUB_COMPOSE_OVERRIDES: $_override not found. If it is no longer used, remove it from the PIPESHUB_COMPOSE_OVERRIDES line of ${ENV_FILE}."
-      warn "PIPESHUB_COMPOSE_OVERRIDES: $_override not found; stopping without it."
-      continue
-    fi
-    BASE_COMPOSE_FILES+=(-f "$_override")
-  done
-fi
-COMPOSE_FILES=("${BASE_COMPOSE_FILES[@]}")
-# The same files, as the hints print them for an operator to paste: each shell-quoted, so a path with a space stays one.
-COMPOSE_FILES_SHOWN="$(printf '%q ' "${BASE_COMPOSE_FILES[@]}")"
-COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
+# Run again by the wizard when it picks the store overrides of a new install.
+use_compose_overrides() {
+  local override
+  local -a overrides=()
+  BASE_COMPOSE_FILES=(-f "$COMPOSE_FILE")
+  if [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]]; then
+    IFS=':' read -r -a overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"
+    for override in "${overrides[@]}"; do
+      [[ -n "$override" ]] || continue
+      if [[ ! -f "$override" ]]; then
+        # Stopping needs no file of the stack: `down --remove-orphans` removes its containers and keeps every volume.
+        $_STOP_ONLY || die "PIPESHUB_COMPOSE_OVERRIDES: $override not found. If it is no longer used, remove it from the PIPESHUB_COMPOSE_OVERRIDES line of ${ENV_FILE}."
+        warn "PIPESHUB_COMPOSE_OVERRIDES: $override not found; stopping without it."
+        continue
+      fi
+      BASE_COMPOSE_FILES+=(-f "$override")
+    done
+  fi
+  COMPOSE_FILES=("${BASE_COMPOSE_FILES[@]}")
+  # The same files, as the hints print them for an operator to paste: each shell-quoted, so a path with a space stays one.
+  COMPOSE_FILES_SHOWN="$(printf '%q ' "${BASE_COMPOSE_FILES[@]}")"
+  COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
+}
+use_compose_overrides
 DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"
 APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
 # Written by --ca-cert and kept, so later runs and upgrades still trust the CA.
@@ -928,7 +934,12 @@ Options:
 
 Environment overrides (bypass prompts in CI):
   PIPESHUB_DEPLOY_TYPE   full | slim | eval
-  PIPESHUB_GRAPH_DB      arango | neo4j
+  PIPESHUB_STORES        postgres | classic  (a new install's stores. postgres: documents and graph on PostgreSQL,
+                         vectors on Qdrant, key-value store and broker on Redis; the default for a build from
+                         source (--build). classic: MongoDB and Neo4j or ArangoDB; the default for prebuilt images
+                         and eval. A curl install, an offline bundle, a directory with MongoDB or graph data
+                         volumes and an existing .env always keep theirs)
+  PIPESHUB_GRAPH_DB      arango | neo4j  (classic stores only)
   PIPESHUB_BROKER        kafka | redis
   PIPESHUB_KV_STORE      etcd | redis
   PIPESHUB_IMAGE_SOURCE  prebuilt | local  (default: prebuilt)
@@ -1916,6 +1927,22 @@ no_broker_override() { pg_only_override || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" 
 # the installer's maintenance of it, even with its old volume still there.
 external_store_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *"docker-compose.external-$1.yml"* ]]; } # args: store
 
+# Documents and graph on PostgreSQL, vectors on Qdrant, key-value store and broker on Redis: what a new install built from source
+# runs unless it asks for MongoDB and a graph server (PIPESHUB_STORES=classic). The migration job is built from
+# backend/db/Dockerfile, which a curl install lacks, so that one keeps MongoDB and Neo4j.
+PG_STORES_OVERRIDES="docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml"
+pg_stores_buildable() { [[ -f "${SCRIPT_DIR}/../../backend/db/Dockerfile" ]]; }
+# Overrides that already say where documents or the graph live: the installer then adds no store override of its own.
+store_layout_override() {
+  case "${PIPESHUB_COMPOSE_OVERRIDES:-}" in
+    *docker-compose.postgres-only.yml*|*docker-compose.postgres-docstore.yml*|*docker-compose.postgres-graph.yml*) return 0 ;;
+    *docker-compose.docstore-shadow.yml*|*docker-compose.external-mongodb.yml*|*docker-compose.external-neo4j.yml*) return 0 ;;
+  esac
+  return 1
+}
+pg_graph_override() { pg_only_override || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-graph.yml* ]]; }
+pg_docstore_override() { pg_only_override || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ]]; }
+
 # Said on every launch while a store is on the operator's server and its bundled volume is still here: nothing is copied.
 # Not only in the run that moves it: .env naming the file is no sign of an earlier launch (--print-env-only saves it and
 # launches nothing, --stop leaves no container to ask). Removing the volume ends it.
@@ -2213,7 +2240,8 @@ derive_compose_profiles() {
   local p=()
   # docker-compose.postgres-only.yml removes these stores, so it needs none of their profiles.
   if [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" != *docker-compose.postgres-only.yml* ]]; then
-    case "${DATA_STORE:-}" in
+    # docker-compose.postgres-graph.yml removes the graph servers: DATA_STORE in .env names no service that runs.
+    [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-graph.yml* ]] || case "${DATA_STORE:-}" in
       arangodb) p+=("graph-arango") ;;
       neo4j)    p+=("graph-neo4j") ;;
     esac
@@ -5801,6 +5829,7 @@ if ! ${SKIP_WIZARD:-false}; then
   }
 
   DETECTED_ARANGO=false; DETECTED_NEO4J=false; DETECTED_ETCD=false; DETECTED_KAFKA=false; DETECTED_POSTGRES=false
+  DETECTED_MONGO=false
 
   if volume_exists "${PROJECT_NAME}_arango_data"; then
     DETECTED_ARANGO=true
@@ -5822,23 +5851,71 @@ if ! ${SKIP_WIZARD:-false}; then
     DETECTED_POSTGRES=true
     success "Found existing PostgreSQL volume: ${PROJECT_NAME}_postgres_data"
   fi
+  if volume_exists "${PROJECT_NAME}_mongodb_data"; then
+    DETECTED_MONGO=true
+    success "Found existing MongoDB volume: ${PROJECT_NAME}_mongodb_data"
+  fi
   if ! $DETECTED_ARANGO && ! $DETECTED_NEO4J && ! $DETECTED_POSTGRES; then
     info "No existing graph database volumes found — starting fresh."
   fi
+
+  # ── 5b. DATA STORES ─────────────────────────────────────────────────────────
+  # Only a new install gets the PostgreSQL default: an existing one (--reconfigure) keeps the stores its data is in, and a
+  # MongoDB or graph volume here is data that PostgreSQL would not see.
+  STORES_CHOICE="${PIPESHUB_STORES:-}"
+  case "$STORES_CHOICE" in ""|postgres|classic) ;; *) die "PIPESHUB_STORES must be postgres or classic, not '${STORES_CHOICE}'." ;; esac
+  # A graph server named in the environment asks for the classic stores.
+  [[ -n "$STORES_CHOICE" || -z "${PIPESHUB_GRAPH_DB:-}" ]] || STORES_CHOICE=classic
+  _stores_new=false
+  { ! $ENV_EXISTS || $INSTALL_SEPARATE; } && _stores_new=true
+  if store_layout_override; then
+    [[ -z "$STORES_CHOICE" ]] || warn "PIPESHUB_STORES is ignored: PIPESHUB_COMPOSE_OVERRIDES already says where the stores are."
+    STORES_CHOICE=""
+  elif ! $_stores_new; then
+    [[ -z "$STORES_CHOICE" ]] || warn "PIPESHUB_STORES is ignored: an existing install keeps its stores (scripts/migrate-to-postgres.sh moves the document store)."
+    STORES_CHOICE=""
+  elif [[ -n "$OFFLINE_BUNDLE" ]]; then
+    [[ "$STORES_CHOICE" != postgres ]] \
+      || die "PIPESHUB_STORES=postgres needs the PostgreSQL and migration images, which the offline bundle does not carry."
+    STORES_CHOICE=classic
+  elif ! pg_stores_buildable; then
+    [[ "$STORES_CHOICE" != postgres ]] \
+      || die "PIPESHUB_STORES=postgres builds the migration job from backend/db/Dockerfile, which is missing here: run the installer from a repository checkout."
+    STORES_CHOICE=classic
+  elif $DETECTED_MONGO || $DETECTED_NEO4J || $DETECTED_ARANGO; then
+    [[ "$STORES_CHOICE" != postgres ]] \
+      || die "PIPESHUB_STORES=postgres would start on an empty PostgreSQL beside the MongoDB or graph data volumes of project ${PROJECT_NAME}, which it does not read. Remove those volumes (./install.sh --uninstall) or install under another PIPESHUB_PROJECT."
+    info "Keeping MongoDB and the graph database: this project already has their data volumes."
+    STORES_CHOICE=classic
+  fi
+  # Asked, and applied, once the deployment type and the image source are known: eval and prebuilt images keep Neo4j unless asked.
+  _pg_default_ok=false
+  [[ "$STORES_CHOICE" == classic ]] || ! $_stores_new || store_layout_override || _pg_default_ok=true
+  # The store lines of the menu below: what the overrides set, else what a new install gets.
+  _graph_label="Neo4j"; _eval_graph_label="Neo4j"; _kv_label="Redis"; _broker_label="Redis Streams"
+  if pg_graph_override || { $_pg_default_ok && [[ "$STORES_CHOICE" == postgres ]]; }; then
+    _graph_label="PostgreSQL"; _eval_graph_label="PostgreSQL"
+  elif $_pg_default_ok && { $FLAG_BUILD || [[ "${PIPESHUB_IMAGE_SOURCE:-}" == local ]]; }; then
+    _graph_label="PostgreSQL"
+  elif $_pg_default_ok; then
+    _graph_label="PostgreSQL if built from source, else Neo4j"
+  fi
+  if pg_only_override; then _kv_label="PostgreSQL"; _broker_label="PostgreSQL"; fi
 
   # ── 6. DEPLOYMENT TYPE ──────────────────────────────────────────────────────
   header "Deployment type"
 
   printf "\n  ${BOLD}Choose a deployment type:${RESET}\n\n"
   printf "  ${GREEN}[1] Slim${RESET}  — Smaller image (model downloads on first use), fewer containers.\n"
-  printf "         Broker: Redis Streams  |  KV store: Redis  |  Graph: Neo4j  |  Sandbox: yes\n"
+  printf "         Broker: %s  |  KV store: %s  |  Graph: %s  |  Sandbox: yes\n" "$_broker_label" "$_kv_label" "$_graph_label"
   printf "         Recommended for: laptops, low-resource servers.\n\n"
   printf "  [2] Full  — Larger image with the embedding model bundled.\n"
-  printf "         Broker: Redis Streams (Kafka kept if already installed)  |  KV store: Redis  |  Graph: Neo4j  |  Sandbox: yes\n"
+  printf "         Broker: %s  |  KV store: %s  |  Graph: %s  |  Sandbox: yes\n" \
+    "$(pg_only_override && echo PostgreSQL || echo "Redis Streams (Kafka kept if already installed)")" "$_kv_label" "$_graph_label"
   printf "         Recommended for: production servers, air-gapped deployments.\n\n"
   printf "  [3] Eval  — Slim image without the coding-sandbox pull or Slack bot.\n"
-  printf "         Broker: Redis Streams  |  KV store: Redis  |  Graph: Neo4j  |  Sandbox: no\n"
-  printf "         Neo4j stays (search ACLs live there). run_code is unavailable.\n"
+  printf "         Broker: %s  |  KV store: %s  |  Graph: %s  |  Sandbox: no\n" "$_broker_label" "$_kv_label" "$_eval_graph_label"
+  printf "         %s stays (search ACLs live there). run_code is unavailable.\n" "$_eval_graph_label"
   printf "         Recommended for: 8 GB-class laptops, MCP search/ask demos.\n\n"
 
   if [[ -n "${PIPESHUB_DEPLOY_TYPE:-}" ]]; then
@@ -5876,7 +5953,7 @@ if ! ${SKIP_WIZARD:-false}; then
   case "$(saved_store MESSAGE_BROKER)" in redis) DEFAULT_BROKER="redis" ;; kafka) DEFAULT_BROKER="kafka" ;; esac
   case "$(saved_store KV_STORE_TYPE)" in [Rr][Ee][Dd][Ii][Ss]) DEFAULT_KV="redis" ;; [Ee][Tt][Cc][Dd]) DEFAULT_KV="etcd" ;; esac
 
-  if [[ "$DEPLOY_TYPE" == "eval" && "$DEFAULT_GRAPH" != "neo4j" ]]; then
+  if [[ "$DEPLOY_TYPE" == "eval" && "$DEFAULT_GRAPH" != "neo4j" ]] && ! pg_graph_override; then
     warn "Eval requires Neo4j (search ACLs live in the graph). Using neo4j instead of $DEFAULT_GRAPH."
     DEFAULT_GRAPH="neo4j"
   fi
@@ -5964,6 +6041,38 @@ if ! ${SKIP_WIZARD:-false}; then
     fi
   fi
 
+  if $_pg_default_ok; then
+    if [[ "$DEPLOY_TYPE" == eval && -z "$STORES_CHOICE" ]]; then
+      # Search on eval is proven on Neo4j only (ADVANCED_DEPLOYMENT.md); PIPESHUB_STORES=postgres asks for PostgreSQL anyway.
+      STORES_CHOICE=classic
+      info "Eval keeps MongoDB and Neo4j. PIPESHUB_STORES=postgres puts documents and graph on PostgreSQL."
+    elif [[ "$IMAGE_SOURCE" != local && -z "$STORES_CHOICE" ]]; then
+      # The migration job is always built from this checkout (pull_policy: build): under a released app image it would
+      # apply whatever schema the checkout holds.
+      STORES_CHOICE=classic
+      info "Prebuilt images keep MongoDB and Neo4j. --build, or PIPESHUB_STORES=postgres, puts documents and graph on PostgreSQL."
+    elif [[ -z "$STORES_CHOICE" ]]; then
+      STORES_CHOICE=postgres
+      if ! $FLAG_YES; then
+        header "Data stores"
+        printf "\n  ${GREEN}[1] postgres${RESET} — Documents and graph in PostgreSQL; vectors in Qdrant; KV store and broker in Redis.\n"
+        printf "  [2] classic  — Documents in MongoDB; graph in Neo4j or ArangoDB; vectors in Qdrant; KV store and broker in Redis.\n"
+        prompt_choice STORES_CHOICE "Data stores?" postgres postgres classic
+      fi
+    fi
+    if [[ "$STORES_CHOICE" == postgres && "$IMAGE_SOURCE" != local ]]; then
+      warn "The migration job is built from this checkout: check it out at the release the images run (${IMAGE_TAG:-latest}), or PostgreSQL gets the checkout's schema."
+    fi
+    if [[ "$STORES_CHOICE" == postgres ]]; then
+      PIPESHUB_COMPOSE_OVERRIDES="$(merge_compose_overrides "$PG_STORES_OVERRIDES" "${PIPESHUB_COMPOSE_OVERRIDES:-}")"
+      use_compose_overrides
+      [[ ! -f "$CA_COMPOSE_FILE" ]] || COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")
+      COMPOSE_FILES_SHOWN="$(printf '%q ' "${COMPOSE_FILES[@]}")"
+      COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
+      info "Documents and graph on PostgreSQL (${PG_STORES_OVERRIDES//:/, }). PIPESHUB_STORES=classic keeps MongoDB and Neo4j."
+    fi
+  fi
+
   # ── 8. COMPONENT SELECTION ──────────────────────────────────────────────────
   header "Component selection"
 
@@ -5971,10 +6080,21 @@ if ! ${SKIP_WIZARD:-false}; then
   BROKER="${PIPESHUB_BROKER:-}"
   KV_STORE="${PIPESHUB_KV_STORE:-}"
 
-  if [[ -z "$GRAPH_DB" ]] && [[ -z "$BROKER" ]] && [[ -z "$KV_STORE" ]]; then
+  # What an override fixes is shown as it is and not asked: the app runs it whatever .env says.
+  _graph_fixed=""; _docs_shown="mongodb"
+  if pg_only_override; then _graph_fixed="postgres (docker-compose.postgres-only.yml)"
+  elif pg_graph_override; then _graph_fixed="postgres (docker-compose.postgres-graph.yml)"; fi
+  if pg_only_override; then _docs_shown="postgres (docker-compose.postgres-only.yml)"
+  elif pg_docstore_override; then _docs_shown="postgres (docker-compose.postgres-docstore.yml)"; fi
+
+  if pg_only_override; then
+    GRAPH_DB="$DEFAULT_GRAPH"; BROKER="$DEFAULT_BROKER"; KV_STORE="$DEFAULT_KV"
+    info "docker-compose.postgres-only.yml puts documents, graph, vectors, KV store and broker on PostgreSQL: nothing to choose."
+  elif [[ -z "$GRAPH_DB" ]] && [[ -z "$BROKER" ]] && [[ -z "$KV_STORE" ]]; then
     if ! $FLAG_YES; then
       printf "\n  ${BOLD}Default configuration for '%s':${RESET}\n" "$DEPLOY_TYPE"
-      printf "    Graph DB : %s\n" "$DEFAULT_GRAPH"
+      printf "    Documents: %s\n" "$_docs_shown"
+      printf "    Graph DB : %s\n" "${_graph_fixed:-$DEFAULT_GRAPH}"
       printf "    Broker   : %s\n" "$DEFAULT_BROKER"
       printf "    KV store : %s\n\n" "$DEFAULT_KV"
       printf "  [1] Use defaults (recommended)\n"
@@ -5987,10 +6107,14 @@ if ! ${SKIP_WIZARD:-false}; then
     fi
 
     if $DO_CUSTOMIZE; then
-      printf "\n  ${BOLD}Graph database:${RESET}\n"
-      printf "  neo4j    — graph-first DB, lighter footprint, plugin ecosystem.\n"
-      printf "  arango   — multi-model (graph + document + KV), strong OSS edition.\n"
-      prompt_choice GRAPH_DB "Graph DB?" "$DEFAULT_GRAPH" "neo4j" "arango"
+      if [[ -n "$_graph_fixed" ]]; then
+        GRAPH_DB="$DEFAULT_GRAPH"
+      else
+        printf "\n  ${BOLD}Graph database:${RESET}\n"
+        printf "  neo4j    — graph-first DB, lighter footprint, plugin ecosystem.\n"
+        printf "  arango   — multi-model (graph + document + KV), strong OSS edition.\n"
+        prompt_choice GRAPH_DB "Graph DB?" "$DEFAULT_GRAPH" "neo4j" "arango"
+      fi
 
       printf "\n  ${BOLD}Message broker:${RESET}\n"
       printf "  redis  — Redis Streams; no extra containers, lower overhead.\n"
@@ -6008,7 +6132,8 @@ if ! ${SKIP_WIZARD:-false}; then
     GRAPH_DB="${GRAPH_DB:-$DEFAULT_GRAPH}"
     BROKER="${BROKER:-$DEFAULT_BROKER}"
     KV_STORE="${KV_STORE:-$DEFAULT_KV}"
-    info "Using component overrides: graph=$GRAPH_DB broker=$BROKER kv=$KV_STORE"
+    [[ -z "$_graph_fixed" || -z "${PIPESHUB_GRAPH_DB:-}" ]] || warn "PIPESHUB_GRAPH_DB is ignored: the graph is on ${_graph_fixed}."
+    info "Using component overrides: graph=${_graph_fixed:-$GRAPH_DB} broker=$BROKER kv=$KV_STORE"
   fi
 
   # The security profile and the harness switch decide defaults below (code execution, the bind address, the key).
@@ -6022,7 +6147,7 @@ if ! ${SKIP_WIZARD:-false}; then
   PROFILES=()
   # docker-compose.postgres-only.yml removes these stores, so it needs none of their profiles.
   if ! pg_only_override; then
-    case "$GRAPH_DB" in
+    pg_graph_override || case "$GRAPH_DB" in
       arango*) PROFILES+=("graph-arango") ;;
       neo4j*)  PROFILES+=("graph-neo4j") ;;
     esac
@@ -6988,6 +7113,9 @@ fi
 _pg_graph=""
 [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-graph.yml* ]] && _pg_graph="postgres (docker-compose.postgres-graph.yml)"
 _graph_db="${_pg_graph:-${DATA_STORE:-(unset)}}"
+_docs_db="mongodb"
+[[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ]] && _docs_db="postgres (docker-compose.postgres-docstore.yml)"
+printf "  %-22s %s\n" "Documents:"     "${_pg_only:-$_docs_db}"
 printf "  %-22s %s\n" "Graph DB:"      "${_pg_only:-$_graph_db}"
 printf "  %-22s %s\n" "KV store:"      "${_kv_shown:-${KV_STORE_TYPE:-redis}}"
 printf "  %-22s %s\n" "Broker:"        "${_broker_shown:-${MESSAGE_BROKER:-redis}}"

@@ -1909,6 +1909,68 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
   done
 )
 
+# A new install built from a repository checkout puts documents and graph on PostgreSQL (the docstore and graph overrides), with
+# Qdrant and Redis kept; a curl install, prebuilt images, eval, PIPESHUB_STORES=classic and an existing .env keep MongoDB and Neo4j.
+(
+  root="$TMP_ROOT/pg-default"; work="$root/deployment/docker-compose"; mkdir -p "$work" "$root/backend/db"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR"/docker-compose.yml "$COMPOSE_DIR"/docker-compose.postgres-*.yml "$COMPOSE_DIR/docker-compose.https.yml" "$COMPOSE_DIR/env.template" "$work/"
+  # A checkout as a local build reads it: the app's and the migration job's Dockerfiles.
+  mkdir -p "$work/postgres"; : >"$root/Dockerfile"; : >"$root/backend/db/Dockerfile"
+  pg_files="docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml"
+  fresh() { rm -f "$work/.env"; (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_STORES -u PIPESHUB_DEPLOY_TYPE \
+    PIPESHUB_IMAGE_SOURCE=local "$@" bash ./install.sh --yes --print-env-only 2>&1); }
+  saved() { grep "^$1=" "$work/.env" 2>/dev/null || true; }
+
+  out="$(fresh)"
+  check_exact "a checkout's new install saves the PostgreSQL store overrides" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}"
+  check "and starts PostgreSQL and its migration job" "$(saved COMPOSE_PROFILES)" "postgres,postgres-migrate"
+  check_exact "and no graph server profile" "$(saved COMPOSE_PROFILES | grep -cE 'graph-(neo4j|arango)')" "0"
+  check "the summary names PostgreSQL for documents" "$(printf '%s\n' "$out" | tr -s ' ')" " Documents: postgres (docker-compose.postgres-docstore.yml)"
+  check "and for the graph" "$(printf '%s\n' "$out" | tr -s ' ')" " Graph DB: postgres (docker-compose.postgres-graph.yml)"
+  check "the deployment menu names the PostgreSQL graph" "$out" "Graph: PostgreSQL"
+  check_exact "Redis stays the KV store" "$(saved KV_STORE_TYPE)" "KV_STORE_TYPE=redis"
+  check_exact "and the broker" "$(saved MESSAGE_BROKER)" "MESSAGE_BROKER=redis"
+
+  out="$(fresh PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml)"
+  check_exact "a given override is layered after the store overrides" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}:docker-compose.https.yml"
+
+  fresh PIPESHUB_STORES=classic >/dev/null
+  check_exact "PIPESHUB_STORES=classic saves no store override" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+  check "and keeps Neo4j" "$(saved COMPOSE_PROFILES)" "graph-neo4j"
+
+  out="$(fresh PIPESHUB_IMAGE_SOURCE=prebuilt)"
+  check_exact "prebuilt images keep MongoDB and Neo4j: the migration job would carry the checkout's schema" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+  check "and say how to ask for PostgreSQL" "$out" "PIPESHUB_STORES=postgres"
+  out="$(fresh PIPESHUB_IMAGE_SOURCE=prebuilt PIPESHUB_STORES=postgres)"
+  check_exact "prebuilt with PIPESHUB_STORES=postgres saves the store overrides" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}"
+  check "and warns that the migration job follows the checkout" "$out" "built from this checkout"
+
+  fresh PIPESHUB_GRAPH_DB=arango >/dev/null
+  check_exact "PIPESHUB_GRAPH_DB picks the classic stores" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+  check "with the graph server it names" "$(saved COMPOSE_PROFILES)" "graph-arango"
+
+  out="$(fresh PIPESHUB_DEPLOY_TYPE=eval)"
+  check_exact "eval keeps MongoDB and Neo4j" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+  check "and says how to ask for PostgreSQL" "$out" "PIPESHUB_STORES=postgres"
+  fresh PIPESHUB_DEPLOY_TYPE=eval PIPESHUB_STORES=postgres >/dev/null
+  check_exact "eval with PIPESHUB_STORES=postgres saves the store overrides" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=${pg_files}"
+
+  # --reconfigure of an install on MongoDB and Neo4j keeps them.
+  fresh PIPESHUB_STORES=classic >/dev/null
+  (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_STORES bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
+  check_exact "--reconfigure keeps an install's MongoDB and Neo4j" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+
+  out="$(fresh PIPESHUB_STORES=mongo)" && fail "an unknown PIPESHUB_STORES stops the run" || pass "an unknown PIPESHUB_STORES stops the run"
+
+  # No checkout: the migration job cannot be built, so a curl install keeps MongoDB and Neo4j.
+  rm "$root/backend/db/Dockerfile"
+  fresh >/dev/null
+  check_exact "an install with no checkout saves no store override" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
+  out="$(fresh PIPESHUB_STORES=postgres)" && fail "PIPESHUB_STORES=postgres with no checkout stops the run" \
+    || check "PIPESHUB_STORES=postgres with no checkout stops the run" "$out" "backend/db/Dockerfile"
+)
+
 # A data volume whose password .env does not have (a second directory, a lost .env): a new password would not open it and
 # would take down the install that uses it, so the run stops before anything is written.
 (
@@ -2491,7 +2553,7 @@ check "refresh target honours the pinned tag" "$inner" '_APP_IMAGE="${APP_IMAGE_
 check "app image repository defaults to pipeshubai/pipeshub-ai" "$inner" 'DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"'
 check "and PIPESHUB_IMAGE replaces the default" "$inner" 'APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"'
 check "compose app image follows PIPESHUB_IMAGE" "$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")" 'image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}'
-check "extra compose files are read from PIPESHUB_COMPOSE_OVERRIDES" "$inner" 'read -r -a _compose_overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"'
+check "extra compose files are read from PIPESHUB_COMPOSE_OVERRIDES" "$inner" 'read -r -a overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"'
 check "image and overrides are saved in .env" "$inner" 'printf '"'"'PIPESHUB_COMPOSE_OVERRIDES=%s\n'"'"' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$_ENV_STAGE"'
 check "later runs read the saved image" "$inner" 'PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"'
 check "an extra env file may not repeat an installer key" "$inner" 'which the installer already writes'
