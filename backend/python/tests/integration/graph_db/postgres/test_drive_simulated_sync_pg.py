@@ -22,6 +22,7 @@ from tests.integration.graph_permissions.connectors.test_drive_reindex_beside_sy
 )
 from tests.integration.graph_permissions.connectors.test_foreign_drive_simulated_sync import (  # noqa: F401
     graph,
+    partnership,
     sim,
     test_a_file_shared_with_a_person_who_is_no_member_follows_its_folder,
     test_a_file_that_moves_below_a_limited_folder_during_a_sync_stays_there_for_later_readers,
@@ -29,6 +30,7 @@ from tests.integration.graph_permissions.connectors.test_foreign_drive_simulated
     test_a_leaver_who_was_gone_from_the_directory_comes_back,
     test_a_member_who_leaves_the_orgs_own_drive,
     test_a_share_taken_back_in_the_orgs_own_drive,
+    test_what_one_orgs_sync_moves_asks_about_or_waits_for_changes_nothing_in_the_other,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
