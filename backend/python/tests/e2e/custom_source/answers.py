@@ -120,11 +120,11 @@ class Answers:
             tries = CHAT_TRIES if how == "chat" else 1  # a model sometimes leaves the answer out
             for _ in range(tries):
                 seen = self._look(look, name, entry)
+                self._leaks_nothing(name, how, seen)  # every try: one that is asked again is not forgotten
                 if seen.reply.status == 200 and self._shows(how, seen, entry):
                     break
             else:
                 raise AssertionError(f"{name} should find {entry.title} by {how}: {seen.reply.status} {seen.reply.text[:600]}")
-            self._leaks_nothing(name, how, seen)
 
     def finds_nothing(self, name: str, entry: Entry, ways: dict[str, Way] | None = None) -> None:
         """Nor any hint that there is something: a direct link answers exactly as one that never existed."""

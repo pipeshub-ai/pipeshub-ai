@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 
 import evidence
 import pytest
+from answers import Seen
 from orgs import NotOurOrg, check_ours, open_org, save
-from people import ServerTrouble
+from people import Reply, ServerTrouble
 from published import Drift
 from standin import Standin, Stop
 
@@ -34,6 +35,15 @@ def test_a_leak_is_noticed_wherever_it_is(way: str, world: World, standin: Stand
     standin.leak = {way}
     with pytest.raises(AssertionError, match="LEAK|may not read"):
         world.answers.compare(deep=True)
+
+
+def test_a_leak_in_a_try_that_was_asked_again_is_noticed(world: World) -> None:
+    note = world.crm.entry("note", "Plan", only=("dana", "bob"))
+    hidden = world.crm.entry("note", "Salaries", only=("dana",))
+    world.push.entries(note, hidden)
+    replies = iter([Reply(200, hidden.word), Reply(200, note.code)])
+    with pytest.raises(AssertionError, match="LEAK"):
+        world.answers.finds("bob", note, {"chat": lambda *_: Seen(next(replies), ())})
 
 
 def test_a_leak_between_two_orgs_is_noticed(world: World, install: Install, standin: Standin) -> None:
