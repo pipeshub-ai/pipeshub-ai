@@ -35,7 +35,6 @@ import {
   sessionToken,
 } from '../../helpers/session-only-http';
 import http from 'http';
-import * as redisMode from '../../../src/libs/services/redis.service';
 import { NoRedisProvider } from '../../../src/libs/services/redis/noRedisProvider';
 import { redisConnectionConfigFromHostPort } from '../../../src/libs/services/redis/connectionConfig';
 
@@ -123,8 +122,15 @@ describe('a push token outside the marked routes', () => {
       ),
     );
     (service as any).sessionRefusal = sinon.stub().resolves(null);
-    sinon.stub(redisMode, 'usesInProcessCache').returns(true);
-    service.initialize(server);
+    // Set, not stubbed: another test file may have loaded the module a second time.
+    const mode = process.env.REDIS_MODE;
+    process.env.REDIS_MODE = 'inprocess';
+    try {
+      service.initialize(server);
+    } finally {
+      if (mode === undefined) delete process.env.REDIS_MODE;
+      else process.env.REDIS_MODE = mode;
+    }
     try {
       const handshake = (token: string) =>
         new Promise<unknown>((resolve) => {
