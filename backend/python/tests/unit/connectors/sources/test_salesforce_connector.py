@@ -102,6 +102,7 @@ def _make_mock_deps():
     mock_tx.delete_edge = AsyncMock()
     mock_tx.batch_create_edges = AsyncMock()
     mock_tx.get_nodes_by_field_in = AsyncMock(return_value=[])
+    mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "records/above"}])
     mock_tx.get_all_orgs = AsyncMock(return_value=[])
     mock_tx.batch_upsert_orgs = AsyncMock()
     mock_tx.batch_upsert_people = AsyncMock()
@@ -3565,7 +3566,7 @@ class TestSyncFiles:
             {
                 "ContentDocumentId": "doc-1",
                 "LinkedEntityId": "opp-1",
-                "LinkedEntity": {"Type": "Opportunity"},
+                "LinkedEntity": {"Type": "Opportunity"}, "ContentDocument": {"SharingPrivacy": "N"},
             }
         ])
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
@@ -7547,7 +7548,7 @@ class TestSyncFilesEmailChainRemaining:
             [[{
                 "ContentDocumentId": self.DOC_ID,
                 "LinkedEntityId": self.EMAIL_ID,
-                "LinkedEntity": {"Type": "EmailMessage"},
+                "LinkedEntity": {"Type": "EmailMessage"}, "ContentDocument": {"SharingPrivacy": "N"},
             }]],
             [[{"Id": self.EMAIL_ID, "ActivityId": self.TASK_ID}]],
         )
@@ -8415,7 +8416,7 @@ class TestSyncFilesAccountAndManualSync:
         connector._soql_query_paginated = _mock_pages([{
             "ContentDocumentId": self.DOC_ID,
             "LinkedEntityId": self.ACC_ID,
-            "LinkedEntity": {"Type": "Account"},
+            "LinkedEntity": {"Type": "Account"}, "ContentDocument": {"SharingPrivacy": "N"},
         }])
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
 
@@ -8704,7 +8705,7 @@ class TestSyncFilesSkipInvalidLinks:
         connector._soql_query_paginated = _mock_pages([{
             "ContentDocumentId": None,
             "LinkedEntityId": "006000000000001AAA",
-            "LinkedEntity": {"Type": "Opportunity"},
+            "LinkedEntity": {"Type": "Opportunity"}, "ContentDocument": {"SharingPrivacy": "N"},
         }])
         file_row = SalesforceContentVersion(
             ContentDocumentId=self.DOC_ID,
@@ -9872,11 +9873,11 @@ class TestCoverageFinalPush:
         mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_from": "records/deal-1"}])
         connector._soql_query_paginated = _sequenced_pages(
             [[
-                {"ContentDocumentId": doc_id, "LinkedEntityId": None, "LinkedEntity": {"Type": "Account"}},
-                {"ContentDocumentId": doc_id, "LinkedEntityId": opp_id, "LinkedEntity": {"Type": "Opportunity"}},
-                {"ContentDocumentId": doc_id, "LinkedEntityId": acc_id, "LinkedEntity": {"Type": "Account"}},
-                {"ContentDocumentId": doc_id, "LinkedEntityId": email_id, "LinkedEntity": {"Type": "EmailMessage"}},
-                {"ContentDocumentId": doc_id, "LinkedEntityId": "02s000000000002AAA", "LinkedEntity": {"Type": "EmailMessage"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": None, "LinkedEntity": {"Type": "Account"}, "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": opp_id, "LinkedEntity": {"Type": "Opportunity"}, "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": acc_id, "LinkedEntity": {"Type": "Account"}, "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": email_id, "LinkedEntity": {"Type": "EmailMessage"}, "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": "02s000000000002AAA", "LinkedEntity": {"Type": "EmailMessage"}, "ContentDocument": {"SharingPrivacy": "N"}},
             ]],
             [[{"Id": email_id, "ActivityId": task_id}]],
         )

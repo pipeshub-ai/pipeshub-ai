@@ -57,8 +57,12 @@ TASK_SOQL = (
     "What.Type, OwnerId, TaskSubtype, Owner.Name, Owner.Email, CreatedBy.Name, CreatedBy.Email, "
     "CreatedDate, LastModifiedDate, SystemModstamp FROM Task"
 )
-# The file step reads each file's links with this select and a WHERE of its own.
-FILE_LINKS_SELECT = "SELECT ContentDocumentId, LinkedEntityId, LinkedEntity.Type FROM ContentDocumentLink"
+# The file step reads each file's links with this select and a WHERE of its own: the records it is on, the people it was
+# shared with, its owner, and whether it is private on those records.
+FILE_LINKS_SELECT = (
+    "SELECT ContentDocumentId, LinkedEntityId, LinkedEntity.Type, ContentDocument.SharingPrivacy, "
+    "ContentDocument.OwnerId FROM ContentDocumentLink"
+)
 
 # Every record step, in the order a sync runs them, with the query its parents are read from.
 STEPS: tuple[tuple[str, str], ...] = (

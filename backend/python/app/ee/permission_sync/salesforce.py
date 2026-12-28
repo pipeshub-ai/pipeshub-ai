@@ -5,14 +5,16 @@
 
 """Salesforce: reading who may see what from Salesforce.
 
-Each user's access to each record and account (UserRecordAccess), the readers of products, roles and public
-groups and queues with their members. The free connector keeps syncing content and calls these methods; without a
-licence key a company-wide connector reads none of this (the processor's licence gate).
+Each user's access to each record and account (UserRecordAccess), the readers of products, who reads a file that is
+private on its record, roles and public groups and queues with their members. The free connector keeps syncing content
+and calls these methods; without a licence key a company-wide connector reads none of this (the processor's licence
+gate).
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Set, Tuple
 from urllib.parse import quote
 
@@ -46,6 +48,10 @@ if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
     from app.connectors.sources.salesforce.connector import SalesforceRawPageStream
     from app.connectors.sources.salesforce.eligibility import SalesforceEligibility
+    from app.models.entities import FileRecord
+
+# The files private on their records, each with the people it was granted to when that was last written.
+PRIVATE_FILES_SYNC_POINT_KEY = "private_files"
 
 
 class SalesforcePermissionsMixin:
@@ -586,6 +592,60 @@ class SalesforcePermissionsMixin:
             for u in sf_users if u.get("Id") in readers and u.get("UserType") in PRODUCT_READER_USER_TYPES
         ]
         await self.data_entities_processor.on_new_record_groups([(self._product_record_group(), permissions)])
+
+    async def _private_file_grants(self, readers: frozenset[str], users: dict[str, AppUser]) -> list[Permission]:
+        """A grant for each of ``readers`` (``SalesforceFileLinks.private_readers``) PipesHub knows. ``users`` keeps the
+        connected users by the first 15 characters of their Salesforce id, for the next file."""
+        if not users:
+            listed = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
+            users.update({str(u.source_user_id)[:15]: u for u in listed if u.source_user_id and u.email})
+        return [
+            Permission(email=user.email, external_id=user.source_user_id, type=PermissionType.READ, entity_type=EntityType.USER)
+            for user_id in sorted(readers) if (user := users.get(user_id))
+        ]
+
+    async def _takes_access_from_record(self, record_id: str) -> bool:
+        """Whether the stored copy of a file takes its access from the record it is on: a private one does not."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return bool(await tx_store.get_edges_from_node(
+                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.INHERIT_PERMISSIONS.value,
+            ))
+
+    async def _write_file_access(self, copy: FileRecord, grants: list[Permission]) -> None:
+        """The grants of a stored copy, and whether it takes its access from its record too (``inherit_permissions``)."""
+        await self.data_entities_processor.on_updated_record_permissions(copy, grants)
+
+    async def _settle_private_files(self, copies: dict[str, tuple[str, frozenset[str] | None]]) -> None:
+        """Write the access of the stored files that became private or open, or whose owner or shares changed, since it was
+        last written. ``copies``: what ``SalesforceFileLinks.run`` returned."""
+        if await self.data_entities_processor.skips_permission_writes(self.connector_id):
+            return
+        before = await self._remembered_private_files()
+        written: dict[str, list[str] | None] = {}
+        users: dict[str, AppUser] = {}
+        for record_id, (doc, readers) in copies.items():
+            grants = [] if readers is None else await self._private_file_grants(readers, users)
+            emails = None if readers is None else [grant.email for grant in grants]
+            if emails == before.get(doc):
+                continue
+            record = await self.data_entities_processor.get_file_record_by_id(record_id)
+            if record is None:
+                continue
+            record.inherit_permissions = readers is None
+            await self._write_file_access(record, grants)
+            written[doc] = emails
+        await self._remember_private_files(written)
+
+    async def _remembered_private_files(self) -> dict[str, list[str]]:
+        point = await self.records_sync_point.read_sync_point(PRIVATE_FILES_SYNC_POINT_KEY) or {}
+        return json.loads(point.get("readers") or "{}")
+
+    async def _remember_private_files(self, written: dict[str, list[str] | None]) -> None:
+        """After their access was written, never before: ``_settle_private_files`` writes only what differs from this."""
+        if written:
+            now = {**await self._remembered_private_files(), **written}
+            now = {doc: emails for doc, emails in now.items() if emails is not None}
+            await self.records_sync_point.update_sync_point(PRIVATE_FILES_SYNC_POINT_KEY, {"readers": json.dumps(now)})
 
     async def _sync_permissions_for_user(
         self,

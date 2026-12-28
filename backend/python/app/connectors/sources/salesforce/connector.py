@@ -3540,12 +3540,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         )
                 async with self._object_step("deleted Account groups"):
                     await deletions.release_held_account_groups()
-                if self._full_run_parents is None and self._read_everything:
+                if self._full_run_parents is None:
                     # A full sync unlinks every copy it did not write; an incremental one checks
                     # that each stored file is still on its record. That check removes what it does
                     # not find, so a run that did not read everything leaves it to the next run.
                     async with self._object_step("file links"):
-                        await self._file_links(api_version).run()
+                        await self._settle_private_files(
+                            await self._file_links(api_version).run(remove=self._read_everything)
+                        )
 
                 # Step 12: Sync permissions edges
                 self.logger.info("Syncing permissions edges...")
@@ -6601,6 +6603,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             total_new = 0
             total_updated = 0
 
+            users: dict[str, AppUser] = {}
             async for file_records in file_records_pages:
                 if not file_records:
                     continue
@@ -6628,6 +6631,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     )
 
                 links_map: DefaultDict[str, List[SalesforceContentDocumentLink]] = defaultdict(list)
+                link_rows: defaultdict[str, list[SalesforceRawRecord]] = defaultdict(list)
                 docs_with_any_links: Set[str] = set()
                 email_message_ids: Set[str] = set()
                 for q in link_queries:
@@ -6640,6 +6644,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             if not doc_id:
                                 continue
                             links_map[doc_id].append(link)
+                            link_rows[doc_id].append(row)
                             docs_with_any_links.add(doc_id)
                             linked_entity_type = link.LinkedEntity.Type if link.LinkedEntity else None
                             linked_entity_id = link.LinkedEntityId
@@ -6755,7 +6760,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 }
 
                 all_records: List[Tuple[FileRecord, str]] = []
+                private_grants: dict[str, list[Permission]] = {}  # by the id of the copy
+                private_docs: dict[str, list[str] | None] = {}
                 for doc_id in docs_with_any_links:
+                    private_to = SalesforceFileLinks.private_readers(link_rows[doc_id])
                     for link in links_map[doc_id]:
                         linked_entity_id = link.LinkedEntityId
                         linked_entity_type = link.LinkedEntity.Type if link.LinkedEntity else None
@@ -6795,6 +6803,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             external_record_group_id, file_parent_record_type,
                         )
                         if rec:
+                            if private_to is not None:
+                                rec.inherit_permissions = False
+                                private_grants[external_record_id] = await self._private_file_grants(private_to, users)
+                                private_docs[doc_id[:15]] = [grant.email for grant in private_grants[external_record_id]]
                             all_records.append((rec, external_record_id))
 
                 for doc_id in (set(files_by_doc_id.keys()) - docs_with_any_links):
@@ -6823,9 +6835,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         if existing is not None:
                             # Back in Salesforce. Left at 0, the version is worked out from the stored record.
                             rec.version = 0
-                        new_records_batch.append((rec, []))
+                        new_records_batch.append((rec, private_grants.get(ext_id, [])))
                         continue
 
+                    # Private when it was last written: a full sync has no memory of it (_remember_private_files).
+                    opened = (
+                        self._full_run_parents is not None and rec.inherit_permissions
+                        and not await self._takes_access_from_record(existing.id)
+                    )
                     content_changed = (getattr(existing, "md5_hash", None) != rec.md5_hash)
                     metadata_changed = (
                         getattr(existing, "record_name", None) != rec.record_name
@@ -6874,11 +6891,15 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         rec.id = existing.id
                         rec.version = getattr(existing, "version", 0)
                         await self.data_entities_processor.on_record_metadata_update(rec)
+                    if ext_id in private_grants or opened:
+                        rec.id = existing.id
+                        await self._write_file_access(rec, private_grants.get(ext_id, []))
 
                 for i in range(0, len(new_records_batch), 100):
                     await self.data_entities_processor.on_new_records(
                         new_records_batch[i : i + 100],
                     )
+                await self._remember_private_files(private_docs)
 
                 total_new += len(new_records_batch)
                 total_updated += page_updated
@@ -6979,6 +7000,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     # record); so is a file's parent, which this one-row rebuild does not know.
                     if record.external_record_group_id:
                         updated_record.external_record_group_id = record.external_record_group_id
+                    if record.record_type == RecordType.FILE:  # it may be private on its record
+                        updated_record.inherit_permissions = await self._takes_access_from_record(record.id)
                     if not updated_record.parent_external_record_id and record.parent_external_record_id:
                         parent = await self.data_entities_processor.get_record_by_external_id(
                             self.connector_id, record.parent_external_record_id,

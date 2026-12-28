@@ -11,7 +11,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from fastapi import HTTPException
@@ -147,7 +147,7 @@ def _connector(
             run=step("deletions"), run_one=step("deletions"),
             release_held_account_groups=step("held_groups"),
         ))
-    connector._file_links = MagicMock(return_value=SimpleNamespace(run=step("file_links")))
+    connector._file_links = MagicMock(return_value=SimpleNamespace(run=step("file_links", {})))
     real_cases = connector._sync_cases
 
     async def _cases(pages: object) -> object:
@@ -491,8 +491,9 @@ async def test_an_incomplete_sync_removes_nothing_it_did_not_see_deleted(increme
     connector.data_entities_processor.on_record_deleted.assert_not_awaited()
     assert not [q for q in fake.queries if q.startswith("SELECT Id FROM ")]
     assert not {p for p in _saved_points(connector) if p.startswith("deleted_")}
-    # The incremental check that each stored file is still on its record removes what it does not find.
-    assert "file_links" not in order
+    # The incremental check that each stored file is still on its record removes what it does not find. In an incomplete
+    # sync it only reads which files are private.
+    assert connector._file_links.return_value.run.await_args_list == ([call(remove=False)] if incremental else [])
 
 
 @pytest.mark.asyncio
