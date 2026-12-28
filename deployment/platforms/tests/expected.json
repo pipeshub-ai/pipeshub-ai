@@ -171,7 +171,7 @@
       "--eval",
       "db.adminCommand('ping')"
      ],
-     "timeout": "10s"
+     "timeout": "30s"
     },
     "image": "mongo:8.0.17@sha256:9814652e33f0cf8b9fddea8b46dfc9d8e19b130dcfdd7b510ca58bb0d40c8b71",
     "logging": {
