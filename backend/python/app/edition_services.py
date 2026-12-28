@@ -131,6 +131,12 @@ def skill_internet_import_default() -> bool:
     unset. OSS: yes."""
     return True
 
+
+def permission_sync_included() -> bool:
+    """Whether this build includes permission sync whatever the stored licence answer says (``permission_sync_gate``).
+    OSS: no, the answer the backend's licence check stores decides."""
+    return False
+
 # The edition's services, each imported when first read: a process that asks this module only for its harness hooks
 # (the sandbox broker's image check) loaded the Neo4j driver, pandas and the connectors' token services with them,
 # about 110 MiB of the idle broker (R25OPS-FU-1).

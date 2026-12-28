@@ -12,6 +12,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
 from app.connectors.sources.demo import connector as demo_connector
 from app.connectors.sources.demo.accounts import sync_accounts
 from app.connectors.sources.demo.fixture_loader import FixtureError, load_fixture
@@ -255,6 +259,24 @@ async def test_a_thread_restricted_to_its_own_group_inherits_nothing_from_its_ch
     record, permissions = next((r, p) for r, p in batch if r.external_record_id == thread["id"])
     assert record.inherit_permissions is False
     assert [p.external_id for p in permissions] == ["engineering-readers"]
+
+
+async def test_a_full_sync_reads_the_access_of_every_record_so_a_licence_limit_lifts() -> None:
+    """One record whose access counts as unread keeps the connector limited to its creator after a renewal
+    (``access_kept_unread``). Linear's records count as read only when they say their shared groups are complete."""
+    fx = load_fixture()
+    processor = MagicMock(org_id=ORG_ID, on_new_records=AsyncMock())
+    connector = _connector(processor)
+    connector._bodies = demo_connector.render_bodies(fx)
+    await connector._sync_records(fx, {c["id"]: SimpleNamespace(id=f"rg-{c['id']}") for c in fx["containers"]}, 1)
+    (batch,) = processor.on_new_records.await_args.args
+
+    real = DataSourceEntitiesProcessor(logging.getLogger("test"), MagicMock(), MagicMock())
+    seen = real.begin_full_sync_run(connector.connector_id)
+    for record, _ in batch:
+        real._note_record_access(record, listed=True)
+    unread = [r.external_record_id for r, _ in batch if (CollectionNames.RECORDS.value, r.id) not in seen.access_read]
+    assert batch and not unread
 
 
 # ------------------------------------------------------- the first-run personas
