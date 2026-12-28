@@ -201,6 +201,7 @@ import {
   sharingOf,
 } from './changes';
 import { PART_AUTHOR_FIELD } from '../../../modules/agent-harness/domain/memory-parts';
+import { readsDeleted } from '../../../modules/agent-harness/domain/sources-given';
 
 const ACTIVE_RUN_WINDOW_MS = 10 * 60 * 1000;
 const ACTIVE_RUN_SETTLE_MS = 15_000;
@@ -4944,6 +4945,7 @@ export class PgConversationRepository
             reference_data: unknown;
             citations: unknown;
             sources_read: unknown;
+            sources_given: unknown;
             has_sources_read: boolean;
             source_removed: unknown;
             not_found: unknown;
@@ -4956,7 +4958,8 @@ export class PgConversationRepository
             // Locked to the end of the unit: a regenerate waits, and is never overwritten with the old answer's text.
             `/* pipeshub:conversation.redact_row_parts */ SELECT m.id, m.session_id, m.message_type, m.content, m.parts,
                 m.reasoning, m.follow_up_questions, m.reference_data, m.citations,
-                m.harness->'sourcesRead'->'recordIds' AS sources_read, coalesce(m.harness ? 'sourcesRead', false) AS has_sources_read,
+                m.harness->'sourcesRead' AS sources_read, m.harness->'sourcesGiven' AS sources_given,
+                coalesce(m.harness ? 'sourcesRead', false) AS has_sources_read,
                 m.harness->'sourceRemoved' AS source_removed, m.harness->'notFound' AS not_found, m.harness->'limits' AS limits, m.label_ver, m.provenance, m.harness->>'runId' AS run_id, m.in_reply_to
               FROM conversation.chat_messages m
               WHERE m.org_id = $1 AND m.id = ANY($2::text[]) ORDER BY m.session_id, m.seq FOR UPDATE`,
@@ -4965,9 +4968,10 @@ export class PgConversationRepository
           for (const r of rows) {
             // The rules that found the row, judged again on the locked row: a regenerate that committed before the lock
             // may have replaced its answer with one that reads another record only.
-            const reads =
-              Array.isArray(r.sources_read) &&
-              r.sources_read.some((x) => gone.has(String(x)));
+            const reads = readsDeleted(
+              { sourcesRead: r.sources_read, sourcesGiven: r.sources_given },
+              gone,
+            );
             const cites =
               Array.isArray(r.citations) &&
               r.citations.some((c: { citationId?: unknown } | null) =>
@@ -4993,7 +4997,7 @@ export class PgConversationRepository
                 referenceData: r.reference_data,
                 citations: r.citations,
                 ...(r.has_sources_read && {
-                  sourcesRead: { recordIds: r.sources_read },
+                  sourcesRead: r.sources_read,
                 }),
                 sourceRemoved: r.source_removed ?? undefined,
                 notFound: r.not_found ?? undefined,
@@ -5235,14 +5239,25 @@ export class PgConversationRepository
         const { rows: readers } = await k.query<{
           id: string;
           session_id: string;
+          sources_read: unknown;
+          sources_given: unknown;
         }>(
-          `/* pipeshub:conversation.rows_naming_records_reading */ SELECT DISTINCT m.id, m.session_id
+          `/* pipeshub:conversation.rows_naming_records_reading */ SELECT DISTINCT m.id, m.session_id,
+            m.harness->'sourcesRead' AS sources_read, m.harness->'sourcesGiven' AS sources_given
           FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages m
             ON m.org_id = $1 AND m.harness ? 'sourcesRead'
            AND (m.harness->'sourcesRead'->'recordIds') @> jsonb_build_array(x.id)`,
           [orgId, [...recordIds]],
         );
+        const gone = new Set(recordIds);
         for (const r of readers) {
+          if (
+            !readsDeleted(
+              { sourcesRead: r.sources_read, sourcesGiven: r.sources_given },
+              gone,
+            )
+          )
+            continue;
           rows.add(r.id);
           sessions.add(r.session_id);
         }

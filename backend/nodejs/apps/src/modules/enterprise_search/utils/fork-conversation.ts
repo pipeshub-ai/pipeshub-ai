@@ -11,6 +11,7 @@ import { CONVERSATION_STATUS } from '../constants/constants';
 import {
   parseSourcesGiven,
   sourcesOfCopy,
+  recordsBehindText,
 } from '../../agent-harness/domain/sources-given';
 import { CopyUncheckedError } from '../../agent-harness/domain/errors';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
@@ -602,7 +603,7 @@ interface ForkDeletedRecords {
   records: Set<string>;
   /** A row with no `sourcesRead` was copied with tool results before any deleted record was seen. */
   unknownCopied: boolean;
-  /** The records rows copied with their tool results on an earlier page read (`sourcesRead`). */
+  /** The records behind the text of rows copied with their tool results on an earlier page (`recordsBehindText`). */
   readCopied: Set<string>;
 }
 
@@ -656,24 +657,19 @@ async function withCopiedCitations(
   const cleared = messages.map((message) => {
     // A stored row may hold null where the type says absent.
     const unknownReads = (message.sourcesRead ?? null) === null;
-    const read = (message.sourcesRead as { recordIds?: unknown } | undefined)
-      ?.recordIds;
+    const read = recordsBehindText(message);
     const clear =
       (message.citations ?? []).some((link) => {
         const id = citationIdOf(link);
         return id !== null && marked.has(id);
       }) ||
-      (Array.isArray(read) &&
-        read.some((r) => deleted.records.has(r as string))) ||
+      read.some((r) => deleted.records.has(r)) ||
       (unknownReads && deleted.records.size > 0);
     const parts = partsWithoutToolResults(message.parts);
     if (parts === null) return message;
     if (clear) return { ...message, parts: parts as IMessage['parts'] };
     if (unknownReads) deleted.unknownCopied = true;
-    if (Array.isArray(read)) {
-      for (const r of read)
-        if (typeof r === 'string') deleted.readCopied.add(r);
-    }
+    for (const r of read) deleted.readCopied.add(r);
     return message;
   });
   if (stored.length === 0) return cleared;

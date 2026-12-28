@@ -36,7 +36,11 @@ from app.agents.agent_loop.protocol.run_usage import (
     ENTITY_LINKING_SOURCE,
     llm_usage_reporter,
 )
-from app.modules.agents.privacy.ledger import note_unnamed, remember_named
+from app.modules.agents.privacy.ledger import (
+    note_unnamed,
+    remember_counted,
+    remember_named,
+)
 from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
@@ -165,8 +169,10 @@ async def execute_search_by_entities(
         linking, scope, match_all=match_all, notes=notes, shortener=shortener,
         record_query=knowledge_graph_policy_in(state).record_query,
     )
-    # The preamble says how many records each name is in: the answer is made from every one it counts.
-    remember_named(state, {key for name in scope.per_name for key in name.record_ids})
+    # The preamble says how many records each name is in, and spells the name as some of them do.
+    counted = {key for name in scope.per_name for key in name.record_ids}
+    remember_counted(state, counted)
+    remember_named(state, counted & linking.spelled_from)
     if not scope.virtual_record_ids or any(names_look_alikes(result) for result in linking.results):
         note_unnamed(state)
     _log(linking, scope, started)
@@ -197,11 +203,13 @@ async def execute_search_by_entities(
 
 def _name_accepted(state: ChatState, linking: Linking) -> None:
     """Name a record each accepted name was found in, where the passages show none: the reply spells it in full."""
+    read = sources_read_of_state(state) or {}
+    shown = set(read.get("recordIds") or ()) - set(read.get("counted") or ())
     for candidate in (c for result in linking.results for c in result.accepted):
         ids = [str(row["_key"]) for row in candidate.records if row.get("_key")]
         if not ids:
             note_unnamed(state)
-        elif not set(ids) & set((sources_read_of_state(state) or {}).get("recordIds") or []):
+        elif not shown.intersection(ids):
             remember_named(state, ids[:1])
 
 

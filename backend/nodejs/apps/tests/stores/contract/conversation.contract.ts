@@ -4340,6 +4340,76 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await partsOf(w.s2._id, w.org, w.reader._id))!.at(-1)).to.deep.include({ type: 'text', content: '' });
       });
 
+      it('keeps an answer that only counted the record; one that says anything more of it, or cannot say what it was given, goes', async () => {
+        const org = fx.newId();
+        const s = await open(org, fx.newId());
+        const NONE = { recordIds: [], complete: true };
+        const counted = { recordIds: ['gone', 'kept'], complete: true, counted: ['gone'] };
+        const row = (name: string, over: Record<string, unknown>) =>
+          botMsg(name, { parts: toolParts(name), sourcesRead: counted, sourcesGiven: NONE, ...over } as unknown as Partial<NewMessage>);
+        const stay = {
+          'counted only': {},
+          'an earlier answer only counted it too': { sourcesGiven: { recordIds: ['kept'], read: ['gone'], counted: ['gone'], complete: true } },
+        };
+        const go = {
+          'no such field': { sourcesRead: { recordIds: ['gone', 'kept'], complete: true } },
+          'a malformed field': { sourcesRead: { ...counted, counted: ['gone', 7] } },
+          'a field that is no list': { sourcesRead: { ...counted, counted: 'gone' } },
+          'a list that is not whole': { sourcesRead: { ...counted, complete: false } },
+          'an earlier answer used it': { sourcesGiven: { recordIds: ['gone'], complete: true } },
+          'an earlier run read it': { sourcesGiven: { recordIds: [], read: ['gone'], complete: true } },
+          'an earlier run read it as an agent': { sourcesGiven: { ...NONE, asAgents: [{ agentKey: 'a', recordIds: ['gone'] }] } },
+          'what it was given is not whole': { sourcesGiven: { recordIds: [], complete: false } },
+          'it does not say what it was given': { sourcesGiven: undefined },
+        };
+        const rows = await repo.appendMessages(s._id, org, Object.entries({ ...stay, ...go }).map(([name, over]) => row(name, over)));
+        const reading = (await repo.rowsNamingRecords(org, ['gone'])).rowIds;
+        expect(rows.filter((r) => [...reading].includes(r._id)).map((r) => r.content)).to.have.members(Object.keys(go));
+
+        await repo.redactRecordText(org, ['gone']);
+
+        const after = new Map((await repo.listMessages(s._id, { orgId: org })).map((r) => [r.dto._id, r.dto]));
+        for (const [i, name] of Object.keys({ ...stay, ...go }).entries()) {
+          const now = after.get(rows[i]!._id)!;
+          if (name in stay) {
+            expect(now.content, name).to.equal(name);
+            expect(now.parts, name).to.deep.equal(toolParts(name));
+          } else expect(now, name).to.deep.include({ content: '', sourceRemoved: true });
+        }
+        // The other record was read: its deletion takes the answers that stayed.
+        await repo.redactRecordText(org, ['kept']);
+        const left = (await repo.listMessages(s._id, { orgId: org })).map((r) => r.dto.content).filter((c) => c in stay);
+        expect(left).to.deep.equal([]);
+      });
+
+      it('an answer that only counted the record stays though a later turn of the chat read it', async () => {
+        const org = fx.newId();
+        const s = await open(org, fx.newId());
+        const NONE = { recordIds: [], complete: true };
+        await repo.appendMessages(s._id, org, [
+          botMsg('it is in 3 records', { sourcesRead: { recordIds: ['gone', 'kept'], complete: true, counted: ['gone'] }, sourcesGiven: NONE } as unknown as Partial<NewMessage>),
+          botMsg('it says 185k', {
+            sourcesRead: { recordIds: ['gone'], complete: true },
+            sourcesGiven: { recordIds: ['kept'], read: ['gone'], counted: ['gone'], complete: true },
+          } as unknown as Partial<NewMessage>),
+        ]);
+        await repo.redactRecordText(org, ['gone']);
+        expect((await repo.listMessages(s._id, { orgId: org })).map((r) => r.dto.content).slice(-2)).to.deep.equal(['it is in 3 records', '']);
+      });
+
+      it('an answer written again is judged by its own list', async () => {
+        const org = fx.newId();
+        const s = await open(org, fx.newId());
+        const given = { sourcesGiven: { recordIds: [], complete: true } };
+        const read = { ...given, sourcesRead: { recordIds: ['gone'], complete: true } } as unknown as Partial<NewMessage>;
+        const counted = { ...given, sourcesRead: { recordIds: ['gone'], complete: true, counted: ['gone'] } } as unknown as Partial<NewMessage>;
+        const [a, b] = await repo.appendMessages(s._id, org, [botMsg('read it', read), botMsg('counted it', counted)]);
+        await repo.replaceMessage(a!._id, org, botMsg('counts it now', counted));
+        await repo.replaceMessage(b!._id, org, botMsg('reads it now', read));
+        await repo.redactRecordText(org, ['gone']);
+        expect((await repo.listMessages(s._id, { orgId: org })).map((r) => r.dto.content).slice(-2)).to.deep.equal(['counts it now', '']);
+      });
+
       it("leaves other records' citations and rows, other conversations and other orgs alone, and changes nothing the second time", async () => {
         const w = await world();
         expect(await repo.redactRecordText(fx.newId(), ['gone'])).to.deep.equal({ citations: 0, messages: 0 });

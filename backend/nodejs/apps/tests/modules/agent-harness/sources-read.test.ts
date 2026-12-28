@@ -72,6 +72,27 @@ describe('sourcesRead: what a durable run read', () => {
       }
     });
 
+    it('lists the records a call only counted, until a call or a child reads one of them', () => {
+      const count = (...ids: string[]) => ({
+        knownRecordIds: ids,
+        skillLabels: [{ skill: 'harness/counted', label: { complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })), unnamedReads: false } }],
+      });
+      const events = [recorded('r', { ...count('a', 'b'), knownRecordIds: ['a', 'b', 'c'] })];
+      const read = { recordIds: ['a', 'b', 'c'], complete: true, counted: ['a', 'b'] };
+      expect(sourcesReadOfRun(events, 'r')).to.deep.equal(read);
+      expect(parseSourcesRead(read)).to.deep.equal(read);
+      // A server that does not know the entry takes it for any other label: its records are read.
+      const unknown = JSON.parse(JSON.stringify(events).replace('harness/counted', 'harness/not-known-here'));
+      expect(sourcesReadOfRun(unknown, 'r')).to.deep.equal({ recordIds: ['a', 'b', 'c'], complete: true });
+      const later = [...events, recorded('r', { records: { v: { id: 'a' } } })];
+      expect(sourcesReadOfRun(later, 'r')).to.deep.equal({ ...read, counted: ['b'] });
+      expect(sourcesReadOfRun([...later].reverse(), 'r')).to.deep.equal({ ...read, counted: ['b'] });
+      const child = { recordIds: ['b', 'd'], complete: true, counted: ['d'] };
+      expect(sourcesReadOfRun(later, 'r', [child])).to.deep.equal({ recordIds: ['a', 'b', 'c', 'd'], complete: true, counted: ['d'] });
+      for (const counted of ['a', ['a', 1], [''], null]) expect(parseSourcesRead({ ...read, counted })).to.not.have.property('counted');
+      expect(parseSourcesRead({ ...read, complete: false })).to.not.have.property('counted');
+    });
+
     it('an item naming no record, a child nobody could read or too many ids leave it incomplete', () => {
       expect(sourcesReadOfRun([recorded('r', { finalResults: [{ content: 'text' }] })], 'r')).to.deep.equal({ recordIds: [], complete: false });
       // How a worker says a call showed something no id can name.
@@ -429,6 +450,16 @@ describe('sourcesRead: what a durable run read', () => {
       expect(transcript.kind).to.equal('answer');
       if (transcript.kind !== 'answer') return;
       expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true, callsCounted: true, memories: false });
+    });
+
+    it('an answer keeps which records its run only counted', async () => {
+      const label = { complete: true, sources: [{ kind: 'indexed', recordId: 'rec-counted' }], unnamedReads: false };
+      const data = { callId: 'call-count', knownRecordIds: [PRIVATE, 'rec-counted'], skillLabels: [{ skill: 'harness/counted', label }] };
+      const transcript = await ending([workerEvent('x.pipeshub.citations.recorded', data, { critical: false })]);
+      if (transcript.kind !== 'answer') throw new Error('expected an answer');
+      expect(transcript.completion.sourcesRead).to.deep.equal({
+        recordIds: ['rec-counted', PRIVATE], complete: true, callsCounted: true, memories: false, counted: ['rec-counted'],
+      });
     });
 
     it('an answer beside a call that names nothing, or that failed, does not say it named all it read', async () => {

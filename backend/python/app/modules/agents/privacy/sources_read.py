@@ -8,7 +8,9 @@ as the citation journal reads it (``app.harness.citations``): the records and
 blocks the tools put there, the record ids navigation surfaced, and what a
 tool showed by name alone (``ledger.remember_named``: a listing's folders, record
 groups and apps, whose ids the reader's access check reads as it reads a
-record's, and the records an entity search took its names from). Public web
+record's, and the records an entity search took its names from) or counted
+(``ledger.remember_counted``: listed too, and again under `counted` where the run
+read nothing else of them). Public web
 results name no record and are left out. A chat message, an item that names no
 record, or a list past `MAX_SOURCES_READ`, makes it incomplete, which Node treats
 as unknown.
@@ -21,7 +23,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from app.modules.agents.privacy.ledger import NAMED_STATE_KEY, UNNAMED_STATE_KEY
+from app.modules.agents.privacy.ledger import (
+    COUNTED_STATE_KEY,
+    NAMED_STATE_KEY,
+    UNNAMED_STATE_KEY,
+)
 from app.utils.record_access import read_as_agent
 
 # Ids kept at most; past it the list is incomplete.
@@ -53,6 +59,7 @@ def sources_read(
     final_results: Iterable[Any] | None = None,
     tool_records: Iterable[Any] | None = None,
     known_record_ids: Iterable[Any] | None = None,
+    counted_record_ids: Iterable[str] = (),
 ) -> dict[str, Any] | None:
     """The `sourcesRead` an answer carries; None when its tools read no record."""
     ids: set[str] = set()
@@ -88,12 +95,22 @@ def sources_read(
             ids.add(known)
         else:
             complete = False
+    counted = sorted(set(counted_record_ids) - ids)
+    ids.update(counted)
     if not ids and complete:
         return None
     ordered = sorted(ids)
     if len(ordered) > MAX_SOURCES_READ:
         return {"recordIds": ordered[:MAX_SOURCES_READ], "complete": False}
-    return {"recordIds": ordered, "complete": complete}
+    return {"recordIds": ordered, "complete": complete, **({"counted": counted} if counted else {})}
+
+
+def only_counted(state: Mapping[str, Any]) -> set[str]:
+    """The records the run's results counted (``remember_counted``) and did not surface or name, without the files that
+    came with the question: the model was given those."""
+    shown = {i for key in ("known_record_ids", NAMED_STATE_KEY) for i in state.get(key) or ()}
+    files = {a.get("recordId") for a in state.get("attachments") or () if isinstance(a, Mapping)}
+    return {str(i) for i in state.get(COUNTED_STATE_KEY) or ()} - shown - files
 
 
 def sources_read_of_state(state: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -106,11 +123,14 @@ def sources_read_of_state(state: Mapping[str, Any] | None) -> dict[str, Any] | N
             i for key in ("known_record_ids", NAMED_STATE_KEY)
             if isinstance(ids := state.get(key), (set, frozenset, list, tuple)) for i in ids
         ]
+        counted = only_counted(state)
+        known.extend({*(state.get(COUNTED_STATE_KEY) or ())} - counted)
         read = sources_read(
             records=records if isinstance(records, Mapping) else None,
             final_results=_list(state.get("final_results")),
             tool_records=_list(state.get("tool_records")),
             known_record_ids=known,
+            counted_record_ids=counted,
         )
         if state.get(UNNAMED_STATE_KEY):
             read = {**(read or {"recordIds": []}), "complete": False}
@@ -124,4 +144,4 @@ def _list(value: object) -> list[Any] | None:
     return value if isinstance(value, list) else None
 
 
-__all__ = ["MAX_SOURCES_READ", "sources_read", "sources_read_of_state"]
+__all__ = ["MAX_SOURCES_READ", "only_counted", "sources_read", "sources_read_of_state"]
