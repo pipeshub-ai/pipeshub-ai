@@ -324,6 +324,18 @@ class TestArticleThatDoesNotLoad:
         assert store.metadata_updates == []
 
     @pytest.mark.asyncio
+    async def test_a_new_publication_date_alone_moves_the_update_date_filled_from_it(self) -> None:
+        store = FakeRecordStore()
+        conn = await self._synced(store, _parsed_entry("Post", "Thu, 01 Jan 2026 00:00:00 GMT"))
+
+        await self._sync_with_failing_article(
+            conn, store, _parsed_entry("Post", "Sun, 01 Feb 2026 00:00:00 GMT"))
+
+        after = store.by_external_id["urn:post-1"]
+        assert (after.source_created_at, after.source_updated_at) == (FEB_1_MS, FEB_1_MS)
+        assert store.metadata_updates == ["urn:post-1"]
+
+    @pytest.mark.asyncio
     async def test_another_feed_with_the_same_entry_id_changes_nothing(self) -> None:
         # A URN id is not prefixed with the feed URL, so two feeds can name one record.
         store = FakeRecordStore()

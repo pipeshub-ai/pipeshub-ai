@@ -858,13 +858,16 @@ class RSSConnector(BaseConnector):
             md5_hash = stored.md5_hash
             size_in_bytes = stored.size_in_bytes
             # The whole record is written back, so a date the feed does not give keeps the
-            # stored one: each date is read from its own field, not filled in from the other.
-            source_created_at = (
-                self._own_feed_timestamp(entry, "published_parsed") or stored.source_created_at
-            )
-            source_updated_at = (
-                self._own_feed_timestamp(entry, "updated_parsed") or stored.source_updated_at
-            )
+            # stored one.
+            published_at = self._own_feed_timestamp(entry, "published_parsed")
+            updated_at = self._own_feed_timestamp(entry, "updated_parsed")
+            # A crawl fills a missing update date from the publication date. Where the stored
+            # dates are equal it was filled that way, so it moves with the publication date;
+            # a different stored update date is kept.
+            if updated_at is None and stored.source_updated_at == stored.source_created_at:
+                updated_at = published_at
+            source_created_at = published_at or stored.source_created_at
+            source_updated_at = updated_at or stored.source_updated_at
         else:
             content_bytes = content_text.encode("utf-8")
             revision_id = md5_hash = hashlib.md5(content_bytes, usedforsecurity=False).hexdigest()
