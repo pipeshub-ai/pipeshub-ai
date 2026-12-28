@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import {
   ConflictError,
   ForbiddenError,
@@ -1635,15 +1636,20 @@ export async function createCompareBranch(
  * record of a citation they link, or in `sourcesRead`) that a redaction was already requested for is redacted again,
  * which clears the copies. A redaction records its request before it reads any row, so a copy committed before that
  * request is found by its row passes, and one committed after it is found here: whichever commits last, no copy keeps
- * the text. A failed read or redaction throws.
+ * the text. A request the deleted-record sweep takes back meanwhile (it was for something that still exists) is not
+ * made again, and its record is left alone. A failed read or redaction throws.
  */
 export async function redactMarkedCitationRows(
   sessionId: string,
   orgId: string,
   repo: ConversationRepository = getConversationRepository(),
   // Every step of a record delete for a caller that has them (an admitted run's history check); else the rows'.
-  redact: (orgId: string, recordIds: string[]) => Promise<unknown> = (o, ids) =>
-    repo.redactRecordText(o, ids),
+  redact: (
+    orgId: string,
+    recordIds: string[],
+    request: string,
+  ) => Promise<unknown> = (o, ids, request) =>
+    repo.redactRecordText(o, ids, { request, stillRequested: true }),
 ): Promise<void> {
   const named = new Set<string>();
   for (let skip = 0; ; skip += FORK_COPY_BATCH_SIZE) {
@@ -1680,7 +1686,10 @@ export async function redactMarkedCitationRows(
   }
   if (named.size === 0) return;
   const requested = await repo.listRedactedRecordIds(orgId, [...named]);
-  if (requested.length > 0) await redact(orgId, requested);
+  if (requested.length === 0) return;
+  const request = randomUUID();
+  const reopened = await repo.reopenRedactions(orgId, requested, request);
+  if (reopened.length > 0) await redact(orgId, reopened, request);
 }
 
 /**

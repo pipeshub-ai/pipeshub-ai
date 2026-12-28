@@ -160,6 +160,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listCitedRecordIds',
   'listReadRecordIds',
   'listRedactedRecordIds',
+  'listRedactionRequests',
   'listUnfinishedRedactions',
   'redactionsSince',
   'listPurgeable',
