@@ -141,7 +141,7 @@ async def test_joining_waits_until_the_question_for_a_source_is_answered(
     client, asked = d.provider.http_client, []
     read = client.execute_aql
 
-    async def unreadable(query: str, *args: Any, **kwargs: Any) -> list[Any]:
+    async def unreadable(query: str, *args: object, **kwargs: object) -> list[Any]:
         if 'ingestMode == "push"' not in query:
             return await read(query, *args, **kwargs)
         asked.append(query)
