@@ -74,13 +74,15 @@ def test_the_scan_answers_a_worst_input_in_time(unit) -> None:
 
 async def test_two_scans_run_at_a_time(monkeypatch) -> None:
     running, most, lock = 0, 0, threading.Lock()
+    pair = threading.Barrier(2)  # a scan goes on only once a second one has started
 
     def scan(content: bytes, _mime: str) -> bytes:
         nonlocal running, most
         with lock:
             running += 1
             most = max(most, running)
-        time.sleep(0.05)
+        pair.wait(timeout=30)
+        time.sleep(0.05)  # both stay a moment, so that a third one let in would be counted
         with lock:
             running -= 1
         return content

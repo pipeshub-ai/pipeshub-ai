@@ -10,7 +10,6 @@ import random
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Callable
 
 import pytest
@@ -26,6 +25,7 @@ from app.connectors.sources.custom_source.model import (
     Grant,
 )
 from tests.support.cpu_budget import thread_cpu
+from tests.support.eventually import until
 
 NOW = 1_800_000_000_000
 
@@ -571,33 +571,26 @@ def test_every_batch_route_of_the_contract_is_decoded() -> None:
         assert decoded == entries.Decoded((), (), None), route
 
 
-def test_the_event_loop_keeps_running_while_a_body_is_checked() -> None:
+def test_the_event_loop_keeps_running_while_a_body_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[int] = []
+    entered, release = threading.Event(), threading.Event()
+    real = entries._decode
+
+    def held(*args: object) -> entries.Decoded:
+        seen.append(threading.get_ident())
+        entered.set()
+        assert release.wait(timeout=30), "the event loop did not go on while the body was checked"
+        return real(*args)
+
+    monkeypatch.setattr(entries, "_decode", held)
 
     async def run() -> None:
-        real = entries._decode
-
-        def slow(*args: object) -> entries.Decoded:
-            seen.append(threading.get_ident())
-            time.sleep(0.2)
-            return real(*args)
-
-        entries._decode = slow
+        decoding = asyncio.create_task(entries.decode_push(b'{"items":[]}', "/items", now_ms=NOW))
         try:
-            ticks = 0
-
-            async def tick() -> None:
-                nonlocal ticks
-                while True:
-                    await asyncio.sleep(0.01)
-                    ticks += 1
-
-            ticking = asyncio.create_task(tick())
-            await entries.decode_push(b'{"items":[]}', "/items", now_ms=NOW)
-            ticking.cancel()
-            assert ticks >= 5
+            assert await until(entered.is_set) and not decoding.done()
         finally:
-            entries._decode = real
+            release.set()
+        await decoding
 
     asyncio.run(run())
     assert seen and seen[0] != threading.get_ident()
