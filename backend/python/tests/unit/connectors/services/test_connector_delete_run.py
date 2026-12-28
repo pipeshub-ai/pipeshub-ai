@@ -272,8 +272,11 @@ class TestWhatIsStoppedFirst:
         coordinator = MagicMock(cancel_and_wait=never_ends, request_stop=AsyncMock(return_value=False))
         monkeypatch.setattr(event_service, "get_coordinator", lambda: coordinator)
         monkeypatch.setattr(event_service, "stop_wait_sec", lambda _logger: 0.01)
+        reindexes = MagicMock(cancel_by_prefix=AsyncMock())
+        monkeypatch.setattr(event_service, "reindex_task_manager", reindexes)
         try:
             await asyncio.wait_for(world.delete(), 5)
+            reindexes.cancel_by_prefix.assert_awaited_once_with(f"reindex:{CONNECTOR}:")
         finally:
             released.set()
         assert world.gone()

@@ -2416,14 +2416,13 @@ class EventService:
         except Exception as clear_err:
             self.logger.warning(f"Could not clear pendingResync for {connector_id} before delete: {clear_err}")
 
-        async def stop_here() -> None:
-            coordinator = get_coordinator()
-            if coordinator is not None:
-                await coordinator.cancel_and_wait(connector_id)
-            await reindex_task_manager.cancel_by_prefix(f"reindex:{connector_id}:")
-
-        # ``wait``, not ``wait_for``: the cancel is already on its way, and a task that does not end would hold ``wait_for`` too.
-        stopping = asyncio.ensure_future(stop_here())
+        # Side by side: each picks its runs and cancels them at once, so neither waits for the other, and none that begins later is
+        # cancelled. ``wait``, not ``wait_for``: a run that does not end would hold ``wait_for`` too.
+        coordinator = get_coordinator()
+        stops = [reindex_task_manager.cancel_by_prefix(f"reindex:{connector_id}:")]
+        if coordinator is not None:
+            stops.insert(0, coordinator.cancel_and_wait(connector_id))
+        stopping = asyncio.gather(*stops)
         wait_sec = stop_wait_sec(self.logger)
         done, _ = await asyncio.wait({stopping}, timeout=wait_sec)
         if done:
