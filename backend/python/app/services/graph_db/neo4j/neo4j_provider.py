@@ -4605,6 +4605,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     async def _raise_if_node_gone(self, label: str, keys: set[str], transaction: str | None) -> None:
         """An edge to a node that is gone is not written, without an error: for a link to a taxonomy node the writer has to know."""
         rows = await self.client.execute_query(
+            # vocabulary: closed (the label collection_to_label gives a collection of _TAXONOMY_LINKS' edges; the one caller asks for no other)
             f"MATCH (n:{label}) WHERE n.id IN $keys RETURN n.id AS id", parameters={"keys": sorted(keys)}, txn_id=transaction,
         )
         if keys - {row["id"] for row in rows or []}:
@@ -15219,6 +15220,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         ):
             wanted = include_virtual_record_ids and collection == CollectionNames.RECORDS.value
             rows = await self.client.execute_query(
+                # vocabulary: closed (the labels of the four collections this loop names)
                 f"MATCH (n:{collection_to_label(collection)} {{connectorId: $connector_id}}) "
                 f"RETURN n.id AS id{', n.virtualRecordId AS virtualRecordId' if wanted else ''}",
                 parameters={"connector_id": connector_id},
@@ -15415,7 +15417,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             while True:
                 rows = await self.client.execute_query(
                     f"""
-                    {match} NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
+                    {match  # vocabulary: closed (the two texts below, with a label of a fixed list; every value is a parameter)
+                    } NOT EXISTS {{ MATCH (:Record {{id: t.id}}) }}
                       AND NOT EXISTS {{ MATCH (:Record)-[:IS_OF_TYPE]->(t) }}
                     WITH t LIMIT {_ORPHAN_TYPE_DELETE_BATCH}
                     DETACH DELETE t
