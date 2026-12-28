@@ -629,12 +629,14 @@ Leave both out only with `SANDBOX_MODE=` (no code execution).
 
 ### PostgreSQL documents and graph (Qdrant, Redis Streams, Redis KV)
 
-What `install.sh` runs for a new install built from source (`--build`). Needs the `PG_*_PASSWORD` values in `.env` (see `env.template`):
+What `install.sh` runs for a new install built from source (`--build`). Needs the `PG_*_PASSWORD` values in `.env` (see `env.template`).
+Keep the files and profiles in `.env`, so that every `docker compose` command in this folder reads them, `down` and `logs`
+below included: given to `up` alone, a later `down` reads the template's profiles and leaves PostgreSQL and PgBouncer running.
 
 ```bash
-COMPOSE_PROFILES=sandbox,sandbox-broker,postgres,postgres-migrate \
-  docker compose -f docker-compose.yml -f docker-compose.postgres-docstore.yml \
-  -f docker-compose.postgres-graph.yml -p pipeshub-ai up -d --build
+sed -i.bak 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=sandbox,sandbox-broker,postgres,postgres-migrate/' .env
+echo 'COMPOSE_FILE=docker-compose.yml:docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml' >> .env
+docker compose -p pipeshub-ai up -d --build
 ```
 
 ### Full (ArangoDB, Kafka, etcd)
@@ -646,6 +648,11 @@ COMPOSE_PROFILES=graph-arango,kv-etcd,broker-kafka,sandbox,sandbox-broker \
 ```
 
 ### Stack lifecycle
+
+These commands read the files and profiles `.env` names (`COMPOSE_FILE`, `COMPOSE_PROFILES`). A service whose profile they
+are not given is left as it is, so a stack started with profiles or files given on the command line, as in the Slim and
+Full examples, is stopped with the same ones. `COMPOSE_PROFILES='*'` stops every profile's services. For a stack `install.sh`
+manages, `scripts/pipeshub-compose.sh` runs `docker compose` with the files the installer saved.
 
 ```bash
 # Stop the stack (data preserved)

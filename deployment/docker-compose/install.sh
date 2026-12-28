@@ -174,7 +174,7 @@ MONGO_RSEQ_HEAL_TRIED MONGO_RSEQ_PROBE_SECS QDRANT_PROBE_REQUEST_SECS QDRANT_STE
 REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS STORE_START_SECONDS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
 _APP_MEMORY_FLOOR_MB _APP_SWAP_HEADROOM_MB _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS \
 _KEEP_VERSION _RAM_MIN_MB _SIBLING_MEMORY_RESERVE_MB _STOP_ONLY _USE_BUILD _app_mem_mb _app_memswap_mb \
-_bind_kept _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has _engines_app_ok \
+_bind_kept _ca_asked _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has _engines_app_ok \
 _engines_app_running _engines_broker_registry_differs _engines_broker_release_differs _engines_broker_started \
 _engines_migrated _engines_plane_changed _engines_plane_down _engines_proxy_has_token _ep _ep_max _ep_port \
 _has_arango _has_neo4j _heal_wait _healed_deadline _is_tty _keep_pg _le_export _llm_mem_mb _mem_bytes \
@@ -328,6 +328,8 @@ ENGINES_ONLY=false
 _bind_kept=false
 # The operator's security-profile request (ADR-OPS-07), read before an .env is sourced over it.
 PIPESHUB_HARDENED_REQUESTED="${PIPESHUB_HARDENED-}"
+# The same for the stores asked for: a PIPESHUB_STORES line in .env is not the caller's request.
+STORES_ASKED="${PIPESHUB_STORES:-}"
 
 # ── Transparent sudo re-exec (Linux: Docker socket not accessible to current user) ──
 # If the Docker socket file exists but docker info fails, the user is almost
@@ -1933,6 +1935,15 @@ external_store_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *"docker-com
 # backend/db/Dockerfile, which a curl install lacks, so that one keeps MongoDB and Neo4j.
 PG_STORES_OVERRIDES="docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml"
 pg_stores_buildable() { [[ -f "${SCRIPT_DIR}/../../backend/db/Dockerfile" ]]; }
+# What Compose hands the app service for KEY (an environment name, or image) once every file is read: a later override
+# wins over an earlier one. Nothing when Compose cannot say. Before .env is written (a new install) the files are read alone.
+app_service_config() { # args: key
+  local -a env_file=()
+  [[ ! -f "$ENV_FILE" ]] || env_file=(--env-file "$ENV_FILE")
+  docker compose "${COMPOSE_FILES[@]}" -p "${PROJECT_NAME:-pipeshub-ai}" ${env_file[@]+"${env_file[@]}"} config 2>/dev/null | awk -v key="$1:" '
+    /^  [^ ]/ { app = ($1 == "pipeshub-ai:") }
+    app && $1 == key && !found { found = 1; sub(/^[^:]*: */, ""); gsub(/"/, ""); print }' || true
+}
 # Overrides that already say where documents or the graph live: the installer then adds no store override of its own, or a
 # later file's DATA_STORE would name a graph server the PostgreSQL graph override removed.
 store_layout_override() {
@@ -1943,21 +1954,30 @@ store_layout_override() {
   override_sets_store
 }
 # Whether a file in the list other than the PostgreSQL store overrides sets DATA_STORE or DOC_STORE as an entry of its own (a
-# file of the operator's, for one). One that reads them from an env_file is not seen.
+# file of the operator's, for one): a block entry (- KEY=v, KEY: v) or one in a flow map or list ({KEY: v}, [KEY=v]), quoted
+# or not. A reference to the variable sets nothing, and one read from an env_file is not seen.
 override_sets_store() {
   local f
   local -a list=()
   IFS=':' read -r -a list <<< "${PIPESHUB_COMPOSE_OVERRIDES:-}"
   for f in ${list[@]+"${list[@]}"}; do
     [[ -n "$f" && -f "$f" && "${f##*/}" != docker-compose.postgres-* ]] || continue
-    grep -Eq '^[[:space:]]*(-[[:space:]]*)?["'"'"']?(DATA_STORE|DOC_STORE)["'"'"']?[[:space:]]*[:=]' "$f" && return 0
+    grep -Eq '(^[[:space:]]*(-[[:space:]]*)?|(^|[^$])[{[,][[:space:]]*)["'"'"']?(DATA_STORE|DOC_STORE)["'"'"']?[[:space:]]*[:=]' "$f" && return 0
   done
   return 1
 }
 # Where the override list puts documents and the graph: postgres (both on PostgreSQL), classic (MongoDB and a graph server,
-# bundled or the operator's) or other (one of them on PostgreSQL, the shadow docstore, or a file that sets them itself).
+# bundled or the operator's) or other (one of them on PostgreSQL, or the shadow docstore). A file that sets them itself is
+# judged by what Compose hands the app once every file is read; unknown when Compose cannot say.
 store_layout() {
-  if override_sets_store || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.docstore-shadow.yml* ]]; then echo other
+  local docs graph
+  if [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.docstore-shadow.yml* ]]; then echo other
+  elif override_sets_store; then
+    docs="$(app_service_config DOC_STORE)" graph="$(app_service_config DATA_STORE)"
+    if [[ -z "$docs" || -z "$graph" ]]; then echo unknown
+    elif [[ "$docs" == postgres && "$graph" == postgres ]]; then echo postgres
+    elif [[ "$docs" == mongo && ( "$graph" == neo4j || "$graph" == arangodb ) ]]; then echo classic
+    else echo other; fi
   elif pg_only_override || { pg_graph_override && pg_docstore_override; }; then echo postgres
   elif pg_graph_override || pg_docstore_override; then echo other
   else echo classic; fi
@@ -5068,29 +5088,17 @@ fi
 # The app container trusts the CAs through docker-compose.ca.yml, which every
 # compose call below includes while it exists.
 # ==============================================================================
-if [[ ${#CLI_CA_CERTS[@]} -gt 0 ]]; then
-  mkdir -p "$CA_DIR"
-  chmod 755 "$CA_DIR"
-  if ! collect_ca_certs "$CA_DIR/custom-ca.pem.tmp" "${CLI_CA_CERTS[@]}"; then
-    rm -f "$CA_DIR/custom-ca.pem.tmp"
-    die "No CA settings were changed."
-  fi
-  chmod 644 "$CA_DIR/custom-ca.pem.tmp"
-  mv "$CA_DIR/custom-ca.pem.tmp" "$CA_DIR/custom-ca.pem"
-  write_ca_compose_file "$CA_COMPOSE_FILE"
-  success "Trusting $(grep -c -- '-----BEGIN CERTIFICATE-----' "$CA_DIR/custom-ca.pem") custom CA certificate(s) (${CA_DIR}/custom-ca.pem)"
-elif $FLAG_REMOVE_CA_CERTS; then
-  # The running app still has the certificates mounted; they are deleted once
-  # it has been recreated without the override (remove_ca_files).
-  rm -f "$CA_COMPOSE_FILE"
-  success "Removed the custom CA certificates from the configuration; the app will use the default CA list."
-elif [[ -f "$CA_COMPOSE_FILE" ]]; then
+# What --ca-cert and --remove-ca-certs ask for is applied once the run can no longer be refused before it changes anything
+# (apply_requested_ca_certs, after .env is read); until then every compose call reads the CA settings there are.
+_ca_asked=false
+{ [[ ${#CLI_CA_CERTS[@]} -gt 0 ]] || $FLAG_REMOVE_CA_CERTS; } && _ca_asked=true
+if ! $_ca_asked && [[ -f "$CA_COMPOSE_FILE" ]]; then
   # Rewritten each run: the parsing service may have been added or removed since.
   write_ca_compose_file "$CA_COMPOSE_FILE"
 fi
 
 if [[ -f "$CA_COMPOSE_FILE" ]]; then
-  warn_if_parsing_only_in_compose_file
+  $_ca_asked || warn_if_parsing_only_in_compose_file
   COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")
 fi
 COMPOSE_FILES_SHOWN="$(printf '%q ' "${COMPOSE_FILES[@]}")"
@@ -5631,7 +5639,7 @@ fi
 # PIPESHUB_STORES asks for stores; a run that would keep others (an existing install's, or the ones its overrides set) stops
 # before it changes anything instead of going on with stores it was not asked for.
 refuse_unapplied_stores_request() {
-  local asked="${PIPESHUB_STORES:-}" kept why
+  local asked="$STORES_ASKED" kept why
   [[ -n "$asked" ]] || return 0
   case "$asked" in postgres|classic) ;; *) die "PIPESHUB_STORES must be postgres or classic, not '${asked}'." ;; esac
   if $ENV_EXISTS && ! $INSTALL_SEPARATE; then
@@ -5643,11 +5651,50 @@ refuse_unapplied_stores_request() {
   fi
   kept="$(store_layout)"
   [[ "$kept" != "$asked" ]] || return 0
+  [[ "$kept" != unknown ]] \
+    || die "PIPESHUB_STORES=${asked} cannot be checked: ${why}, and Compose could not read which (docker compose config failed). Nothing was changed. Fix the files, or run without PIPESHUB_STORES to keep the stores they set."
   [[ "$kept" != other ]] || kept="the ones its overrides set"
   die "PIPESHUB_STORES=${asked} cannot be applied: ${why}, and they are ${kept}. Nothing was changed. Run without PIPESHUB_STORES to keep them."
 }
-# Before the wizard, which a run that reuses .env skips: such a run would otherwise go on with the stores it has.
+apply_requested_ca_certs() {
+  local i
+  local -a kept=()
+  if [[ ${#CLI_CA_CERTS[@]} -gt 0 ]]; then
+    mkdir -p "$CA_DIR"
+    chmod 755 "$CA_DIR"
+    if ! collect_ca_certs "$CA_DIR/custom-ca.pem.tmp" "${CLI_CA_CERTS[@]}"; then
+      rm -f "$CA_DIR/custom-ca.pem.tmp"
+      die "No CA settings were changed."
+    fi
+    chmod 644 "$CA_DIR/custom-ca.pem.tmp"
+    mv "$CA_DIR/custom-ca.pem.tmp" "$CA_DIR/custom-ca.pem"
+    write_ca_compose_file "$CA_COMPOSE_FILE"
+    success "Trusting $(grep -c -- '-----BEGIN CERTIFICATE-----' "$CA_DIR/custom-ca.pem") custom CA certificate(s) (${CA_DIR}/custom-ca.pem)"
+  elif $FLAG_REMOVE_CA_CERTS; then
+    # The running app still has the certificates mounted; they are deleted once
+    # it has been recreated without the override (remove_ca_files).
+    rm -f "$CA_COMPOSE_FILE"
+    success "Removed the custom CA certificates from the configuration; the app will use the default CA list."
+  else
+    return 0
+  fi
+  for ((i = 0; i < ${#COMPOSE_FILES[@]}; i++)); do
+    if [[ "${COMPOSE_FILES[i]}" == -f && "${COMPOSE_FILES[i + 1]:-}" == "$CA_COMPOSE_FILE" ]]; then i=$((i + 1)); continue; fi
+    kept+=("${COMPOSE_FILES[i]}")
+  done
+  COMPOSE_FILES=("${kept[@]}")
+  if [[ -f "$CA_COMPOSE_FILE" ]]; then
+    warn_if_parsing_only_in_compose_file
+    COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")
+  fi
+  COMPOSE_FILES_SHOWN="$(printf '%q ' "${COMPOSE_FILES[@]}")"
+  COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
+}
+
+# Before the wizard, which a run that reuses .env skips: such a run would otherwise go on with the stores it has. Before the
+# CA changes too, so a refused run leaves those files as they were.
 refuse_unapplied_stores_request
+apply_requested_ca_certs
 
 # Before this run writes anything to .env or restarts anything: the new version's images are here, or the run stops.
 if ${SKIP_WIZARD:-false} && ! $ENGINES_ONLY && ! $FLAG_ADD_CLAUDE_CODE && ! $FLAG_PRINT_ENV_ONLY && ! $FLAG_NO_PULL \
@@ -5911,7 +5958,7 @@ if ! ${SKIP_WIZARD:-false}; then
   # ── 5b. DATA STORES ─────────────────────────────────────────────────────────
   # Only a new install gets the PostgreSQL default: an existing one (--reconfigure) keeps the stores its data is in, and a
   # MongoDB or graph volume here is data that PostgreSQL would not see.
-  STORES_CHOICE="${PIPESHUB_STORES:-}"
+  STORES_CHOICE="$STORES_ASKED"
   case "$STORES_CHOICE" in ""|postgres|classic) ;; *) die "PIPESHUB_STORES must be postgres or classic, not '${STORES_CHOICE}'." ;; esac
   # A graph server named in the environment asks for the classic stores.
   [[ -n "$STORES_CHOICE" || -z "${PIPESHUB_GRAPH_DB:-}" ]] || STORES_CHOICE=classic
@@ -7135,13 +7182,6 @@ if ${SKIP_WIZARD:-false} && ! $FLAG_PRINT_ENV_ONLY; then
   fi
 fi
 
-# What Compose hands the app service for KEY (an environment name, or image) once every file is read: a later override
-# wins over an earlier one. Nothing when Compose cannot say.
-app_service_config() { # args: key
-  docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config 2>/dev/null | awk -v key="$1:" '
-    /^  [^ ]/ { app = ($1 == "pipeshub-ai:") }
-    app && $1 == key && !found { found = 1; sub(/^[^:]*: */, ""); gsub(/"/, ""); print }' || true
-}
 
 printf "\n"
 printf "  %-22s %s\n" "Compose project:" "$PROJECT_NAME"

@@ -1992,7 +1992,49 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
   out="$(reuse bash ./install.sh)" && fail "a list saved by another run before the lock stops this one" \
     || check "a list saved by another run before the lock stops this one" "$out" "Another run of the installer changed PIPESHUB_COMPOSE_OVERRIDES"
   check_exact "and its list is kept" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml"
+
   rm -rf "$work/scripts" "$work/custom-stores.yml" "$work/custom-docs.yml" "$work/mongo.yml"
+
+  # A flow-style map sets the stores as much as a block entry does.
+  printf 'services:\n  pipeshub-ai:\n    environment: {DATA_STORE: neo4j}\n' >"$work/custom-flow.yml"
+  fresh PIPESHUB_COMPOSE_OVERRIDES=custom-flow.yml >/dev/null
+  check_exact "an override that sets DATA_STORE in a flow map gets no store override under it" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "PIPESHUB_COMPOSE_OVERRIDES=custom-flow.yml"
+  check "and its graph server runs (flow map)" "$(saved COMPOSE_PROFILES)" "graph-neo4j"
+
+  # An override that sets the stores is judged by what the app gets: the stores asked for go on, others stop the run.
+  if docker compose version >/dev/null 2>&1; then
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      - DOC_STORE=mongo\n      - DATA_STORE=neo4j\n' >"$work/custom-classic.yml"
+    fresh PIPESHUB_COMPOSE_OVERRIDES=custom-classic.yml PIPESHUB_STORES=classic >/dev/null \
+      && pass "PIPESHUB_STORES=classic with an override that sets MongoDB and Neo4j goes on" \
+      || fail "PIPESHUB_STORES=classic with an override that sets MongoDB and Neo4j goes on"
+    out="$(fresh PIPESHUB_COMPOSE_OVERRIDES=custom-classic.yml PIPESHUB_STORES=postgres)" \
+      && fail "PIPESHUB_STORES=postgres with it stops the run" \
+      || check "PIPESHUB_STORES=postgres with it stops the run" "$out" "and they are classic"
+  else
+    pass "PIPESHUB_STORES=classic with an override that sets MongoDB and Neo4j goes on (skipped: no docker compose here)"
+    pass "PIPESHUB_STORES=postgres with it stops the run (skipped: no docker compose here)"
+  fi
+
+  # The caller's request counts, not a PIPESHUB_STORES line in .env, which sourcing it would put over the request.
+  fresh PIPESHUB_STORES=classic >/dev/null
+  printf 'PIPESHUB_STORES=classic\n' >>"$work/.env"
+  before="$(cat "$work/.env")"
+  for mode in "" --upgrade; do
+    out="$(reuse PIPESHUB_STORES=postgres bash ./install.sh $mode)" \
+      && fail "a PIPESHUB_STORES line in .env does not hide the request ${mode:-on reuse}" \
+      || check "a PIPESHUB_STORES line in .env does not hide the request ${mode:-on reuse}" "$out" "PIPESHUB_STORES=postgres cannot be applied"
+  done
+  check_exact "and .env is left as it was" "$(cat "$work/.env")" "$before"
+
+  # A refused run leaves the CA settings as they were: --ca-cert writes nothing, --remove-ca-certs removes nothing.
+  printf 'services: {}\n' >"$work/docker-compose.ca.yml"
+  out="$(reuse PIPESHUB_STORES=postgres bash ./install.sh --ca-cert "$work/no-such-ca.pem")" \
+    && fail "a refused run with --ca-cert stops" || check "a refused run with --ca-cert stops" "$out" "cannot be applied"
+  check_exact "and leaves docker-compose.ca.yml as it was" "$(cat "$work/docker-compose.ca.yml")" "services: {}"
+  check_exact "and writes no custom-ca.pem" "$(find "$work" -name custom-ca.pem | wc -l | tr -d ' ')" "0"
+  (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_STORES=postgres bash ./install.sh --remove-ca-certs --yes --print-env-only >/dev/null 2>&1)
+  check_exact "a refused run with --remove-ca-certs keeps docker-compose.ca.yml" "$(cat "$work/docker-compose.ca.yml" 2>/dev/null)" "services: {}"
+  rm -f "$work/docker-compose.ca.yml" "$work/custom-flow.yml" "$work/custom-classic.yml"
 
   fresh PIPESHUB_STORES=classic >/dev/null
   check_exact "PIPESHUB_STORES=classic saves no store override" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
@@ -2894,7 +2936,7 @@ check "bundle is built after the signature check, before the prebuilt start" "$i
   check_exact "and from the tag when the image has no digest" "$(PIPESHUB_APP_PINNED=""; . "$call")" "registry.example/app:slim"
 )
 check "a local build builds the image and the bundle before anything starts" "$inner" $'if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then\n    docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \\\n      || die "Fix the build error above and re-run install.sh."\n    ensure_ca_bundle "$_APP_IMAGE"\n  fi'
-check "--remove-ca-certs drops only the override before the restart" "$inner" $'elif $FLAG_REMOVE_CA_CERTS; then\n  # The running app still has the certificates mounted; they are deleted once\n  # it has been recreated without the override (remove_ca_files).\n  rm -f "$CA_COMPOSE_FILE"\n  success'
+check "--remove-ca-certs drops only the override before the restart" "$inner" $'elif $FLAG_REMOVE_CA_CERTS; then\n    # The running app still has the certificates mounted; they are deleted once\n    # it has been recreated without the override (remove_ca_files).\n    rm -f "$CA_COMPOSE_FILE"\n    success'
 check "the mounted certificates go once the app is back without them" "$inner" $'fi\nif $FLAG_REMOVE_CA_CERTS; then\n  remove_ca_files\nfi\nrecord_qdrant_storage_version\n\n# ==============================================================================\n# 16. HEALTH WAIT'
 check "--print-env-only says the bundle command comes before up" "$inner" 'Run the CA bundle command before'
 check "--print-env-only builds the bundle only from an image on this host" "$inner" $'if docker image inspect "$_ca_image" >/dev/null 2>&1; then\n      ensure_ca_bundle "$_ca_image"'
