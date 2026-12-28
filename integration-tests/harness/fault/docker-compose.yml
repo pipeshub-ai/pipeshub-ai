@@ -43,7 +43,7 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
-      start_period: 600s
+      start_period: 240s
 
   kafka:
     profiles: ["kafka"]
@@ -112,7 +112,7 @@ services:
       interval: 3s
       timeout: 10s
       retries: 60
-      start_period: 600s
+      start_period: 240s
 
   qdrant:
     profiles: ["degraded"]
@@ -128,7 +128,7 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-      start_period: 600s
+      start_period: 240s
 
 volumes:
   mongodb_data:

@@ -613,6 +613,7 @@ check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/nul
 check "a repair records what it cut and where the copy is" "$(redis_aof_case "$damaged" false "")" "cut=1528 backup=$TMP_ROOT/redis-backups/redis-aof-pipeshub-ai-"
 check "a declined one records nothing" "$(redis_aof_case "$damaged" false "n")" "cut= backup="
 
+eval "$(extract_fn stop_if_interrupted "$INNER_INSTALLER")"
 eval "$(extract_fn compose_up_with_mongo_heal "$INNER_INSTALLER")"
 (
   # MongoDB's tunable is applied and the stack still fails: Redis's repair is offered before giving up.
@@ -634,10 +635,11 @@ echo "== In-tree installer: a start from cached images builds nothing =="
 _pg_policy="$(awk '/^  [A-Za-z0-9_.-]+:/ { cur = $1; sub(":", "", cur) } cur == "postgres" && /^    pull_policy:/ { print FILENAME ": " $0 }' \
   "$COMPOSE_DIR"/docker-compose*.yml)"
 check_exact "the postgres image is built only when its revision's tag is missing (no pull_policy)" "$_pg_policy" ""
-for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up \
+for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up _compose_start stop_if_interrupted \
   migrate_image_is_this_checkouts resolved_path; do
   eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"
 done
+with_store_watch() { "$@"; }   # the watch beside a start has its own tests (installer_day2_test.sh)
 # The migration image's source digest: one script, run on the image's /app at build time and by the installer on the
 # same files exported from the build context.
 _digest_sh="$REPO_ROOT/backend/db/source-digest.sh"
@@ -1683,6 +1685,35 @@ STUB
   check_exact "a second --reconfigure keeps one line per carried key" "$(grep -c '^SEARXNG_SECRET=' "$work/.env"):$(grep -c '^HAND_SPACED=' "$work/.env")" "1:1"
   check_exact "a second --reconfigure keeps the EXTRA_KEY from the first" "$(grep '^EXTRA_KEY=' "$work/.env")" "EXTRA_KEY=fromextra"
   check_exact "and the key the first got from an export line" "$(grep -E '^(export )?EXPORTED_KEY=' "$work/.env")" "EXPORTED_KEY=fromextra"
+)
+
+# The largest repository an agent may clone: the option or the variable, saved once, kept, and refused when unusable.
+(
+  work="$TMP_ROOT/repo-max"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"; cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n' >"$work/.env"
+  run() { (cd "$work" && bash ./install.sh "$@" --yes --print-env-only 2>&1); }
+  saved() { grep '^HARNESS_REPO_MAX_MB=' "$work/.env" | tr '\n' ' '; }
+  run >/dev/null; check_exact "no repository limit is written unasked" "$(saved)" ""
+  run --repo-max-mb 2048 >/dev/null; check_exact "--repo-max-mb is saved" "$(saved)" "HARNESS_REPO_MAX_MB=2048 "
+  run --reconfigure >/dev/null; check_exact "--reconfigure keeps it" "$(saved)" "HARNESS_REPO_MAX_MB=2048 "
+  HARNESS_REPO_MAX_MB=3000 run >/dev/null; check_exact "an exported value replaces the saved one" "$(saved)" "HARNESS_REPO_MAX_MB=3000 "
+  for bad in 0 5000 2G 1.5 -1; do
+    status=0; out="$(run --repo-max-mb "$bad")" || status=$?
+    check_exact "--repo-max-mb ${bad} is refused" "$((status != 0))" "1"
+    check "and says what is accepted (${bad})" "$out" "from 1 to 4096"
+  done
+  status=0; out="$(cd "$work" && bash ./install.sh --repo-max-mb 100 --enable-engines --yes 2>&1)" || status=$?
+  check_exact "it is refused beside an engine-only run, which would not apply it" "$((status != 0))" "1"
+  for flag in --enable-engines --disable-engines; do
+    status=0; out="$(cd "$work" && HARNESS_REPO_MAX_MB=100 bash ./install.sh "$flag" --yes 2>&1)" || status=$?
+    check_exact "an exported value is refused there too (${flag})" "$((status != 0))" "1"
+    check "and says which runs take it (${flag})" "$out" "exported HARNESS_REPO_MAX_MB"
+  done
+  out="$(cd "$work" && HARNESS_REPO_MAX_MB=100 bash ./install.sh --status 2>&1)" || true
+  [[ "$out" != *"goes with a run that starts the stack"* ]] && pass "an exported value does not stop --status" || fail "an exported value does not stop --status"
+  check_exact "a refused value changes nothing" "$(saved)" "HARNESS_REPO_MAX_MB=3000 "
+  check "the sudo re-exec keeps HARNESS_REPO_MAX_MB" "$(awk '/for _v in PIPESHUB_DEPLOY_TYPE/{g=1} g{print} g&&/; do$/{exit}' "$INNER_INSTALLER")" "HARNESS_REPO_MAX_MB"
 )
 
 # A PostgreSQL install gets the metrics exporters with no setting; off is refused unless on/off, saved, and survives --reconfigure.
@@ -3903,6 +3934,7 @@ echo "== A project without a mongodb service leaves an old MongoDB volume alone;
     check_exact "$fn: with one, the volume is opened" "$(SERVICES="mongodb pipeshub-ai" run "$fn")" "probe mongo:test"
     check_exact "$fn: a Compose error is not silent" "$(BROKEN=1 run "$fn")" "x Could not resolve the MongoDB image from c.yml."
   done
+  with_store_watch() { "$@"; }   # the watch beside a start has its own tests (installer_day2_test.sh)
   check_exact "the hardened check of a reused .env passes too" "$(SERVICES="postgres pipeshub-ai" run mongo_root_user_state)" "$(printf 'none\nreturned')"
 )
 

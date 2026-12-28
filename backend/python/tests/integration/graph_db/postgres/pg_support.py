@@ -1,6 +1,7 @@
 """Helpers for the graph tests: a provider bound to one org."""
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import secrets
@@ -125,14 +126,15 @@ def new_org() -> str:
 
 
 class OrgBound:
-    """Every async call of the provider runs in the ambient org, as a request would (a fixture's context does not reach the test)."""
+    """Every async call of the provider runs in the ambient org, as a request would (a fixture's context does not reach the test). A plain method answers plainly: a caller
+    does not await it, and would read a coroutine as yes, or, of ``opens_explicit_transaction``, as no real transaction."""
 
     def __init__(self, provider: Any, org: str, user: str | None = None) -> None:  # noqa: ANN401
         self._p, self.org, self._user = provider, org, user
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401
         attr = getattr(self._p, name)
-        if not callable(attr):
+        if not inspect.iscoroutinefunction(attr):
             return attr
 
         async def call(*a: Any, **k: Any) -> Any:  # noqa: ANN401

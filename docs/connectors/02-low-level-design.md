@@ -216,12 +216,22 @@ source shows the field to; `None` when the source does not say), `plain_value` r
 where a list-call item keeps its values, `field_order` is a stable order in which a new field sorts last, and
 `record_audiences` names every class of person who can open a record. `AttributeKit` (`kit.py`) does the rest:
 it keys each field `<connector id>/<field id>` (`<connector id>/<kind>:<field id>` when the `FieldSpec` names a `kind`, for
-a source whose typed fields are of several sorts; keys are stored with every value, so neither may change later), bounds the catalog with a count, takes the first values chunk from the
+a source whose typed fields are of several sorts; keys are stored with every value, so neither may change later). A
+source whose field ids repeat across kinds (a Notion property id is unique only within its data source) sets
+`field_ids_per_kind`: the kit then names each field `kit.field_ref(kind, field id)` in `field_order` and in what
+`record_fields` returns, and refuses a field that names no kind. It bounds the catalog with a count, takes the first values chunk from the
 list call already made, writes it as claims after the upsert, records coverage for every key, and decides visibility
 fail closed (`visibility.py`: open only when the source shows the field to every record audience). An adapter never
 writes a shared `*/` key, a mapping, a person or an edge; a proposed mapping to a shared name (`ProposedMapping`) is
 carried for review and read by nothing. `record_coverage` answers False when the coverage could not be saved: call it
 again with `complete=True` from a later run, and only while every value stored since is still of those fields. Jira's adapter (`atlassian/jira/custom_attributes.py`) is the reference.
+
+A source whose definitions are spread over several containers reads all of them before it saves: `register` replaces
+the connector's whole scope, so a save after one container's read drops the others' attributes. If any container's
+read fails, save nothing and keep the stored catalog. The personal GitHub connector's labels (`github/issue_labels.py`,
+one enum per repository) work this way. Read each container by its stable id, not a name another one can take over. A
+sweep that stores a record without the values it owes must also keep its watermark behind that record when it saves a
+place to resume from, or the resumed sweep moves the watermark past it.
 
 A field the source retires keeps its key. `FieldSpec.deprecated` marks one the source still lists as inactive (its
 values are still read), and an adapter that sets `deprecates_removed` keeps every field its definitions answer no longer
@@ -281,6 +291,8 @@ How `on_new_records` decides between insert and update:
 - The match is a lookup and then an insert, and nothing in the graph keeps one record per external id. So when two paths can create the same record at once, such as the sync and `stream_record` creating a child the parent links to, give a record you create the id `new_record_id(connector_id, external_record_id)` (`connectors/utils/record_ids.py`) on every one of those paths, never `uuid4()`. With random ids both writers insert, and the next full sync unlinks the copy its lookup did not return.
 - A changed `external_revision_id` re-queues the record for indexing, and bumps `version` if you left it at `0`. On an already indexed record this happens even when you set `AUTO_INDEX_OFF`.
 - An unchanged record that is already indexed (`COMPLETED`) is not re-queued, so re-sending unchanged records in a full sync is cheap. An unchanged record not yet indexed is re-published as `newRecord`; `on_new_records` never sends `updateRecord`.
+- A match the connector's own delete had put in the trash is restored under its id; one a person deleted stays in the trash. With `replace_permissions` or `rewrite_permissions`, its stored grants are taken off before it is restored, and so are its inherit edges unless the record has an access group (`_apply_access_group` replaces those), so a save that ends in between leaves it open to nobody until the next one. Nothing is taken off when the sync does not write permissions (`skips_permission_writes`).
+- A listing or a change feed may be behind the source, so what it names is no proof that a removed item is there again. Google Drive reads such an item by id before it is restored (`drive_returned.py`), and it waits while the members of its shared drive could not be read.
 - A missing `weburl` or source timestamp is carried over from the stored record.
 - Records that are `AUTO_INDEX_OFF`, internal or placeholders are stored but not sent for indexing.
 - A file not yet stored (`FileRecord` with `is_file`) named as an Office lock file (`~$...`) or an operating system file (`Thumbs.db`, `desktop.ini`, `.DS_Store`, any case) is neither stored nor sent for indexing (`connectors/core/base/data_processor/system_files.py`). This holds for every write method, not only `on_new_records`. A record already stored under that external id is still updated, and a Knowledge Base upload is always stored.
