@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 import os
@@ -18,7 +19,7 @@ from typing import TYPE_CHECKING
 import pytest
 import redis.asyncio as aioredis
 
-from app import connectors_main
+from app import connectors_main, edition_services
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames as C
 from app.config.constants.service import config_node_constants
@@ -309,11 +310,18 @@ async def _within(seconds: float, holds: Callable[[], Awaitable[bool]]) -> bool:
 
 
 @pytest.mark.parametrize("how", OPENED)
-async def test_who_is_given_access_finds_the_item_within_seconds(wired: Wired, how: str) -> None:
+async def test_who_is_given_access_finds_the_item_within_seconds(wired: Wired, monkeypatch: pytest.MonkeyPatch, how: str) -> None:
     pushed, (before, (path, body)) = wired.p, OPENED[how]
-    for path_before, body_before in (_group("team", 1), _group("gone", 1), (
-            "/delete", {"deletes": [{"entity": "group", "id": "gone", "version": 2}]})):
-        await pushed.send(path_before, **body_before)
+    if path == "/groups":  # only these cases are given groups; the others run with what is offered as it is
+        edition = edition_services.custom_source_edition()
+
+        async def with_groups(org_id: str) -> frozenset[str]:
+            return await edition.capabilities(org_id) | {"groups"}
+
+        monkeypatch.setattr(edition_services, "custom_source_edition", lambda: dataclasses.replace(edition, capabilities=with_groups))
+        for path_before, body_before in (_group("team", 1), _group("gone", 1), (
+                "/delete", {"deletes": [{"entity": "group", "id": "gone", "version": 2}]})):
+            await pushed.send(path_before, **body_before)
     await pushed.item(1, id="top", container="box", access=access(1, "bob"))
     await pushed.item(1, id="under", container="box", access=access(1, "ann"))
     await pushed.item(2, **{"container": "box", **before})
