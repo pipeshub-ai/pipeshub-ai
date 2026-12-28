@@ -166,7 +166,7 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     const chat = { ownerId: OWNER, handedOver: [{ from: CAROL, seq: 9 }] };
     const authors = (row: Record<string, unknown>, handedOver: boolean): unknown => {
       const stored = { content: 'words', citations: [], copied: true, seq: 2, ...row };
-      const read = sourceMessage(asOfItsOwner(stored, handedOver ? chat : undefined, true));
+      const read = sourceMessage(asOfItsOwner(stored, handedOver ? chat : undefined, true), []);
       return forkTranscript([read], read.senderId ?? OWNER, OWNER)[0]?.fields.metadata?.[PART_AUTHOR_FIELD] ?? null;
     };
     for (const messageType of ['user_query', 'bot_response']) {

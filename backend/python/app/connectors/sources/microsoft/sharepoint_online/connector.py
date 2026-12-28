@@ -1296,9 +1296,18 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             updated_at=site.last_modified_date_time
         )
 
+    @staticmethod
+    def _site_host(site: Site) -> str:
+        """The host a site is on, from its web address or, when Graph left that out, its id (``host,guid,guid``).
+        Empty when neither tells: such a site is not known to be a shared one, so it is not synced as one."""
+        address = urllib.parse.urlparse(getattr(site, 'web_url', None) or '').hostname
+        host, has_parts, _ = str(getattr(site, 'id', None) or '').partition(',')
+        return address or (host if has_parts else '')
+
     def _is_personal_site(self, site: Site) -> bool:
-        hostname = urllib.parse.urlparse(getattr(site, 'web_url', None) or '').hostname
-        return bool(hostname and re.fullmatch(r"[a-zA-Z0-9-]+-my\.sharepoint\.com", hostname))
+        return getattr(site, 'is_personal_site', None) is True or bool(
+            re.fullmatch(r"[a-zA-Z0-9-]+-my\.sharepoint\.com", self._site_host(site))
+        )
 
     @staticmethod
     def _is_embedded_container(site: Site) -> bool:
@@ -1328,6 +1337,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     if self.filters.get('exclude_onedrive_sites') and self._is_personal_site(site):
                         continue
                     if self._is_embedded_container(site):
+                        continue
+                    if not self._site_host(site):
+                        # The listing counts as incomplete, so a stored site it names this way is not removed.
+                        self.logger.warning(f"Graph listed site {site.id} without its address; not syncing it this run")
+                        complete = False
                         continue
                     if site.id not in sites:
                         sites[site.id] = site
@@ -1404,6 +1418,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
         A site Graph still reads is classed as discovery would class it: the ones the site filter includes are
         returned, to sync with the rest so their access follows SharePoint's, and the others join the excluded ones.
+        A person's OneDrive, which joined when Graph once listed it without its address, is removed, with its delta tokens:
+        it still exists, so one brought back later must be listed in full.
         On a full sync, which forgets the remembered sites, the stored ones stand in for them. One that could not be
         read goes in ``_unread_site_ids``: the caller keeps it once it knows whether the site filter holds.
         """
@@ -1421,12 +1437,18 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         found: list[Site] = []
         for site_id in known - self._discovered_site_ids:
             gone, site = await self._graph_probe(lambda s=site_id: self.client.sites.by_site_id(s).get())
-            if gone:
-                self.logger.debug(f"🗑️ Site {site_id} is gone at the source; removing it")
-                await self.data_entities_processor.on_record_group_deleted(site_id, self.connector_id)
+            read = site is not None and getattr(site, 'id', None) == site_id
+            personal = read and self.filters.get('exclude_onedrive_sites') and self._is_personal_site(site)
+            if gone or personal:
+                self.logger.debug(f"🗑️ Site {site_id} is {'gone at the source' if gone else 'a OneDrive site'}; removing it")
+                if personal:
+                    # Before the delete: a run that stops in between leaves no token behind for the records it removed.
+                    await self._forget_site(site_id)
+                if not await self._delete_stored_group(site_id):
+                    keep.add(site_id)  # remembered, so the next run asks Graph and deletes again
                 continue
             keep.add(site_id)
-            if site is not None and getattr(site, 'id', None) == site_id:
+            if read and self._site_host(site):
                 self._cache_site(site)
                 self._discovered_site_ids.add(site_id)
                 if self._pass_site_ids_filters(site_id):
@@ -1611,6 +1633,30 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except Exception as e:
             return getattr(e, 'response_status_code', None) == GRAPH_NOT_FOUND, None
 
+    async def _delete_stored_group(self, external_group_id: str) -> bool:
+        """Delete a site or library with everything below it. True once PipesHub stores nothing of it, also when it
+        never did (a library the filters always left out); False when the delete failed and is owed to the next run."""
+        try:
+            stored = await self.data_entities_processor.get_record_group_by_external_id(
+                self.connector_id, external_group_id
+            )
+            if stored is None:
+                self.logger.debug(f"{external_group_id} is not stored; nothing to delete")
+                return True
+        except Exception as e:
+            # Not an answer that it is absent. The delete looks it up again, and retries or reports its own failure.
+            self.logger.debug(f"Could not look up {external_group_id} before deleting it: {type(e).__name__}")
+        reason = ""
+        try:
+            if await self.data_entities_processor.on_record_group_deleted(external_group_id, self.connector_id):
+                return True
+        except Exception as e:
+            # The delete runs in its own transactions, so what it lets through (a conflict, a busy database) ended only
+            # those. Raised on, it would skip the caller's clean-up and every container after this one.
+            reason = f" ({type(e).__name__})"
+        self.logger.warning(f"Could not delete {external_group_id}{reason}; it is tried again on the next sync")
+        return False
+
     async def _remove_filtered_out(
         self, tracker: ContainerTracker, excluded_ids: set[str], forget: Callable[[str], Awaitable[None]],
         seen: set[str] | None = None,
@@ -1622,12 +1668,16 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         and forgets one the filters include again, so a later exclusion deletes it again. ``forget`` drops the
         container's delta tokens, so including it again lists it in full instead of reading changes only. With
         ``seen``, the ones listed this run, one the listing left out stays remembered: only an inclusion forgets it.
+        One whose delete failed is not remembered as removed, so the next run deletes it again.
         """
         known = await tracker.known()
         removed = known & excluded_ids if seen is None else known - (seen - excluded_ids)
         for group_id in sorted(excluded_ids - removed):
-            await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id)
+            deleted = await self._delete_stored_group(group_id)
+            # After a failed delete too: it may have removed some records, which only a full listing brings back.
             await forget(group_id)
+            if not deleted:
+                continue
             self.logger.debug(f"🗑️ Removed {group_id}: the sync filters exclude it")
             removed.add(group_id)
         await tracker.remember(removed)
@@ -1705,7 +1755,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         for drive_id in known - listed_drive_ids:
             if await self._graph_says_gone(lambda d=drive_id: self.client.drives.by_drive_id(d).get()):
                 self.logger.debug(f"🗑️ Library {drive_id} of site {site_id} is gone at the source; removing it")
-                await self.data_entities_processor.on_record_group_deleted(drive_id, self.connector_id)
+                if not await self._delete_stored_group(drive_id):
+                    keep.add(drive_id)  # remembered, so the next run asks Graph and deletes again
             else:
                 keep.add(drive_id)
                 if not self._stored_library_filtered_out(stored.get(drive_id)):

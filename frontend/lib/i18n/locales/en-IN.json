@@ -632,6 +632,7 @@
     "required": "This field is required",
     "invalidEmail": "Invalid email address",
     "invalidUrl": "Invalid URL",
+    "invalidSignInAddress": "The sign-in address is not a valid web address, so it was not opened.",
     "name": "Name",
     "optional": "(optional)"
   },
@@ -935,6 +936,7 @@
       "notStarted": "Not started",
       "queued": "Queued",
       "waitingForParsingCapacity": "Waiting for parsing capacity. Indexing continues automatically.",
+      "stoppedByAdmin": "Indexing of this file was stopped by an administrator. Reindex it to start again; a file of a code repository starts again when the whole repository is reindexed.",
       "manualIndexing": "Manual indexing",
       "empty": "Empty",
       "paused": "Paused",
@@ -1209,7 +1211,8 @@
         "personal": "This answer is hidden because it was made with the access of the person who asked, which you don't have.",
         "agent": "This answer is hidden because it used an agent you can't use.",
         "deleted": "This answer is hidden because a source it used was deleted.",
-        "stopped": "The person who asked stopped this answer."
+        "stopped": "The person who asked stopped this answer.",
+        "sourcesNotKnown": "Only the person who asked can see this answer, because its sources aren't known."
       },
       "unconfirmed": "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.",
       "askAgain": "Ask again"
@@ -4002,6 +4005,8 @@
       "dataCollection": "Data collection settings",
       "enableDataCollection": "Enable",
       "dataCollectionDescription": "PipesHub collects and processes personal information for a variety of business purposes.",
+      "dataCollectionActive": "Usage data is being collected and sent to the configured metrics server. Turn this off to stop it.",
+      "dataCollectionUnknown": "The saved setting could not be determined, so usage data may be being collected. Turn this off and save to stop it.",
       "dataCollectionReason1": "To provide customer service and support for our products",
       "dataCollectionReason2": "To send marketing communications",
       "dataCollectionReason3": "To manage your subscription to newsletters or other updates",
@@ -4801,7 +4806,7 @@
           "removingTooltip": "This instance is being deleted."
         },
         "limited": "Limited",
-        "limitedTooltip": "Access to this connector is limited. Only the people its limit admits can see it or open its content. As an admin, you see it here so you can manage it."
+        "limitedTooltip": "Access to this connector is limited. Only the people its limit admits can see it, and they can open only what they could already open. As an admin, you see it here so you can manage it."
       },
       "localFsDesktop": {
         "offlineToast": "Open the PipesHub desktop app on the machine that owns this folder to sync.",
@@ -5460,6 +5465,7 @@
             "not_found": "No longer a member.",
             "opted_out": "Asked not to be reminded.",
             "recently_sent": "Already sent something in the last day.",
+            "outside_limit": "The connector's access limit doesn't include them.",
             "not_sent": "Could not be sent. Try again later."
           },
           "inviteWho": "Invite {{name}}",
@@ -7284,7 +7290,7 @@
       "subtitle": "Install the Business license key for this installation and see what it covers.",
       "loadFailed": "Couldn't load the license status.",
       "upgradeGrace": "This installation copies access from its sources, which needs a license key. Permission sync stays on until {{date}}. To keep it on, install a key that includes permission sync and is still in force on that date.",
-      "permissionSyncOff": "Permission sync is off. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
+      "permissionSyncOff": "Permission sync is off. Company-wide connectors that copy access from their source are limited to the person who created them, who can open only what they could already open. If such a connector was added without a key, nobody can open its content. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
       "statusTitle": "Status",
       "status": {
         "active": "Active",
@@ -7292,7 +7298,8 @@
         "grace": "In grace period",
         "expired": "Expired",
         "pending": "Starts later",
-        "none": "No license key"
+        "none": "No license key",
+        "overSeats": "Paid features off: too many users"
       },
       "type": {
         "trial": "Business trial",
@@ -7304,6 +7311,7 @@
       "seatsInUse": "{{used}} of {{seats}} in use",
       "fields": {
         "type": "Plan",
+        "installId": "Installation ID",
         "licensee": "Licensed to",
         "seats": "Users",
         "endDate": "Ends on",
@@ -7327,14 +7335,14 @@
         "badSignature": "This key's signature doesn't match. The file may have been changed after it was issued, or it wasn't issued by PipesHub. Paste the file exactly as you received it.",
         "addressRequired": "This key doesn't name the web address it's for. Ask PipesHub for a key issued for the address your users open.",
         "wrongAddress": "This key is for a different web address. A key works only on the address your users open, set as FRONTEND_PUBLIC_URL. Ask for a key issued for this installation's address.",
-        "wrongInstall": "This key was issued for a different installation. A key works only on the installation that got it.",
+        "wrongInstall": "This key was issued for a different installation. If you reinstalled PipesHub or moved it to a new server, send the installation ID shown on this page to {{email}} and we will issue the key again. If no ID is shown, this server could not get one yet: try the key again later.",
         "expired": "This key has already ended. Get a new key and install it.",
         "malformed": "This isn't a license key file. Paste the whole file, including the opening and closing braces.",
         "generic": "The license key couldn't be installed. Try again.",
         "fileRead": "Couldn't read that file. Try again, or paste the key instead."
       },
       "startsOn": "This key starts on {{date}}.",
-      "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
+      "keyLacksPermissionSync": "This key does not include permission sync. Company-wide connectors that copy access from their source are limited to the person who created them, who can open only what they could already open. If such a connector was added without a key, nobody can open its content. Nothing was deleted: install a key that includes permission sync, and each connector's access comes back once a full sync reads its whole source.",
       "needMoreTime": "Need more time? Email <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Free 14-day Business trial",
@@ -7379,15 +7387,24 @@
         "renewsOn": "Renews on {{date}}",
         "cancelledEndsOn": "Cancelled, ends on {{date}}",
         "pastDue": "The last payment failed. Update your card in Manage subscription to keep your license.",
+        "subscriptionEnded": "This subscription has ended, so your license won't renew. The key here works until {{date}} and then for its grace period, during which you can buy again on this page.",
+        "subscriptionEndedBuy": "This subscription has ended, so your license won't renew. To go on using paid features, buy Business again below.",
         "revoked": "This subscription was revoked. The key here keeps working until it ends, then for its grace period.",
         "changeSeats": "Change seats",
         "seatsChanged": "Seats changed.",
+        "seatsUnpaid": "The payment for {{seats}} users isn't finished, so nothing has changed yet. Your bank may need you to confirm it, or the card was declined. Finish it on Stripe's page, where you can also pay with another card, then come back here.",
+        "finishPayment": "Finish payment",
         "seatsGoDown": "The number of users goes down to {{seats}} on {{date}}. Until then you keep the seats you paid for.",
         "seatsHint": "More users: the difference for the rest of the period is charged now. Fewer users: starts at the next renewal, with no credit.",
+        "confirmSeatsTitle": "Change to {{seats}} users?",
+        "confirmSeatsMessage": "Users you pay for today: {{paid}}. The difference for the rest of the current period is charged to your saved payment method now, and is not refunded if you lower the number later.",
+        "confirmSeats": "Change and pay",
+        "confirmSeatsBusy": "Charging…",
         "seatsHintCancelled": "This subscription ends on {{date}}, so there is no renewal for a lower number to start at. More users: the difference for the rest of the period is charged now.",
         "seatsRenewalShort": "{{used}} people hold a seat now, but only {{seats}} are covered from {{date}}. Remove users or choose a higher number before then. Otherwise no new users can be added, and paid features stop 14 days later.",
         "seatsTooMany": "For more than {{max}} users, email {{email}}.",
         "manageSubscription": "Manage subscription",
+        "subscriptionNotBilled": "This license isn't billed by card, so there is no subscription to manage here. To add users or renew it, write to {{email}}.",
         "subscriptionLoadFailed": "Couldn't read the subscription. The key here keeps working; try again later.",
         "errors": {
           "domain_used": "Your company has already had a trial. Buy Business, or contact PipesHub if you need more time.",
@@ -7407,6 +7424,7 @@
           "paid_install": "This installation has had a paid subscription, so it counts as a production installation and can't get a development key. Buy Business to keep using it, or get a development key on a separate test installation.",
           "email_not_verified": "Confirm your email again. The check lasts an hour.",
           "seats_in_use": "More people already hold a seat than that. Choose a larger number, or remove people first.",
+          "paid_seats_changed": "The number of users you pay for has changed since you opened this page. Check the numbers, then try again.",
           "payment_failed": "The card was declined, so nothing changed. Update it in Manage subscription.",
           "subscription_not_active": "The subscription isn't active. Settle it in Manage subscription first.",
           "subscription_cancelled": "This subscription is cancelled, so there is no renewal for a lower number to start at.",
@@ -8807,6 +8825,7 @@
     "serverErrorDescription": "The server couldn't finish this. Try again in a moment. If it keeps happening, contact your workspace admin.",
     "timedOutDescription": "The server took too long to respond. Try again.",
     "somethingWentWrongDescription": "That didn't work. Try again. If it keeps happening, contact your workspace admin.",
+    "somethingWentWrongAdminDescription": "That didn't work. Try again. If it keeps happening, check the server logs.",
     "serverBusyDescription": "Wait a moment, then try again.",
     "withReference": "{{message}} Reference: {{requestId}}"
   },
@@ -9985,6 +10004,7 @@
       "unavailable": "PipesHub could not start it in time",
       "templateMissing": "its prompt is gone",
       "catchUpSkip": "missed while PipesHub was down",
+      "cronUnreadable": "its schedule could no longer be read; recreate it to set a new timetable",
       "byActor": "paused by its owner",
       "byAdmin": "paused by an admin",
       "other": "PipesHub refused this run"
@@ -12084,8 +12104,8 @@
     "grace_one": "Company-wide connectors that copy access from their sources need a license key. Without one, they'll be limited to the people who created them in {{count}} day, on {{date}}. Nothing is deleted.",
     "grace_other": "Company-wide connectors that copy access from their sources need a license key. Without one, they'll be limited to the people who created them in {{count}} days, on {{date}}. Nothing is deleted.",
     "installKey": "Install a license key",
-    "limited_one": "{{count}} company-wide connector is limited to the person who created it, because no license key allows permission sync. Nothing was deleted.",
-    "limited_other": "{{count}} company-wide connectors are limited to the people who created them, because no license key allows permission sync. Nothing was deleted.",
+    "limited_one": "{{count}} company-wide connector is limited, because no license key allows permission sync. The person who created it can open only what they could already open. If it was added without a key, nobody can open its content. Nothing was deleted.",
+    "limited_other": "{{count}} company-wide connectors are limited, because no license key allows permission sync. The people who created them can open only what they could already open. If such a connector was added without a key, nobody can open its content. Nothing was deleted.",
     "restoring": {
       "admin_one": "Restoring access: {{count}} connector is running the full sync that brings back its access.",
       "admin_other": "Restoring access: {{count}} connectors are running the full syncs that bring back their access.",
@@ -12102,7 +12122,7 @@
       "affectedTooltipKeyLater": "Your license key starts on {{start}}, after the upgrade grace ends on {{date}}. In between, only the person who created this connector can see its content. Nothing is deleted. Creators keep only what they could already open.",
       "affectedTooltipKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. From {{date}}, when the upgrade grace ends, only the person who created this connector can see its content. Nothing is deleted. Creators keep only what they could already open.",
       "limited": "Limited",
-      "limitedTooltip": "No license key allows permission sync, so only the person who created this connector can see its content. Install a key to restore access. Nothing was deleted. Creators keep only what they could already open.",
+      "limitedTooltip": "No license key allows permission sync, so access to this connector is limited. The person who created it can open only what they could already open. If it was added without a key, nobody can open its content. Nothing was deleted. Install a key that includes permission sync.",
       "restoring": "Restoring access",
       "restoringTooltip": "A license key is in place. Access comes back when this connector's full sync finishes."
     },
@@ -12110,9 +12130,10 @@
     "graceKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, they'll be limited to the people who created them, even once the key starts. Nothing is deleted.",
     "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "openLicensePage": "Open license settings",
+    "ended": "Your license key ended on {{date}}, so paid features are off. Nothing was deleted.",
     "seatsFull": "All {{seats}} seats on your license are in use, counting invited and deactivated users. To add anyone else, add seats or remove users.",
     "seatsOver": "Your install has {{used}} users, counting invited and deactivated ones; your license covers {{seats}}. No new users can be added, and paid features stop on {{date}}.",
-    "seatsRefusing": "Your install is over its licensed users. New users can't be added and paid features are off until you remove users (deactivating them does not free a seat) or install a key with more users.",
+    "seatsRefusing": "Your install is over its licensed users. New users can't be added and paid features are off until you remove users (deactivating them does not free a seat) or license more users.",
     "syncEndingKeyEnded": "Your license key ended on {{ended}}. Its grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "syncEndingKeyEnds": "Your license key ends on {{ended}}. With its grace, company-wide connectors keep copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted."
   },

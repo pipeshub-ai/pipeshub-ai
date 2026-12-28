@@ -41,6 +41,7 @@ from .constants import (
     NOREPLY_EMAIL_SUFFIX,
     VERIFIED_DOMAIN_EMAIL_BATCH,
 )
+from .filters import failed_call
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -395,7 +396,7 @@ class UsersSync:
     # Org scope resolution
     # ------------------------------------------------------------------
 
-    async def _resolve_target_orgs(self) -> tuple[list[str], bool]:
+    async def _resolve_target_orgs(self, *, raise_failed: bool = False) -> tuple[list[str], bool]:
         """Resolve which org logins to sync users for.
 
         ``ORG_IDS IN`` is authoritative. Without it, ``REPO_IDS IN`` narrows
@@ -406,7 +407,8 @@ class UsersSync:
         Returns ``(orgs, ok)``. ``ok`` is False when discovery itself failed,
         which callers must not confuse with "this token sees no orgs" — the
         latter is a legitimate empty result, the former is transient and would
-        otherwise read as "every org disappeared".
+        otherwise read as "every org disappeared". ``raise_failed`` raises that failure
+        instead, for a picker that tells the user what GitHub answered.
         """
         c = self.c
         sf = c.sync_filters
@@ -420,7 +422,7 @@ class UsersSync:
             if op == FilterOperator.IN:
                 return list(org_f.value), True  # type: ignore[arg-type]
             excluded = set(org_f.value)  # type: ignore[arg-type]
-            return await self._list_all_visible_orgs(excluded)
+            return await self._list_all_visible_orgs(excluded, raise_failed=raise_failed)
 
         if repo_active:
             op = repo_f.operator_value
@@ -433,13 +435,15 @@ class UsersSync:
                 if orgs:
                     return orgs, True
 
-        return await self._list_all_visible_orgs(excluded=None)
+        return await self._list_all_visible_orgs(excluded=None, raise_failed=raise_failed)
 
-    async def _list_all_visible_orgs(self, excluded: set[str] | None) -> tuple[list[str], bool]:
+    async def _list_all_visible_orgs(self, excluded: set[str] | None, *, raise_failed: bool = False) -> tuple[list[str], bool]:
         c = self.c
         res = await c.runtime.ds_call(c.data_source.list_user_orgs)
         if not res.success:
-            self.logger.warning("Failed to list GitHub orgs visible to this token: %s", res.error)
+            self.logger.warning("Failed to list GitHub orgs visible to the connector account: %s", res.error)
+            if raise_failed:
+                raise failed_call(res)
             return [], False
         logins = [getattr(o, "login", None) for o in (res.data or [])]
         logins = [login for login in logins if login]

@@ -1,3 +1,4 @@
+import { typedQuestion } from '../../../libs/utils/thread-text';
 import { FrameVersion, servesOutcomeFrames } from './frame-version';
 import { CostPush } from './cost-push';
 import type { RunSpendReader } from '../application/run-spend';
@@ -73,7 +74,10 @@ import {
 } from './run-sources';
 import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { type AnswerAccess, AUDIENCE_VIEWS } from './audiences';
-import { writerOf } from '../../../libs/repositories/conversation/chat-files';
+import {
+  rowAuthorOf,
+  writerOf,
+} from '../../../libs/repositories/conversation/chat-files';
 import { conversationLink } from '../domain/run-end-notice';
 import {
   RunJournalFollowing,
@@ -1001,10 +1005,15 @@ class RunStream implements StreamHandle {
     if (view === null || userId === undefined) {
       return { _id: run.sessionId, messages: [] };
     }
-    const owner = conversation['initiator'];
+    const owner = String(conversation['initiator']);
+    // As the page tells another person's row: either way of naming someone else is enough.
     const foreign = (
       (conversation['messages'] ?? []) as Array<Record<string, unknown>>
-    ).filter((row) => String(writerOf(row) ?? owner) !== userId);
+    ).filter(
+      (row) =>
+        (writerOf(row) ?? owner) !== userId ||
+        rowAuthorOf(row, owner) !== userId,
+    );
     const decided = this.deps.sharedCitations.checksRecords();
     const viewer = {
       authorization: this.request.authorization,
@@ -1224,7 +1233,7 @@ class RunStream implements StreamHandle {
         goal:
           this.silent && run.parent !== undefined
             ? ''
-            : (run.input?.query ?? ''),
+            : typedQuestion(run.input?.query ?? ''),
         audience: this.request.audience,
         // Only the owner's own client words a failure itself; every other audience keeps the legacy frame.
         ...(this.request.frames !== undefined &&

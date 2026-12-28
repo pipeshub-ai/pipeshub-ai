@@ -1,6 +1,8 @@
+import { shownTitle } from '../../../libs/utils/quoted-selection';
 import { performance } from 'perf_hooks';
 import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
 import {
+  CopyUncheckedError,
   HarnessConflictError,
   HarnessNotFoundError,
   HarnessUnavailableError,
@@ -161,6 +163,10 @@ export class SessionForkService<Tx> {
     };
     const done = await store.find(key);
     if (done?.result) return this.replayed(request, done.result, started);
+    // A copy is for good: neither a stub nor the answer is written for one that could not be checked.
+    const notNow = (): HarnessUnavailableError =>
+      this.refused(request, 'unavailable', new CopyUncheckedError());
+    if (source.unchecked === true) throw notNow();
     await this.assertNoActiveRun(request);
     if (source.messages.length > SESSION_FORK_MAX_MESSAGES) {
       throw this.refused(
@@ -196,16 +202,7 @@ export class SessionForkService<Tx> {
             request.actorId,
             source.participants.ownerId,
           );
-    // A copy is for good: neither a stub nor the answer is written for one that could not be checked. One that trying
-    // again would not settle is a stub: its label is not whole, or it was given more than it can list.
-    const notNow = (): HarnessUnavailableError =>
-      this.refused(
-        request,
-        'unavailable',
-        new HarnessUnavailableError(
-          'This conversation cannot be copied right now. Please try again in a moment.',
-        ),
-      );
+    // One that trying again would not settle is a stub: its label is not whole, or it was given more than it can list.
     const mayStillShow = (id: string): boolean =>
       unconfirmed?.has(id) === true &&
       parseSourcesGiven(source.messages[Number(id)]?.fields.sourcesGiven)
@@ -356,7 +353,9 @@ export class SessionForkService<Tx> {
               sessionType: source.sessionType,
               agentKey: source.agentKey,
               // The copy sits next to its source in Recents, where one title twice reads as one chat listed twice.
-              title: source.title ? `${source.title} (copy)` : source.title,
+              title: source.title
+                ? `${shownTitle(source.title)} (copy)`
+                : source.title,
               modelInfo: source.modelInfo,
               durable: source.durable,
             },

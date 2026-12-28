@@ -108,6 +108,14 @@ class StoreError(ValueError):
         self.reason = reason
 
 
+class StateReadFailed(StoreError):
+    """``state_unreadable`` because the system could not read the file (an I/O, permission or descriptor error), not because of what it holds.
+    Callers that may act on a damaged file (remove it) must not act on this one: the file may be sound, and what it says cannot be told."""
+
+    def __init__(self) -> None:
+        super().__init__("state_unreadable")
+
+
 def _regular(path: Path) -> bool:
     return path.is_file() and not path.is_symlink()
 
@@ -226,7 +234,10 @@ def read_json_object(path: Path) -> dict[str, Any]:
         data = json.loads(path.read_text("utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
+        _warn("local_repo.manifest_unreadable", level=logging.ERROR)
+        raise StateReadFailed from exc
+    except ValueError as exc:
         _warn("local_repo.manifest_unreadable", level=logging.ERROR)
         raise StoreError("state_unreadable") from exc
     if not isinstance(data, dict):
@@ -496,6 +507,7 @@ def remove_org_dir(org_id: str, base: Path | None = None) -> bool:
 
 
 GENERATION_RE = re.compile(r"g\d{6,12}")
+EMPTY_GENERATION = "g000000"  # what a new repository has until its first commit
 # A sync marks the generation it reads; a mark older than this is a sync that died, and no longer keeps its generation.
 # shortcut: a sync that really runs longer than this loses its generation to the next commit; upgrade by refreshing the mark while it runs.
 READER_TTL_SECONDS = 6 * 3600
@@ -1189,7 +1201,7 @@ class Repo:
         if (self.dir / "current").exists():
             return
         self.generations.mkdir(parents=True, exist_ok=True)
-        first = self.generations / "g000000"
+        first = self.generations / EMPTY_GENERATION
         first.mkdir(exist_ok=True)
         self._point_at(first.name)
 
@@ -1213,7 +1225,11 @@ class Repo:
         The connector pins one generation at the start of a sync and reads only that one until it is done. The pointer is read and the mark
         made under the repository lock, so a commit cannot remove the generation between the two."""
         with self._lock:
-            if self.leftover():
+            try:
+                left = self.leftover()
+            except OSError as exc:  # a folder that cannot be listed: refused like any unreadable state (its error names the store path)
+                raise StateReadFailed from exc
+            if left:
                 raise FileNotFoundError(str(self.dir))  # a removal's leftover: no reader mark is made in what is left (a repository never pushed is not_pushed)
             tree = self.current_tree()
             if tree is None:
@@ -1275,13 +1291,20 @@ class Repo:
 
     def leftover(self) -> bool:
         """A folder with contents and no marker: what a removal that failed after taking the marker left, whatever its ``rmtree`` had taken by then
-        (``files.json`` alone, or only ``.removing``, is one too). Only the lock files a refused call can make do not count."""
+        (``files.json`` alone, or only ``.removing``, is one too). Only the lock files a refused call can make do not count.
+
+        A folder that is there but cannot be listed is neither: whether a removal left it cannot be told, so the ``OSError`` is raised (logged), never
+        answered as "no folder"."""
         if self.exists():
             return False
         try:
-            return any(p.name not in (".repo.lock", ".build.lock") for p in self.dir.iterdir())
-        except OSError:
+            entries = list(self.dir.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
             return False  # no folder
+        except OSError:
+            _warn("local_repo.folder_unlistable", level=logging.ERROR, repo_key=self.key)
+            raise
+        return any(p.name not in (".repo.lock", ".build.lock") for p in entries)
 
     def removal_connector_id(self) -> str | None:
         """The connector a removal that did not finish was removing (``.removing``, written before the marker was taken), if it named one."""
@@ -1296,6 +1319,26 @@ class Repo:
         with self._lock:
             if not self.leftover():
                 return False
+            return self.destroy()
+
+    def remove_unclaimed(self) -> bool:
+        """Remove what stands under the key unless a connector claims it, deciding under the repository lock (the same removal ``destroy`` does).
+
+        For a DELETE that can name no connector. A folder with no marker (what a removal left, whatever it holds, lock files or nothing included) goes,
+        and so does a repository whose marker names no connector or cannot be decoded: a damaged or half-registered repository stays deletable. A
+        repository whose marker names a connector is left, and the answer is False: it was registered under the key since the caller looked. The
+        look is made under the lock because a look made before it can miss that registration. A removal that fails is ``StoreError('remove_failed')``;
+        a marker the system cannot read (``StateReadFailed``) is raised and nothing is removed, since whether it names a connector cannot be told."""
+        with self._lock:
+            if self.exists():
+                try:
+                    claimed = read_json_object(self.dir / "repo.json").get("connectorId")
+                except StateReadFailed:
+                    raise
+                except StoreError:
+                    claimed = None  # a marker that cannot be decoded names no connector
+                if claimed:
+                    return False
             return self.destroy()
 
     def save_meta(self, **updates: Any) -> dict[str, Any]:  # noqa: ANN401

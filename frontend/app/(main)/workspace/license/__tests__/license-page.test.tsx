@@ -52,6 +52,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   hadPurchasedKey: false,
   upgradeGrace: null,
   seatLimit: null,
+  installId: null,
   ...over,
 });
 
@@ -98,6 +99,18 @@ describe('License page: status', () => {
     expect(screen.getByText('On')).toBeTruthy();
     expect(screen.queryByText('Not for production')).toBeNull();
     expect(screen.queryByText('Start 14-day trial')).toBeNull();
+  });
+
+  it('does not call a key active once too many users turned its features off', async () => {
+    const key = license({ type: 'pro', seats: 10 });
+    api.getStatus.mockResolvedValue(view({ status: 'active', license: key, seatLimit: { used: 12, refusing: false } }));
+    renderPage();
+    expect(await screen.findByText('Active')).toBeTruthy();
+    cleanup();
+    api.getStatus.mockResolvedValue(view({ status: 'active', license: key, seatLimit: { used: 12, refusing: true } }));
+    renderPage();
+    expect(await screen.findByText('Paid features off: too many users')).toBeTruthy();
+    expect(screen.queryByText('Active')).toBeNull();
   });
 
   it('marks a development key as not for production, with unlimited shown in words', async () => {
@@ -338,6 +351,21 @@ describe('License page: installing a key', () => {
     paste('{"license":{}}');
     fireEvent.click(screen.getByRole('button', { name: 'Install key' }));
     expect((await screen.findByRole('alert')).textContent).toMatch(words);
+  });
+
+  it("another installation's key: says whom to ask, and shows the installation ID they need", async () => {
+    const installId = 'acac0002-0000-4000-8000-000000000002';
+    api.install.mockRejectedValue(refusal('HTTP_LICENSE_WRONG_INSTALL'));
+    renderPage();
+    await screen.findByText('No license key');
+    expect(screen.queryByText('Installation ID')).toBeNull();
+    // The refusal gave this installation its ID.
+    api.getStatus.mockResolvedValue(view({ installId }));
+    paste('{"license":{}}');
+    fireEvent.click(screen.getByRole('button', { name: 'Install key' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('sales@pipeshub.com');
+    expect(await screen.findByText(installId)).toBeTruthy();
+    expect(screen.getByText('Installation ID')).toBeTruthy();
   });
 
   it("keeps the server's sentence for a rarer refusal", async () => {

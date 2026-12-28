@@ -62,6 +62,19 @@ describe('agent-harness: the reader check of memory-derived answers (ADR-MEM-06 
       }
     });
 
+    it('counts the passages the pre-run packet gave (memory v2), not its header, and a label keeps them', () => {
+      const ref = `passage:${'a'.repeat(64)}:0-1600`;
+      const events = [
+        event('loop.state_saved', {
+          slots: { 'pre_run.memory_packet': { outcome: 'results', note: { key: 'memory.packet.run-1', refs: ['packet:header', ref], hash: 'h' } } },
+        }),
+        event('loop.state_saved', { slots: { 'pre_run.memory_packet': { outcome: 'none', text: 'nothing' } } }),
+      ];
+      expect(memoryHolders(events, 'run-1')).to.deep.equal([ref]);
+      const label = runLabel([event('x.pipeshub.answer.finalized', { label: { complete: true, sources: [], integrity: 'first_party' } }), ...events], 'run-1');
+      expect(parseTurnLabel(label)?.memories).to.deep.equal([ref]);
+    });
+
     it('adds them to the own-work label without touching its sources or integrity; unknown stays unknown', () => {
       const events = [
         event('x.pipeshub.answer.finalized', { label: { complete: true, sources: [indexed('r1')], integrity: 'first_party' } }),
@@ -95,6 +108,38 @@ describe('agent-harness: the reader check of memory-derived answers (ADR-MEM-06 
     it('a stored label with holders reads back; a malformed holder id is refused', () => {
       expect(parseTurnLabel(holding(['m1']))).to.deep.equal(holding(['m1']));
       expect(parseTurnLabel({ complete: true, sources: [], memories: [''] })).to.equal(null);
+    });
+  });
+
+  describe('how many memories one check follows', () => {
+    const soon = () => Date.now() + 60_000;
+    const reader = { orgId: ORG, userId: 'bob', sessionId: 's' } as const;
+    const names = (n: number, of: string) => Array.from({ length: n }, (_, i) => `${of}${String(i)}`);
+    /** Bob's own memory `first` carries `carried` others of his; the ids each read asked for. */
+    const world = (carried: string[]) => {
+      const waves: number[] = [];
+      const byIds = async (_orgId: string, ids: readonly string[]) => {
+        waves.push(ids.length);
+        return ids.map((memoryId) => ({ memoryId, ownerId: 'bob', sessionId: null, agentKey: null, label: holding(memoryId === 'first' ? carried : []) }));
+      };
+      return { waves, service: new SharedCitationService(null, undefined, { memories: { byIds }, sessions: { findStreamAccess: async () => null } } as never) };
+    };
+
+    it('as many as the limit, asked for at once or carried by one', async () => {
+      const all = world([]);
+      expect((await all.service.heldSources(reader, names(MAX_LABEL_MEMORIES, 'm'), soon())).size).to.equal(MAX_LABEL_MEMORIES);
+      const one = world(names(MAX_LABEL_MEMORIES - 1, 'm'));
+      expect((await one.service.heldSources(reader, ['first'], soon())).get('first')).to.deep.equal([]);
+      expect(one.waves).to.deep.equal([1, MAX_LABEL_MEMORIES - 1]);
+    });
+
+    it('one more is not followed, nor read', async () => {
+      for (const [ids, carried, read] of [[names(MAX_LABEL_MEMORIES + 1, 'm'), [], []], [['first'], names(MAX_LABEL_MEMORIES, 'm'), [1]]] as const) {
+        const { waves, service } = world([...carried]);
+        const refused = await service.heldSources(reader, [...ids], soon()).then(() => 'answered', (error: Error) => error.message);
+        expect(refused).to.equal('too_deep');
+        expect(waves).to.deep.equal(read);
+      }
     });
   });
 

@@ -21,8 +21,12 @@ import {
   BadRequestError,
   ForbiddenError,
   NotFoundError,
+  UnauthorizedError,
 } from '../../../../libs/errors/http.errors';
 import { SessionService } from '../../../../modules/auth/services/session.service';
+import { signInStart } from '../../../../libs/utils/session-clock';
+import { SESSION_EXPIRED_MESSAGE } from '../../../../libs/utils/user-session.utils';
+import { hasSessionStart } from '../../../../libs/utils/userActivities.utils';
 import { SessionRotation } from '../../../../modules/auth/session-rotation';
 import {
   SamlDesktopHandoffService,
@@ -293,6 +297,13 @@ export function createSamlRouter(container: Container): Router {
 
   router.post(
     '/signIn/callback',
+    // Before the assertion is checked, so that a 503 here uses nothing up.
+    (req: AuthSessionRequest, _res: Response, next: NextFunction) => {
+      signInStart().then((at) => {
+        (req as SamlRequestContext).signInStart = at;
+        next();
+      }, next);
+    },
     (req: AuthSessionRequest, res: Response, next: NextFunction) => {
       try {
         // Override next so that passport parse failures redirect to /login
@@ -439,6 +450,24 @@ export function createSamlRouter(container: Container): Router {
           return refuse('auth_failed', 'account_changed');
         }
 
+        // A sign-in started for one address (an organisation's IdP is run by its own admin) cannot finish as another.
+        // The sign-in page sends the typed address with the start; the session has one only when it was made with it.
+        const signedInAs = verifiedEmail.trim().toLowerCase();
+        const startedFor: unknown[] = [started.email, samlSession.email];
+        if (
+          startedFor.some(
+            (address) =>
+              typeof address === 'string' &&
+              address.trim() !== '' &&
+              address.trim().toLowerCase() !== signedInAs,
+          )
+        ) {
+          logger.warn(
+            'SAML callback: the assertion names a different address than the sign-in was started for',
+          );
+          return refuse(SAML_ERROR_ACCOUNT_CHANGED, 'account_changed');
+        }
+
         // Scoped to the org whose IdP signed the assertion: an email-only
         // lookup could sign into an account elsewhere.
         const orgMember = await forOrg(orgId, 'saml-sign-in', () =>
@@ -480,6 +509,14 @@ export function createSamlRouter(container: Container): Router {
           refuse(SAML_ERROR_ACCOUNT_CHANGED, 'account_changed');
           return;
         }
+        // The session begins at the first step, and the later ones carry that start. A later step without one had its first
+        // step before the upgrade that added it, so nothing says when that was: sign in again.
+        if (currentStep > 0 && !hasSessionStart(samlSession.sst)) {
+          throw authRefusal(
+            new UnauthorizedError(SESSION_EXPIRED_MESSAGE),
+            'session_ended',
+          );
+        }
 
         if (samlSession.userId === 'NOT_FOUND' && !user) {
           const jitConfig = samlSession.jitConfig as
@@ -502,6 +539,12 @@ export function createSamlRouter(container: Container): Router {
             'account_changed',
           );
         }
+
+        // One start for both tokens.
+        const sessionStart = hasSessionStart(samlSession.sst)
+          ? samlSession.sst
+          : ((req as SamlRequestContext).signInStart as number);
+        samlSession.sst = sessionStart;
 
         // More steps remain: record that SAML passed this one and issue nothing, as password and OTP do.
         const authConfig = (samlSession.authConfig ?? []) as unknown[];
@@ -529,6 +572,7 @@ export function createSamlRouter(container: Container): Router {
         const accessToken = await generateAuthToken(
           user,
           appConfig().jwtSecret,
+          sessionStart,
         ).catch((error: unknown) => {
           if (error instanceof Error) {
             if (error.message === SERVICE_ACCOUNT_SIGN_IN_MESSAGE) {
@@ -557,7 +601,11 @@ export function createSamlRouter(container: Container): Router {
               accessToken,
             );
         }
-        const { refreshToken } = await sessions.start(user._id, orgId);
+        const { refreshToken } = await sessions.start(
+          user._id,
+          orgId,
+          sessionStart,
+        );
 
         const code = await samlDesktopHandoffService.issue(
           { accessToken, refreshToken },

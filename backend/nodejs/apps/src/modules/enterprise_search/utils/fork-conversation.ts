@@ -12,6 +12,7 @@ import {
   parseSourcesGiven,
   sourcesOfCopy,
 } from '../../agent-harness/domain/sources-given';
+import { CopyUncheckedError } from '../../agent-harness/domain/errors';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type {
@@ -25,6 +26,11 @@ import type {
 import type { ConversationRepository } from '../../../libs/repositories/conversation';
 import { partsWithoutToolResults } from '../../../libs/repositories/conversation/record-redaction';
 import { sessionOf } from '../../../libs/repositories/mongo';
+import {
+  FORK_TITLE_PREFIX,
+  UNTITLED_CHAT,
+  shownTitle,
+} from '../../../libs/utils/quoted-selection';
 import type { Tx } from '../../../libs/repositories/uow';
 import {
   IMessage,
@@ -58,6 +64,8 @@ import {
   referenceIdsOf,
   sourceIdsOf,
   turnLabelMayLack,
+  type CopiedMemories,
+  withMemoryWord,
   withoutOthersSteps,
 } from './viewer-redaction';
 import type { SourcesForCopier } from '../../agent-harness/ports/session-forks';
@@ -94,7 +102,7 @@ import {
 const logger = Logger.getInstance({ service: 'ForkConversation' });
 
 export const FORK_TITLE_MAX_LENGTH = 200;
-export const FORK_TITLE_PREFIX = 'Fork of ';
+export { FORK_TITLE_PREFIX };
 export const FORK_COPY_BATCH_SIZE = 200;
 
 const MESSAGE_COPY_OMIT = new Set([
@@ -118,7 +126,7 @@ export function buildForkTitle(
   originalTitle?: string | null,
   ordinal = 1,
 ): string {
-  const base = (originalTitle ?? '').trim() || 'Untitled';
+  const base = (shownTitle(originalTitle) ?? '').trim() || UNTITLED_CHAT;
   const suffix = ordinal > 1 ? ` (${ordinal})` : '';
   return (
     `${FORK_TITLE_PREFIX}${base}`.slice(
@@ -916,6 +924,7 @@ export async function copySessionUpToMessage(
     );
     messageCount += rows.length;
   };
+  const memories: CopiedMemories = {};
   try {
     let afterSeq: number | undefined;
     for (;;) {
@@ -936,7 +945,15 @@ export async function copySessionUpToMessage(
         break;
       }
       // Each copy keeps its answer's label; the append binds it to the copy's own version and text.
-      const batch = await withLabelFields(page, orgId, repo);
+      const batch = await withMemoryWord(
+        orgId,
+        await withLabelFields(page, orgId, repo),
+        memories,
+      ).catch((error: unknown) => {
+        throw error instanceof CopyUncheckedError
+          ? new ServiceUnavailableError(FORK_UNCHECKED)
+          : error;
+      });
       const seen = await forkerMaySee(
         source,
         forkId,
@@ -1026,7 +1043,10 @@ export async function resolveForkOrigin(
     return {
       conversationId,
       messageId,
-      title: original && !original.isArchived ? (original.title ?? '') : null,
+      title:
+        original && !original.isArchived
+          ? (shownTitle(original.title) ?? '')
+          : null,
       ...(atRow && { atMessageId: atRow.dto._id }),
     };
   } catch (error) {
@@ -1066,7 +1086,13 @@ export async function resolveForks(
     return forks.flatMap((fork) => {
       const fromMessageId = metaOf(fork).forkedFromMessageId;
       return typeof fromMessageId === 'string'
-        ? [{ conversationId: fork._id, title: fork.title ?? '', fromMessageId }]
+        ? [
+            {
+              conversationId: fork._id,
+              title: shownTitle(fork.title) ?? '',
+              fromMessageId,
+            },
+          ]
         : [];
     });
   } catch (error) {
@@ -1078,8 +1104,7 @@ export async function resolveForks(
   }
 }
 
-const FORK_UNCHECKED =
-  'This conversation cannot be copied right now. Please try again in a moment.';
+const FORK_UNCHECKED = new CopyUncheckedError().message;
 
 /**
  * The rows of a batch the forker may take into a chat of their own: what they may see whole now. An
@@ -1320,16 +1345,23 @@ const withoutShortLabel = (
 
 /**
  * The rows of a page as Compare copies them. They keep the run they name, whose journal answers for them there as well;
- * the failed tries, and the steps of another person's answer, stay behind.
+ * the failed tries, and the steps of another person's answer, stay behind. `thread`: the rows as stored, where `rows` are
+ * made of them. What stands for an answer the caller is not shown names no step and no run, so its stored row is asked.
  */
 const copiesFor = (
   from: ChatSessionDto,
   rows: readonly MessageRow[],
   copy: (row: MessageRow, told: ToldAction | undefined) => NewMessage,
+  thread?: readonly MessageRow[],
 ): Promise<NewMessage[]> =>
   Promise.all(
-    rows.map(async (row) => {
-      const stored = { ...row.dto, runId: null };
+    rows.map(async (row, i) => {
+      const standsIn =
+        (row.dto as { foreignTurn?: unknown }).foreignTurn === true;
+      const stored = (standsIn ? thread?.[i]?.dto : undefined) ?? {
+        ...row.dto,
+        runId: null,
+      };
       return copy(
         row,
         await toldOfRow(
@@ -1519,6 +1551,7 @@ export async function createCompareBranch(
       source,
       shown.map((row, i) => withoutShortLabel(row, thread[i]?.dto)),
       compareCopyOf(ownerId, userId),
+      thread,
     );
     for (let at = 0; at < copied.length; at += FORK_COPY_BATCH_SIZE) {
       const batch = copied.slice(at, at + FORK_COPY_BATCH_SIZE);

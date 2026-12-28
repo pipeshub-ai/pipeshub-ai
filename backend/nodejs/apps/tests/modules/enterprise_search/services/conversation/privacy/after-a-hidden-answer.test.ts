@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { runWithRequestContext, setContextIdentity, setContextKnowledgeLimit } from '../../../../../../src/libs/context/request-context';
+import { formatUntrustedThreadContextQuery } from '../../../../../../src/integrations/slack-bot/src/helpers';
 import { registerUpstreams } from '../../../../../../src/libs/http/upstream-call';
 import { setConversationRepository } from '../../../../../../src/libs/repositories/conversation';
 import { withSourcesLeft } from '../../../../../../src/modules/agent-harness/domain/sources-given';
@@ -13,7 +14,7 @@ import {
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { accessCheckBreakers } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { senderHistoryCheck } from '../../../../../../src/modules/enterprise_search/utils/own-answers';
-import { sourcesGivenBy, viewerOf } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction';
+import { configureHeldSources, sourcesGivenBy, viewerOf } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend } from '../../../controller/chat-test-harness';
 
@@ -126,6 +127,8 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
       accessCheckBreakers.reset();
       resetVisibility();
       configureVisibility({ appConfig: () => appConfig });
+      // No memory reached a run here: what the runs' journals say of answers whose lists don't.
+      configureHeldSources(undefined, async () => false);
       registerAppUpstreams(appConfig);
       const backend = new FakeAIBackend();
       backend.install();
@@ -147,6 +150,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
         };
       });
       setConversationRepository({
+        findById: async (_id: string) => ({ _id, orgId: ORG, userId: owner }),
         findHarnessSession: async () => ({
           session: { userId: owner, initiator: owner, isShared: true, sharedWith: [{ userId: CAROL }], ...project, ...agent },
           sessionType: 'chat',
@@ -163,6 +167,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
     });
     afterEach(() => {
       setConversationRepository();
+      configureHeldSources(undefined);
       registerUpstreams({});
       resetVisibility();
       sinon.restore();
@@ -476,7 +481,22 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
           expect(await last(), 'a turn later').to.equal('no_access');
         });
 
+      for (const [who, content] of [
+        ['its person', 'Slack thread context:\nBot: the closed words\n\nCurrent slack message/query: say it in French'],
+        ['others', formatUntrustedThreadContextQuery('say it in French', ['Bob: the closed words'])],
+      ] as const)
+        it(`one to a question stored with what ${who} wrote in its Slack thread, with none hidden before it, and the next one`, async () => {
+          ask({ content });
+          say([], list());
+          expect(await last()).to.equal('sources_not_known');
+          expect((await answers(DANA))[0], 'its asker').to.equal('open');
+          ask();
+          say([OPEN], list());
+          expect(await last(), 'a turn later').to.not.equal('open');
+        });
+
       for (const [what, content] of [
+        ['was stored with what its Slack thread says', 'Slack thread context:\nBot: the closed words\n\nCurrent slack message/query: say it in French'],
         ['quotes the closed answer', 'Quoted excerpt:\n"""\nthe closed words\n"""\n\nsay it in French'],
         ['answers a question card', 'User selections:\nWhich one?: the closed words'],
       ])

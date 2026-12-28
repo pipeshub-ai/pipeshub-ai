@@ -1905,12 +1905,12 @@ export interface ConversationMessage {
   /**
    * The server withheld this answer: it used a record the reader can no longer access, or access could not be confirmed.
    * In a shared chat, someone else's answer says one class of reason: what the reader can't open (`no_access`), its
-   * asker's own access (`personal`), an agent the reader can't use (`agent`), a deleted source (`deleted`), or its
-   * asker's stop before anything recorded what it used (`stopped`).
+   * asker's own access (`personal`), an agent the reader can't use (`agent`), a deleted source (`deleted`), its
+   * asker's stop before anything recorded what it used (`stopped`), or sources nothing names (`sources_not_known`).
    */
   answerHidden?: {
     redacted: true;
-    reason: 'no_longer_accessible' | 'access_check_unavailable' | 'no_access' | 'personal' | 'agent' | 'deleted' | 'stopped';
+    reason: 'no_longer_accessible' | 'access_check_unavailable' | 'no_access' | 'sources_not_known' | 'personal' | 'agent' | 'deleted' | 'stopped';
   };
   /** Tools the person asking had not connected; the answer went on without them. Parsed before use. */
   unavailableTools?: unknown;

@@ -57,8 +57,13 @@ export interface SourcesGiven {
    * does.
    */
   tooMany?: true;
-  /** A memory reached the run of one of those answers, or it can't say (`SourcesRead.memories`). */
-  memories?: true;
+  /**
+   * A memory reached the run of one of those answers, or it can't say (`SourcesRead.memories`). False: none did, asked
+   * as the list was made; absent, that is not known.
+   */
+  memories?: boolean;
+  /** Beside `memories`: the labels of those answers name every one of them. */
+  memoriesNamed?: true;
   /** False when the run was given a source these do not name: the answer is then unconfirmed for every reader. */
   complete: boolean;
 }
@@ -159,6 +164,23 @@ const parseAgentSources = (value: unknown): AgentSources[] | undefined => {
 const namesAllGiven = (part: SourcesGiven): boolean =>
   (part.complete && part.readCut !== true) || part.allNamed === true;
 
+/** What `parts` together say of memories: one that came by any of them, named only where each that says so names its own. */
+const memoriesOf = (
+  parts: readonly SourcesGiven[],
+): Pick<SourcesGiven, 'memories' | 'memoriesNamed'> => {
+  const some = parts.filter((part) => part.memories === true);
+  if (some.length === 0)
+    return parts.some((part) => part.memories === false)
+      ? { memories: false }
+      : {};
+  return {
+    memories: true,
+    ...(some.every((part) => part.memoriesNamed === true) && {
+      memoriesNamed: true as const,
+    }),
+  };
+};
+
 /**
  * The sources of every one of `parts`; incomplete when one of them is, or when there are too many to keep. What is
  * known stays named even then: a file made of them closes with it.
@@ -239,9 +261,7 @@ export function joinSourcesGiven(
     ...(allNamed && (cut || !complete) && { allNamed: true as const }),
     ...(olderText && { olderText }),
     ...(tooMany && { tooMany }),
-    ...(all.some((part) => part.memories === true) && {
-      memories: true as const,
-    }),
+    ...memoriesOf(all),
     complete,
   };
 }
@@ -260,6 +280,20 @@ export function sourcesGivenToRun(
     ...(given.mayLack !== undefined && { mayLack: given.mayLack }),
     complete: namesAllGiven(given),
   };
+}
+
+/**
+ * `given` for a run whose question repeats words of others, whose sources nobody names. Its asker, who was shown those
+ * words, reads the answer as before; to anyone else, and for a file it makes, what it was given is not known in full.
+ */
+export function withUnnamedWords(given: SourcesGiven): SourcesGiven {
+  const joined = joinSourcesGiven([
+    given,
+    { recordIds: [], readCut: true, complete: true },
+  ]);
+  const { memories, ...rest } = joined;
+  // Nor whether a memory came with them.
+  return memories === false ? rest : joined;
 }
 
 /** The records of `given` its asker could open when the turn started, those the answers used first. */
@@ -291,7 +325,7 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     asAgents === undefined ||
     mayLack === undefined
   )
-    return { recordIds: [], readCut: true, complete: false };
+    return { recordIds: [], readCut: true, memories: true, complete: false };
   return {
     recordIds,
     ...(urls.length > 0 && { urls }),
@@ -305,7 +339,9 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(given.olderText === true && { olderText: true as const }),
     ...(given.tooMany === true &&
       given.complete !== true && { tooMany: true as const }),
-    ...(given.memories === true && { memories: true as const }),
+    ...(typeof given.memories === 'boolean' && { memories: given.memories }),
+    ...(given.memories === true &&
+      given.memoriesNamed === true && { memoriesNamed: true as const }),
     complete: given.complete === true,
   };
 }
@@ -379,7 +415,7 @@ export function withSourcesLeft(
         !left.complete ||
         (left.urls ?? []).length > 0) && { readCut: true as const }),
       ...(left.allNamed === true && { allNamed: true as const }),
-      ...(left.memories === true && { memories: true as const }),
+      ...memoriesOf([left]),
       complete: true,
     },
   ]);

@@ -1057,6 +1057,12 @@ export interface ConversationStateDto {
   audience: AudienceDescriptor;
 }
 
+/** The question an answer answers, at the revision it had when the answer was marked (`markAnswerServable`). */
+export interface AnswerQuestionRef {
+  messageId: string;
+  contentRev: number;
+}
+
 /** A message's current version and the state of its conversation, as one batched read gives them. */
 export interface PartVersionDto {
   messageId: string;
@@ -1075,6 +1081,10 @@ export interface PartVersionDto {
   foreignTurn?: boolean;
   copied?: boolean;
   metadata?: Record<string, unknown>;
+  /** An answer's turn label as stored with it, unparsed; absent on a row that stores none. */
+  label?: unknown;
+  /** An answer's `markAnswerServable` mark, unparsed; absent on a row never marked. */
+  memoryServable?: unknown;
   /** Retired: the row stays only as an emptied marker. */
   removed: boolean;
   session: ConversationStateDto;
@@ -1562,11 +1572,13 @@ export interface ConversationRepository {
   ): Promise<ChatSessionDto | null>;
 
   // ---- run lease (never inside a turn transaction)
+  /** `lookup`: the condition the chat was read with, applied in place of the kind as there. Only the owner's chat still. */
   reserveRun(
     scope: SessionScope,
     id: string,
     actor: SessionActor,
     settleMs?: number,
+    lookup?: Pick<SessionLookup, 'editionFilter'>,
   ): Promise<RunReservation | null>;
   releaseRun(r: RunReservation): Promise<void>;
   touchRun(id: string, runId?: string): Promise<void>;
@@ -1951,6 +1963,17 @@ export interface ConversationRepository {
     orgId: string,
     messageIds: readonly string[],
   ): Promise<PartVersionDto[]>;
+  /**
+   * Memory v2, answer passages: marks the live answer of `runId` in `sessionId` as one memory may serve as the
+   * assistant's words, pinned to its content revision now (a later rewrite leaves the mark naming an older text) and
+   * to the question it answers. False when no live answer of that run exists.
+   */
+  markAnswerServable(
+    orgId: string,
+    sessionId: string,
+    runId: string,
+    question: AnswerQuestionRef,
+  ): Promise<boolean>;
   /**
    * The state `currentPartVersions` gives with each message, for conversations by id: so a conversation with no live
    * message still says who can read it. A conversation the org does not hold is left out. Read from the primary.

@@ -103,10 +103,8 @@ import {
   wantsCookieDelivery,
 } from '../session-cookie';
 import { SessionReuseDetected, SessionRotation } from '../session-rotation';
-import {
-  ensureSessionClock,
-  sessionNow,
-} from '../../../libs/utils/session-clock';
+import { signInStart } from '../../../libs/utils/session-clock';
+import { SESSION_EXPIRED_MESSAGE } from '../../../libs/utils/user-session.utils';
 import {
   chainSessionReplayAudit,
   type SessionReplayAudit,
@@ -2366,9 +2364,8 @@ export class UserAccountController {
         res.status(refusal.status).json(refusal.body);
         return;
       }
-      // One session start for both credentials of this sign-in: a session ending between the two ends both.
-      await ensureSessionClock();
-      const sessionStart = sessionNow();
+      // One start for both tokens.
+      const sessionStart = sessionInfo.sst as number;
       const accessToken = await generateAuthToken(
         user,
         this.config.jwtSecret,
@@ -2473,6 +2470,19 @@ export class UserAccountController {
         throw error instanceof Error
           ? authRefusal(error, 'method_not_allowed')
           : error;
+      }
+
+      // The session begins before the first credential is checked and before the account is read, and the later steps carry
+      // that start: a sign-in that a role change, password change or sign-out overtakes is asked to start again.
+      if (!hasSessionStart(sessionInfo.sst)) {
+        // Its first step was before the upgrade that added the start, so nothing says when that was.
+        if (Number(sessionInfo.currentStep) > 0) {
+          throw authRefusal(
+            new UnauthorizedError(SESSION_EXPIRED_MESSAGE),
+            'session_ended',
+          );
+        }
+        sessionInfo.sst = await signInStart();
       }
 
       // 1. Password Guard (Turnstile)

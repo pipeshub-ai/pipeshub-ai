@@ -74,6 +74,7 @@ class PushedWalk(TypedDict):
     link_direction: str  # "out", "in" or "any": the direction of the link hop
     root_children: bool  # whether the records the roots themselves contain are walked
     max_nodes: int  # records the walk reads at most
+    containment: list[str]  # the containment relations followed below a root (both, or ATTACHMENT alone)
 
 
 class PushedFacts(TypedDict, total=False):
@@ -305,7 +306,7 @@ def _push(
             out["walk"] = PushedWalk(ids=list(walk.root_ids), link_relations=list(walk.link_relations),
                                      depth=walk.depth, record_types=sorted(walk.record_types),
                                      link_direction=walk.link_direction, root_children=walk.root_children,
-                                     max_nodes=walk.max_nodes)
+                                     max_nodes=walk.max_nodes, containment=list(walk.relations))
 
 
 def _facts(query: RecordQuery) -> PushedFacts:

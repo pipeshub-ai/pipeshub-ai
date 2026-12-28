@@ -296,6 +296,7 @@ class TestTheLookupItself:
         assert kwargs["exclude_app_ids"] == frozenset({"demo-1"})
         assert kwargs["filters"] is filter_groups
         assert mocks["find_unindexed_matches"].await_args.args[2] is context
+        assert mocks["find_unindexed_matches"].await_args.kwargs == {"by_part": True}
 
     @pytest.mark.asyncio
     async def test_without_an_entity_store_there_is_nothing_to_add(self) -> None:

@@ -458,6 +458,9 @@ class EngineAdapterContract:
     lists_skills: ClassVar[bool] = False
     # The rig's sandbox really runs the engine's commands (a real-binary lane); a fake sandbox ends each one with 0.
     runs_commands: ClassVar[bool] = False
+    # How often cf8's failed command may be run until it shows any output: more than once only for an engine whose pinned version is
+    # known to lose a command's whole output now and then.
+    output_tries: ClassVar[int] = 1
     # ADR-ENG-01 D2: the repository's project context files (``REPOSITORY_CONFIG`` names) the engine's own loader reads
     # into the model's context as lower-trust content, documented in its profile.
     repository_context_files: ClassVar[frozenset[str]] = frozenset()
@@ -755,11 +758,15 @@ class EngineAdapterContract:
         if not self.runs_commands:
             pytest.skip("the rig's sandbox runs no command")
         rig = await self._open(engine_harness, rigs)
-        events = await self.collect(rig.session, _task(0, "shell echo out-r32; echo err-r32 >&2; exit 3\nsay done"))
-        assert _ended(events).reason == "completed"
-        (finished,) = [e for e in events if isinstance(e, CommandFinished)]
-        assert (finished.status, finished.exit_code) == ("failed", 3), events
-        shown = "".join(e.text for e in events if isinstance(e, CommandOutput))
+        shown = ""
+        for turn in range(self.output_tries):
+            events = await self.collect(rig.session, _task(turn, "shell echo out-r32; echo err-r32 >&2; exit 3\nsay done"))
+            assert _ended(events).reason == "completed"
+            (finished,) = [e for e in events if isinstance(e, CommandFinished)]
+            assert (finished.status, finished.exit_code) == ("failed", 3), events
+            shown = "".join(e.text for e in events if isinstance(e, CommandOutput))
+            if shown:
+                break
         assert "out-r32" in shown and "exit code" not in shown.lower(), shown
 
     async def test_cf8_interrupt_after_the_turn_ended_is_a_no_op(

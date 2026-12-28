@@ -632,6 +632,7 @@
     "required": "Dieses Feld ist erforderlich",
     "invalidEmail": "Ungültige E-Mail-Adresse",
     "invalidUrl": "Ungültige URL",
+    "invalidSignInAddress": "Die Anmeldeadresse ist keine gültige Webadresse und wurde deshalb nicht geöffnet.",
     "name": "Name",
     "optional": "(optional)"
   },
@@ -935,6 +936,7 @@
       "notStarted": "Nicht gestartet",
       "queued": "In der Warteschlange",
       "waitingForParsingCapacity": "Warten auf Parsing-Kapazität. Die Indexierung wird automatisch fortgesetzt.",
+      "stoppedByAdmin": "Die Indexierung dieser Datei wurde von einem Administrator angehalten. Indexieren Sie sie neu, um die Indexierung wieder zu starten; bei einer Datei aus einem Code-Repository muss das gesamte Repository neu indexiert werden.",
       "manualIndexing": "Manuelle Indizierung",
       "empty": "Leer",
       "paused": "Pausiert",
@@ -1208,7 +1210,8 @@
         "personal": "Diese Antwort ist ausgeblendet, weil sie mit dem Zugriff der fragenden Person erstellt wurde, den Sie nicht haben.",
         "agent": "Diese Antwort ist ausgeblendet, weil sie einen Agenten verwendet hat, den Sie nicht nutzen können.",
         "deleted": "Diese Antwort ist ausgeblendet, weil eine von ihr verwendete Quelle gelöscht wurde.",
-        "stopped": "Die fragende Person hat diese Antwort angehalten."
+        "stopped": "Die fragende Person hat diese Antwort angehalten.",
+        "sourcesNotKnown": "Nur die fragende Person kann diese Antwort sehen, weil ihre Quellen nicht bekannt sind."
       },
       "unconfirmed": "Wir konnten Ihren Zugriff auf die Quellen dieser Antwort nicht prüfen, daher ist sie vorerst ausgeblendet. Versuchen Sie es gleich noch einmal.",
       "askAgain": "Erneut fragen"
@@ -4016,6 +4019,8 @@
       "dataCollection": "Einstellungen zur Datenerhebung",
       "enableDataCollection": "Aktivieren",
       "dataCollectionDescription": "PipesHub erhebt und verarbeitet personenbezogene Daten für verschiedene geschäftliche Zwecke.",
+      "dataCollectionActive": "Nutzungsdaten werden erfasst und an den konfigurierten Metrikserver gesendet. Schalten Sie dies aus, um es zu beenden.",
+      "dataCollectionUnknown": "Die gespeicherte Einstellung konnte nicht ermittelt werden, daher werden möglicherweise Nutzungsdaten erfasst. Schalten Sie dies aus und speichern Sie, um es zu beenden.",
       "dataCollectionReason1": "Zur Bereitstellung von Kundenservice und Support für unsere Produkte",
       "dataCollectionReason2": "Zum Versand von Marketingmitteilungen",
       "dataCollectionReason3": "Zur Verwaltung Ihres Abonnements für Newsletter oder andere Updates",
@@ -4815,7 +4820,7 @@
           "removingTooltip": "Diese Instanz wird gelöscht."
         },
         "limited": "Eingeschränkt",
-        "limitedTooltip": "Der Zugriff auf diesen Konnektor ist eingeschränkt. Nur Personen, die seine Beschränkung zulässt, können ihn sehen oder seine Inhalte öffnen. Als Administrator sehen Sie ihn hier, damit Sie ihn verwalten können."
+        "limitedTooltip": "Der Zugriff auf diesen Konnektor ist eingeschränkt. Nur Personen, die seine Beschränkung zulässt, können ihn sehen, und sie können nur öffnen, was sie bereits öffnen konnten. Als Administrator sehen Sie ihn hier, damit Sie ihn verwalten können."
       },
       "localFsDesktop": {
         "offlineToast": "Öffnen Sie die PipesHub-Desktop-App auf dem Rechner, dem dieser Ordner gehört, um zu synchronisieren.",
@@ -5474,6 +5479,7 @@
             "not_found": "Kein Mitglied mehr.",
             "opted_out": "Möchte keine Erinnerungen.",
             "recently_sent": "Am letzten Tag wurde bereits etwas gesendet.",
+            "outside_limit": "Die Zugriffsbeschränkung des Konnektors schließt diese Person nicht ein.",
             "not_sent": "Konnte nicht gesendet werden. Versuchen Sie es später erneut."
           },
           "inviteWho": "{{name}} einladen",
@@ -7284,7 +7290,7 @@
       "subtitle": "Installieren Sie den Business-Lizenzschlüssel für diese Installation und sehen Sie, was er abdeckt.",
       "loadFailed": "Der Lizenzstatus konnte nicht geladen werden.",
       "upgradeGrace": "Diese Installation übernimmt Zugriffsrechte aus ihren Quellen, wofür ein Lizenzschlüssel nötig ist. Die Berechtigungssynchronisierung bleibt bis {{date}} aktiv. Damit sie aktiv bleibt, installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, der an diesem Datum noch gilt.",
-      "permissionSyncOff": "Die Berechtigungssynchronisierung ist aus. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
+      "permissionSyncOff": "Die Berechtigungssynchronisierung ist aus. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Diese Person kann nur öffnen, was sie bereits öffnen konnte. Wurde ein solcher Konnektor ohne Schlüssel hinzugefügt, kann niemand seine Inhalte öffnen. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
       "statusTitle": "Status",
       "status": {
         "active": "Aktiv",
@@ -7292,7 +7298,8 @@
         "grace": "In der Kulanzzeit",
         "expired": "Abgelaufen",
         "pending": "Beginnt später",
-        "none": "Kein Lizenzschlüssel"
+        "none": "Kein Lizenzschlüssel",
+        "overSeats": "Bezahlte Funktionen aus: zu viele Benutzer"
       },
       "type": {
         "trial": "Business-Testversion",
@@ -7304,6 +7311,7 @@
       "seatsInUse": "{{used}} von {{seats}} belegt",
       "fields": {
         "type": "Plan",
+        "installId": "Installations-ID",
         "licensee": "Lizenziert für",
         "seats": "Benutzer",
         "endDate": "Endet am",
@@ -7327,14 +7335,14 @@
         "badSignature": "Die Signatur dieses Schlüssels stimmt nicht. Die Datei wurde nach der Ausstellung womöglich geändert oder nicht von PipesHub ausgestellt. Fügen Sie die Datei genau so ein, wie Sie sie erhalten haben.",
         "addressRequired": "Dieser Schlüssel nennt nicht die Webadresse, für die er gilt. Bitten Sie PipesHub um einen Schlüssel für die Adresse, die Ihre Benutzer öffnen.",
         "wrongAddress": "Dieser Schlüssel gilt für eine andere Webadresse. Ein Schlüssel funktioniert nur unter der Adresse, die Ihre Benutzer öffnen (festgelegt als FRONTEND_PUBLIC_URL). Fordern Sie einen Schlüssel für die Adresse dieser Installation an.",
-        "wrongInstall": "Dieser Schlüssel wurde für eine andere Installation ausgestellt. Ein Schlüssel funktioniert nur auf der Installation, die ihn erhalten hat.",
+        "wrongInstall": "Dieser Schlüssel wurde für eine andere Installation ausgestellt. Wenn Sie PipesHub neu installiert oder auf einen neuen Server verschoben haben, senden Sie die auf dieser Seite angezeigte Installations-ID an {{email}}. Wir stellen den Schlüssel dann neu aus. Wird keine ID angezeigt, hat dieser Server noch keine erhalten: Versuchen Sie es später mit dem Schlüssel erneut.",
         "expired": "Dieser Schlüssel ist bereits abgelaufen. Fordern Sie einen neuen Schlüssel an und installieren Sie ihn.",
         "malformed": "Das ist keine Lizenzschlüsseldatei. Fügen Sie die ganze Datei ein, einschließlich der öffnenden und schließenden geschweiften Klammern.",
         "generic": "Der Lizenzschlüssel konnte nicht installiert werden. Versuchen Sie es erneut.",
         "fileRead": "Die Datei konnte nicht gelesen werden. Versuchen Sie es erneut oder fügen Sie den Schlüssel ein."
       },
       "startsOn": "Dieser Schlüssel gilt ab {{date}}.",
-      "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
+      "keyLacksPermissionSync": "Dieser Schlüssel umfasst keine Berechtigungssynchronisierung. Unternehmensweite Konnektoren, die Zugriffsrechte aus ihrer Quelle übernehmen, sind auf die Person beschränkt, die sie erstellt hat. Diese Person kann nur öffnen, was sie bereits öffnen konnte. Wurde ein solcher Konnektor ohne Schlüssel hinzugefügt, kann niemand seine Inhalte öffnen. Es wurde nichts gelöscht: Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung, und der Zugriff jedes Konnektors kehrt zurück, sobald eine vollständige Synchronisierung seine gesamte Quelle gelesen hat.",
       "needMoreTime": "Sie brauchen mehr Zeit? Schreiben Sie an <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Kostenlose 14-tägige Business-Testversion",
@@ -7379,15 +7387,24 @@
         "renewsOn": "Verlängert sich am {{date}}",
         "cancelledEndsOn": "Gekündigt, endet am {{date}}",
         "pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter Abonnement verwalten, um Ihre Lizenz zu behalten.",
+        "subscriptionEnded": "Dieses Abonnement ist beendet, daher wird Ihre Lizenz nicht verlängert. Der Schlüssel hier funktioniert bis {{date}} und danach noch während seiner Kulanzzeit, in der Sie auf dieser Seite erneut kaufen können.",
+        "subscriptionEndedBuy": "Dieses Abonnement ist beendet, daher wird Ihre Lizenz nicht verlängert. Um die kostenpflichtigen Funktionen weiter zu nutzen, kaufen Sie Business unten erneut.",
         "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch während seiner Kulanzzeit.",
         "changeSeats": "Plätze ändern",
         "seatsChanged": "Plätze geändert.",
+        "seatsUnpaid": "Die Zahlung für {{seats}} Benutzer ist nicht abgeschlossen, daher hat sich noch nichts geändert. Möglicherweise müssen Sie sie bei Ihrer Bank bestätigen, oder die Karte wurde abgelehnt. Schließen Sie sie auf der Seite von Stripe ab, wo Sie auch mit einer anderen Karte zahlen können, und kommen Sie dann hierher zurück.",
+        "finishPayment": "Zahlung abschließen",
         "seatsGoDown": "Ab {{date}} beträgt die Zahl der Benutzer {{seats}}. Bis dahin behalten Sie die bezahlten Plätze.",
         "seatsHint": "Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet. Weniger Benutzer: gilt ab der nächsten Verlängerung, ohne Gutschrift.",
+        "confirmSeatsTitle": "Auf {{seats}} Benutzer ändern?",
+        "confirmSeatsMessage": "Derzeit bezahlte Benutzer: {{paid}}. Die Differenz für den restlichen laufenden Zeitraum wird jetzt über Ihre hinterlegte Zahlungsmethode abgerechnet und nicht erstattet, wenn Sie die Zahl später verringern.",
+        "confirmSeats": "Ändern und bezahlen",
+        "confirmSeatsBusy": "Wird berechnet…",
         "seatsHintCancelled": "Dieses Abonnement endet am {{date}}, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte. Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet.",
         "seatsRenewalShort": "Derzeit belegen {{used}} Personen einen Platz, ab dem {{date}} sind aber nur {{seats}} abgedeckt. Entfernen Sie vorher Benutzer oder wählen Sie eine höhere Zahl. Andernfalls können keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden 14 Tage später abgeschaltet.",
         "seatsTooMany": "Für mehr als {{max}} Benutzer schreiben Sie an {{email}}.",
         "manageSubscription": "Abonnement verwalten",
+        "subscriptionNotBilled": "Diese Lizenz wird nicht per Karte abgerechnet, daher gibt es hier kein Abonnement zu verwalten. Um Benutzer hinzuzufügen oder sie zu verlängern, schreiben Sie an {{email}}.",
         "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
         "errors": {
           "domain_used": "Ihr Unternehmen hatte bereits eine Testversion. Kaufen Sie Business oder wenden Sie sich an PipesHub, wenn Sie mehr Zeit brauchen.",
@@ -7407,6 +7424,7 @@
           "paid_install": "Diese Installation hatte ein bezahltes Abonnement und gilt daher als Produktivinstallation; sie erhält keinen Entwicklungsschlüssel. Kaufen Sie Business, um es weiter zu nutzen, oder holen Sie einen Entwicklungsschlüssel auf einer separaten Testinstallation.",
           "email_not_verified": "Bestätigen Sie Ihre E-Mail-Adresse erneut. Die Bestätigung gilt eine Stunde.",
           "seats_in_use": "Mehr Personen haben bereits einen Platz. Wählen Sie eine größere Zahl oder entfernen Sie zuerst Personen.",
+          "paid_seats_changed": "Die Anzahl der Benutzer, für die Sie bezahlen, hat sich geändert, seit Sie diese Seite geöffnet haben. Prüfen Sie die Zahlen und versuchen Sie es dann erneut.",
           "payment_failed": "Die Karte wurde abgelehnt, daher hat sich nichts geändert. Aktualisieren Sie sie unter Abonnement verwalten.",
           "subscription_not_active": "Das Abonnement ist nicht aktiv. Klären Sie das zuerst unter Abonnement verwalten.",
           "subscription_cancelled": "Dieses Abonnement ist gekündigt, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte.",
@@ -8718,6 +8736,7 @@
     "serverErrorDescription": "Der Server konnte dies nicht abschließen. Versuchen Sie es gleich noch einmal. Wenn das weiter passiert, wenden Sie sich an Ihren Workspace-Admin.",
     "timedOutDescription": "Der Server hat zu lange nicht geantwortet. Versuchen Sie es erneut.",
     "somethingWentWrongDescription": "Das hat nicht funktioniert. Versuchen Sie es erneut. Wenn das weiter passiert, wenden Sie sich an Ihren Workspace-Admin.",
+    "somethingWentWrongAdminDescription": "Das hat nicht funktioniert. Versuchen Sie es erneut. Wenn das weiter passiert, prüfen Sie die Serverprotokolle.",
     "serverBusyDescription": "Warten Sie einen Moment und versuchen Sie es dann erneut.",
     "withReference": "{{message}} Referenz: {{requestId}}"
   },
@@ -9985,6 +10004,7 @@
       "unavailable": "PipesHub konnte ihn nicht rechtzeitig starten",
       "templateMissing": "sein Prompt ist weg",
       "catchUpSkip": "verpasst, während PipesHub nicht lief",
+      "cronUnreadable": "ihr Zeitplan konnte nicht mehr gelesen werden; erstellen Sie ihn neu, um einen neuen Zeitplan festzulegen",
       "byActor": "von seinem Eigentümer pausiert",
       "byAdmin": "von einem Administrator pausiert",
       "other": "PipesHub hat diesen Lauf abgelehnt"
@@ -12084,8 +12104,8 @@
     "grace_one": "Unternehmensweite Connectors, die Zugriffsrechte aus ihren Quellen übernehmen, brauchen einen Lizenzschlüssel. Ohne ihn werden sie in {{count}} Tag, am {{date}}, auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "grace_other": "Unternehmensweite Connectors, die Zugriffsrechte aus ihren Quellen übernehmen, brauchen einen Lizenzschlüssel. Ohne ihn werden sie in {{count}} Tagen, am {{date}}, auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "installKey": "Lizenzschlüssel installieren",
-    "limited_one": "{{count}} unternehmensweiter Connector ist auf die Person beschränkt, die ihn erstellt hat, weil kein Lizenzschlüssel die Berechtigungssynchronisierung erlaubt. Es wurde nichts gelöscht.",
-    "limited_other": "{{count}} unternehmensweite Connectors sind auf die Personen beschränkt, die sie erstellt haben, weil kein Lizenzschlüssel die Berechtigungssynchronisierung erlaubt. Es wurde nichts gelöscht.",
+    "limited_one": "{{count}} unternehmensweiter Konnektor ist eingeschränkt, weil kein Lizenzschlüssel die Berechtigungssynchronisierung erlaubt. Die Person, die ihn erstellt hat, kann nur öffnen, was sie bereits öffnen konnte. Wurde er ohne Schlüssel hinzugefügt, kann niemand seine Inhalte öffnen. Es wurde nichts gelöscht.",
+    "limited_other": "{{count}} unternehmensweite Konnektoren sind eingeschränkt, weil kein Lizenzschlüssel die Berechtigungssynchronisierung erlaubt. Die Personen, die sie erstellt haben, können nur öffnen, was sie bereits öffnen konnten. Wurde ein solcher Konnektor ohne Schlüssel hinzugefügt, kann niemand seine Inhalte öffnen. Es wurde nichts gelöscht.",
     "restoring": {
       "admin_one": "Zugriff wird wiederhergestellt: {{count}} Connector führt die vollständige Synchronisierung aus, die seinen Zugriff zurückbringt.",
       "admin_other": "Zugriff wird wiederhergestellt: {{count}} Connectors führen die vollständigen Synchronisierungen aus, die ihren Zugriff zurückbringen.",
@@ -12102,7 +12122,7 @@
       "affectedTooltipKeyLater": "Ihr Lizenzschlüssel gilt ab {{start}}, also erst nach dem Ende der Kulanzzeit nach dem Upgrade am {{date}}. Dazwischen kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
       "affectedTooltipKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Ab {{date}}, wenn die Kulanzzeit nach dem Upgrade endet, kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
       "limited": "Beschränkt",
-      "limitedTooltip": "Kein Lizenzschlüssel erlaubt die Berechtigungssynchronisierung, daher kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Installieren Sie einen Schlüssel, um den Zugriff wiederherzustellen. Es wurde nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
+      "limitedTooltip": "Kein Lizenzschlüssel erlaubt die Berechtigungssynchronisierung, daher ist der Zugriff auf diesen Konnektor eingeschränkt. Die Person, die ihn erstellt hat, kann nur öffnen, was sie bereits öffnen konnte. Wurde er ohne Schlüssel hinzugefügt, kann niemand seine Inhalte öffnen. Es wurde nichts gelöscht. Installieren Sie einen Schlüssel mit Berechtigungssynchronisierung.",
       "restoring": "Zugriff wird wiederhergestellt",
       "restoringTooltip": "Ein Lizenzschlüssel ist vorhanden. Der Zugriff kehrt zurück, sobald die vollständige Synchronisierung dieses Connectors abgeschlossen ist."
     },
@@ -12110,9 +12130,10 @@
     "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "openLicensePage": "Lizenzeinstellungen öffnen",
+    "ended": "Ihr Lizenzschlüssel ist am {{date}} abgelaufen, daher sind die kostenpflichtigen Funktionen abgeschaltet. Es wurde nichts gelöscht.",
     "seatsFull": "Alle {{seats}} Plätze Ihrer Lizenz sind belegt, eingeladene und deaktivierte Benutzer mitgezählt. Um weitere hinzuzufügen, buchen Sie Plätze hinzu oder entfernen Sie Benutzer.",
     "seatsOver": "Ihre Installation hat {{used}} Benutzer, eingeladene und deaktivierte mitgezählt; Ihre Lizenz deckt {{seats}} ab. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen werden am {{date}} abgeschaltet.",
-    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen (Deaktivieren gibt keinen Platz frei) oder einen Schlüssel für mehr Benutzer installieren.",
+    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen (Deaktivieren gibt keinen Platz frei) oder mehr Benutzer lizenzieren.",
     "syncEndingKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "syncEndingKeyEnds": "Ihr Lizenzschlüssel läuft am {{ended}} ab. Mit seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht."
   },
