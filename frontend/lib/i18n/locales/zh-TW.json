@@ -5736,7 +5736,7 @@
         "requiredEnvPlaceholder": "新增環境變數名稱（例如 API_KEY）",
         "egressHosts": "存取的主機",
         "egressHostsPlaceholder": "新增主機（例如 api.example.com）",
-        "egressHostsHint": "其 MCP 執行器只能存取這些主機。變更後，所有人都會從此伺服器登出。",
+        "egressHostsHint": "其 MCP 執行器只能透過 HTTPS 存取這些主機。如果主機使用未加密的 HTTP，請以 http:// 開頭。變更後，所有人都會從此伺服器登出。",
         "defaultTokenEnvHint": "未列出變數時，權杖會以 {{name}} 傳給指令。",
         "url": "URL",
         "authMode": "驗證模式",

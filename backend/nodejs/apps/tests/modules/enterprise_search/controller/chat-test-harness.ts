@@ -1189,7 +1189,7 @@ export class FakeAIBackend {
   private readonly encoder = new TextEncoder()
 
   install(): void {
-    // A stream a test leaves open would keep the run's 60 s heartbeat (keepRunAlive) alive after the test, and
+    // A stream a test leaves open would keep the run's heartbeat (keepRunAlive) alive after the test, and
     // it logs into whichever test file runs next. The heartbeat is covered in utils.persistence.test.ts.
     if (!(searchUtils.keepRunAlive as { restore?: unknown }).restore) sinon.stub(searchUtils, 'keepRunAlive')
     sinon.stub(globalThis, 'fetch').callsFake((input: string | URL | Request, init?: RequestInit) => {

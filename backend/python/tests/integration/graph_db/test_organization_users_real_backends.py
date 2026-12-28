@@ -84,3 +84,19 @@ async def test_each_user_carries_id_key_and_id_of_the_node(org: tuple[object, st
     for user in users:
         assert user["_key"] == user["id"]
         assert user["_id"] == f"{CollectionNames.USERS.value}/{user['id']}"
+
+
+async def test_with_emails_hidden_a_search_matches_and_counts_by_name_only(org: tuple[object, str, list[str]]) -> None:
+    graph, org_id, keys = org
+    now = get_epoch_timestamp_in_ms()
+    # The second user's address is stored as their name.
+    assert await graph.batch_upsert_nodes(
+        [{"id": keys[1], "userId": f"mongo-{keys[1]}", "orgId": org_id, "email": f"{keys[1]}@example.test",
+          "fullName": f"{keys[1]}@example.test", "isActive": True, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USERS.value,
+    )
+
+    assert (await graph.get_organization_users(org_id, search="example.test"))[1] == 2
+    assert await graph.get_organization_users(org_id, search="example.test", match_email=False) == ([], 0)
+    users, total = await graph.get_organization_users(org_id, search="USER", match_email=False)
+    assert total == 1 and [u["id"] for u in users] == [keys[0]]
