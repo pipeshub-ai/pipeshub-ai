@@ -125,6 +125,13 @@ def extra_node_collections() -> dict[str, tuple[tuple[str, ...], ...]]:
     return {}
 
 
+def extra_record_describing_nodes() -> dict[str, tuple[tuple[str, ...], str]]:
+    """Document collections this build adds whose nodes only describe records, as the taxonomy's do: name -> (the edge
+    collections that run from such a node to its records, the key of their count in the answer of
+    ``delete_connector_instance``). A connector's delete takes the ones that describe no record any more. Here there are none."""
+    return {}
+
+
 def extra_feature_flag_safe_values() -> dict[str, dict]:
     """Platform feature flags this build defines beyond the shared registry's ``featureFlags``, each with its safe
     value (the value enforcement uses while the stored platform settings cannot be read). Merged by

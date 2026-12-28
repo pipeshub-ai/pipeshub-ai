@@ -344,6 +344,13 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     defaultEnabled: false,
   },
   {
+    key: 'ENABLE_KH_EXACT_TOTALS',
+    label: 'Exact Totals in All Records',
+    description:
+      'Show the exact number of items in every All Records list, search and filter. The items appear first; the exact number of a very long list can follow a few seconds later. While off, a list with more than 10,000 items can show a lower number instead, such as "at least 10,000". The items listed are the same either way. PostgreSQL only.',
+    defaultEnabled: false,
+  },
+  {
     key: 'ENABLE_KNOWLEDGE_GRAPH_VIEW',
     label: 'Knowledge Graph',
     description:

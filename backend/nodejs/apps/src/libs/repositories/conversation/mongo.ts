@@ -4670,8 +4670,8 @@ export class MongoConversationRepository implements ConversationRepository {
     const org = String(oid(orgId));
     const found = await RedactedRecord.find(
       {
+        // The id names the org. With `orgId` beside it, MongoDB may walk an index of the org's rows instead: all of them.
         _id: { $in: ids.map((id) => `${org}/${id}`) },
-        orgId: oid(orgId),
         ...(opts.finished === true && {
           version: { $gte: CURRENT_REDACTION_VERSION },
         }),
@@ -4692,8 +4692,8 @@ export class MongoConversationRepository implements ConversationRepository {
     const org = String(oid(orgId));
     await RedactedRecord.updateMany(
       {
+        // By id alone, as in `listRedactedRecordIds`.
         _id: { $in: ids.map((id) => `${org}/${id}`) },
-        orgId: oid(orgId),
         // A later request reached the record: it is that caller's to finish.
         ...(request !== undefined && { request }),
       },
@@ -4708,8 +4708,6 @@ export class MongoConversationRepository implements ConversationRepository {
     limit: number,
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
-    // shortcut: walks the org's requested records in record order, finished ones too; a partial index on unfinished
-    // rows when an org's requested records outgrow one sweep.
     const rows = await RedactedRecord.find(
       {
         orgId: oid(orgId),
@@ -4736,11 +4734,14 @@ export class MongoConversationRepository implements ConversationRepository {
     if (!validIds(orgId)) return false;
     const found = await RedactedRecord.exists({
       orgId: oid(orgId),
+      // Each branch is one short range of the index on (orgId, version, doneAt); `null` is an absent version too.
       $or: [
-        { version: { $exists: false } },
         { version: null },
         { version: { $lt: CURRENT_REDACTION_VERSION } },
-        { doneAt: { $gte: new Date(sinceMs) } },
+        {
+          version: { $gte: CURRENT_REDACTION_VERSION },
+          doneAt: { $gte: new Date(sinceMs) },
+        },
       ],
     });
     return found !== null;

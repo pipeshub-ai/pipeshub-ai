@@ -2768,6 +2768,15 @@
           "noManualWork": "不再需要手動邀請和移除使用者"
         }
       },
+      "webhooks": {
+        "heading": "Webhook 功能僅在企業版中提供",
+        "message": "在工作區事件發生時，將其即時傳送到您自己的系統。",
+        "benefits": {
+          "endpoints": "將事件傳送到任何 HTTPS 端點",
+          "events": "為每個 Webhook 選擇要接收的事件",
+          "delivery": "負載附有簽章，支援重試和傳送記錄"
+        }
+      },
       "auditLogs": {
         "heading": "稽核記錄功能僅在企業版中提供",
         "message": "查看工作區中誰在何時做了什麼。",
@@ -2921,6 +2930,10 @@
           "scim": {
             "name": "SCIM 佈建",
             "description": "透過 Okta 或 Microsoft Entra ID 自動佈建和取消佈建使用者。"
+          },
+          "webhooks": {
+            "name": "Webhook",
+            "description": "在工作區事件發生時，將其即時傳送到您自己的系統。"
           },
           "collaborativeChat": {
             "name": "協作聊天",
@@ -3090,6 +3103,7 @@
         "saveDisabledInvalid": "請先修正驗證錯誤再儲存。",
         "tabAdvanced": "進階",
         "creatorOnlyNotice": "只有建立此應用程式的人可以變更它。您仍可在「進階」中暫停或刪除它。",
+        "creatorOnlyNoticeAccount": "只有建立此應用程式的人可以編輯它。您仍可以為它選擇服務帳號，並在「進階」中暫停或刪除它。",
         "aboutHeading": "關於",
         "aboutHelper": "請在您的 OAuth 流程中使用此用戶端 ID。",
         "copyClientIdAria": "複製用戶端 ID",
@@ -3161,6 +3175,7 @@
         "identityAdminOnly": "只有管理員才能為此應用程式指定服務帳號。請聯絡管理員處理。",
         "identityBindAction": "使用此帳號",
         "identityBindRevokes": "此操作會撤銷該應用程式已簽發的權杖。使用它們的一切都需要重新取得。",
+        "identityBindHolder": "之後，任何持有此應用程式用戶端密鑰的人都將以您選擇的帳號身分執行操作。",
         "identityBound": "該應用程式現在以此服務帳號的身分行事。",
         "identityBindFailed": "無法變更服務帳號。請稍後再試。"
       },
@@ -3841,6 +3856,7 @@
         "users": "使用者",
         "groups": "群組",
         "scim": "SCIM",
+        "webhooks": "Webhook",
         "auditLogs": "稽核記錄",
         "usage": "用量和帳單",
         "teams": "團隊",
@@ -4141,6 +4157,7 @@
         "description": "回報問題時，請將這些資訊提供給支援團隊。",
         "product": {
           "community": "PipesHub Community Edition",
+          "business": "PipesHub Business",
           "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "版本",
@@ -7284,7 +7301,7 @@
         "installId": "安裝 ID",
         "licensee": "授權對象",
         "seats": "使用者數",
-        "endDate": "結束日期",
+        "endDate": "金鑰有效期至",
         "graceEndsAt": "寬限期結束",
         "upcoming": "下一個金鑰生效",
         "permissionSync": "權限同步"
@@ -7326,7 +7343,7 @@
         "cancel": "取消",
         "trialInstalled": "試用金鑰已安裝",
         "buyTitle": "購買 Business",
-        "buyDescription": "Business 會開啟權限同步和 SAML 登入。透過 Stripe 以信用卡按月或按年付費。我們會先寄送驗證碼到您的電子郵件以確認地址。付款返回後，金鑰會安裝到這裡，並在訂閱期間自動續期。",
+        "buyDescription": "Business 會開啟權限同步和 SAML 登入。透過 Stripe 按月或按年付費。我們會先寄送驗證碼到您的電子郵件以確認地址。付款返回後，金鑰會安裝到這裡，並在訂閱期間自動續期。",
         "buy": "購買",
         "seatsLabel": "使用者人數",
         "totalYearly": "每位使用者每年 {{price}} × {{users}} = 每年 {{total}}",
@@ -7356,7 +7373,7 @@
         "subscriptionSeats": "{{seats}} 位使用者，{{plan}}計費",
         "renewsOn": "將於 {{date}} 續訂",
         "cancelledEndsOn": "已取消，將於 {{date}} 結束",
-        "pastDue": "上次付款失敗。請在「管理訂閱」中更新信用卡以保留授權。",
+        "pastDue": "上次付款未完成：信用卡遭拒，或您的銀行要求您確認付款。請開啟「管理訂閱」，用這張或另一張信用卡支付未結帳單。之後授權金鑰會自動續期。",
         "subscriptionEnded": "此訂閱已結束，因此您的授權不會續約。這裡的金鑰在 {{date}} 之前可用，之後在其寬限期內仍可使用，屆時您可以在此頁面重新購買。",
         "subscriptionEndedBuy": "此訂閱已結束，因此您的授權不會續約。如需繼續使用付費功能，請在下方重新購買 Business。",
         "revoked": "此訂閱已被撤銷。這裡的金鑰在到期前仍可使用，之後在其寬限期內仍可使用。",
@@ -7373,8 +7390,9 @@
         "seatsHintCancelled": "此訂閱將於 {{date}} 結束，因此沒有可讓較少使用者數生效的續訂。增加使用者：立即收取剩餘週期的差額。",
         "seatsRenewalShort": "目前有 {{used}} 人佔用席位，但自 {{date}} 起僅涵蓋 {{seats}} 人。請在此之前移除使用者或選擇更大的數量。否則將無法新增使用者，付費功能也會在 14 天後停止。",
         "seatsTooMany": "如需超過 {{max}} 位使用者，請寄電子郵件至 {{email}}。",
+        "seatsAtLeast": "至少 {{people}} 位使用者：這裡已有這麼多人占用席位，包括已邀請和已停用的使用者。",
         "manageSubscription": "管理訂閱",
-        "subscriptionNotBilled": "此授權不是透過信用卡付費，因此這裡沒有可管理的訂閱。如需增加使用者或續約，請寄信至 {{email}}。",
+        "subscriptionNotBilled": "此授權不是透過 Stripe 付費，因此這裡沒有可管理的訂閱。如需增加使用者或續約，請寄信至 {{email}}。",
         "subscriptionLoadFailed": "無法讀取訂閱。這裡的金鑰仍可使用；請稍後再試。",
         "errors": {
           "domain_used": "貴公司已經試用過。請購買 Business，如需更多時間請聯絡 PipesHub。",
@@ -7383,7 +7401,7 @@
           "install_licensed": "此安裝已有授權金鑰，因此無法開始試用。",
           "wrong_code": "驗證碼不正確。請檢查電子郵件後再試一次。",
           "too_many_tries": "錯誤次數過多。請重新傳送驗證碼。",
-          "unreachable": "無法從此伺服器連線到 PipesHub 計費服務。請改為向 PipesHub 取得金鑰並貼到下方。",
+          "unreachable": "無法連線到 PipesHub 計費服務。請過幾分鐘再試。如果此伺服器無法存取網際網路，請向 PipesHub 取得金鑰並貼到下方。",
           "no_address": "購買前，請將 FRONTEND_PUBLIC_URL 設定為使用者開啟的網址，然後重新啟動。",
           "no_checkout": "此安裝未發起任何購買。若已付款，金鑰會透過電子郵件寄送；請將其貼到下方。",
           "disposable_email": "不會將金鑰寄到拋棄式電子郵件地址。請使用工作電子郵件。",

@@ -70,6 +70,10 @@
                       {{#if keyEnd}}
                       After that, each of them is limited to the person who created it until a key that
                       includes copying access from sources is in force. Nothing is deleted.
+                      {{#if keyBought}}
+                      If a payment for your subscription did not go through, settle it on the License page
+                      and the key renews by itself.
+                      {{/if}}
                       {{else if keyStartsLater}}
                       After that, each of them is limited to the person who created it until a key
                       that includes copying access from sources is in force. Nothing is deleted.
@@ -95,7 +99,7 @@
                         padding: 8px 16px;
                         border-radius: 3px;
                       "
-                    >{{#if keyEnd}}Buy or install a license key{{else if keyStartsLater}}Review the license{{else}}Install a license key{{/if}}</a>
+                    >{{#if keyBought}}Open the License page{{else if keyEnd}}Buy or install a license key{{else if keyStartsLater}}Review the license{{else}}Install a license key{{/if}}</a>
                   </div>
                   <div
                     style="

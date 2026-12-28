@@ -162,6 +162,10 @@ on:
       - 'backend/python/app/connectors/core/sync/resume_claim.py'
       - 'backend/python/app/connectors/core/sync/sync_runner.py'
       - 'backend/python/app/connectors/services/event_service.py'
+      # The connector delete on each graph store (tests/integration/graph_db/connector_delete_contract.py).
+      - 'backend/python/app/connectors/services/connector_delete_request.py'
+      - 'backend/python/app/connectors/services/storage_release.py'
+      - 'backend/python/tests/support/connector_delete_world.py'
       - 'backend/python/tests/support/resume_*.py'
       - 'backend/python/app/connectors/core/factory/connector_factory.py'
       - 'backend/python/app/connectors_main.py'

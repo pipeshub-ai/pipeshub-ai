@@ -54,8 +54,11 @@ def in_turn() -> bool:
 
 
 async def end_turn(tasks: dict[Hashable, asyncio.Task]) -> None:
-    """Cancel lookups still running, so a closed stream does not leave a graph query holding a connection."""
+    """Cancel lookups still running, so a closed stream does not leave a graph query holding a connection, and let go of the
+    answers: a connection or timer made during the turn keeps the turn's context, and through it this dict, for as long as it
+    lives."""
     pending = [t for t in tasks.values() if not t.done()]
+    tasks.clear()
     for t in pending:
         t.cancel()
     await asyncio.gather(*pending, return_exceptions=True)

@@ -3,7 +3,7 @@
  * repository: the org is `$1` in every statement and equals the unit's org; hits live in `conversation.citations`.
  */
 import { BadRequestError } from '../../errors/http.errors';
-import { insertCitation } from '../conversation/pg';
+import { insertCitations } from '../conversation/pg';
 import { stripNul } from '../strip-nul';
 import { CitationSqlRow, citationDto } from '../conversation/pg-rows';
 import {
@@ -155,9 +155,9 @@ export class PgSemanticSearchRepository
   async create(input: NewSemanticSearch, tx?: Tx): Promise<SemanticSearchDto> {
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, input.orgId);
-      const hits: string[] = [];
-      for (const h of input.hits ?? [])
-        hits.push((await insertCitation(k, h))._id);
+      const hits = (await insertCitations(k, input.hits ?? [])).map(
+        (c) => c._id,
+      );
       const now = new Date();
       const { rows } = await k.query<SearchRow>(
         sql(`/* pipeshub:search.create */ INSERT INTO conversation.semantic_searches AS s

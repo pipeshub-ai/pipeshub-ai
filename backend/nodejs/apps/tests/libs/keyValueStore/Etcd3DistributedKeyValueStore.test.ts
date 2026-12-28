@@ -284,6 +284,44 @@ describe('Etcd3DistributedKeyValueStore', () => {
       expect(callback.calledOnce).to.be.true;
       expect(callback.firstCall.args[0]).to.be.null;
     });
+
+    it('watches again when etcd ends the watch, and passes on what the key holds by then', async () => {
+      const seen: Array<string | null> = [];
+      const ended = mockWatchBuilder.getKeyBuilder().getWatcher();
+      const again = new MockWatcher();
+      const passedOn = new Promise<void>((resolve) => {
+        void store.watchKey('watched', (value) => {
+          seen.push(value);
+          resolve();
+        }).then(() => {
+          mockWatchBuilder.getKeyBuilder().create.resolves(again);
+          mockGetBuilder.setBufferVal(Buffer.from('changed meanwhile'));
+          ended.emit('error', new Error('Watcher canceled: required revision has been compacted'));
+        });
+      });
+      await passedOn;
+      again.emit('put', { value: Buffer.from('later') });
+
+      expect(seen).to.deep.equal(['changed meanwhile', 'later']);
+    });
+
+    it('does not pass on the value it read when the new watch has reported a newer one', async () => {
+      const seen: (string | null)[] = [];
+      const ended = mockWatchBuilder.getKeyBuilder().getWatcher();
+      const again = new MockWatcher();
+      await store.watchKey('watched', (value) => seen.push(value));
+      mockWatchBuilder.getKeyBuilder().create.resolves(again);
+      let answer: (value: string | null) => void = () => undefined;
+      const read = sinon.stub(store, 'getKey').returns(new Promise((resolve) => { answer = resolve; }));
+
+      ended.emit('error', new Error('Watcher canceled: required revision has been compacted'));
+      while (!read.called) await new Promise((resolve) => setImmediate(resolve));
+      again.emit('put', { value: Buffer.from('new') });
+      answer('old');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(seen).to.deep.equal(['new']);
+    });
   });
 
   // ---- listKeysInDirectory --------------------------------------

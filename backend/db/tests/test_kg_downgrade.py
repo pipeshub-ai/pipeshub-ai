@@ -636,7 +636,7 @@ def test_the_grant_marks_revision_moves_the_floor_and_its_downgrade_takes_back_i
         return (*took,
                 c.execute("SELECT count(*) FROM pg_proc WHERE pronamespace = 'kg'::regnamespace AND proname = 'w_grant_marks_set'").fetchone()[0],
                 c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'kg' AND table_name = 'scope_members' AND column_name IN ('parent_held', 'node_group')").fetchone()[0],
-                c.execute("SELECT count(*) FROM pg_indexes WHERE schemaname = 'kg' AND indexname = 'scope_members_tops'").fetchone()[0],
+                c.execute("SELECT count(*) FROM pg_indexes WHERE schemaname = 'kg' AND indexname IN ('scope_members_tops', 'scope_members_grants')").fetchone()[0],
                 [r[0] for r in c.execute("SELECT code_epoch FROM kg.projection_state WHERE org_id = %s ORDER BY app_sk", (org,))])
 
     r = run_migrate(url)
@@ -743,7 +743,7 @@ def test_the_grant_parent_revision_moves_the_floor_and_its_downgrade_takes_back_
         return (*took,
                 c.execute("SELECT count(*) FROM pg_proc WHERE pronamespace = 'kg'::regnamespace AND proname = 'w_grant_parent_set'").fetchone()[0],
                 c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'kg' AND table_name = 'scope_members' AND column_name = 'node_parent'").fetchone()[0],
-                c.execute("SELECT indexdef LIKE '%node_parent%' FROM pg_indexes WHERE schemaname = 'kg' AND indexname = 'scope_members_tops'").fetchone()[0],
+                c.execute("SELECT indexdef LIKE '%node_parent%' FROM pg_indexes WHERE schemaname = 'kg' AND indexname IN ('scope_members_tops', 'scope_members_grants')").fetchone()[0],
                 [r[0] for r in c.execute("SELECT code_epoch FROM kg.projection_state WHERE org_id = %s ORDER BY app_sk", (org,))])
 
     r = run_migrate(url)
@@ -894,13 +894,6 @@ def test_the_depths_revision_adds_its_columns_trigger_writers_and_index_and_its_
         assert state(c) == (2, 5, 7, 1, True, 42)
 
 
-def _indexes(c) -> tuple[bool, bool]:
-    """Whether kg.records_depth_name and kg.records_depth_updated are there and valid."""
-    def valid(index: str) -> bool:
-        return c.execute("SELECT coalesce((SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)), false)", (index,)).fetchone()[0]
-    return valid("kg.records_depth_name"), valid("kg.records_depth_updated")
-
-
 def test_a_retired_index_whose_drop_was_stopped_half_way_is_dropped_by_the_next_run(db):
     """The drop of a retired index runs after the commit, without blocking the table: first it marks the index invalid, then it waits for the
     transactions that may still use it. A runner stopped in that wait leaves an invalid index, which the next run drops; it refuses any other one."""
@@ -933,9 +926,19 @@ def test_a_retired_index_whose_drop_was_stopped_half_way_is_dropped_by_the_next_
     assert r.returncode != 0 and "('23 invalid index', 'retrieval.record_index_v2_other')" in r.stdout, r.stdout
 
 
-def test_the_default_order_depth_index_is_built_online_the_name_one_retired_after_the_commit_and_the_downgrade_restores_it(db):
-    """kg_0036: from kg_0035, records_depth_updated is built before the upgrade's transaction and records_depth_name is dropped after its commit; down to kg_0035
-    the name index is back and the new one gone, with a clean catalog; up again, the same as the first time."""
+@pytest.mark.parametrize(("before", "made", "retired"), [(35, ("records_depth_updated",), ("records_depth_name",)),
+                                                         (41, ("records_types", "records_groups", "links_more", "records_below", "records_list_updated_path", "records_children_updated_class",
+                                                           "scope_members_grants", "principal_closure_by_app"),
+                                                          ("records_list_updated_desc", "records_children_updated_desc", "scope_members_viewer", "scope_members_tops"))])
+def test_a_revisions_indexes_are_built_online_those_they_replace_retired_after_the_commit_and_the_downgrade_restores_them(db, before, made, retired):
+    """kg_0036 and kg_0042: from the revision before, the new indexes are built before the upgrade's transaction and the old ones are dropped after its commit; down again
+    the old indexes are back and the new ones gone, with a clean catalog; up again, the same as the first time."""
+    def _indexes(c) -> tuple[bool | None, bool | None]:
+        """Whether the old indexes are all there and valid, and the new ones (None: some of them)."""
+        def valid(indexes: tuple[str, ...]) -> bool | None:
+            there = {c.execute("SELECT coalesce((SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)), false)", (f"kg.{ix}",)).fetchone()[0] for ix in indexes}
+            return there.pop() if len(there) == 1 else None
+        return valid(retired), valid(made)
     cluster, name = db
     url = cluster.url(name, "pipeshub_migrate")
     r = run_migrate(url)
@@ -943,15 +946,16 @@ def test_the_default_order_depth_index_is_built_online_the_name_one_retired_afte
     with connect(cluster, name) as c:
         assert _indexes(c) == (False, True)
         head = c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0]
-    r = run_migrate(url, "downgrade", "kg_0035", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    r = run_migrate(url, "downgrade", f"kg_{before:04d}", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         assert _indexes(c) == (True, False)
-        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 35
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == before
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
     r = run_migrate(url)
     assert r.returncode == 0, r.stdout
-    assert "index kg.records_depth_updated: built in" in r.stdout and "index kg.records_depth_name: dropped (retired by a revision)" in r.stdout, r.stdout
+    assert all(f"index kg.{ix}: built in" in r.stdout for ix in made), r.stdout
+    assert all(f"index kg.{ix}: dropped (retired by a revision)" in r.stdout for ix in retired), r.stdout
     with connect(cluster, name) as c:
         assert _indexes(c) == (False, True)
         assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == head

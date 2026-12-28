@@ -3,7 +3,7 @@ import {
   runAfterCommit,
 } from '../utils/transaction-follow-up';
 import mongoose, { ClientSession } from 'mongoose';
-import type { Db, Document } from 'mongodb';
+import type { CreateIndexesOptions, Db, Document } from 'mongodb';
 import { UniqueConstraintError, VersionConflictError } from './errors';
 import {
   FENCE_COLLECTION,
@@ -80,6 +80,25 @@ export function mapMongoError(error: unknown): unknown {
     return withCause(new GatewayTimeoutError('Database timed out'), error);
   }
   return error;
+}
+
+/** MongoDB's refusal of a hint that names an index the collection does not have, or whose build is not finished. */
+export const isMissingHintIndex = (error: unknown): boolean =>
+  error instanceof Error &&
+  error.message.includes(
+    'hint provided does not correspond to an existing index',
+  );
+
+/**
+ * Builds one index of a model, or answers at once when it is there. Not `Model.init()`: that waits for every index of
+ * the collection, and a new one takes minutes on a large collection, or outlives the driver's socket timeout and leaves
+ * `init()` rejected until the process restarts.
+ */
+export async function buildIndex(
+  model: Pick<mongoose.Model<unknown>, 'collection'>,
+  [key, options]: readonly [Record<string, 1>, CreateIndexesOptions],
+): Promise<void> {
+  await model.collection.createIndex(key, options, {});
 }
 
 const TRANSIENT_RETRY_MS = 120_000; // the driver's own limit for withTransaction

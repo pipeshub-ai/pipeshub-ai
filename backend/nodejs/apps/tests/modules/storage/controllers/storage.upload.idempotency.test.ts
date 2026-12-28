@@ -67,7 +67,7 @@ describe('UploadDocumentService.handleDocumentUpload with an Idempotency-Key', (
       // Storage confirms nothing was stored unless a test says otherwise.
       objectExistsAtPath: sinon.stub().resolves(false),
     }
-    sinon.stub(DocumentModel, 'init').resolves(DocumentModel as any)
+    sinon.stub(DocumentModel.collection, 'createIndex').resolves('built')
     lookup = null
     current = null
     findOne = sinon
