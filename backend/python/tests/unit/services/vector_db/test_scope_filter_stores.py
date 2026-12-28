@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import random
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -144,8 +145,8 @@ async def test_opensearch_keeps_the_requests_filter_whole_inside_must_and_the_tr
     knn = next(q for q in legs if "knn" in q)["knn"]["dense_embedding"]["filter"]
     assert knn["bool"]["must"] == [next(q for q in plain if "knn" in q)["knn"]["dense_embedding"]["filter"]]
     assert "terms_set" in json.dumps(knn["bool"]["filter"]) and "scopeGeneration" in json.dumps(knn["bool"]["filter"])
-    bm25 = next(q for q in legs if "bool" in q)["bool"]
-    assert bm25["filter"][0] == knn                                                   # both legs carry the same filter
+    words = next(q for q in legs if "script_score" in q)["script_score"]["query"]["bool"]
+    assert words["filter"][0] == knn                                                   # both legs carry the same filter
 
 
 async def test_opensearch_matches_nothing_with_match_none_never_an_empty_bool() -> None:
@@ -158,7 +159,7 @@ async def test_opensearch_matches_nothing_with_match_none_never_an_empty_bool() 
 
 def redis_filters(cmds: list) -> tuple[str, str]:
     """The lexical leg's query ("" when the request has no words, so no lexical leg) and the KNN leg's filter ("" when it has none)."""
-    searches = [c[2] for c in cmds if c[0] == "FT.SEARCH"]
+    searches = [c[2] for c in cmds if c[0] == "FT.SEARCH" and c[-5:-2] != ["LIMIT", "0", "0"]]      # not a count
     knn = next(q for q in searches if "=>[KNN" in q)
     lexical = next((q for q in searches if "=>[KNN" not in q), "")
     return lexical, knn[1:knn.index(")=>[KNN")] if knn.startswith("(") else ""
@@ -169,9 +170,47 @@ async def test_redis_ands_the_translation_with_the_requests_own_filter_on_both_l
     assert [c for c in cmds if c[0] == "FT.TAGVALS"] == [["FT.TAGVALS", "col_idx", "connectorIds"]]
     search, knn = redis_filters(cmds)
     assert knn.startswith("(@metadata_orgId:{aaaaaaaaaaaaaaaaaaaaaaaa} ((@recordGroupIds:{g1|g2})|(@connectorIds:{c1}))) ")      # own filter, parenthesised
-    assert search.startswith("hello ") and search.endswith(knn)                            # the lexical leg carries the same filter
+    assert search.startswith("((hello | hello)=>") and search.endswith(f"(({knn})=>{{$weight: 0}})")      # the lexical leg carries the same filter
     assert "@scopeFieldsVersion:[5 5]" in knn and "@scopeGeneration:[3 3]" in knn
     assert "@connectorIds:{c1} -@connectorIds:{c2|c9}" in knn                                 # every connector current: none outside it
+
+
+async def test_word_counts_leave_out_the_points_only_the_graph_can_admit() -> None:
+    """A deferring filter also searches undecided points, which the graph check may hide: they are not counted, in either store."""
+    deferring, strict = scoped(f=flt(defer=True, blocked=frozenset({"c1"}))), scoped(f=flt(blocked=frozenset({"c1"})))
+
+    def counts(cmds: list) -> list[str]:
+        return [c[2] for c in cmds if c[0] == "FT.SEARCH" and c[-5:-2] == ["LIMIT", "0", "0"]]
+
+    wide, narrow = [await sr.captured("redis", [r], tagvals=[b"c1", b"c9"]) for r in (deferring, strict)]
+    assert counts(wide) == counts(narrow) and len(counts(wide)) == 2
+    assert redis_filters(wide) != redis_filters(narrow), "the search itself still covers the undecided points"
+    assert all("-(@connectorIds:{c1})" in q for q in counts(wide)), "a blocked connector is left out of a count, which no exact check follows"
+
+    counted = []
+    for request in (deferring, strict):
+        svc, client = sr._opensearch()
+        await svc.query_nearest_points("col", [request])
+        counted.append(client.counted)
+    assert counted[0] == counted[1] and len(counted[0]) == 1
+
+
+async def test_opensearch_scores_every_match_of_a_few_and_only_the_best_of_many(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The script visits each match it scores: past the limit the index picks a window and the script gives those their score."""
+    async def search_body() -> dict:
+        svc, client = sr._opensearch()
+        await svc.query_nearest_points("col", [replace(scoped(), dense_query=None)])
+        return client.search.await_args.kwargs["body"]
+
+    few = await search_body()
+    monkeypatch.setattr("app.services.vector_db.opensearch.opensearch.WORDS_SCORED_MAX", 0)
+    many = await search_body()
+
+    assert "rescore" not in few and "script_score" in few["query"]
+    assert "script_score" not in many["query"]
+    again = many["rescore"]
+    assert again["window_size"] >= many["size"] and again["query"]["query_weight"] == 0, "the index's own score is dropped"
+    assert again["query"]["rescore_query"]["script_score"]["script"] == few["query"]["script_score"]["script"]
 
 
 async def test_redis_matches_nothing_in_its_own_idiom_and_asks_the_index_nothing() -> None:

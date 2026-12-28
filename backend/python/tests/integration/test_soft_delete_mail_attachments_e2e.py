@@ -58,6 +58,7 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.services import trash_purge as purge_module
 from app.connectors.services.trash_purge import Outcome, TrashPurger
 from app.models.entities import FileRecord, MailRecord, RecordType
+from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.utils import TRASH_STATE_FIELDS
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -383,6 +384,11 @@ async def test_restoring_the_mails_batch_brings_its_attachment_back(
     await _assert_all_found(world, NAMES)
 
 
+def _sharing_of_mail_and_attachment(w: _World) -> list[list[Permission]]:
+    """The mail names its reader. An attachment names nobody: it takes its mail's readers."""
+    return [[Permission(email=f"{w.user_id}@example.com", type=PermissionType.OWNER, entity_type=EntityType.USER)], []]
+
+
 async def test_a_sync_that_sees_the_message_again_brings_its_attachment_back(
     world: _World, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -397,7 +403,7 @@ async def test_a_sync_that_sees_the_message_again_brings_its_attachment_back(
     for record in seen_again:
         record.id = str(uuid.uuid4())
         minted.append(record.id)
-    await processor.on_new_records([(record, []) for record in seen_again])
+    await processor.on_new_records(list(zip(seen_again, _sharing_of_mail_and_attachment(world), strict=True)))
 
     for record_id in minted:
         assert await world.graph.get_document(record_id, CollectionNames.RECORDS.value) is None
@@ -409,6 +415,24 @@ async def test_a_sync_that_sees_the_message_again_brings_its_attachment_back(
             world.ids[name], CollectionNames.RECORDS.value, {"indexingStatus": ProgressStatus.COMPLETED.value}
         )
     await _assert_all_found(world, NAMES)
+
+
+async def test_a_mail_that_comes_back_naming_no_reader_is_found_by_nobody_and_nor_is_its_attachment(
+    world: _World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    processor = _processor(world, monkeypatch)
+    await processor.delete_record_by_external_id(world.connector_id, world.ext("mail"), world.user_id)
+
+    await processor.on_new_records([(_mail(world, "mail"), []), (_attachment(world, "attachment"), [])])
+
+    await _assert_out_of_the_trash(world, ("mail", "attachment"))
+    for name in ("mail", "attachment"):
+        await world.graph.update_node(
+            world.ids[name], CollectionNames.RECORDS.value, {"indexingStatus": ProgressStatus.COMPLETED.value}
+        )
+        # Reading a record by its id, or a mail's attachments, asks nobody's access: their callers do, before it.
+        assert await _found_by(world, name) <= {"search hydration", "mail's attachment listing"}, name
+    await _assert_all_found(world, ("other_mail", "other_attachment"))
 
 
 async def test_the_purge_removes_the_attachment_with_its_mail_in_one_run(

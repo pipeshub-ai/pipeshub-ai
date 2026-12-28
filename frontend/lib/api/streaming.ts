@@ -152,8 +152,8 @@ async function readUploadHttpError(response: Response): Promise<UploadHttpError>
  * Returns the token (possibly refreshed), or `{ sessionExpired: true }` when
  * the refresh failed (the person has been signed out) or the session ended
  * while it was out. Caller should `onError` and bail. Throws an `AbortError`
- * (a quiet stop) when the refresh handed over another account's token: the
- * stream is never sent as them.
+ * (a quiet stop) when the refresh handed over another account's token, or the
+ * session ended just after it: the stream is never sent as them.
  */
 async function ensureFreshToken(): Promise<
   { token: string | null; sessionExpired: false } | { token: null; sessionExpired: true }
@@ -164,15 +164,17 @@ async function ensureFreshToken(): Promise<
   }
 
   if (isRefreshInProgress() || isTokenExpired(token)) {
+    const current = captureSession();
     const outcome = await refreshOrSignOut(token);
     if (sessionOver(outcome)) {
       return { token: null, sessionExpired: true };
     }
     // No answer keeps the token we have; one that has run out fails this stream, not the session.
     if (outcome === 'unreachable' && isTokenExpired(token, 0)) throw new StreamError(sessionUnavailableMessage());
-    // Read and checked in one step: the store may have changed since refreshOrSignOut checked it.
+    // Read and checked in one step: since refreshOrSignOut checked, the store may have changed, and the session
+    // may have ended, also when the same person signed in again.
     const refreshed = useAuthStore.getState().accessToken;
-    if (outcome === 'account-changed' || accountChanged(token, refreshed)) {
+    if (outcome === 'account-changed' || !current() || accountChanged(token, refreshed)) {
       const stop = new Error('The signed-in account changed.');
       stop.name = 'AbortError';
       throw stop;
@@ -224,12 +226,12 @@ export async function streamRequest(
 
   let responseStarted = false;
   try {
+    const current = captureSession();
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
       onError(sessionExpiredError());
       return;
     }
-    const current = captureSession();
 
     const requestInit: RequestInit = {
       method: 'POST',
@@ -429,12 +431,12 @@ export async function streamSSERequest<T = unknown>(
   let responseStarted = false;
   let offline = false;
   try {
+    const current = captureSession();
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
       onError(sessionExpiredError());
       return;
     }
-    const current = captureSession();
 
     const requestInit: RequestInit = {
       method,
@@ -601,12 +603,12 @@ export async function streamSSEUpload<T = unknown>(
   };
 
   try {
+    const current = captureSession();
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
       onError(sessionExpiredError());
       return;
     }
-    const current = captureSession();
 
     const requestInit: RequestInit = {
       method: 'POST',
@@ -726,12 +728,12 @@ export async function streamSSEGet<T = unknown>(
 
   let responseStarted = false;
   try {
+    const current = captureSession();
     const { token, sessionExpired } = await ensureFreshToken();
     if (sessionExpired) {
       onError(sessionExpiredError());
       return;
     }
-    const current = captureSession();
 
     const requestInit: RequestInit = {
       method: 'GET',
