@@ -1096,6 +1096,25 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
     expect(await seen([], newest)).to.deep.equal([lost])
   })
 
+  it("a page judges an answer that can't say what it was given together with the answers before it; its asker's view stays", async () => {
+    const said = (memories?: boolean) => ({ recordIds: [], complete: true, ...(memories !== undefined && { memories }) })
+    const turn = (i: number, content: string, lists: object) => [
+      { messageType: 'user_query', content: QUESTION, ...at(i) },
+      { messageType: 'bot_response', content, citations: [], requestedBy: OWNER, ...lists, ...at(i + 1) },
+    ]
+    const rows = [
+      ...turn(0, 'With a memory', { sourcesRead: said(true), sourcesGiven: said(false) }),
+      ...turn(2, 'Older', { sourcesRead: said(), sourcesGiven: said() }),
+      ...turn(4, 'Newer', { sourcesRead: said(false), sourcesGiven: said(false) }),
+    ]
+    for (const [who, shown] of [[OWNER, ['With a memory', 'Older', 'Newer']], [VIEWER, ['Newer']]] as const) {
+      sinon.restore()
+      stubAccess([])
+      const page = await pageOf(who, rows, {})
+      expect(page.filter((m) => m.messageType === 'bot_response' && m.answerHidden === undefined).map((m) => m.content), who).to.deep.equal(shown)
+    }
+  })
+
   it('a card saved before its answer (the live order) is hidden with it, in the fetch and in the model history', async () => {
     stubAccess(['rec-ok', 'att-ok'])
     const rows = [{ messageType: 'user_query', content: QUESTION, ...at(0) }, card(1), { ...answer(), ...at(2) }]
