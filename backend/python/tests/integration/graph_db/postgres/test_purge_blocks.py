@@ -57,8 +57,18 @@ async def test_the_janitor_keeps_a_block_refreshed_while_its_delete_waits(pg_pro
         await writer.execute("UPDATE graph.nodes SET doc = doc || $3::jsonb WHERE org_id = $1 AND coll = 'blocks' AND id = $2",
                              org, "gone-0", json.dumps({"updatedAtTimestamp": cases.NOW}))
         sweep = asyncio.create_task(cases.sweep(pg_provider, org, dry_run=False, limit=1000))
-        await asyncio.sleep(2)  # the delete is waiting on the writer's row lock
-        assert not sweep.done()
+        watcher = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            holder = writer.get_server_pid()
+            for _ in range(600):  # until the sweep's backend waits on the writer's row lock
+                if await watcher.fetchval("SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", holder):
+                    break
+                assert not sweep.done(), "the sweep finished before it waited on the writer's lock"
+                await asyncio.sleep(0.05)
+            else:
+                pytest.fail("the sweep never waited on the writer's row lock")
+        finally:
+            await watcher.close()
         await tx.commit()
         _, deleted, _ = await asyncio.wait_for(sweep, 60)
     finally:
