@@ -354,6 +354,10 @@ ORPHAN_BLOCKS_COUNT_SQL = """/* pipeshub:graph.orphan_blocks_count */ SELECT cou
   SELECT id FROM graph.nodes n0 WHERE n0.org_id = $1 AND coll = 'blocks' AND id = ANY($2::text[])
     AND doc->>'recordId' = ANY($3::text[]) AND coalesce((doc->>'updatedAtTimestamp')::bigint, 0) < $4
     AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = n0.doc->>'recordId')) s"""
+# Run first in the delete's unit: under READ COMMITTED the DELETE alone re-checks only the row it locks, not the age its CTE read, so a
+# block refreshed while it waited would go. Locked, the next statement reads the committed row.
+ORPHAN_BLOCKS_LOCK_SQL = """/* pipeshub:graph.orphan_blocks_lock */ SELECT id FROM graph.nodes
+  WHERE org_id = $1 AND coll = 'blocks' AND id = ANY($2::text[]) ORDER BY id FOR UPDATE"""
 ORPHAN_BLOCKS_DELETE_SQL = """/* pipeshub:graph.delete_orphan_blocks */ WITH b AS (
   SELECT id FROM graph.nodes n0 WHERE n0.org_id = $1 AND coll = 'blocks' AND id = ANY($2::text[])
     AND doc->>'recordId' = ANY($3::text[]) AND coalesce((doc->>'updatedAtTimestamp')::bigint, 0) < $4
@@ -926,7 +930,11 @@ class CodeGraphMixin(PgBase):
             if dry_run:
                 deleted = int(await self._q(lambda tx: tx.fetchval(ORPHAN_BLOCKS_COUNT_SQL, *args), None) or 0)
             else:
-                deleted = int(await self._q(lambda tx: tx.fetchval(ORPHAN_BLOCKS_DELETE_SQL, *args), None, write=True) or 0)
+                async def run(tx: Any) -> int:  # noqa: ANN401
+                    await tx.fetch(ORPHAN_BLOCKS_LOCK_SQL, org_id, ids)
+                    return await tx.fetchval(ORPHAN_BLOCKS_DELETE_SQL, *args)
+
+                deleted = int(await self._q(run, None, write=True) or 0)
         return {"examined": len(page), "deleted": deleted, "records": orphans, "next": page[-1]["id"] if len(page) >= limit else None}
 
     async def backfill_block_name_folded(self, limit: int = 5000) -> int:
