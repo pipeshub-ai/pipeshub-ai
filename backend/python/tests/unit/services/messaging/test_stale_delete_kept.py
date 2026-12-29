@@ -88,6 +88,10 @@ async def test_a_stale_delete_leaves_one_entry_however_often_it_is_read(broker: 
     for _ in range(3):
         await world.refuse(message)
 
+    if broker == "postgres":      # still refused, not run or retried
+        assert world.queue.dead.await_count == 3
+        world.queue.ack.assert_not_awaited()
+        world.queue.nack.assert_not_awaited()
     [entry] = world.entries
     assert (entry["orgId"], entry["connectorId"], entry["recordIds"]) == ("org-1", "c1", ["r1"])
     assert entry["armed"] is True and entry["confirmed"] is True
