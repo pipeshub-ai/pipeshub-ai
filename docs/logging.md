@@ -594,7 +594,9 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   (`OUTAGE_ERROR_AFTER_MS`, about as long as a Python consume loop takes to escalate), with `down_ms`. A success ends the
   outage; the next one alerts again (`libs/utils/outage-level.ts`). The Redis client's `ready` event ends its outage at once;
   when no `ready` came, 30 seconds without a failure also ends it. The checks and loops see each success, so a check run only
-  every 30 seconds or more still adds its failures up to one outage. The crawling worker and the connector schedule sweep write
+  every 30 seconds or more still adds its failures up to one outage. `Outbox dispatcher pass failed` follows the same rule, per
+  dispatcher, when the database could not be reached (a claim that succeeds ends the outage); any other failure of a pass is
+  ERROR each time, without `down_ms`. The crawling worker and the connector schedule sweep write
   only the first WARNING and the one ERROR of a lost connection to their job store; any other error of theirs is ERROR each time.
 - **The janitor** (`libs/services/janitor/runner.ts`) tries a failed task again on a later tick. `Janitor tick failed`,
   `Janitor batch failed; it resumes from its cursor` and `Janitor task skipped: the data retention settings could not be read`

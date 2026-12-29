@@ -247,6 +247,16 @@ export const isTransientMongoError = (error: unknown): boolean =>
   // An operation buffered while the connection is down times out as a plain MongooseError.
   (error instanceof mongoose.Error && error.name === 'MongooseError');
 
+/** MongoDB could not be reached, or the connection to it broke. An error the server answered with is not one. */
+export const isMongoConnectionLost = (error: unknown): boolean =>
+  error instanceof mongoose.mongo.MongoNetworkError ||
+  error instanceof mongoose.mongo.MongoServerSelectionError ||
+  error instanceof mongoose.mongo.MongoNotConnectedError ||
+  error instanceof mongoose.mongo.MongoTopologyClosedError ||
+  // An operation Mongoose held back while the connection was down.
+  (error instanceof mongoose.Error &&
+    error.message.includes('buffering timed out'));
+
 /** The application's MongoDB database, once connected: for repository code that uses the driver directly. */
 export const mongoDb = (): Db | undefined => mongoose.connection.db;
 

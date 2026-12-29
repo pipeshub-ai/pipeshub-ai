@@ -15,6 +15,7 @@ import {
   type OutboxRepository,
 } from '../../../../src/libs/repositories/outbox';
 import { OutboxEvent } from '../../../../src/libs/repositories/outbox/schema/outbox.schema';
+import { ConnectionLost, PermissionDenied, PoolTimeout } from '../../../../src/libs/db/errors';
 import { outboxAppended } from '../../../../src/libs/repositories/outbox/wake';
 import {
   getRootId,
@@ -321,7 +322,7 @@ describe('OutboxDispatcher', () => {
     expect(producer.publish.calledOnce).to.equal(true);
   });
 
-  it('survives the database being unreachable', async () => {
+  it('survives a pass that fails for an unknown reason, and logs it as an ERROR', async () => {
     // A failing pass must not stop later ticks from running.
     sinon.stub(OutboxEvent, 'find').throws(new Error('no mongo'));
     const logger = makeLogger();
@@ -668,6 +669,103 @@ describe('kickOutbox', () => {
     kickOutbox();
     expect(producer.publish.called).to.equal(false);
   });
+});
+
+describe('a pass that fails', () => {
+  const FAILED = 'Outbox dispatcher pass failed';
+  const serverAway = (): Error =>
+    new mongoose.mongo.MongoServerSelectionError('getaddrinfo ENOTFOUND db', {} as never);
+  let clock: sinon.SinonFakeTimers;
+  let failure: Error | null;
+  let logger: ReturnType<typeof makeLogger>;
+
+  beforeEach(() => {
+    clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+    failure = null;
+    logger = makeLogger();
+    setOutboxRepository({
+      claimNext: async () => {
+        if (failure) throw failure;
+        return null;
+      },
+    } as unknown as OutboxRepository);
+  });
+
+  afterEach(() => {
+    clock.restore();
+    setOutboxRepository();
+    sinon.restore();
+  });
+
+  const make = (concurrency = 1) =>
+    new OutboxDispatcher(makeProducer() as any, logger as any, 60_000, undefined, { inserts: null, concurrency });
+
+  it('warns while the database is away, with one ERROR once that has lasted 30 seconds', async () => {
+    const d = make(4);
+    failure = serverAway();
+
+    await d.drain();
+    expect(logger.error.called).to.equal(false);
+    expect(logger.warn.callCount).to.equal(4);
+    expect(logger.warn.firstCall.args).to.deep.equal([FAILED, { error: 'getaddrinfo ENOTFOUND db', down_ms: 0 }]);
+
+    clock.tick(30_000);
+    await d.drain();
+    await d.drain();
+    expect(logger.error.callCount).to.equal(1);
+    expect(logger.error.firstCall.args).to.deep.equal([FAILED, { error: 'getaddrinfo ENOTFOUND db', down_ms: 30_000 }]);
+    expect(logger.warn.callCount).to.equal(11);
+  });
+
+  it('a claim that succeeds ends the outage, so the next one warns first and can alert again', async () => {
+    const d = make();
+    failure = serverAway();
+    await d.drain();
+    clock.tick(30_000);
+    await d.drain();
+    expect(logger.error.callCount).to.equal(1);
+
+    failure = null;
+    await d.drain();
+    failure = serverAway();
+    await d.drain();
+    expect(logger.error.callCount).to.equal(1);
+    expect(logger.warn.lastCall.args[1]).to.include({ down_ms: 0 });
+
+    clock.tick(30_000);
+    await d.drain();
+    expect(logger.error.callCount).to.equal(2);
+  });
+
+  for (const [what, lost] of [
+    ['a dropped MongoDB connection', () => new mongoose.mongo.MongoNetworkError('connection closed')],
+    ['an operation Mongoose buffered', () => new mongoose.Error('Operation `outbox.find()` buffering timed out after 10000ms')],
+    ['a lost PostgreSQL connection', () => new ConnectionLost(false)],
+    ['no PostgreSQL connection in time', () => new PoolTimeout()],
+  ] as const) {
+    it(`${what} is an outage: a WARNING`, async () => {
+      failure = lost();
+      await make().drain();
+      expect(logger.error.called).to.equal(false);
+      expect(logger.warn.calledOnce).to.equal(true);
+    });
+  }
+
+  for (const [what, refused] of [
+    ['a query MongoDB refused', () => new mongoose.mongo.MongoServerError({ message: 'not authorized', code: 13 })],
+    ['a statement PostgreSQL refused', () => new PermissionDenied()],
+    ['a bug of ours', () => new TypeError('x is not a function')],
+  ] as const) {
+    it(`${what} is an ERROR each time`, async () => {
+      const d = make();
+      failure = refused();
+      await d.drain();
+      await d.drain();
+      expect(logger.warn.called).to.equal(false);
+      expect(logger.error.callCount).to.equal(2);
+      expect(logger.error.firstCall.args).to.deep.equal([FAILED, { error: failure.message }]);
+    });
+  }
 });
 
 describe('dispatch lanes', () => {
