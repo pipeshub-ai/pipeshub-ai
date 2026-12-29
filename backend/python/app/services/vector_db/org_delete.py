@@ -94,16 +94,14 @@ async def _collections_of_types(
     return org_collections(org_id, registry, managed)
 
 
-async def count_filtered(
-    org_id: str, registry: CollectionRegistry, vector_db: IVectorDBService, *, types: frozenset[CollectionType],
-) -> int:
-    """How many points ``delete_filtered`` with these ``types`` would delete, writes not yet searchable included. Raises when
-    the store cannot count them all."""
+async def count_fixed_name_points(org_id: str, registry: CollectionRegistry, vector_db: IVectorDBService) -> int:
+    """How many points ``delete_filtered`` with ``FIXED_NAME_TYPES`` would delete, writes not yet searchable included. Raises
+    when the store cannot count them all."""
     if not org_id:
-        raise ValueError("count_filtered needs an org_id")
+        raise ValueError("count_fixed_name_points needs an org_id")
     filt = await vector_db.filter_collection(must={"orgId": org_id})
     left = 0
-    for name in await _collections_of_types(org_id, registry, types):
+    for name in await _collections_of_types(org_id, registry, FIXED_NAME_TYPES):
         if await vector_db.collection_exists(name):
             await vector_db.make_searchable(name)
             left += await vector_db.count_points(name, filt)

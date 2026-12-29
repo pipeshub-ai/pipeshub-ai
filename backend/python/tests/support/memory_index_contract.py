@@ -39,7 +39,7 @@ from app.services.vector_db.models import (
     HybridSearchRequest,
     SparseVector,
 )
-from app.services.vector_db.org_delete import count_filtered, delete_filtered
+from app.services.vector_db.org_delete import count_fixed_name_points, delete_filtered
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from tests.support.embedding_config import config_service as kv_config_service
 from tests.support.log_capture import failure_line
@@ -1209,7 +1209,7 @@ class MemoryIndexContract:
 
         async def left(org: str) -> int:
             with for_org(org, job="test"):
-                return await count_filtered(org, world.registry, world.service, types=FIXED_NAME_TYPES)
+                return await count_fixed_name_points(org, world.registry, world.service)
 
         before = await left(mine)
         assert before == await left(gone) > 0  # counted at once, also on a store whose writes are searchable only later

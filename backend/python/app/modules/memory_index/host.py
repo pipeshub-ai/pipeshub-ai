@@ -39,7 +39,7 @@ from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.services.vector_db.collection_epoch import CollectionEpochs
 from app.services.vector_db.collections import FIXED_NAME_TYPES
-from app.services.vector_db.org_delete import count_filtered, delete_filtered
+from app.services.vector_db.org_delete import count_fixed_name_points, delete_filtered
 from app.utils.error_class import log_failure
 from app.utils.llm import embedding_identity
 
@@ -205,7 +205,7 @@ class MemoryIndexHost:
         with for_org(org_id, job="memory_projection"):
             # A reset still in progress is one whose worker died: until it is finished, a restored org is not indexed.
             _, resetting = await ProjectionWatermarks(self._config).generation_state(index.collection, org_id)
-            if not resetting and not await count_filtered(org_id, registry, vector_db, types=FIXED_NAME_TYPES):
+            if not resetting and not await count_fixed_name_points(org_id, registry, vector_db):
                 return
         with system("memory_projection"):
             if org_id not in await self._authority.deleted_orgs():
@@ -216,7 +216,7 @@ class MemoryIndexHost:
                 await delete_filtered(self._logger, org_id, registry, vector_db, types=FIXED_NAME_TYPES)
             finally:
                 await index.finish_reset(org_id)
-            if left := await count_filtered(org_id, registry, vector_db, types=FIXED_NAME_TYPES):
+            if left := await count_fixed_name_points(org_id, registry, vector_db):
                 raise RuntimeError(f"{left} memory entries of a deleted org are left")
 
     def wake_up_handler(self) -> Callable[[StreamMessage], Awaitable[bool]]:

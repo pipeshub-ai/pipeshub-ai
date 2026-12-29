@@ -179,8 +179,7 @@ from app.services.org_erasure import ORG_ERASE_PAGE, erase_org_page
 from app.services.parsing.interface import ParseError
 from app.services.resource_governor.kinds import ParseKind
 from app.services.storage_documents import parse_upload_limit
-from app.services.vector_db.collections import FIXED_NAME_TYPES
-from app.services.vector_db.org_delete import count_filtered
+from app.services.vector_db.org_delete import count_fixed_name_points
 from app.services.vector_db.symbol_unit_kind import (
     NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
 )
@@ -2609,9 +2608,7 @@ async def org_memory_entries(
     if not org_id:
         raise HTTPException(status_code=400, detail="Service token must carry orgId")
     try:
-        left = await count_filtered(
-            org_id, retrieval_service.collection_registry, retrieval_service.vector_db_service, types=FIXED_NAME_TYPES,
-        )
+        left = await count_fixed_name_points(org_id, retrieval_service.collection_registry, retrieval_service.vector_db_service)
     except Exception as e:
         raise HTTPException(status_code=500, detail=action_failed("count this organization's memory entries")) from e
     return {"left": left}
