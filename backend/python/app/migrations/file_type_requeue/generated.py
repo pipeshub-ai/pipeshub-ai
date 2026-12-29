@@ -100,7 +100,10 @@ async def run_generated_requeue(
             continue
         try:
             with for_org(org_id, job="generated_code_requeue"):
-                on = await generated_code_on(config_service, str(app.get("type")), connector_id)
+                on = await generated_code_on(
+                    config_service, str(app.get("type")), connector_id,
+                    not_before_ms=app.get(ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT),
+                )
                 flag = await config_service.get_config(f"{FLAG_PREFIX}{connector_id}", use_cache=False, raise_on_error=True)
         except Exception:
             logger.warning("Generated-code re-queue: the settings of connector %s could not be read; looked at next time", connector_id, exc_info=True)
@@ -128,6 +131,8 @@ async def run_generated_requeue(
         for app, key in due:
             connector_id, org_id = app.get("_key") or app.get("id"), _org_of(app)
             connector_type = str(app.get("type") or "").replace(" ", "").lower()
+            # Before the settings are read: a save after this instant is newer than the pass and runs it again.
+            started = get_epoch_timestamp_in_ms()
             try:
                 with for_org(org_id, job="generated_code_requeue"):
                     manual, files_off = await _parks_everything(config_service, connector_type, connector_id, logger)
@@ -145,7 +150,7 @@ async def run_generated_requeue(
             if sent_all:
                 # Only once every page was sent: a pass cut short runs again, and moves nothing twice.
                 await _save_entry(config_service, f"{FLAG_PREFIX}{connector_id}", {
-                    "rules": key, "requeued": result.requeued, "parked": result.parked, "timestamp": get_epoch_timestamp_in_ms(),
+                    "rules": key, "requeued": result.requeued, "parked": result.parked, "timestamp": started,
                 })
             complete = complete and sent_all
     except _LeaseLost:

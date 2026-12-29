@@ -122,3 +122,24 @@ async def test_a_filter_save_after_the_pass_runs_it_again() -> None:
     app["indexingFiltersChangedAt"] = ran_at + 1
     assert (await _run(graph, config)).ids() == ["a"]
     assert (await _run(graph, config)).ids() == []  # the new flag is later than the save
+
+
+async def test_a_filter_save_while_the_pass_reads_the_settings_runs_it_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pass stamps when it started, not when it finished: a save it never read is newer than its flag."""
+    from app.migrations.file_type_requeue import generated
+
+    app = dict(GITHUB)
+    graph = _Graph([app], [_code("a", "wire_gen.go")])
+    config = _config(True)
+    parks = generated._parks_everything
+
+    async def saved_meanwhile(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        app["indexingFiltersChangedAt"] = generated.get_epoch_timestamp_in_ms() + 1  # the save lands after the pass began
+        return await parks(*args, **kwargs)
+
+    monkeypatch.setattr(generated, "_parks_everything", saved_meanwhile)
+    assert (await _run(graph, config)).ids() == ["a"]
+    monkeypatch.setattr(generated, "_parks_everything", parks)
+    graph.records["a"].indexing_status = ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value  # refused under the settings it never read
+    graph.records["a"].reason = GENERATED_FILE_SKIPPED
+    assert (await _run(graph, config)).ids() == ["a"]

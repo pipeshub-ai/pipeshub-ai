@@ -18,6 +18,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.modules.parsers.code_parser.path_match import refusal
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -44,9 +45,10 @@ def code_indexing_flags(indexing_filters: FilterCollection | None) -> tuple[bool
 def generated_files_enabled(indexing_filters: FilterCollection | None) -> bool:
     """Whether the connector indexes generated code (symbols-only). Off unless the row says on: a connector configured before
     the switch existed keeps what it indexed (its form pre-checks the switch for a new connector)."""
-    if not indexing_filters:
-        return False
-    return indexing_filters.is_enabled(IndexingFilterKey.GENERATED_FILES, default=False)
+    # The row itself, not ``is_enabled``: manual indexing reads every indexing switch as off, and this one decides which files
+    # get a record at all (one left for manual indexing still needs its record).
+    row = indexing_filters.get(IndexingFilterKey.GENERATED_FILES) if indexing_filters else None
+    return row is not None and not row.is_empty() and bool(row.value)
 
 
 #: The connectors that register "Index Generated Code" (their records carry ``connectorName`` with these values). The indexer
@@ -54,24 +56,33 @@ def generated_files_enabled(indexing_filters: FilterCollection | None) -> bool:
 GENERATED_SWITCH_CONNECTORS = frozenset({
     Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value, Connectors.GITLAB.value, Connectors.GITLAB_PERSONAL.value,
 })
-# The indexer asks once per file it judges generated: a short memory keeps a burst of a repository's stubs to one config read,
-# and a toggle reaches the indexer within this many seconds (the full sync the toggle starts takes longer).
+# The indexer asks once per code file: a short memory keeps a burst of a repository's files to one config read.
 _GENERATED_ON_TTL_S = 30
-_generated_on: TTLCache[str, bool] = TTLCache(maxsize=256, ttl=_GENERATED_ON_TTL_S)
+# connector id -> (on, when it was read, epoch ms)
+_generated_on: TTLCache[str, tuple[bool, int]] = TTLCache(maxsize=256, ttl=_GENERATED_ON_TTL_S)
 
 
-async def generated_code_on(config_service: ConfigurationService, connector_name: str | None, connector_id: str | None) -> bool:
+async def generated_code_on(
+    config_service: ConfigurationService, connector_name: str | None, connector_id: str | None, *, not_before_ms: object = None,
+) -> bool:
     """Whether the connector's "Index Generated Code" switch is on, as the indexer reads it. A connector outside
     ``GENERATED_SWITCH_CONNECTORS`` is off with no read. Settings that cannot be read raise ``FilterSettingsUnavailableError``:
-    an outage is not "off" (the event is retried, never judged on a guess)."""
+    an outage is not "off" (the event is retried, never judged on a guess).
+
+    ``not_before_ms``: a remembered answer read before this time (when the record was created, or the last filter save) is
+    read again. A toggle is saved before the sync it starts creates the records it admits, so a record created since the last
+    read may be one of them, and an answer from before the toggle would index it the old way (a generated file embedded in
+    full). Not the record's last write: the indexer's own status writes would make every file read the config again."""
     if connector_name not in GENERATED_SWITCH_CONNECTORS or not connector_id:
         return False
     cached = _generated_on.get(connector_id)
-    if cached is not None:
-        return cached
+    since = not_before_ms if isinstance(not_before_ms, int) and not isinstance(not_before_ms, bool) else 0
+    if cached is not None and cached[1] >= since:
+        return cached[0]
+    read_at = get_epoch_timestamp_in_ms()
     _sync, indexing = await load_connector_filters(config_service, connector_name, connector_id, strict=True)
     on = generated_files_enabled(indexing)
-    _generated_on[connector_id] = on
+    _generated_on[connector_id] = (on, read_at)
     return on
 
 
