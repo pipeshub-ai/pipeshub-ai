@@ -306,6 +306,24 @@ describe('agent-harness projection: what the asker of a running answer can open 
       });
     }
 
+    it('what they brought, not read the first time, is read again by the clock as in their request', async () => {
+      const orgs: unknown[] = [];
+      brought.callsFake(async () => {
+        orgs.push(getCurrentOrgId());
+        if (orgs.length === 1) throw new Error('down');
+        return new Set(['rec-1']);
+      });
+      const live = await asAccount('org-1', 'user-1', 'test', async () => {
+        const made = new LiveSources(check, brought);
+        made.watchAsAgent(['rec-1']);
+        await made.refresh([], { afresh: true });
+        return made;
+      });
+      await clock.tickAsync(5000);
+      expect(orgs).to.deep.equal(['org-1', 'org-1']);
+      live.close();
+    });
+
     it('only the clock says that it asks again', async () => {
       sources.watch(['rec-1']);
       check.rejects(new Error('down'));

@@ -197,14 +197,20 @@ export class LiveSources implements SourceAccess {
     again?: true,
   ) => Promise<OwnSources>;
 
-  /** Made in the asker's request: every check, the clock's too, is held to the sources that request's token may reach. */
+  private readonly broughtByAsker: () => Promise<ReadonlySet<string>>;
+
+  /**
+   * Made in the asker's request: every check, the clock's too, is held to the sources that request's token may reach
+   * and reads as that request does.
+   */
   constructor(
     check: (recordIds: readonly string[], again?: true) => Promise<OwnSources>,
-    private readonly broughtByAsker: () => Promise<ReadonlySet<string>> = () =>
+    broughtByAsker: () => Promise<ReadonlySet<string>> = () =>
       Promise.reject(new Error('Nothing can say what the asker brought')),
     private readonly now: () => number = () => Date.now(),
   ) {
-    this.check = bindKnowledgeLimit(check);
+    this.check = bindOrgContext(bindKnowledgeLimit(check));
+    this.broughtByAsker = bindOrgContext(broughtByAsker);
   }
 
   /**
