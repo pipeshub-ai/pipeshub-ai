@@ -7,7 +7,6 @@ import { asOfItsOwner } from '../../../../src/libs/repositories/conversation/cha
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
-import { viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { liveSourcesFor, ownAnswerCheck, ownBroughtCheck, ownSourceCheck, senderHistoryCheck } from '../../../../src/modules/enterprise_search/utils/own-answers'
 import { OwnRunViews, RunningSources } from '../../../../src/modules/agent-harness/application/own-answers'
 import type { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution'
@@ -1070,7 +1069,7 @@ describe("the harness's checks of a person's own answers", () => {
       const [mine, web] = ['https://x.example/mine', 'https://x.example/web']
       const given = { recordIds: ['rec-1'], urls: [mine, web], complete: true }
       const lost = async () => {
-        const live = liveSourcesFor(appConfig, viewerOf(DANA, ORG))
+        const live = liveSourcesFor(appConfig, viewerOf(DANA, ORG), CHAT)
         live.watchGiven(given)
         await live.confirm()
         live.close()
@@ -1138,7 +1137,7 @@ describe("the harness's checks of a person's own answers", () => {
                 { readJournal: async () => [], check: () => undefined },
                 ownSourceCheck(() => appConfig),
               ).live
-            : liveSourcesFor(appConfig, viewerOf(DANA, ORG))
+            : liveSourcesFor(appConfig, viewerOf(DANA, ORG), CHAT)
         try {
           const breaker = accessCheckBreakers.for(ORG)
           const tick = async () => {
@@ -1186,7 +1185,7 @@ describe("the harness's checks of a person's own answers", () => {
       })
 
       it('one answer is one failure, however many results it gets, until a check answers again', async () => {
-        const live = liveSourcesFor(appConfig, viewerOf(DANA, ORG))
+        const live = liveSourcesFor(appConfig, viewerOf(DANA, ORG), CHAT)
         const record = sinon.spy(breaker(), 'record')
         const result = async (id: string) => {
           live.watch([id])
