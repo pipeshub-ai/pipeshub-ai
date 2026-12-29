@@ -33,6 +33,7 @@ from msgraph.generated.models.site import Site
 from app.config.constants.arangodb import (
     CollectionNames,
 )
+from app.connectors.core.base.data_store.graph_data_store import wait_out_conflict
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     generate_record_sync_point_key,
@@ -76,6 +77,7 @@ from app.models.entities import (
     Record,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.errors import is_write_conflict
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.utils import error_class
 from app.utils.error_class import classify_error, error_text
@@ -1000,7 +1002,15 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
             if (now := change(noted)) is None:
                 return
             if not noted:
-                await point.update_sync_point(key, {"keepOnFullSync": True})  # leaves alone what another has put there since
+                try:
+                    await point.update_sync_point(key, {"keepOnFullSync": True})  # leaves alone what another has put there since
+                except Exception as e:
+                    if not is_write_conflict(e):
+                        raise
+                    # Another is at the library's first note: ArangoDB refuses this one, where the other stores wait.
+                    await wait_out_conflict()
+                    noted = None
+                    continue
             if "owed" in now:
                 now["owed"] = [drive_id] if drive_id in now["owed"] or len(now["owed"]) > OWED_ITEMS_MAX else sorted(now["owed"])
             writes = noted.get("writes")
