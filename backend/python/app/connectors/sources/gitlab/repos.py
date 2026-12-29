@@ -615,7 +615,7 @@ class ReposSync:
         if session is not None:
             # Only a git listing reads the nested files (the API path reads the root alone), so only it compares them.
             self._nested_now[project_id] = digest = _nested_digest(nested)
-            if last_sha is not None and project_id not in self._rules_stale and not await self._walked_nested_current(project_id, digest):
+            if last_sha is not None and not await self._walked_nested_current(project_id, digest):
                 self._rules_stale.add(project_id)
                 # A changed nested file may keep, drop or re-role files the commit does not touch: only a walk finds them.
                 self.logger.info("Nested .gitattributes of project %s changed; walking the whole tree", project_id)
@@ -948,6 +948,9 @@ class ReposSync:
         limits = WalkLimits.from_env()
         source = SOURCE_GIT if session is not None else SOURCE_API
         fingerprint = policy_fingerprint(self._policy, EXCLUDE_MEANING_VERSION, rules_known=self._rules_known)
+        if self._new_only is not None:
+            # Switch off, nested rules decide which new records are stored: a walk saved under other ones would skip its earlier pages.
+            fingerprint += ":n" + policy_fingerprint(self._new_only, EXCLUDE_MEANING_VERSION)[:12]
         try:
             state = await read_walk(c.record_sync_point, project_id)
         except Exception as e:

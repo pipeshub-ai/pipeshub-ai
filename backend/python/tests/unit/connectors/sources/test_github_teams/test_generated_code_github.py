@@ -254,6 +254,23 @@ async def test_an_incremental_refresh_keeps_the_count_cap_on_the_whole_set() -> 
     assert "zz/.gitattributes" not in sync._nested  # past the cap, as a full walk would leave it
 
 
+async def test_a_failed_save_of_the_nested_rules_leaves_memory_as_stored_so_the_fallback_saves_them() -> None:
+    c = make_mock_connector()
+    c.runtime.ds_call = AsyncMock(return_value=_text("*.ts linguist-generated\n"))
+    c.record_sync_point.update_sync_point = AsyncMock(side_effect=[RuntimeError("store down"), None])
+    sync = ReposSync(c)
+    sync._root_linguist = parse_linguist_exclusions("")
+    sync._policy = PathPolicy(generated_ok=True)
+    sync._nested = {"web/.gitattributes": {"sha": "old", "text": ""}}
+    repo = make_repo(repo_id=1)
+    assert not await sync._refresh_nested(repo, "to", {"web/.gitattributes": "new"}, whole=False)
+    assert sync._nested == {"web/.gitattributes": {"sha": "old", "text": ""}}
+    # The same run's full-sync fallback finds the new sha unsaved and writes it.
+    assert await sync._refresh_nested(repo, "to", {"web/.gitattributes": "new"}, whole=True)
+    assert c.record_sync_point.update_sync_point.await_count == 2
+    assert sync._nested["web/.gitattributes"] == {"sha": "new", "text": "*.ts linguist-generated\n"}
+
+
 async def test_a_refusal_judged_before_newer_nested_rules_apply_is_not_remembered() -> None:
     c = make_mock_connector()
     sync = ReposSync(c)

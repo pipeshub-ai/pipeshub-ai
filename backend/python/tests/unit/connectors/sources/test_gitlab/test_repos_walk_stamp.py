@@ -198,3 +198,51 @@ async def test_with_the_switch_off_a_rename_of_a_file_never_stored_into_a_held_b
     assert await sync._apply_code_renames(_PROJECT_ID, "ns/project", renames, known=known)
     [moves] = c.data_entities_processor.on_records_moved.call_args.args
     assert [r.file_path for _old, r, _ in moves] == ["ext/kept.go", "src/b.go"]
+
+
+async def test_a_project_still_stale_after_a_cut_walk_walks_again_while_its_nested_rules_are_unstamped() -> None:
+    """A walk for a nested change that did not complete leaves the project stale: the next run walks again, not a diff."""
+    from app.connectors.sources.gitlab.git_sync import GitReady
+    from app.connectors.sources.gitlab.repos import LinguistRead, WalkOutcome
+    from app.modules.parsers.code_parser.gitattributes import parse_linguist_exclusions
+    from tests.unit.connectors.sources.test_gitlab.conftest import branch_res
+
+    c, sync = _sync({"walkedNested": "old-digest"})
+    c.runtime.ds_call = AsyncMock(return_value=branch_res("new-sha"))
+    sync._walked_rules_current = AsyncMock(return_value=True)
+    sync._get_code_repo_checkpoint = AsyncMock(return_value=("old-sha", "ns/project", "main"))
+    sync._get_code_sync_point = AsyncMock(return_value={})
+    sync._open_git = AsyncMock(return_value=GitReady(session=MagicMock()))
+    nested = parse_linguist_exclusions("*.ts linguist-generated\n", "web")
+    sync._gitattributes_from_git = AsyncMock(return_value=LinguistRead("rules", nested=nested))
+    sync.git = MagicMock(listed_ok=AsyncMock())
+    sync._walk_with_resume = AsyncMock(return_value=(WalkOutcome.CUT, "new-sha"))
+    sync._sync_repo_incremental = AsyncMock(return_value=True)
+    sync._rules_stale.add(_PROJECT_ID)  # left by the earlier run's cut walk
+    await sync.run(_PROJECT_ID, "ns/project", "main")
+    sync._walk_with_resume.assert_awaited_once()
+    sync._sync_repo_incremental.assert_not_awaited()
+
+
+async def test_with_the_switch_off_a_saved_walk_resumes_only_under_the_same_nested_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.sources.gitlab import repos as gl_repos
+    from app.modules.parsers.code_parser.gitattributes import parse_linguist_exclusions
+
+    seen: list[str] = []
+
+    def stop(state, **kw):  # noqa: ANN202
+        seen.append(kw["policy"])
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(gl_repos, "read_walk", AsyncMock(return_value=None))
+    monkeypatch.setattr(gl_repos, "may_continue", stop)
+    _c, sync = _sync(None)
+    sync._policy = PathPolicy()
+    sync._rules_known = True
+    for nested in (None, "ext/** linguist-vendored\n", "ext/** -linguist-vendored\n"):
+        sync._new_only = None if nested is None else PathPolicy(linguist=parse_linguist_exclusions(nested))
+        with pytest.raises(RuntimeError):
+            await sync._walk_with_resume(_PROJECT_ID, "ns/project", "main", "sha", None)
+    plain = gl_repos.policy_fingerprint(sync._policy, gl_repos.EXCLUDE_MEANING_VERSION, rules_known=True)
+    assert seen[0] == plain  # no nested rules: a walk saved before this change still resumes
+    assert len(set(seen)) == 3

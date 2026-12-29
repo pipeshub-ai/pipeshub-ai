@@ -720,7 +720,6 @@ class ReposSync:
         return True
 
     async def _save_nested(self, repo: GhObject, files: dict[str, dict[str, Any]]) -> bool:
-        self._nested = files
         try:
             await self.c.record_sync_point.update_sync_point(
                 self._sync_point_key(repo.id, _LINGUIST_POINT), {"files": json.dumps(files, sort_keys=True)},
@@ -728,6 +727,8 @@ class ReposSync:
         except Exception:
             self.logger.warning("Could not save the nested .gitattributes of %s", repo.full_name, exc_info=True)
             return False
+        # Only after the write: memory ahead of the store would let a same-run fallback skip the save it still needs.
+        self._nested = files
         return True
 
     async def _learn_nested(self, repo: GhObject, ref: str, seen: dict[str, str | None]) -> None:
