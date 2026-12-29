@@ -1,6 +1,6 @@
 name: Rerun gate
 
-# The first job of every workflow a pull request runs. On a new commit it answers run=false when the workflow passed on
+# The first job of every workflow that a pull request runs. On a new commit it answers run=false when the workflow passed on
 # the last commit of the pull request it has a result for, and the workflow's other jobs are skipped. Every other event,
 # a re-run from the Actions tab, and any trouble reading the earlier runs answer run=true.
 # scripts/test_rerun_gate.py checks that every such workflow asks it.
