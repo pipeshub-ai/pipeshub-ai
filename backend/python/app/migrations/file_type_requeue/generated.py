@@ -13,6 +13,7 @@ symbols-only stays so until it changes (no vectors, no classification).
 """
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import RecordTypes
@@ -35,6 +36,7 @@ from app.migrations.file_type_requeue.migration import (
 from app.modules.indexing.connector_off_events import ConnectorState, connector_state
 from app.modules.parsers.code_parser.path_policy import BUILTIN_RULES_VERSION
 from app.modules.parsers.code_parser.routing import name_skip
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import GENERATED_FILE_SKIPPED
 
@@ -85,13 +87,13 @@ async def run_generated_requeue(
     result = RequeueResult()
     try:
         apps = [a for a in await _list_apps(graph_provider) if str(a.get("type") or "") in GENERATED_SWITCH_CONNECTORS]
-    except Exception:
-        logger.warning("Generated-code re-queue skipped: the connectors could not be read", exc_info=True)
+    except Exception as exc:
+        log_failure(logger, "generated_code_requeue.connectors_unread", exc, level=logging.WARNING, include_error_text=False)
         return result
     try:
         pending = await config_service.list_keys_in_directory(OUTBOX_DIRECTORY)
-    except Exception:
-        logger.warning("Generated-code re-queue: its outbox could not be listed", exc_info=True)
+    except Exception as exc:
+        log_failure(logger, "generated_code_requeue.outbox_unlisted", exc, level=logging.WARNING, include_error_text=False)
         pending = []
     due: list[tuple[dict[str, Any], str]] = []
     for app in apps:
@@ -105,8 +107,9 @@ async def run_generated_requeue(
                     not_before_ms=app.get(ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT),
                 )
                 flag = await config_service.get_config(f"{FLAG_PREFIX}{connector_id}", use_cache=False, raise_on_error=True)
-        except Exception:
-            logger.warning("Generated-code re-queue: the settings of connector %s could not be read; looked at next time", connector_id, exc_info=True)
+        except Exception as exc:
+            log_failure(logger, "generated_code_requeue.settings_unread", exc, level=logging.WARNING, include_error_text=False,
+                        connector_id=connector_id)
             continue
         key = _rules_key(on)
         stored = flag.get("rules") if isinstance(flag, dict) else None
@@ -144,9 +147,11 @@ async def run_generated_requeue(
                 )
             except _LeaseLost:
                 raise
-            except Exception:
+            except Exception as exc:
                 sent_all = False
-                logger.exception("Generated-code re-queue: connector %s failed; the next look resumes it", connector_id)
+                # Retried on the next look.
+                log_failure(logger, "generated_code_requeue.connector_failed", exc, level=logging.WARNING, include_error_text=False,
+                            connector_id=connector_id)
             if sent_all:
                 # Only once every page was sent: a pass cut short runs again, and moves nothing twice.
                 await _save_entry(config_service, f"{FLAG_PREFIX}{connector_id}", {

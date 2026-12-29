@@ -2357,7 +2357,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 _requeue_generated_code_forever(app_container, graph_provider, logger), name="generated_code_requeue",
             )
         except Exception as e:
-            logger.error(f"Generated-code re-queue could not start: {error_text(e)}", exc_info=True)
+            error_class.log_failure(logger, "generated_code_requeue.start_failed", e, include_error_text=False)
 
         try:
             from app.migrations.gitlab_system_notes_requeue import (

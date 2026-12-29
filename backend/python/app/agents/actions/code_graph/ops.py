@@ -1025,8 +1025,8 @@ async def symbols_only_in_scope(
                      "reason": GENERATED_SYMBOLS_ONLY},
             in_filters={"recordGroupId": sorted(groups)} if groups else {},
         )
-    except Exception:
-        logger.warning("the symbols-only check failed", exc_info=True)
+    except Exception as exc:
+        log_failure(logger, "code_graph.symbols_only_check.failed", exc, connector_id=connector_id, include_error_text=False)
         return True
 
 
