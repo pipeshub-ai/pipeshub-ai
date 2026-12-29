@@ -1525,7 +1525,7 @@ describe('xssSanitizationMiddleware - names of teams, collections, folders and f
         // Nothing but < and > is loosened.
         '<5 onclick=alert(1)>', '<5> ONERROR =alert(1)', '<5> javascript:alert(1)', '<5> data:text/html,x',
         '<5> &lt;script&gt;', '<5> &#60;script', '<5> &#x3C;script', '<5> %3Cscript%3E',
-        `<5> ${' '.repeat(20000)}<b>`, `<5>${'<'.repeat(50000)}`,
+        `<5> ${' '.repeat(20000)}<b>`, `<5>${'<'.repeat(50000)}`, `<5>${'x'.repeat(10000)} javascript:alert(1)`,
       ]
       for (const name of hostile) {
         expect(send(path, field, name).error, name.slice(0, 60)).to.be.instanceOf(BadRequestError)

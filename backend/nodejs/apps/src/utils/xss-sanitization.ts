@@ -163,9 +163,9 @@ const UNSAFE_LESS_THAN_IN_NAME = /<(?! *[\d=])/;
  * event handler. Any other name is checked as it is. Never store the result.
  */
 export function nameToCheckForXSS<T>(name: T): T | string {
-  // An over-long name is refused unread: no copy is made of it before the caller is signed in.
+  // `containsXSSPattern` reads the first 10 000 characters: a longer name gets no exception, and no copy is made of it.
   return typeof name === 'string' &&
-    name.length <= XSS_CHECK_MAX_LENGTH &&
+    name.length <= 10000 &&
     !UNSAFE_LESS_THAN_IN_NAME.test(name)
     ? name.replace(/</g, '~')
     : name;
