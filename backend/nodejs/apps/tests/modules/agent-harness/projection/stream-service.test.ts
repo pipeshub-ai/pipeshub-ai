@@ -1946,6 +1946,13 @@ describe('agent-harness projection: RunStreamService', () => {
       let answerShown: boolean;
       /** The chat can't check the request's answer now. */
       let isUnconfirmed: boolean;
+      /** What the next read of the request, or of its answer, waits for. */
+      let slow: { request?: Promise<void>; answer?: Promise<void> };
+      const once = async (what: keyof typeof slow) => {
+        const wait = slow[what];
+        slow[what] = undefined;
+        await wait;
+      };
       /** The run is a job of a request that read `rec-request` and was given `rec-given`. */
       const jobOf = (status: HarnessRun['status'] = 'running') => {
         const world = reading();
@@ -1956,6 +1963,7 @@ describe('agent-harness projection: RunStreamService', () => {
         read(1, 'rec-request');
         answerShown = true;
         isUnconfirmed = false;
+        slow = {};
         isDown = false;
         failsIn = 0;
         request = { ...world.run, runId: REQUEST, status, sourcesGiven: { recordIds: ['rec-given'], complete: true } } as HarnessRun;
@@ -1964,13 +1972,17 @@ describe('agent-harness projection: RunStreamService', () => {
             get: async (_org, runId) => {
               failsIn -= 1;
               if (isDown || failsIn === 0) throw new Error('down');
-              return runId === REQUEST ? request : null;
+              const found = runId === REQUEST ? request : null;
+              await once('request');
+              return found;
             },
           },
           () => async ({ answers }) => {
             const runIds = new Set(answers.map((a) => a.runId));
+            const isShown = answerShown;
+            await once('answer');
             if (isUnconfirmed) return { shown: new Set(), absent: new Set(), unconfirmed: runIds };
-            return { shown: answerShown ? runIds : new Set(), absent: new Set() };
+            return { shown: isShown ? runIds : new Set(), absent: new Set() };
           },
           {
             readJournal: async ({ runId }, after) => world.visible.filter((e) => e.runId === runId && e.seq > after),
@@ -2168,6 +2180,94 @@ describe('agent-harness projection: RunStreamService', () => {
         await later(90_000);
         expect(text(sink.frames())).to.equal('You get 25 days of paid leave a year.');
         expect(sink.body).to.not.include(JSON.stringify([TAKE_BACK]));
+      });
+
+      for (const what of ['request', 'answer'] as const) {
+        for (const isShown of [true, false]) {
+          it(`the job ends while a look at its request waits for the ${what}: the end doesn't wait, and its own verdict (${isShown ? 'shown' : 'hidden'}) stands`, async () => {
+            const { world, watch } = jobOf();
+            const { sink, handle } = watch();
+            world.commit(READ);
+            await later(100);
+            world.openNow.callsFake(() => new Promise(() => undefined));
+            await later(20_000);
+            let answers = (): void => undefined;
+            slow = { [what]: new Promise<void>((resolve) => (answers = resolve)) };
+            // What the look was told is the opposite of what holds at the end.
+            answerShown = !isShown;
+            request = { ...request!, status: 'completed' };
+            await later(5100);
+            expect(slow[what], 'the look has begun').to.equal(undefined);
+            answerShown = isShown;
+            world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds)));
+            world.commit(Number.MAX_SAFE_INTEGER);
+            await later(6000);
+            expect(sink.ended).to.equal(true);
+            await handle.done;
+            expect(WORDS.test(sink.body)).to.equal(isShown);
+            const said = sink.body;
+            answers();
+            await later(6000);
+            expect(sink.body).to.equal(said);
+          });
+        }
+      }
+
+      for (const how of ['as it streams', 'in its journal'] as const) {
+        for (const what of ['request', 'answer'] as const) {
+          it(`the job spoke ${how} and ended while its look at a request that ended hidden waits for the ${what}: no word before the end's own verdict, nor after it`, async () => {
+            const { world, watch } = jobOf();
+            const { sink, handle } = watch();
+            world.commit(READ);
+            await later(1500);
+            world.openNow.callsFake(() => new Promise(() => undefined));
+            // At once: the words stand in line before the stream's next look at the request, not behind it.
+            if (how === 'as it streams') await speaks(world);
+            else world.commit(ANSWERED);
+            await later(20_000);
+            slow = { [what]: new Promise<void>(() => undefined) };
+            answerShown = false;
+            request = { ...request!, status: 'completed' };
+            await later(5100);
+            expect(slow[what]).to.equal(undefined);
+            let answers = (): void => undefined;
+            slow = { answer: new Promise<void>((resolve) => (answers = resolve)) };
+            world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds)));
+            // The checks answer first; the words still wait for the look then.
+            await later(40_000);
+            expect(sink.body).to.not.match(WORDS);
+            world.commit(Number.MAX_SAFE_INTEGER);
+            await later(6000);
+            expect(slow.answer, 'the end has asked').to.equal(undefined);
+            expect(sink.body).to.not.match(WORDS);
+            answers();
+            await later(6000);
+            await handle.done;
+            expect(sink.body).to.not.match(WORDS);
+          });
+        }
+      }
+
+      it('its look at a request that ended hidden is slow while checks answer again: no word comes before its verdict', async () => {
+        const { world, watch } = jobOf();
+        const { sink } = watch();
+        world.commit(READ);
+        await later(100);
+        world.openNow.callsFake(() => new Promise(() => undefined));
+        await later(20_000);
+        let answers = (): void => undefined;
+        slow = { answer: new Promise<void>((resolve) => (answers = resolve)) };
+        answerShown = false;
+        request = { ...request!, status: 'completed' };
+        await later(5100);
+        expect(slow.answer).to.equal(undefined);
+        await speaks(world);
+        world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds)));
+        await later(40_000);
+        expect(sink.body).to.not.match(WORDS);
+        answers();
+        await later(6000);
+        expect(sink.body).to.include(JSON.stringify([TAKE_BACK])).and.to.not.match(WORDS);
       });
 
       for (const [isShown, then] of [[true, 'they go on'], [false, 'all shown of the job goes']] as const) {

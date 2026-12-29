@@ -431,6 +431,8 @@ class RunStream implements StreamHandle {
   private requestJudged = false;
   /** That verdict could not be had yet: nothing more of the job is sent until it can. */
   private lacksVerdict = false;
+  /** Counts the waits that are over (`passes`): a look at the request begun in one of them says nothing any more. */
+  private waited = 0;
   /** A job's: its request is looked at again this often, whatever the job does meanwhile. */
   private requestClock: NodeJS.Timeout | null = null;
   /** The sources the client's copy of the answer names. */
@@ -597,6 +599,12 @@ class RunStream implements StreamHandle {
     if (live === null || open === undefined) return;
     const { orgId, runId } = this.request.run;
     const projector = this.projector as RunProjector | undefined;
+    let end = (): void => undefined;
+    const ended = new Promise<true>((resolve) => {
+      end = () => {
+        resolve(true);
+      };
+    });
     const look = (committed?: number): void => {
       this.readRunJournal(runId, projector?.journalSeq ?? 0, committed)
         .then((events) => {
@@ -605,9 +613,10 @@ class RunStream implements StreamHandle {
               (event) =>
                 event.runId === runId && TERMINAL_EVENTS.has(event.type),
             )
-          )
+          ) {
             live.end();
-          else if (this.handsOff && parkedAfter(events, runId, this.parked))
+            end();
+          } else if (this.handsOff && parkedAfter(events, runId, this.parked))
             live.leaveOut();
         })
         .catch((error: unknown) => {
@@ -630,14 +639,19 @@ class RunStream implements StreamHandle {
               return isJudged;
             },
           );
+    let isEnd: boolean;
     try {
       await open;
+      if (requestClock !== null) clearInterval(requestClock);
+      // Its verdict comes before what waited, but the run's end doesn't wait for it: that asks for itself.
+      isEnd = (await Promise.race([ended, looked])) === true;
     } finally {
       watch.close();
       if (requestClock !== null) clearInterval(requestClock);
-      // Its verdict is never set after a later one.
-      await looked;
+      this.waited += 1;
     }
+    // What waited comes before the end is read: it goes by the end's own verdict too.
+    if (isEnd && requestClock !== null) await this.ownAnswerHidden(true);
   }
 
   /**
@@ -798,8 +812,8 @@ class RunStream implements StreamHandle {
       (over && !this.endJudged) ||
       (this.requestOver && !this.requestJudged)
     ) {
-      const { requestOver } = this;
-      this.answerHidden =
+      const { requestOver, waited } = this;
+      const hidden =
         audience !== 'shared' &&
         this.deps.ownRuns !== null &&
         (over || requestOver) &&
@@ -809,6 +823,8 @@ class RunStream implements StreamHandle {
             : { ...run, status: 'completed' },
           sure,
         ));
+      if (waited !== this.waited) return this.answerHidden === true;
+      this.answerHidden = hidden;
       // Only an answer settles it: a read that failed is made again.
       this.requestJudged = requestOver;
       this.endJudged = over;
@@ -969,7 +985,9 @@ class RunStream implements StreamHandle {
     if (childOf(run) === null || ownRuns?.requestOf === undefined) return false;
     let isNew = false;
     if (looks) {
+      const { waited } = this;
       const request = await ownRuns.requestOf(run);
+      if (waited !== this.waited) return false;
       this.requestOver =
         request === null || TERMINAL_RUN_STATUSES.has(request.status);
       if (request !== null && !this.requestOver) {
@@ -989,13 +1007,19 @@ class RunStream implements StreamHandle {
    * verdict is known the job waits, as while no check answers. Whether it is, so that nothing more is to look at.
    */
   private async lookAtRequest(live: LiveSources): Promise<boolean> {
+    const { waited } = this;
+    const isLeft = (): boolean => waited !== this.waited;
     try {
       const was = this.silent;
-      if (await this.watchRequest(live, true)) live.brought();
-      if ((await this.ownAnswerHidden(false, true)) && !was) this.sayLost();
+      const isNew = await this.watchRequest(live, true);
+      if (isLeft()) return true;
+      if (isNew) live.brought();
+      const isHidden = await this.ownAnswerHidden(false, true);
+      if (isHidden && !was && !isLeft()) this.sayLost();
     } catch (error) {
       this.journalUnread(error);
     }
+    if (isLeft()) return true;
     this.lacksVerdict = this.requestOver && !this.requestJudged;
     this.waitForUnread(live);
     return this.requestJudged;
