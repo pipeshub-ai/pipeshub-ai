@@ -927,6 +927,19 @@ class PostgresRevision(Sandbox):
                 self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         self.assertIn("run --rm --no-deps pipeshub-migrate", self.calls())
 
+    def test_the_store_smoke_turns_on_the_profiles_of_its_services(self) -> None:
+        # Compose starts a service named on the command line without its profile, but a later command that needs it
+        # through another service ends with "no such service".
+        services = yaml.safe_load((COMPOSE_DIR / "docker-compose.yml").read_text())["services"]
+        needed = {p for name in ("postgres", "pgbouncer", "pipeshub-migrate") for p in services[name]["profiles"]}
+        seen = self.dir / "profiles"
+        self.stub("docker", f'[ "$1" != compose ] || echo "${{COMPOSE_PROFILES:-}}" >> {seen}; case "$*" in *" psql "*) echo 42 ;; esac')
+        env = {"PG_CANDIDATE": "r/postgres:x", "MIGRATE_CANDIDATE": "r/migrate:x", "COMPOSE_PROFILES": ""}
+        done = self.bash(f"bash {COMPOSE_DIR / 'tests' / 'store_images_smoke.sh'}", **env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for line in seen.read_text().splitlines():
+            self.assertEqual(needed - set(line.split(",")), set())
+
 
     def test_the_revision_recorded_here_matches_its_sources(self) -> None:
         done = self.bash(step_script("release-publish.yml", "preflight", "The PostgreSQL image revision matches its sources"))

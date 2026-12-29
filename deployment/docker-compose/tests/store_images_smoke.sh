@@ -8,6 +8,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 : "${PG_CANDIDATE:?}" "${MIGRATE_CANDIDATE:?}"
 export PG_MAJOR="${PG_MAJOR:-18}"
+# Of every service used here: `run --no-deps` still looks up what the service depends on, and `down` skips the rest.
+export COMPOSE_PROFILES=postgres,postgres-migrate
 project="pxh-store-smoke-$$"
 work="$(mktemp -d)"
 dc() { docker compose --env-file "$work/env" -p "$project" -f docker-compose.yml -f "$work/images.yml" "$@"; }
