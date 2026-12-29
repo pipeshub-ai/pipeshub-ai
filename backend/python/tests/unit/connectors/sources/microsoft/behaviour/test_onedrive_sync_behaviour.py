@@ -1282,6 +1282,87 @@ class TestDriveDeltaSync:
         assert "f2" in db.records and drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
         assert unread_parts() == 1, "the run that gives up on it says so"
 
+    @pytest.mark.parametrize("status", [403, 503])
+    async def test_a_deletion_graph_did_not_confirm_in_five_runs_is_asked_about_until_it_is(
+        self, cloud, tenant, db, checkpoints, status
+    ) -> None:
+        feed, connector = await self._expired_delta_link(cloud, tenant, db, checkpoints)
+        feed.by_token["D2"] = page([], delta_link=delta_link("u-ana", "D3"))
+        feed.by_token["D3"] = page([], delta_link=delta_link("u-ana", "D4"))
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2", graph_error(status, "serviceNotAvailable"))
+        for _ in range(5):
+            await connector.run_sync()
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+        assert "f2" in db.records, "never removed on an unclear answer"
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D3")
+        assert unread_parts() == 0, "the drive goes on, and its runs are not partial"
+
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2", graph_error(404, "itemNotFound"))
+        await connector.run_sync()
+        assert sorted(db.records) == ["f1", "f3", "f4"]
+        assert drive_checkpoint(checkpoints)["unconfirmedDeletions"] == []
+
+    async def _unconfirmed(self, tenant, db, checkpoints, *item_ids: str) -> OneDriveConnector:
+        """A drive with one.pdf, two.pdf and three.pdf, no new changes, and these deletions still to be confirmed."""
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page(
+            [drive_item("f1", "one.pdf"), drive_item("f2", "two.pdf"), drive_item("f3", "three.pdf")],
+            delta_link=delta_link("u-ana", "D1"),
+        )
+        feed.by_token["D1"] = page([], delta_link=delta_link("u-ana", "D1"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        drive_checkpoint(checkpoints).update(unconfirmedDeletions=list(item_ids), pendingAccessReads=[])
+        bind_run_stats(SyncRunStats())
+        return connector
+
+    async def test_an_unconfirmed_deletion_is_dropped_once_there_is_nothing_to_ask(self, cloud, tenant, db, checkpoints) -> None:
+        connector = await self._unconfirmed(tenant, db, checkpoints, "f2", "f3", "never-stored")
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2", drive_item("f2", "two.pdf"))
+        db.records["f3"].external_record_group_id = "another-drive"
+        cloud.requests.clear()
+        await connector.run_sync()
+
+        assert sorted(db.records) == ["f1", "f2", "f3"], "one is there after all, one is stored in another drive"
+        assert drive_checkpoint(checkpoints)["unconfirmedDeletions"] == []
+        assert cloud.calls("GET", f"/v1.0/drives/{DRIVE}/items/f3") == []
+
+    async def test_unconfirmed_deletions_take_turns_in_a_bounded_number_a_run(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
+        monkeypatch.setattr("app.connectors.sources.microsoft.onedrive.connector.MAX_UNCONFIRMED_DELETIONS_ASKED", 1)
+        connector = await self._unconfirmed(tenant, db, checkpoints, "f2", "f3")
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2", graph_error(403, "accessDenied"))
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f3", graph_error(404, "itemNotFound"))
+        await connector.run_sync()
+        assert "f3" in db.records and drive_checkpoint(checkpoints)["unconfirmedDeletions"] == ["f3", "f2"]
+        await connector.run_sync()
+        assert sorted(db.records) == ["f1", "f2"] and drive_checkpoint(checkpoints)["unconfirmedDeletions"] == ["f2"]
+
+    async def test_reading_the_old_link_once_more_does_not_ask_about_unconfirmed_deletions_again(
+        self, cloud, tenant, db, checkpoints
+    ) -> None:
+        connector = await self._unconfirmed(tenant, db, checkpoints, "f2")
+        permission_key = _drive_permissions_key(DRIVE)
+        await connector.drive_delta_sync_point.update_sync_point(permission_key, {"migrationDeltaLink": delta_link("u-ana", "N1")})
+        cloud.requests.clear()
+        await connector._adopt_sharing_changes_link("u-ana", DRIVE, [])
+
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "N1"), "the old link was read to its end"
+        assert cloud.calls("GET", f"/v1.0/drives/{DRIVE}/items/f2") == []
+        assert drive_checkpoint(checkpoints)["unconfirmedDeletions"] == ["f2"]
+
+    async def test_a_confirmed_deletion_the_store_refuses_stays_open_and_holds_nothing(
+        self, cloud, tenant, db, checkpoints, monkeypatch
+    ) -> None:
+        connector = await self._unconfirmed(tenant, db, checkpoints, "f2")
+        cloud.on("GET", f"/v1.0/drives/{DRIVE}/items/f2", graph_error(404, "itemNotFound"))
+        with monkeypatch.context() as refusing:
+            refusing.setattr(connector.data_entities_processor, "on_record_deleted", AsyncMock(side_effect=ValueError("not this one")))
+            await connector.run_sync()
+        assert "f2" in db.records and unread_parts() == 0
+        await connector.run_sync()
+        assert sorted(db.records) == ["f1", "f3"]
+
     async def test_a_gone_file_that_cannot_be_removed_holds_neither_the_others_nor_the_drive(
         self, cloud, tenant, db, checkpoints, monkeypatch
     ) -> None:
@@ -1302,6 +1383,7 @@ class TestDriveDeltaSync:
             assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
         await connector.run_sync()
         assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+        assert drive_checkpoint(checkpoints)["unconfirmedDeletions"] == ["f2"]
 
     @pytest.mark.parametrize("error", [ConnectionRefusedError("down"), TimeoutError("timed out")])
     async def test_a_store_that_is_down_while_gone_files_are_removed_holds_the_drive(

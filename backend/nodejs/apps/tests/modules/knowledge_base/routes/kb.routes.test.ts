@@ -323,6 +323,19 @@ describe('Knowledge Base Routes', () => {
       expect(next.calledOnceWithExactly()).to.be.true;
     });
 
+    it('lets a comparison with both < and > through in each name, not a tag beside one', () => {
+      const validateMultipart = findRouteStack('/record/:recordId', 'put')[3];
+      const check = (body: Record<string, string>) => {
+        const next = sinon.stub();
+        validateMultipart({ body }, {} as any, next);
+        return next.firstCall.args[0];
+      };
+      for (const field of ['recordName', 'folderName', 'kbName']) {
+        expect(check({ [field]: 'x <5 & y> 3' }), field).to.equal(undefined);
+        expect(check({ [field]: 'x <5 & y> <b>' }), field).to.be.instanceOf(Error);
+      }
+    });
+
     it('should forward validation errors for unsafe multipart form fields', () => {
       const handlers = findRouteStack('/:kbId/upload', 'post');
       const validateMultipart = handlers[4];

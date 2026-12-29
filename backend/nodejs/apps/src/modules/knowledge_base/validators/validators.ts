@@ -2,7 +2,11 @@ import { z } from 'zod';
 import { extensionToMimeType } from '../../storage/mimetypes/mimetypes';
 import { FileRejectionReason } from '../../../libs/middlewares/file_processor/fp.constant';
 import { guidCheck, integerCheck } from '../../../libs/utils/zod-formats';
-import { containsFormatSpecifiers } from '../../../utils/xss-sanitization';
+import {
+  containsFormatSpecifiers,
+  containsXSSPattern,
+  nameToCheckForXSS,
+} from '../../../utils/xss-sanitization';
 
 const rejectedFileSchema = z.object({
   originalname: z.string(),
@@ -288,32 +292,10 @@ export const listKnowledgeBasesSchema = z.object({
         (val) => {
           if (!val) return true;
           const trimmed = val.trim();
-          
-          // Check for HTML tags and XSS patterns
-          // Optimized to prevent ReDoS: limit quantifiers
-          const htmlTagPattern = /<[^>]{0,10000}>/i;
-          // Pattern matches: <script...>...</script> including </script > with spaces
-          // Updated to match any characters (except >) between script and > in closing tag
-          const scriptTagPattern = /<[\s]*script[\s\S]{0,10000}?>[\s\S]{0,10000}?<\/[\s]*script[^>]{0,10000}>/gi;
-          // Explicit pattern for closing script tags - matches any characters (except >) between script and >
-          // This catches </script >, </script\t\n bar>, </script xyz>, etc.
-          // Limited to 10000 chars to prevent ReDoS
-          const scriptClosingTagPattern = /<\/[\s]*script[^>]{0,10000}>/gi;
-          // Optimized to prevent ReDoS: limit attribute value length
-          const eventHandlerPattern = /\b(on\w+\s*=\s*["']?[^"'>]{0,1000}["']?)/i;
-          const javascriptProtocolPattern = /javascript:/i;
-          
-          if (
-            htmlTagPattern.test(trimmed) ||
-            scriptTagPattern.test(trimmed) ||
-            scriptClosingTagPattern.test(trimmed) ||
-            eventHandlerPattern.test(trimmed) ||
-            javascriptProtocolPattern.test(trimmed)
-          ) {
-            return false;
-          }
-          
-          return !containsFormatSpecifiers(trimmed);
+          return (
+            !containsXSSPattern(nameToCheckForXSS(trimmed)) &&
+            !containsFormatSpecifiers(trimmed)
+          );
         },
         { message: 'Search parameter contains potentially dangerous content (HTML tags, scripts, or format specifiers are not allowed)' },
       )

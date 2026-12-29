@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import {
   validateNoFormatSpecifiers,
-  validateNoXSS,
+  validateNoXSSInName,
 } from '../../../utils/xss-sanitization';
 import { integerCheck } from '../../../libs/utils/zod-formats';
 
@@ -73,7 +73,7 @@ const teamSearchSchema = z.preprocess(
     return;
   }
   try {
-    validateNoXSS(value, 'search parameter');
+    validateNoXSSInName(value, 'search parameter');
     validateNoFormatSpecifiers(value, 'search parameter');
   } catch (error: unknown) {
     const message =
