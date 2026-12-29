@@ -763,7 +763,8 @@ class TestCommandEntry:
         monkeypatch.setattr("app.utils.llm.build_embeddings", built)
         configured = await manifest_repair.configured_embedder(config)
         assert (configured.model, configured.provider, configured.multimodal) == (expected, "openAICompatible", True)
-        assert built.await_args.args[1] is entry  # the default entry, as indexing and search pick it
+        # The default entry, as indexing and search pick it; a build may add fields of its own to it.
+        assert built.await_args.args[1]["configuration"] is entry["configuration"]
 
     async def test_with_no_saved_entry_it_is_the_built_in_model(self, monkeypatch) -> None:
         from app.services.vector_db import manifest_repair
