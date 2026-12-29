@@ -1098,9 +1098,10 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
 
   it("a page judges an answer that can't say what it was given together with the answers before it; its asker's view stays", async () => {
     const said = (memories?: boolean) => ({ recordIds: [], complete: true, ...(memories !== undefined && { memories }) })
+    const idOf = (i: number) => `f0000000000000000000000${i}`
     const turn = (i: number, content: string, lists: object) => [
-      { messageType: 'user_query', content: QUESTION, ...at(i) },
-      { messageType: 'bot_response', content, citations: [], requestedBy: OWNER, ...lists, ...at(i + 1) },
+      { _id: idOf(i), messageType: 'user_query', content: QUESTION, ...at(i) },
+      { _id: idOf(i + 1), messageType: 'bot_response', content, citations: [], requestedBy: OWNER, ...lists, ...at(i + 1) },
     ]
     const rows = [
       ...turn(0, 'With a memory', { sourcesRead: said(true), sourcesGiven: said(false) }),
