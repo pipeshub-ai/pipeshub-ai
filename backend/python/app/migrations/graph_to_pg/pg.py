@@ -32,17 +32,22 @@ _PAGE_EDGES = """/* pipeshub:graph_to_pg.page_edges */ SELECT e.from_coll, e.fro
     ORDER BY e.from_id, e.from_coll, e.to_id, e.to_coll, e.ekey LIMIT $8"""
 
 
+def _not_storable(row: Row) -> str | None:
+    try:
+        json.dumps(row.doc, allow_nan=False, default=str)
+        bad = _bad_text((row.key, row.doc))
+    except ValueError:
+        bad = True
+    return f"{row.coll}: {_NOT_JSONB}" if bad else None
+
+
 def refusal(row: Row) -> str | None:
     """Why ``import_nodes`` would refuse a node for what it holds; it names the field and the rule, never the value."""
     try:
         _VALIDATOR.validate_node(row.coll, row.doc)
     except SchemaValidationError as e:
         return str(e)
-    try:
-        json.dumps(row.doc, allow_nan=False, default=str)
-    except ValueError:
-        return f"{row.coll}: {_NOT_JSONB}"
-    return f"{row.coll}: {_NOT_JSONB}" if _bad_text(row.doc) else None
+    return _not_storable(row)
 
 
 class PgGraphWriter:
@@ -65,6 +70,9 @@ class PgGraphWriter:
                 fc, fi, tc, ti, _ = r.key
                 if (named := org_of(r.doc)) is not None and named != self._org:      # as import_nodes refuses a node naming another org
                     refused.append((r.ident, "the edge names another org"))
+                    continue
+                if why := _not_storable(r):      # PostgreSQL would refuse the whole page, naming no row
+                    refused.append((r.ident, why))
                     continue
                 try:      # the provider refuses the whole batch for one bad edge: check each first, and refuse that one alone
                     _check_type_edge(coll, fc)

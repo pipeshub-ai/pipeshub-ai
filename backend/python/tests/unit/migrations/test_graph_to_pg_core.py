@@ -31,7 +31,7 @@ from app.migrations.graph_to_pg.model import (
     node_row,
 )
 from app.migrations.graph_to_pg.oracle import _classify, verify
-from app.migrations.graph_to_pg.pg import refusal
+from app.migrations.graph_to_pg.pg import PgGraphWriter, refusal
 from app.migrations.graph_to_pg.ports import Page, Problem, Stream, UnknownShape
 from app.migrations.graph_to_pg.stage import (
     KEYS_SHOWN,
@@ -41,6 +41,7 @@ from app.migrations.graph_to_pg.stage import (
     GraphStage,
     Stores,
 )
+from app.services.graph_db.postgres.graph_import import _bad_text
 
 
 def test_a_node_is_kept_as_the_provider_stores_it() -> None:
@@ -70,6 +71,17 @@ def test_a_record_group_field_left_on_an_app_goes_only_while_it_closes_nothing(f
 @pytest.mark.parametrize("value", [float("nan"), "a\x00b", "\ud800"])
 def test_a_value_postgresql_cannot_store_is_a_refusal_too(value: object) -> None:
     assert "cannot store" in (refusal(node_row("groups", {"_key": "g", "v": value})) or "")
+
+
+@pytest.mark.parametrize("bad", [{"v": float("nan")}, {"v": "a\x00b"}, {"v": "\ud800"}, {"relationshipType": "\ud800"}, {"_to": "records/\ud800"}])
+async def test_an_edge_postgresql_cannot_store_is_refused_alone(bad: dict) -> None:
+    good = {"_from": "records/a", "_to": "records/b", "relationshipType": "PARENT_CHILD"}
+    provider = SimpleNamespace(batch_create_edges=AsyncMock())
+    odd = edge_row("nodeRelations", {**good, **bad})
+    [(ident, why)] = await PgGraphWriter(provider, "o1").write([edge_row("nodeRelations", good), odd])
+    assert ident == odd.ident and "cannot store" in why and isinstance(bucket(odd), int)
+    [(edges, _)] = [c.args for c in provider.batch_create_edges.await_args_list]
+    assert [e["to_id"] for e in edges] == ["b"]      # the rest of the page is written
 
 
 def test_an_edge_takes_the_key_the_postgres_writer_gives_it() -> None:
@@ -259,8 +271,8 @@ async def test_a_node_with_text_utf8_cannot_carry_is_named_by_preflight_and_by_b
     assert code == 3 and {k: report["refused_rows"][0][k] for k in named} == named      # one accept entry covers both
 
 
-@pytest.mark.parametrize("char", ["é", "😀", '"', "\x01"])
-async def test_reasons_that_grow_when_escaped_still_fit_the_saved_progress(char: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("char", "shown"), [("é", "é"), ("😀", "😀"), ('"', '"'), ("\x01", "\x01"), ("\x00", "\\0"), ("\ud800", "\\ud800")])
+async def test_reasons_that_grow_when_escaped_still_fit_the_saved_progress(char: str, shown: str, monkeypatch: pytest.MonkeyPatch) -> None:
     stage, jobs = _stage(60, 0, monkeypatch)
 
     async def write(_self: object, rows: list) -> list:
@@ -269,8 +281,9 @@ async def test_reasons_that_grow_when_escaped_still_fit_the_saved_progress(char:
     monkeypatch.setattr(stage_mod.PgGraphWriter, "write", write)
     code, report = await stage.bulk()      # the fake store refuses a progress over the limit, as the real one does
     rows = report["refused_rows"]
+    assert not _bad_text(jobs.progress)      # the job state is jsonb
     assert (code, len(rows)) == (3, REFUSED_KEPT) and all(r["row"] and len(r["digest"]) == 64 for r in rows)
-    assert all(set(r["refused_because"]) == {char} for r in rows)
+    assert all(r["refused_because"].startswith(shown) for r in rows)
 
 
 async def test_an_unknown_shape_is_a_problem_no_accept_list_covers(monkeypatch: pytest.MonkeyPatch) -> None:

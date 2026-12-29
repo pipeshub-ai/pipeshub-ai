@@ -65,7 +65,8 @@ def accept_digest(accept: Accept) -> str:
 
 
 def _short(why: str) -> str:
-    why = why[:REASON_KEPT]
+    # A field's name can be in it: the job state is jsonb, which takes neither U+0000 nor an unpaired surrogate.
+    why = why[:REASON_KEPT].replace("\0", "\\0").encode("utf-8", "backslashreplace").decode()
     while len(json.dumps(why)) - 2 > REASON_KEPT:
         why = why[:-1]
     return why
