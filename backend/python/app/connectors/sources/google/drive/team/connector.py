@@ -5970,7 +5970,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                             tracked_folder_ids=tracked_folder_ids,
                         )
                 except Exception:
-                    await keep_failed()
+                    try:
+                        await keep_failed()
+                    except Exception as e:  # the failure that stopped the page is the one to report
+                        self.logger.warning(f"The items to read again could not be saved: {error_text(e)}")
                     raise
                 await keep_failed()
 
