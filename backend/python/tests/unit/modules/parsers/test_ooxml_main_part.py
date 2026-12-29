@@ -206,3 +206,16 @@ def test_a_package_without_its_main_part_s_override_is_damaged() -> None:
     )
     with pytest.raises(UnreadableFileError):
         as_plain_package(_zip(list(members.items())), "word", label="dotx")
+
+
+def test_vba_rels_and_content_type_override_match_case_insensitively() -> None:
+    members = [
+        ("word/vbaproject.bin" if name == "word/vbaProject.bin" else name, data)
+        for name, data in _members(make_docm("Sentinel"))
+    ]
+    members.append(("word/_RELS/vbaProject.bin.rels", b"<Relationships/>"))
+    rewritten = as_plain_package(_zip(members), "word", label="docm")
+    names = [n.lower() for n in zipfile.ZipFile(io.BytesIO(rewritten)).namelist()]
+    assert "word/vbaproject.bin" not in names
+    assert "word/_rels/vbaproject.bin.rels" not in names
+    assert all("vbaproject" not in (k or "").lower() for k in _content_types(rewritten))

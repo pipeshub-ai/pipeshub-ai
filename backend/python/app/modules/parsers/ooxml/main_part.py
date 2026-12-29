@@ -74,7 +74,7 @@ def _is_vba(name: str) -> bool:
     base = posixpath.basename(name).lower()
     if base in _VBA_NAMES:
         return True
-    return base == "vbaproject.bin.rels" and posixpath.basename(posixpath.dirname(name)) == "_rels"
+    return base == "vbaproject.bin.rels" and posixpath.basename(posixpath.dirname(name)).lower() == "_rels"
 
 
 def _check_members(archive: zipfile.ZipFile, damaged: UnreadableFileError) -> None:
@@ -131,13 +131,14 @@ def _serialize(element: etree._Element) -> bytes:
 def _rewrite_content_types(
     types: etree._Element, main: str, family: Family, dropped: Iterable[str], damaged: UnreadableFileError
 ) -> None:
-    dropped_parts = {f"/{name}" for name in dropped}
+    dropped_parts = {name.lstrip("/").lower() for name in dropped}
+    main_lower = main.lstrip("/").lower()
     main_override = None
     for override in list(types.iter(f"{{{_CT}}}Override")):
-        part = override.get("PartName") or ""
+        part = (override.get("PartName") or "").lstrip("/").lower()
         if part in dropped_parts:
             types.remove(override)
-        elif part.lstrip("/") == main:
+        elif part == main_lower:
             main_override = override
     if main_override is None:
         raise damaged
