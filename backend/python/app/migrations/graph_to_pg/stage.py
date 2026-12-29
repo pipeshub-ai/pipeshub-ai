@@ -86,12 +86,17 @@ class GraphStage:
         return org, problems
 
     async def _refused_nodes(self) -> list[Problem]:
-        """The nodes PostgreSQL's schemas would refuse, by collection and reason. Reads every node once, a page at a time, and holds counts."""
+        """The nodes PostgreSQL would refuse, by collection and reason. Reads every node once, a page at a time, and holds counts."""
         found: dict[str, list[Any]] = {}
+        unknown: list[Problem] = []
         for stream in await self.s.reader.streams():
             after, more = None, stream.kind == NODE
             while more:
-                page = await self.s.reader.page(stream, after, PAGE[NODE])
+                try:
+                    page = await self.s.reader.page(stream, after, PAGE[NODE])
+                except UnknownShape as e:      # the rest of this collection was not checked
+                    unknown.append(Problem("unknown_shape", f"{stream.coll}: {e}"))
+                    break
                 for row in page.rows:
                     if reason := refusal(row):      # it names the collection too
                         held = found.setdefault(reason if reason in found or len(found) < REASONS_SHOWN else "other reasons", [0, []])
@@ -99,10 +104,11 @@ class GraphStage:
                         if len(held[1]) < KEYS_SHOWN:
                             held[1].append(entry(row.ident, "missing", digest(row)))
                 after, more = page.after, page.after is not None
-        return [Problem("refused_node", f"{n} nodes: {reason[:REASON_KEPT]}", tuple(keys), more=n > len(keys)) for reason, (n, keys) in found.items()]
+        return unknown + [Problem("refused_node", f"{n} nodes: {reason[:REASON_KEPT]}", tuple(keys), more=n > len(keys))
+                          for reason, (n, keys) in found.items()]
 
     async def preflight(self, accept: Accept = frozenset(), *, nodes: bool = False) -> tuple[int, dict[str, Any], str | None]:
-        """``nodes`` also checks every node against PostgreSQL's schemas, which reads them all; ``bulk`` does without, as its writes check them."""
+        """``nodes`` also checks that PostgreSQL would take every node, which reads them all; ``bulk`` does without, as its writes check them."""
         org, problems = await self.install_org()
         if org is not None:
             problems += await self.s.reader.preflight(org)
@@ -111,11 +117,7 @@ class GraphStage:
                     problems.append(Problem("derived_fields_pending", "the source holds code files or record groups its scope backfill has not filled; "
                                             "run fill-source while the source still takes writes, then copy"))
             if nodes:
-                try:
-                    problems += await self._refused_nodes()
-                except UnknownShape:
-                    if not problems:      # else the reader's own checks have named it
-                        raise
+                problems += await self._refused_nodes()
         red = [p for p in problems if not p.keys or p.more or not set(p.keys) <= accept]
         report = {"ok": not red, "org": org,
                   "problems": [{"code": p.code, "detail": p.detail, "keys": _as_entries(list(p.keys[:KEYS_SHOWN])), "accepted": p not in red} for p in problems]}

@@ -12,8 +12,9 @@ Order when the documents move from MongoDB too: the documents first (``deploymen
 then the graph. The copy goes into the org PostgreSQL holds; preflight reports ``identity_org`` while it holds none.
 
 ``preflight`` changes nothing, so run it while the application still runs: it also reads every node and names those PostgreSQL would refuse
-(``refused_node``). Left out of the copy on purpose, and so equal in ``verify``: a connector's ``roleCarrier...`` fields, which are worked out
-again from the copied person edges, and what an old knowledge base's app kept of the record group it was.
+(``refused_node``), at most 20 for one reason; a reason with more cannot be accepted there. Left out of the copy on purpose, and so equal in
+``verify``: a connector's ``roleCarrier...`` fields, which are derived from the person edges, and what an old knowledge base's app kept of the
+record group it was. A field of those that closes or hides something is not left out: its app is refused.
 
 After the copy, switch ``DATA_STORE`` to ``postgres`` (Docker Compose; the Helm chart always sets ``DATA_STORE`` to Neo4j or
 ArangoDB, so it cannot run on the copy). The app records which stores an install runs on: where that record already names
