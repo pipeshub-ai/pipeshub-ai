@@ -37,14 +37,27 @@ env:
   PIPESHUB_BASE_URL: http://localhost:3000
 
 jobs:
-  # Which of the jobs below this pull request's changes can affect
-  # (scripts/pr_changes.py). Every other event runs them all.
-  changes:
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  # Which of the jobs below this pull request's changes can affect
+  # (scripts/pr_changes.py). Every other event runs them all.
+  changes:
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"changes"')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -70,7 +83,7 @@ jobs:
     # blocks the Private cards. Here the org is made through the API and no embedding model is
     # added (the job has no AI key), so the built-in embedder, which counts as local, stays default.
     name: ${{ matrix.lane == 'private-ai-modes' && 'E2E private AI modes (browser)' || 'E2E smoke (browser)' }}
-    needs: changes
+    needs: [rerun-gate, changes]
     # Self-hosted runner: never run a fork's code on it (same guard as published-hub-smoke.yml).
     # Skipped when the pull request changes only docs, which the stack never reads.
     if: >-
@@ -79,7 +92,8 @@ jobs:
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e"]'), github.event.label.name)))) &&
       needs.changes.outputs.e2e_smoke == 'true' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      !contains(needs.rerun-gate.outputs.passed, '"e2e-smoke"')
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
     timeout-minutes: 60
     strategy:

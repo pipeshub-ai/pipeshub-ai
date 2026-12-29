@@ -19,6 +19,15 @@ state['org'] = claims(A)['orgId']
 state['adminId'] = claims(A)['userId']
 c, j, _, _ = req(NODE, 'POST', '/api/v1/configurationManager/smtpConfig', {'host': SINK_IP, 'port': 1025, 'fromEmail': f'noreply@{DOM}', 'username': '', 'password': ''}, A)
 log(f'smtp -> {c} {short(j)}')
+# An invitation needs an embedding model, which a member cannot add; the built-in one needs no key.
+c, j, _, _ = req(NODE, 'GET', '/api/v1/configurationManager/ai-models', None, A)
+if not any(m.get('isDefault') for m in (((j or {}).get('models') or {}).get('embedding') or [])):
+    c, j, _, _ = req(NODE, 'GET', '/api/v1/configurationManager/ai-models/registry?capability=embedding', None, A)
+    name = next((p.get('modelName') for p in (j or {}).get('providers') or [] if p.get('providerId') == 'default'), None)
+    assert name, 'the registry names no built-in embedding model'
+    c, j, _, _ = req(NODE, 'POST', '/api/v1/configurationManager/ai-models/providers', {'modelType': 'embedding', 'provider': 'default', 'configuration': {'model': name}, 'isDefault': True}, A, timeout=600)
+    log(f'embedding -> {c} {short(j)}')
+    assert c in (200, 201), (c, j)
 failed = []
 for name, role in [tuple(n.split(':')) if ':' in n else (n, 'member') for n in sys.argv[1:]] or [('b', 'admin'), ('c', 'member'), ('d', 'member'), ('e', 'member'), ('f', 'member'), ('g', 'admin')]:
     email = f'{name}@{DOM}'

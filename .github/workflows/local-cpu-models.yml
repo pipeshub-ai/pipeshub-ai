@@ -37,8 +37,16 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   local-models:
     name: Parity and offline use of the CPU models
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"local-models"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -76,6 +84,8 @@ jobs:
   latency:
     # Advisory: a shared runner's speed varies from run to run, so these numbers are reported, never a failure.
     name: Latency of the CPU models (advisory)
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"latency"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

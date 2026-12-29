@@ -21,7 +21,15 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   test-router:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"test-router"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

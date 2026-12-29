@@ -373,6 +373,26 @@ export const requireChatModelForFiles = (
   };
 };
 
+/** Whether no embedding model is set up for the caller. False when that can't be read: the request goes on. */
+const embeddingIsMissing = async (
+  keyValueStoreService: KvGet | undefined,
+  req: Request,
+): Promise<boolean> => {
+  if (keyValueStoreService === undefined) return false;
+  try {
+    const embeddings = await withTimeout(
+      embeddingReader(keyValueStoreService, req),
+      FAIL_FAST_CACHE_TIMEOUT_MS,
+    );
+    return !Array.isArray(embeddings) || embeddings.length === 0;
+  } catch (error: unknown) {
+    logger.warn('Could not read the embedding setup; the request goes on', {
+      error_class: classifyError(error),
+    });
+    return false;
+  }
+};
+
 /**
  * What adding files needs: a storage and an embedding model that somebody chose.
  * Lets through what can't be read.
@@ -380,21 +400,10 @@ export const requireChatModelForFiles = (
 export const requireFileSetup =
   (keyValueStoreService?: KvGet): RequestHandler =>
   async (req, res, next) => {
-    let embeddingMissing = false;
-    if (keyValueStoreService !== undefined) {
-      try {
-        const embeddings = await withTimeout(
-          embeddingReader(keyValueStoreService, req),
-          FAIL_FAST_CACHE_TIMEOUT_MS,
-        );
-        embeddingMissing =
-          !Array.isArray(embeddings) || embeddings.length === 0;
-      } catch (error: unknown) {
-        logger.warn('Could not read the embedding setup; the request goes on', {
-          error_class: classifyError(error),
-        });
-      }
-    }
+    const embeddingMissing = await embeddingIsMissing(
+      keyValueStoreService,
+      req,
+    );
     let storageRefusal: unknown;
     await requireConfirmedStorage(keyValueStoreService)(req, res, (error) => {
       storageRefusal = error;
@@ -409,4 +418,18 @@ export const requireFileSetup =
         storageRefusal ? ['embedding', 'storage'] : ['embedding'],
       ),
     );
+  };
+
+/**
+ * What inviting a person needs: an embedding model that somebody chose. A member cannot set one up, so
+ * an invited member would only meet a card they cannot act on. Lets through what can't be read.
+ */
+export const requireEmbeddingModel =
+  (keyValueStoreService?: KvGet): RequestHandler =>
+  async (req, _res, next) => {
+    if (await embeddingIsMissing(keyValueStoreService, req)) {
+      next(await setupRequired(req, ['embedding']));
+      return;
+    }
+    next();
   };

@@ -62,8 +62,20 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
+  rerun-gate:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:harness')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   e2e:
     name: ${{ matrix.lane == 'harness' && 'es-pr' || 'es-engine-nightly' }} (run.sh ${{ matrix.lane }})
+    needs: rerun-gate
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)) ||
@@ -71,6 +83,7 @@ jobs:
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
       && github.event.schedule != '0 2 * * 6' && github.event.inputs.lane != 'matrix'
+      && !contains(needs.rerun-gate.outputs.passed, '"e2e"')
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
     timeout-minutes: ${{ matrix.lane == 'harness' && 45 || 120 }}
     strategy:
@@ -178,12 +191,14 @@ jobs:
   # run.sh matrix-up; a Helm stack (ST-2, ST-6, ST-7) is reported blocked until the kind lane attaches it (QA6-F3).
   es-matrix:
     name: es-matrix (${{ github.event.schedule == '0 2 * * 6' && 'weekly' || 'nightly' }})
+    needs: rerun-gate
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:harness')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:harness"]'), github.event.label.name)))) &&
       (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.event.inputs.lane == 'matrix' || github.event.inputs.lane == 'all')))
+      && !contains(needs.rerun-gate.outputs.passed, '"es-matrix"')
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
     timeout-minutes: ${{ github.event.schedule == '0 2 * * 6' && 360 || 120 }}
     env:

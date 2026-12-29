@@ -37,8 +37,16 @@ env:
   PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   cost:
     name: Page OCR on the parsing container
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"cost"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:

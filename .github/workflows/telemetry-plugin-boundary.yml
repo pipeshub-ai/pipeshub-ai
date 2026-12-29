@@ -29,7 +29,15 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   node-boundary:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"node-boundary"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -49,6 +57,8 @@ jobs:
         run: npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --no-config --require reflect-metadata --require ts-node/register --extension ts --timeout 600000 tests/architecture/telemetry-is-a-plugin.test.ts
 
   python-boundary:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"python-boundary"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

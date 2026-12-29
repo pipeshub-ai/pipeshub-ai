@@ -960,7 +960,9 @@ class TestLoadtestJob(unittest.TestCase):
     def test_main_workflow_runs_the_job_the_way_the_other_guarded_jobs_do(self) -> None:
         workflow = _workflow("main.yml")
         job = workflow["jobs"]["loadtest-tests"]
-        self.assertEqual(job["if"], "needs.changes.outputs.loadtest == 'true'")
+        # Skipped when nothing it tests changed, or once it has passed on the pull request (rerun-gate.yml).
+        self.assertEqual(job["if"], "needs.changes.outputs.loadtest == 'true' && "
+                                    """!contains(needs.rerun-gate.outputs.passed, '"loadtest-tests"')""")
         self.assertEqual(workflow["jobs"]["changes"]["outputs"]["loadtest"], "${{ steps.changes.outputs.loadtest }}")
         steps = "\n".join(str(step.get("run", "")) for step in job["steps"])
         # The install goes through the hashed tools lock, not a bare pip install (supply_chain.py PY-INSTALL).

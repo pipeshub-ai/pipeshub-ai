@@ -20,8 +20,16 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   check:
     name: Check the templates
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"check"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

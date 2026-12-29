@@ -22,6 +22,8 @@ WORKFLOW = (
     / "perf-vector-write.yml"
 )
 BACKEND = gate_manifest.ROOT
+# Every job is skipped once it has passed on the pull request (rerun-gate.yml).
+RERUN_GATE = "!contains(needs.rerun-gate.outputs.passed, '\"{}\"')"
 
 
 def _workflow() -> dict:
@@ -36,7 +38,7 @@ def test_workflow_shape() -> None:
     # the gates run on the 4-CPU runner of perf-indexing.yml and only by hand (a scheduled trigger comes with the first gate test)
     gates = wf["jobs"]["gates"]
     assert "runner=4cpu-linux-x64" in gates["runs-on"]
-    assert gates["if"] == "github.event_name == 'workflow_dispatch' && github.event.inputs.gate != 'w1-ab'"
+    assert gates["if"] == f"github.event_name == 'workflow_dispatch' && github.event.inputs.gate != 'w1-ab' && {RERUN_GATE.format('gates')}"
     assert "schedule" not in wf["on"]
     options = wf["on"]["workflow_dispatch"]["inputs"]["gate"]["options"]
     assert options == [*gate_manifest.gates(), "w1-ab"]
@@ -49,10 +51,10 @@ def test_workflow_shape() -> None:
     for path in ("w1_ab.py", "w1_store_ab.py", "vector_write_harness.py"):
         assert f"backend/python/tests/perf/indexing_throughput/{path}" in wf["on"]["pull_request"]["paths"]
     # the self-test job is the only other one a pull request starts
-    assert wf["jobs"]["harness-selftest"]["if"] == "github.event_name == 'pull_request'"
+    assert wf["jobs"]["harness-selftest"]["if"] == f"github.event_name == 'pull_request' && {RERUN_GATE.format('harness-selftest')}"
     # every action is pinned to a full commit SHA
     for job in wf["jobs"].values():
-        for step in job["steps"]:
+        for step in job.get("steps", []):
             if "uses" in step:
                 assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", step["uses"]), step[
                     "uses"
@@ -60,7 +62,7 @@ def test_workflow_shape() -> None:
     # the dispatch input reaches the shell only through env
     text = WORKFLOW.read_text()
     assert "${{ github.event.inputs.gate }}" not in "\n".join(
-        s.get("run", "") for j in wf["jobs"].values() for s in j["steps"]
+        s.get("run", "") for j in wf["jobs"].values() for s in j.get("steps", [])
     )
     assert text.count("GATE_INPUT") >= 3
 

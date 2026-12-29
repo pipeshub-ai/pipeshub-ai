@@ -152,11 +152,19 @@ env:
   PYTEST_WORKERS: ${{ github.event.inputs.pytest_workers || '2' }}
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   # Which shards a pull request runs, from the files it changes
   # (scripts/pr_changes.py): a change to one connector runs that connector's
   # shard and core, a change to unit tests or docs runs none. Every other event
   # gets every shard. The it-all label runs every shard on a pull request too.
   changes:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"changes"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -180,6 +188,8 @@ jobs:
   # use the default; a manual run uses what it asked for (scripts/nightly_setup.py).
   setup:
     name: Pick the setup to test
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"setup"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -201,7 +211,7 @@ jobs:
 
   integration-tests:
     name: Integration Tests (${{ matrix.graph_db }} · ${{ matrix.shard }}${{ needs.setup.outputs.is_default == 'false' && format(' · {0}', needs.setup.outputs.message_broker) || '' }})
-    needs: [setup, changes]
+    needs: [rerun-gate, setup, changes]
     # Secrets only for code from this repository; forks run it-fork below. A pull
     # request whose changes no shard tests runs none, and asks for no approval.
     if: >-
@@ -212,7 +222,8 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository &&
        !contains(github.event.pull_request.labels.*.name, 'skip-it') &&
        (needs.changes.outputs.integration_shards != '[]' ||
-        contains(github.event.pull_request.labels.*.name, 'it-all')))
+        contains(github.event.pull_request.labels.*.name, 'it-all')) &&
+       !contains(needs.rerun-gate.outputs.passed, '"integration-tests"'))
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb/ssh=true
     timeout-minutes: 300
 
@@ -2067,7 +2078,7 @@ jobs:
   # wait for a ci: label (the gate on the integration-tests job, negated here).
   it-fork:
     name: Integration helper tests (no stack, no secrets)
-    needs: changes
+    needs: [rerun-gate, changes]
     if: >-
       github.event_name == 'pull_request' &&
       !contains(github.event.pull_request.labels.*.name, 'skip-it') &&
@@ -2077,7 +2088,8 @@ jobs:
           !contains(github.event.pull_request.labels.*.name, 'it-all')) ||
          !((github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e","it-all","it-arango","it-neo4j","it-both","it-parallel"]'), github.event.label.name)) ||
            (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e') || contains(github.event.pull_request.labels.*.name, 'it-all') || contains(github.event.pull_request.labels.*.name, 'it-arango') || contains(github.event.pull_request.labels.*.name, 'it-neo4j') || contains(github.event.pull_request.labels.*.name, 'it-both') || contains(github.event.pull_request.labels.*.name, 'it-parallel')) &&
-            (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e","it-all","it-arango","it-neo4j","it-both","it-parallel","skip-it"]'), github.event.label.name)))))))
+            (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e","it-all","it-arango","it-neo4j","it-both","it-parallel","skip-it"]'), github.event.label.name))))))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"it-fork"')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

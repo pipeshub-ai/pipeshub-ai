@@ -25,6 +25,7 @@ import {
 import { GroupType, type Group } from '../../groups/types';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { isProcessedError } from '@/lib/api';
+import { missingSetupOf } from '@/lib/api/setup-required';
 import {
   validateEmail,
   isSupportedInviteImportFile,
@@ -414,6 +415,8 @@ export function InviteUsersSidebar({
       closeInvitePanel();
       onInviteSuccess?.();
     } catch (err: unknown) {
+      // A setup refusal has opened its card above the panel: the form stays as it is, with no error beside it.
+      if (missingSetupOf(err) !== null) return;
       const apiMessage = isProcessedError(err) ? err.message : undefined;
       // 409: every address already belongs to an active member, so nothing
       // was sent. Keep the panel open so the list can be changed.
