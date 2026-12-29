@@ -367,6 +367,31 @@ async def test_an_owed_grant_is_given_only_when_drive_says_the_person_opens_the_
     assert set(asked) == {("f", BOB), *([] if answer == "switched off" else [("f", ZOE)])}
 
 
+@pytest.mark.parametrize("other", ["organization", "connector"])
+async def test_the_list_of_owed_grants_is_read_for_this_connector_and_organization_only(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, other: str,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_user(ZOE)
+    ws.records.active_users.append(User(id="u-zoe", email=ZOE, is_active=True))
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(ZOE)]
+    await ws.connector._park_holder_recheck("f", f"=0={ZOE}", changed_drive=True)
+    points = ws.sync_points.sync_points
+    [ours] = [k for k in points if k.endswith(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)]
+    part = ws.connector.data_entities_processor.org_id if other == "organization" else CONNECTOR_ID
+    assert ours.count(part) == 1
+    theirs = ours.replace(part, f"other-{part}")
+    points[theirs] = points.pop(ours)
+    before = dict(points[theirs])
+    asked = AsyncMock(wraps=ws.connector._file_state_for)
+    monkeypatch.setattr(ws.connector, "_file_state_for", asked)
+    await ws.sync()
+    asked.assert_not_awaited()
+    assert ZOE not in _people(ws, "f") and points[theirs] == before
+
+
 @pytest.mark.parametrize("filed", [False, True])
 async def test_an_item_back_in_its_drive_is_owed_a_place_until_it_is_filed_there(
     drives: Workspace, monkeypatch: pytest.MonkeyPatch, filed: bool,
