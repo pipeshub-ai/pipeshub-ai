@@ -805,7 +805,10 @@ export function createAGUIEventHandler(
   const childCards = new Map<string, SSEApprovalRequestedEvent>(
     (resume?.childCards ?? []).map((card) => [childCardKey(card), card]),
   );
+  // Nothing the run asks shows while its answer is taken back.
+  let isTakenBack = false;
   const requested = (card: SSEApprovalRequestedEvent) => {
+    if (isTakenBack) return;
     if (card.childRunId) childCards.set(childCardKey(card), card);
     callbacks.onApprovalRequested?.(card);
   };
@@ -1047,8 +1050,10 @@ export function createAGUIEventHandler(
           }
         }
         if (textOps.length === 0) break;
-        // A source of the running answer was closed: all shown of it goes, its steps, plan and file cards too. The saved answer says why.
+        // A source of the running answer was closed: all shown of it goes, its steps, plan, file cards and open asks too. The saved answer says why.
+        if (textOps.some((op) => op.path === '/answerHidden' && op.op === 'remove')) isTakenBack = false;
         if (textOps.some(takesBack)) {
+          isTakenBack = true;
           partsBuilder.takeBack();
           if (plan) {
             plan = { ...plan, steps: [], currentTaskId: null };
@@ -1056,6 +1061,8 @@ export function createAGUIEventHandler(
           }
           for (const card of artifacts.values()) callbacks.onArtifact?.({ ...card, lifecycle: 'discarded' });
           artifacts.clear();
+          childCards.clear();
+          callbacks.onAsksWithdrawn?.();
           // A tool's own progress line may quote what it read.
           callbacks.onStatus?.({ status: 'calling_llm', message: thinking() });
           resetText();
@@ -1110,7 +1117,7 @@ export function createAGUIEventHandler(
         if (name === 'conversation_created') {
           callbacks.onConnected?.((value ?? {}) as SSEConnectedEvent);
         } else if (name === 'ask_user_question') {
-          callbacks.onAskUserQuestion?.(value as SSEAskUserQuestionEvent);
+          if (!isTakenBack) callbacks.onAskUserQuestion?.(value as SSEAskUserQuestionEvent);
         } else if (name === 'approval_requested') {
           requested(value as SSEApprovalRequestedEvent);
         } else if (name === 'approval_resolved') {
