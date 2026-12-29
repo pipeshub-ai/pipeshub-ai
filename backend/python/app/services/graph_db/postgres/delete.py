@@ -43,7 +43,7 @@ from app.services.graph_db.postgres.base import (
     _j,
     _lock_people,
 )
-from app.services.graph_db.postgres.core import remove_nodes_if
+from app.services.graph_db.postgres.core import _remove_nodes_if
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS
 from app.services.graph_db.postgres.kg.flush import settle_removed
 from app.services.graph_db.postgres.kg.reader import records_after, seeks
@@ -408,7 +408,7 @@ async def _remove_lone_people(tx: Tx, org: str, keys: list[str]) -> int:
     if not lone:
         return 0
     await _lock_people(tx, org, lone)
-    return len(await remove_nodes_if(tx, org, PEOPLE, lone, removable_person(org), KEEPS_A_PERSON))
+    return len(await _remove_nodes_if(tx, org, PEOPLE, lone, removable_person(org), KEEPS_A_PERSON))
 
 
 class _RecordBatch(NamedTuple):

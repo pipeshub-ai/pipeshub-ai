@@ -84,7 +84,7 @@ def _specs(specs: Sequence[EdgeSpec]) -> str:
                 "r": list(s.relationship_types) or None} for s in specs])
 
 
-async def remove_nodes_if(tx: Tx, org: str, collection: str, keys: Collection[str], conditions: Sequence[Cond], unless_edges: Sequence[EdgeSpec],
+async def _remove_nodes_if(tx: Tx, org: str, collection: str, keys: Collection[str], conditions: Sequence[Cond], unless_edges: Sequence[EdgeSpec],
                           ignore_edges: Sequence[EdgeSpec] = ()) -> list[str]:
     """The nodes of ``keys`` it removed. The rows are locked first; the conditions and the edge check are made in the statement that deletes, and the edges of the
     deleted nodes go in the same unit (``graph.edges`` has no foreign key)."""
@@ -581,11 +581,11 @@ class CoreMixin(PgBase):
 
     async def delete_nodes_if(self, collection: str, keys: list[str], *, conditions: Sequence[Cond] = (), unless_edges: Sequence[EdgeSpec] = (),
                               ignore_edges: Sequence[EdgeSpec] = ()) -> list[str]:
-        """See ``remove_nodes_if``."""
+        """See ``_remove_nodes_if``."""
         org = current_org_id()
         if not keys:
             return []
-        return await self._q(lambda tx: remove_nodes_if(tx, org, collection, keys, conditions, unless_edges, ignore_edges), None, write=True)
+        return await self._q(lambda tx: _remove_nodes_if(tx, org, collection, keys, conditions, unless_edges, ignore_edges), None, write=True)
 
     async def update_nodes_if(self, collection: str, updates_by_key: Mapping[str, Mapping[str, Any]], conditions: Sequence[Cond]) -> list[str]:
         """The rows are locked first, in a statement of their own, as in ``update_node_fields_if``."""
