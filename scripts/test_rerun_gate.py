@@ -69,6 +69,12 @@ class Decision(unittest.TestCase):
             with self.subTest(env=env):
                 self.assertEqual(answer(passed, **env), "true")
 
+    def test_no_answer_runs_the_workflow(self) -> None:
+        job = yaml.safe_load((WORKFLOWS / "rerun-gate.yml").read_text(encoding="utf-8"))["jobs"]["last-result"]
+        self.assertEqual(job["outputs"]["run"], "${{ steps.decide.outputs.run || 'true' }}")
+        self.assertTrue(job["steps"][0]["continue-on-error"], "a failed gate job skips the jobs behind it")
+        self.assertLess(job["steps"][0]["timeout-minutes"], job["timeout-minutes"])
+
 
 class EveryWorkflow(unittest.TestCase):
     def test_every_workflow_a_new_commit_starts_asks_the_gate(self) -> None:

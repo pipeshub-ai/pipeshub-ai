@@ -22,10 +22,13 @@ jobs:
     permissions:
       actions: read
     outputs:
-      run: ${{ steps.decide.outputs.run }}
+      # No answer (the step failed or timed out) is run=true: an empty one would skip the caller's jobs.
+      run: ${{ steps.decide.outputs.run || 'true' }}
     steps:
       - name: Read the workflow's last result on this pull request
         id: decide
+        continue-on-error: true
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
