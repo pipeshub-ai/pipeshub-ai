@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 
+@pytest.mark.pg_table_lock  # ANALYZE writes the shared planner statistics
 @pytest.mark.parametrize("statistics", ["as-they-are", "of-others"])
 async def test_every_read_is_by_a_key(s: Store, monkeypatch: pytest.MonkeyPatch, statistics: str) -> None:  # noqa: F811
     """Each statement a scan and a row read send, planned as it runs: no table is read whole, and a record is found by its id, never by a read of its organisation."""
