@@ -141,6 +141,9 @@ trap cleanup EXIT
 cp "$COMPOSE_FILE_SRC" "$WORK/docker-compose.yml"
 cp "$INNER_INSTALLER"  "$WORK/install.sh"
 chmod +x "$WORK/install.sh"
+# And the files a real install downloads beside them, as the first-run smoke stages them.
+eval "$(sed -n '/^stage_install_downloads() {/,/^}/p' "$SCRIPT_DIR/published_hub_smoke.sh")"
+stage_install_downloads "$COMPOSE_DIR/../../install.sh" "$COMPOSE_DIR" "$COMPOSE_FILE_SRC" "$WORK" || exit 1
 
 log "deploy=${DEPLOY_TYPE} graph=${PIPESHUB_GRAPH_DB:-default} project=${PROJECT} port=${PORT}"
 log "upgrade path: ${BASE_VERSION}${SUFFIX} -> ${TARGET_VERSION}"

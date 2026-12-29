@@ -134,6 +134,17 @@ async def test_organization_users_page_search_count_and_leave_out_service_accoun
     assert await w.p.get_organization_users(_org()) == ([], 0)
 
 
+async def test_organization_users_with_emails_hidden_match_and_count_by_name_only(w: World) -> None:
+    await member(w, "a1", fullName="Ann Lee", email="zed@x.com", isActive=True)
+    await member(w, "a2", fullName="zed.roe@x.com", email="zed.roe@x.com", isActive=True)      # the address stored as the name
+    assert (await w.p.get_organization_users(w.org, search="zed"))[1] == 2                     # while shown
+    for text in ("zed", "x.com", "ZED@x.com"):
+        assert await w.p.get_organization_users(w.org, search=text, match_email=False) == ([], 0)
+    rows, total = await w.p.get_organization_users(w.org, search="ANN", match_email=False)
+    assert [r["name"] for r in rows] == ["Ann Lee"] and total == 1
+    assert (await w.p.get_organization_users(w.org, match_email=False))[1] == 2                # no search: everyone
+
+
 async def test_find_users_matches_a_person_by_email_or_name_words(w: World) -> None:
     await member(w, "a1", fullName="Ann  Lee", email="ann@x.com", firstName="Ann", lastName="Lee")
     await member(w, "a2", fullName="Ann Lee", email="ann@x.com")                         # the same person twice (two nodes)

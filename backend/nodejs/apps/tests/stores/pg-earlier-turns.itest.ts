@@ -30,6 +30,12 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       await stack?.stop();
     });
 
-    describeEarlierTurnsContract({ repo, newId, transactional: true });
+    describeEarlierTurnsContract({
+      repo, newId, transactional: true, branches: false,
+      withoutVersions: (sessionId) =>
+        stack.admin(async (c) => {
+          await c.query('UPDATE conversation.chat_messages SET label_ver = NULL WHERE session_id = $1', [sessionId]);
+        }),
+    });
   });
 }

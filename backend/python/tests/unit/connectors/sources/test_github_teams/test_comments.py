@@ -21,7 +21,10 @@ from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.pr_links import Linked
-from app.connectors.core.base.error.stream_errors import to_stream_error
+from app.connectors.core.base.error.stream_errors import (
+    SOURCE_REFUSAL_HEADER,
+    to_stream_error,
+)
 from app.connectors.sources.github_teams import comments as comments_module
 from app.connectors.sources.github_teams.comments import (
     CommentsHelper,
@@ -32,6 +35,7 @@ from app.connectors.sources.github_teams.comments import (
 from app.connectors.sources.github_teams.constants import PR_DIFF_TEXT_MAX_BYTES
 from app.models.blocks import GroupSubType
 from app.models.entities import FileRecord
+from app.sources.external.github.github_async import UploadNotOfRepositoryError
 from tests.support.cpu_budget import thread_cpu
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
@@ -222,7 +226,7 @@ class TestFetchAttachmentContent:
         c = make_mock_connector()
         helper = CommentsHelper(c)
 
-        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
+        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False, repository_id: int | None = None):  # noqa: ANN202
             yield b"chunk-1"
             yield b"chunk-2"
 
@@ -237,7 +241,7 @@ class TestFetchAttachmentContent:
         c = make_mock_connector()
         helper = CommentsHelper(c)
 
-        async def failing_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
+        async def failing_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False, repository_id: int | None = None):  # noqa: ANN202
             raise ValueError("over the limit")
             yield b""  # pragma: no cover - marks this an async generator
 
@@ -264,7 +268,7 @@ class TestFetchAttachmentContent:
         helper = CommentsHelper(c)
         fetched: list[str] = []
 
-        async def fake_stream(url: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
+        async def fake_stream(url: str, max_bytes: int | None = None, with_token: bool = False, repository_id: int | None = None):  # noqa: ANN202
             fetched.append(url)
             yield b"x"
 
@@ -764,7 +768,7 @@ class TestFetchAttachmentContentSizeLimit:
         c = make_mock_connector()
         helper = CommentsHelper(c)
 
-        async def too_big(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
+        async def too_big(weburl: str, max_bytes: int | None = None, with_token: bool = False, repository_id: int | None = None):  # noqa: ANN202
             raise ValueError("over the limit")
             yield b""  # pragma: no cover
 
@@ -785,7 +789,7 @@ class TestFetchAttachmentContentSizeLimit:
         request = httpx.Request("GET", "https://github.com/user-attachments/files/1/x.pdf")
         response = httpx.Response(HttpStatusCode.FORBIDDEN.value, request=request)
 
-        async def boom(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
+        async def boom(weburl: str, max_bytes: int | None = None, with_token: bool = False, repository_id: int | None = None):  # noqa: ANN202
             raise httpx.HTTPStatusError("forbidden", request=request, response=response)
             yield b""  # pragma: no cover
 
@@ -1422,20 +1426,70 @@ class TestTokenOnlyForNonPublicRepos:
 
     async def test_an_image_in_a_public_issue_is_fetched_without_the_token(self) -> None:
         c = make_mock_connector()
-        _repo_lookup_then(c, ok_response(SimpleNamespace(visibility="public")), ok_response(b"\x89PNG\r\n\x1a\n0"))
-        await CommentsHelper(c).embed_images_as_base64(
+        c.runtime.ds_call = AsyncMock(return_value=ok_response(b"\x89PNG\r\n\x1a\n0"))
+        text = await CommentsHelper(c).embed_images_as_base64(
             "![s](https://github.com/user-attachments/assets/1)", self._RECORD,
         )
         image_call = c.runtime.ds_call.call_args_list[-1]
         assert image_call.args[0] is c.data_source.get_img_bytes
         assert image_call.kwargs["with_token"] is False
+        assert "base64" in text
+
+    @pytest.mark.parametrize(("scope", "with_token"), [("team", False), ("personal", True)])
+    async def test_an_image_of_a_private_repository_is_read_only_where_its_creator_reads_alone(
+        self, scope: str, with_token: bool,
+    ) -> None:
+        c = make_mock_connector()
+        c.scope = scope
+        c.runtime.get_repo_by_id = AsyncMock(return_value=ok_response(SimpleNamespace(visibility="private")))
+        c.runtime.ds_call = AsyncMock(return_value=failed_response("HTTP 404", status_code=404))
+        text = await CommentsHelper(c).embed_images_as_base64(
+            "![the login page](https://github.com/user-attachments/assets/1)", self._RECORD,
+        )
+        assert c.runtime.ds_call.call_args.kwargs["with_token"] is with_token
+        assert text.strip() == "the login page"
+
+    @pytest.mark.parametrize(("scope", "repository_id"), [("team", 42), ("personal", None)])
+    async def test_a_file_must_be_the_repository_s_own_unless_its_creator_reads_alone(
+        self, scope: str, repository_id: int | None,
+    ) -> None:
+        c = make_mock_connector()
+        c.scope = scope
+        c.runtime.get_repo_by_id = AsyncMock(return_value=ok_response(SimpleNamespace(visibility="private")))
+        asked: list[int | None] = []
+
+        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False, repository_id: int | None = None):  # noqa: ANN202
+            asked.append(repository_id)
+            yield b"x"
+
+        c.data_source.get_attachment_files_content = fake_stream
+        record = _attachment_record("https://github.com/user-attachments/files/1/x.pdf")
+        record.external_record_group_id = "42-pull-requests"
+        assert [chunk async for chunk in CommentsHelper(c).fetch_attachment_content(record)] == [b"x"]
+        assert asked == [repository_id]
+
+    async def test_a_file_of_another_repository_is_refused_as_github_refuses_it(self) -> None:
+        c = make_mock_connector()
+        c.runtime.get_repo_by_id = AsyncMock(return_value=ok_response(SimpleNamespace(visibility="private")))
+
+        async def foreign(weburl: str, **_: object):  # noqa: ANN202
+            raise UploadNotOfRepositoryError("another repository's")
+            yield b""  # pragma: no cover - marks this an async generator
+
+        c.data_source.get_attachment_files_content = foreign
+        record = _attachment_record("https://github.com/user-attachments/files/1/x.pdf")
+        record.external_record_group_id = "42-work-items"
+        with pytest.raises(HTTPException) as refused:
+            [chunk async for chunk in CommentsHelper(c).fetch_attachment_content(record)]
+        assert refused.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert refused.value.headers == {SOURCE_REFUSAL_HEADER: "1"}, "indexing would report a fault, not a refusal"
 
     async def test_a_file_in_a_private_issue_is_fetched_with_the_token(self) -> None:
         c = make_mock_connector()
         _repo_lookup_then(c, ok_response(SimpleNamespace(visibility="private")))
         seen: list[bool] = []
 
-        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False):  # noqa: ANN202
+        async def fake_stream(weburl: str, max_bytes: int | None = None, with_token: bool = False, repository_id: int | None = None):  # noqa: ANN202
             seen.append(with_token)
             yield b"x"
 

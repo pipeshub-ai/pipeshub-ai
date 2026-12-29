@@ -1936,9 +1936,10 @@
       "copiedHeading": "複製到你的私人對話中",
       "copiesYourTurns": "你自己的訊息及其回答",
       "copiesSources": "這些回答中你能開啟的來源和檔案",
+      "copiesOthersTurns": "其他人的訊息和回答（前提是你能開啟回答使用的所有來源）",
       "copiesWorkspace": "此對話工作區中的檔案",
       "notCopiedHeading": "不會複製",
-      "othersBecomePlaceholders": "其他人的訊息：每則都會變成預留位置",
+      "othersBecomePlaceholders": "其他人的訊息中，若有來源無法核實，或你在此對話之外無法開啟：每則都會變成預留位置",
       "noToolResults": "工具結果、推理過程和附件",
       "confirm": "私下繼續",
       "forkTitle": "分岔此聊天",
@@ -5215,6 +5216,7 @@
         "off": "已關閉。不會同步任何內容。",
         "queued": "正在等待空出的同步名額",
         "notSyncedYet": "尚未同步",
+        "settingUp": "仍在設定中",
         "noSyncRecorded": "可搜尋 · 歷史紀錄將從下次同步開始",
         "upToDate": "已是最新",
         "upToDateAgo": "已是最新 · 同步於 {{time}}",
@@ -5241,7 +5243,8 @@
           "left": "正在處理以供搜尋 · 剩餘 {{n, number}} 個",
           "leftWithEta": "正在處理以供搜尋 · 剩餘 {{n, number}} 個 · {{eta}}",
           "inLine": "{{n, number}} 個項目正在等待處理以供搜尋。目前沒有項目正在索引。",
-          "inLineHelp": "索引工作由多個連接器共用，因此這些項目可能正在等待其他工作完成。"
+          "inLineHelp": "索引工作由多個連接器共用，因此這些項目可能正在等待其他工作完成。",
+          "onHold": "{{n, number}} 項正在等待。索引目前已暫停，稍後會自動繼續。"
         },
         "eta": {
           "underMinute": "不到一分鐘",
@@ -5295,7 +5298,8 @@
           "notIndexed": "未建立索引",
           "byType": "依類型",
           "showDetails": "顯示詳細資料",
-          "hideDetails": "隱藏詳細資料"
+          "hideDetails": "隱藏詳細資料",
+          "onHold": "等待中：索引已暫停"
         },
         "actions": {
           "syncNow": "立即同步",
@@ -5734,7 +5738,7 @@
         "requiredEnvPlaceholder": "新增環境變數名稱（例如 API_KEY）",
         "egressHosts": "存取的主機",
         "egressHostsPlaceholder": "新增主機（例如 api.example.com）",
-        "egressHostsHint": "其 MCP 執行器只能存取這些主機。變更後，所有人都會從此伺服器登出。",
+        "egressHostsHint": "其 MCP 執行器只能透過 HTTPS 存取這些主機。如果主機使用未加密的 HTTP，請以 http:// 開頭。變更後，所有人都會從此伺服器登出。",
         "defaultTokenEnvHint": "未列出變數時，權杖會以 {{name}} 傳給指令。",
         "url": "URL",
         "authMode": "驗證模式",

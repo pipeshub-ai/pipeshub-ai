@@ -51,6 +51,7 @@ import pytest
 import pytest_asyncio
 import requests
 from app.config.constants.arangodb import AppStatus
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 from pipeshub_client import (  # type: ignore[import-not-found]
     PipeshubClient,
     PipeshubClientError,
@@ -154,6 +155,11 @@ def norm(external_id: str) -> str:
     return m.group(0) if m else external_id
 
 
+def stored_id(record: dict[str, Any]) -> str:
+    """The external id PipesHub keeps a record of the oracle under. The oracle names a merge request by its id alone."""
+    return merge_request_key(record["id"]) if record["kind"] == "merge_request" else norm(record["id"])
+
+
 def _keeps_file(path: str) -> bool:
     from app.modules.parsers.code_parser.path_policy import PathPolicy
 
@@ -172,14 +178,14 @@ def wanted_records(expected: dict[str, Any], scope: Scope) -> dict[str, Want]:
             continue            # what the sync account cannot read, the connector cannot store
         if scope.kinds is not None and r["kind"] not in scope.kinds:
             continue
-        if norm(r["id"]) in scope.exclude:
+        if stored_id(r) in scope.exclude:
             continue
         if r["kind"] == "file" and not _keeps_file(r["path"]):
             continue
         if r["kind"] == "folder" and r["path"].rsplit("/", 1)[-1].startswith("."):
             continue
-        wanted[norm(r["id"])] = Want(r["kind"], r["group"], set(r["readers"]), bool(r.get("anonymous")), r["project"],
-                                     r.get("title") or r.get("path") or r.get("filename") or "")
+        wanted[stored_id(r)] = Want(r["kind"], r["group"], set(r["readers"]), bool(r.get("anonymous")), r["project"],
+                                    r.get("title") or r.get("path") or r.get("filename") or "")
     return wanted
 
 

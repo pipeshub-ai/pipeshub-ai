@@ -33,6 +33,9 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+// This case reads the whole source tree, which is disk-bound when the file cache is cold, so it gets more than vitest's 5 s default.
+const SCAN_TIMEOUT_MS = 60_000;
+
 describe('password inputs', () => {
   it('appear only in account-credential forms', () => {
     const root = path.resolve(APP_DIR, '..');
@@ -47,7 +50,7 @@ describe('password inputs', () => {
         });
     }
     expect(offenders).toEqual([]);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it('allow-list only files that still render a password input', () => {
     const root = path.resolve(APP_DIR, '..');

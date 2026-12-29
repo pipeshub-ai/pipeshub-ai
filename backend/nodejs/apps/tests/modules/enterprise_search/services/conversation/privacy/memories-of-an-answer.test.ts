@@ -30,6 +30,7 @@ import { listsAllGiven } from '../../../../../../src/modules/agent-harness/domai
 import { ExecutionService } from '../../../../../../src/modules/agent-harness/application/execution-service';
 import { MemoryHolderFixture } from '../../../../agent-harness/support/memory-holders';
 import { FakeAIBackend } from '../../../controller/chat-test-harness';
+import { answersWithoutLabels } from '../../../helpers/unlabelled-store';
 
 /**
  * Another person's answer whose stored label names memories: each must be the reader's, or learned in a chat they may
@@ -146,6 +147,7 @@ describe("another person's answer whose label names memories", () => {
         return (q.order === 'desc' ? kept.reverse() : kept).slice(0, q.limit ?? 9999).map((dto) => ({ dto: q.withLabels === true ? structuredClone(dto) : withoutLabel(dto) }));
       },
       listMessageLabels: async () => new Map(),
+      listLabelledAnswers: answersWithoutLabels,
       listRedactedRecordIds: async () => [],
       sourcesReadOf: async () => new Map(),
     } as never);

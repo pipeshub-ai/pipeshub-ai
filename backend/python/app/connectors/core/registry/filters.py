@@ -1058,7 +1058,8 @@ class FilterCollection(BaseModel):
             return cls()
 
         filters: list[Filter] = []
-        for key, val in filter_dict.items():
+        for key, saved in filter_dict.items():
+            val = saved
             try:
                 # Validate filter structure
                 if not isinstance(val, dict):
@@ -1066,6 +1067,11 @@ class FilterCollection(BaseModel):
                         raise FilterSettingsUnavailableError(f"The saved filter {key!r} is not a filter entry")
                     log.warning(f"Skipping filter: expected dict, got {type(val).__name__}")
                     continue
+
+                if not strict and isinstance(val.get("value"), bool):
+                    # A toggle says what it means without them. Skipped, "enable manual
+                    # indexing: true" reads as off and every record is queued.
+                    val = {"operator": BooleanOperator.IS, "type": FilterType.BOOLEAN, **val}
 
                 if "operator" not in val or "type" not in val:
                     if strict:
@@ -1347,6 +1353,7 @@ async def load_connector_filters(
     logger: Logger | None = None,
     *,
     strict: bool = False,
+    required: bool = False,
 ) -> tuple[FilterCollection, FilterCollection]:
     """
     Load sync and indexing filters from config service.
@@ -1359,6 +1366,10 @@ async def load_connector_filters(
         strict: Read with ``read_saved_filters``: settings that cannot be read raise
             FilterSettingsUnavailableError instead of reading as no filters, so a
             sync that calls this stops rather than syncing what the filters exclude.
+        required: A connector with no saved config at all raises too, and the config
+            is read past the cache. A config without filters reads as none, and a
+            single filter that does not parse is skipped, both as without it. A
+            config marked disabled is still read.
 
     Returns:
         Tuple of (sync_filters, indexing_filters)
@@ -1399,18 +1410,22 @@ async def load_connector_filters(
     # means manual indexing off, and the run would queue every record.
     # A missing config still reads as none, as before.
     try:
-        config = await config_service.get_config(config_path, raise_on_error=True)
+        # ``required`` reads past the cache, so a just-saved filter is not missed.
+        config = await (config_service.get_config(config_path, use_cache=False, raise_on_error=True) if required
+                        else config_service.get_config(config_path, raise_on_error=True))
     except SecretUnavailable:
         raise
     except Exception as e:
-        raise FilterSettingsUnavailableError(f"The saved filters of connector {connector_id} could not be read") from e
+        raise FilterSettingsUnavailableError("The connector's saved settings could not be read") from e
 
     # Handle missing or disabled config
+    if config is None and required:
+        raise FilterSettingsUnavailableError("The connector's saved settings are missing")
     if not config:
         log.debug(f"No config found for {connector_name} {connector_id}")
         return empty_filters
 
-    if not config.get("enabled", True):
+    if not required and not config.get("enabled", True):
         log.debug(f"Connector {connector_name} {connector_id} is disabled")
         return empty_filters
 

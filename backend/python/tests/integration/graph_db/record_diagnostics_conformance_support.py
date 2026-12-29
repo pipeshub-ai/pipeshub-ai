@@ -185,12 +185,8 @@ class Neo4jRunner:
         set_status = "n.indexingStatus = $status, " if status is not None else ""
         set_rev = "n.contentRev = $rev, " if rev else ""
         if controls and controls.cypher_second_set:
-            # the rule written as a second SET clause reads the status the first one wrote
-            reads = {"_st": "n.indexingStatus", "_fq": "n.firstQueuedAt", "_qa": "n.queuedAtTimestamp", "_at": "n.indexingAttempts",
-                     "_fa": "n.failedAt", "_li": "n.lastIndexTimestamp", "_ra": "n.restoredAtTimestamp", "_cr": "n.contentRev"}
-            for alias, read in reads.items():
-                patch = re.sub(rf"\b{alias}\b", read, patch)
-            query = f"MATCH (n:RdConf {{run: $run}}) SET {set_status}{set_rev}n.run = $run SET n += {patch}"
+            # the rule read after a first SET clause sees the status that clause wrote
+            query = f"MATCH (n:RdConf {{run: $run}}) SET {set_status}{set_rev}n.run = $run {with_clause} SET n += {patch}"
         else:
             query = f"MATCH (n:RdConf {{run: $run}}) {with_clause} SET {set_status}{set_rev}n += {patch}"
         params = {"run": self.run, "now": NOW, "status": status, "rev": rev}
@@ -252,7 +248,7 @@ CONTROLS: dict[str, Controls] = {
     "aql: outcome stamps compared without a number guard": Controls(
         aql=lambda lets, patch: (re.sub(r"IS_NUMBER\(doc\.(failedAt|lastIndexTimestamp|restoredAtTimestamp)\) \? doc\.\1 : null", r"doc.\1", lets), patch)),
     "cypher: `<> null` instead of a number test": Controls(
-        cypher=lambda w, p: (w, p.replace("(_fq IS :: INTEGER NOT NULL OR _fq IS :: FLOAT NOT NULL)", "(_fq <> null)"))),
+        cypher=lambda w, p: tuple(part.replace("(_fq IS :: INTEGER NOT NULL OR _fq IS :: FLOAT NOT NULL)", "(_fq <> null)") for part in (w, p))),
     "cypher: plain `<>` revision test (absent revision keeps a stale count)": Controls(
         cypher=lambda w, p: (w, p.replace("_cr IS NULL OR NOT _cr =", "NOT _cr ="))),
     "cypher: the rule in a second SET clause": Controls(cypher_second_set=True),

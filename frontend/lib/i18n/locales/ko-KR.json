@@ -1936,9 +1936,10 @@
       "copiedHeading": "비공개 대화로 복사되는 항목",
       "copiesYourTurns": "내가 보낸 메시지와 그에 대한 답변",
       "copiesSources": "그 답변의 출처와 파일 중 내가 열 수 있는 것",
+      "copiesOthersTurns": "답변에 사용된 출처를 모두 열 수 있는 경우, 다른 사람의 메시지와 답변",
       "copiesWorkspace": "이 대화 작업 공간의 파일",
       "notCopiedHeading": "복사되지 않는 항목",
-      "othersBecomePlaceholders": "다른 사람의 메시지: 각각 자리 표시자로 바뀝니다",
+      "othersBecomePlaceholders": "확인할 수 없거나 이 대화 밖에서 열 수 없는 출처가 있는 다른 사람의 메시지: 각각 자리 표시자로 바뀝니다",
       "noToolResults": "도구 결과, 추론 과정 및 첨부 파일",
       "confirm": "비공개로 계속하기",
       "forkTitle": "이 채팅 분기",
@@ -5215,6 +5216,7 @@
         "off": "꺼짐. 아무것도 동기화되지 않습니다.",
         "queued": "동기화 슬롯이 비기를 기다리는 중",
         "notSyncedYet": "아직 동기화되지 않음",
+        "settingUp": "아직 설정 중",
         "noSyncRecorded": "검색 가능 · 기록은 다음 동기화부터 시작됩니다",
         "upToDate": "최신 상태",
         "upToDateAgo": "최신 상태 · {{time}} 동기화됨",
@@ -5241,7 +5243,8 @@
           "left": "검색 가능하게 만드는 중 · {{n, number}}개 남음",
           "leftWithEta": "검색 가능하게 만드는 중 · {{n, number}}개 남음 · {{eta}}",
           "inLine": "{{n, number}}개가 검색 가능해지기를 기다리고 있습니다. 지금 인덱싱 중인 항목은 없습니다.",
-          "inLineHelp": "인덱싱은 다른 커넥터와 함께 사용하므로, 이 항목들은 다른 작업이 끝나기를 기다리고 있을 수 있습니다."
+          "inLineHelp": "인덱싱은 다른 커넥터와 함께 사용하므로, 이 항목들은 다른 작업이 끝나기를 기다리고 있을 수 있습니다.",
+          "onHold": "{{n, number}}개 대기 중. 인덱싱이 일시 중지되었으며 나중에 자동으로 계속됩니다."
         },
         "eta": {
           "underMinute": "1분 미만",
@@ -5295,7 +5298,8 @@
           "notIndexed": "인덱싱되지 않음",
           "byType": "유형별",
           "showDetails": "자세히 보기",
-          "hideDetails": "자세히 숨기기"
+          "hideDetails": "자세히 숨기기",
+          "onHold": "대기 중: 인덱싱 일시 중지"
         },
         "actions": {
           "syncNow": "지금 동기화",
@@ -5734,7 +5738,7 @@
         "requiredEnvPlaceholder": "환경 변수 이름 추가 (예: API_KEY)",
         "egressHosts": "접속하는 호스트",
         "egressHostsPlaceholder": "호스트 추가 (예: api.example.com)",
-        "egressHostsHint": "MCP 러너는 이 호스트에만 접속합니다. 변경하면 모든 사용자가 이 서버에서 로그아웃됩니다.",
+        "egressHostsHint": "MCP 러너는 이 호스트에만 HTTPS로 접속합니다. 암호화되지 않은 HTTP를 사용하는 호스트는 http://로 시작하세요. 변경하면 모든 사용자가 이 서버에서 로그아웃됩니다.",
         "defaultTokenEnvHint": "변수를 지정하지 않으면 토큰이 {{name}}(으)로 명령에 전달됩니다.",
         "url": "URL",
         "authMode": "인증 모드",

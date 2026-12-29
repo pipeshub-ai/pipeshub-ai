@@ -21,14 +21,24 @@ SAM_K, SAM_R = {"name": "Sam Khan", "email": "sam.k@acme.test"}, {"name": "Sam R
 
 
 class _Graph:
-    """The member list as every store searches it: the text anywhere in the name or the email."""
+    """The member list as every store searches it: the text anywhere in the name or the email, or with ``match_email``
+    False in a name that holds no address."""
 
     def __init__(self, members: list[dict[str, Any]]) -> None:
         self.members = members
 
-    async def get_organization_users(self, org_id: str, *, search: str, limit: int, raise_on_error: bool) -> tuple[list[dict[str, Any]], int]:
+    async def get_organization_users(
+        self, org_id: str, *, search: str, limit: int, raise_on_error: bool, match_email: bool = True,
+    ) -> tuple[list[dict[str, Any]], int]:
         assert org_id == "org-1" and raise_on_error, "a failed read must not look like no such member"
-        found = [m for m in self.members if search.lower() in f"{m['name'] or ''}\n{m['email']}".lower()]
+
+        def searched(member: dict[str, Any]) -> str:
+            name = member["name"] or ""
+            if match_email:
+                return f"{name}\n{member['email']}".lower()
+            return "" if "@" in name else name.lower()
+
+        found = [m for m in self.members if search.lower() in searched(m)]
         return found[:limit], len(found)
 
 
@@ -93,6 +103,38 @@ async def test_a_failed_read_is_said_as_one(caplog: pytest.LogCaptureFixture) ->
     with org_context.for_org("org-1", job="test"):
         assert await execute_find_members({"graph_provider": graph}, ["Ann"]) == (False, LOOKUP_FAILED_MSG)
     failure_line(caplog.records, "find_members.failed", "unavailable", logging.WARNING, "10.0.0.7")
+
+
+@pytest.mark.parametrize(
+    ("asked", "members", "answer"),
+    [
+        ("sam", [SAM_K, ANN], '"sam": Sam Khan'),
+        ("Sam", [SAM_K, SAM_R], '"Sam": 2 members: Sam Khan; Sam Roe. Ask the user which one.'),
+        ("Jo", [JOANNA], '"Jo": no member has exactly this name. Similar: Joanna Roe. Ask the user whether one of them is meant.'),
+    ],
+)
+async def test_with_emails_hidden_a_member_is_named_without_the_address(
+    asked: str, members: list[dict[str, Any]], answer: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HIDE_EMAIL", "true")
+    ok, text = await _find([asked], members)
+    found, note = text.splitlines()
+    assert ok and found == answer
+    assert "emails are not shown here" in note and "ask the user" in note
+
+
+@pytest.mark.parametrize(
+    "asked", ["acme", "pat", "ann@acme.test", "nobody@acme.test", "@acme"],
+    ids=["domain", "local-part", "a-members-address", "an-unknown-address", "fragment"],
+)
+async def test_with_emails_hidden_an_address_finds_and_confirms_nobody(asked: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One member has no name, and one has their address stored as the name."""
+    monkeypatch.setenv("HIDE_EMAIL", "true")
+    unnamed = {"name": None, "email": "pat.roe@acme.test"}
+    address_as_name = {"name": "pat.lim@acme.test", "email": "pat.lim@acme.test"}
+    answer = await _find([asked], [ANN, unnamed, address_as_name])
+    assert answer == await _find([asked], []), "the answer must not tell whether a member has the address"
+    assert answer[0] and "acme.test" not in answer[1].replace(f'"{asked}"', "")
 
 
 def test_a_service_account_agent_is_not_offered_it() -> None:

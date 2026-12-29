@@ -216,12 +216,20 @@ jobs:
 
             Do NOT run git commit or git push, and do NOT open a PR — a later
             workflow job handles that. Your only output is the edited files.
+          # As in scheduled-bug-sweep.yml: reads stay in the checkout, and out of .git.
+          settings: '{"permissions": {"blockReadsOutsideWorkingDirectories": true, "deny": ["Read(//proc/**)", "Read(//sys/**)", "Read(./.git/**)"]}}'
           claude_args: '--model ${{ steps.release.outputs.model }} --allowedTools "Read,Write,Edit,Glob,Grep,Skill" --disallowedTools "Bash,WebFetch,WebSearch,Read(//proc/**),Read(//sys/**),Read(//etc/**),Read(~/**),Read(//home/runner/work/_temp/**)"'
 
       - name: Save the changelog edits as a patch
         run: |
           set -euo pipefail
           git add CHANGELOG.md changelog/
+          # The publish job's check, run before the upload too.
+          git diff --cached -U0 --text > "$RUNNER_TEMP/added.diff"
+          if LC_ALL=C grep -aEq '^\+.*(sk-ant-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[abpors]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' "$RUNNER_TEMP/added.diff"; then
+            echo "::error::The changelog patch contains something shaped like a credential. It is not uploaded."
+            exit 1
+          fi
           git diff --cached --binary > "$RUNNER_TEMP/changelog.patch"
 
       - name: Upload the patch
@@ -345,7 +353,8 @@ jobs:
           fi
           # An injected instruction could have the agent copy a key it read into a changelog file, which this
           # job would publish. Refuse anything shaped like a credential (SEC-D-12).
-          if git diff --cached -U0 | grep -E '^\+' | grep -Eq 'sk-ant-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[abpors]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'; then
+          git diff --cached -U0 --text > "$RUNNER_TEMP/added.diff"
+          if LC_ALL=C grep -aEq '^\+.*(sk-ant-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[abpors]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' "$RUNNER_TEMP/added.diff"; then
             echo "::error::The changelog patch contains something shaped like a credential. Nothing was pushed; read the patch artifact before re-running."
             exit 1
           fi

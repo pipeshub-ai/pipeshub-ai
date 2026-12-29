@@ -153,43 +153,75 @@ async def _parked_record_has_index(graph_provider: IGraphDBProvider, record_id: 
     return bool(doc) and is_searchable_record(doc)
 
 
-async def _queue_published_parked(
+async def _reindex_page(
+    processor: DataSourceEntitiesProcessor,
     graph_provider: IGraphDBProvider,
     data_store_provider: Any,  # noqa: ANN401
     logger: Logger,
-    record_ids: list[str],
-    published_ids: list[str],
+    records: list[Any],
 ) -> list[str]:
-    """Mark the published AUTO_INDEX_OFF records QUEUED and return the ones the job must report.
+    """Publish one page of re-embed events; return the AUTO_INDEX_OFF records the job must report.
 
-    The publish only promotes NOT_STARTED, and a parked record is never reset to it: without
-    QUEUED the busy gate would let a cleanup start while its event is still waiting. The write
-    is a compare-and-swap, so a status the consumer has already written stays. Reported: an
-    unpublished record (it stays parked, where nothing sends it again) unless the graph says
-    it was deleted meanwhile, and every published one when the QUEUED write fails.
+    A parked record is marked QUEUED *before* its event is sent: the busy gate counts only QUEUED
+    and IN_PROGRESS, so an event waiting on a record still AUTO_INDEX_OFF would let a cleanup start
+    under it. If the mark cannot be written, the event is not sent. Every write is a
+    compare-and-swap, so a status written meanwhile by someone else stays.
     """
-    published = set(published_ids)
-    sent = [record_id for record_id in record_ids if record_id in published]
-    failed: list[str] = []
-    if sent:
+    # An internal record gets no event by design.
+    parked = [
+        r.id for r in records
+        if r.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value and not r.is_internal
+    ]
+    claimed: list[str] = []
+    if parked:
         try:
-            await data_store_provider.compare_and_set_indexing_status(
-                sent, ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
+            claimed = await data_store_provider.compare_and_set_indexing_status(
+                parked, ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
             )
         except Exception:
-            # The events are on the topic; a status write must not stop the rest of the job.
-            logger.exception("Failed to mark %d manual-indexing record(s) QUEUED", len(sent))
-            failed += sent
-    unsent = [record_id for record_id in record_ids if record_id not in published]
-    if unsent:
-        try:
-            # Raises on a failed read, unlike get_existing_record_keys, which answers "none".
-            existing = await graph_provider.get_existing_keys(CollectionNames.RECORDS.value, unsent)
-        except Exception:
-            logger.exception("Could not check %d unpublished manual-indexing record(s)", len(unsent))
-            existing = set(unsent)
-        failed += [record_id for record_id in unsent if record_id in existing]
+            logger.exception("Failed to mark %d manual-indexing record(s) QUEUED; not sending them", len(parked))
+            held_back = set(parked)
+            records = [r for r in records if r.id not in held_back]
+            # The write may have landed before it failed, so put these back too.
+            claimed = parked
+    published: set[str] = set()
+    failed: list[str] = []
+    try:
+        if records:
+            published = set(await processor.reindex_existing_records(records, vector_db_only=True))
+    finally:
+        unsent = [record_id for record_id in parked if record_id not in published]
+        if unsent:
+            failed = await _park_unsent(
+                graph_provider, data_store_provider, logger, unsent,
+                [record_id for record_id in claimed if record_id not in published],
+            )
     return failed
+
+
+async def _park_unsent(
+    graph_provider: IGraphDBProvider,
+    data_store_provider: Any,  # noqa: ANN401
+    logger: Logger,
+    unsent: list[str],
+    claimed: list[str],
+) -> list[str]:
+    """Park the marked records whose event was not sent again; return the unsent ones that still exist."""
+    if claimed:
+        try:
+            await data_store_provider.compare_and_set_indexing_status(
+                claimed, ProgressStatus.QUEUED.value, ProgressStatus.AUTO_INDEX_OFF.value
+            )
+        except Exception:
+            # Left QUEUED: the busy gate holds cleanup back and the stranded sweep sends them.
+            logger.exception("Failed to park %d unsent manual-indexing record(s) again", len(claimed))
+    try:
+        # Raises on a failed read, unlike get_existing_record_keys, which answers "none".
+        existing = await graph_provider.get_existing_keys(CollectionNames.RECORDS.value, unsent)
+    except Exception:
+        logger.exception("Could not check %d unpublished manual-indexing record(s)", len(unsent))
+        existing = set(unsent)
+    return [record_id for record_id in unsent if record_id in existing]
 
 
 class VectorStoreRebuildConflictError(Exception):
@@ -516,35 +548,34 @@ async def start_vector_store_reindex(
                 deduplicated = []
                 for r in records:
                     vrid = getattr(r, "virtual_record_id", None)
-                    if r.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value and not (
-                        vrid and await _parked_record_has_index(graph_provider, r.id)
-                    ):
-                        continue
                     if vrid and vrid in seen_vrids:
                         continue
+                    if r.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+                        if not vrid:
+                            continue
+                        try:
+                            has_index = await _parked_record_has_index(graph_provider, r.id)
+                        except Exception:
+                            # One unreadable record must not leave all the later ones unpublished.
+                            logger.exception("Could not read manual-indexing record %s", r.id)
+                            failed_parked.append(r.id)
+                            continue
+                        if not has_index:
+                            continue
                     if vrid:
                         seen_vrids.add(vrid)
                     deduplicated.append(r)
                 if deduplicated:
-                    published_ids = await processor.reindex_existing_records(
-                        deduplicated, vector_db_only=True
+                    failed_parked += await _reindex_page(
+                        processor, graph_provider, data_store_provider, logger, deduplicated
                     )
-                    # An internal record gets no event by design.
-                    parked_ids = [
-                        r.id for r in deduplicated
-                        if r.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value and not r.is_internal
-                    ]
-                    if parked_ids:
-                        failed_parked += await _queue_published_parked(
-                            graph_provider, data_store_provider, logger, parked_ids, published_ids
-                        )
                 if fetched_count < page_size:
                     break
         # Raised after every connector had its turn, so one refused send does not leave the rest unpublished.
         if failed_parked:
             raise RuntimeError(
-                f"The reindex could not publish or mark QUEUED {len(failed_parked)} manual-indexing record(s) "
-                f"that had a search copy ({', '.join(failed_parked[:5])}); run the reindex again"
+                f"The reindex could not re-embed {len(failed_parked)} manual-indexing record(s) "
+                f"({', '.join(failed_parked[:5])}); run the reindex again"
             )
     except Exception:
         logger.exception("Vector-store reindex failed")

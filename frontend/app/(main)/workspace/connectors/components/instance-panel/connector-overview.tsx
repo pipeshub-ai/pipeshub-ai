@@ -264,6 +264,7 @@ export function ConnectorOverview({
         waitingInLine: backlog > 0 && inProgress === 0 && indexing.indexedRecently === 0,
       }
     : indexing;
+  const onHold = Boolean(indexingShown?.onHold) && backlog > 0;
   const lineView = view && indexingShown ? { ...view, indexing: indexingShown } : view;
 
   const byReason = stats?.byReason ?? [];
@@ -466,9 +467,9 @@ export function ConnectorOverview({
               onClick={onViewRecords ? () => onViewRecords(['COMPLETED'], records.completed) : undefined}
             />
             <Stat
-              label={t(`${K}.records.indexing`)}
+              label={t(`${K}.records.${onHold ? 'onHold' : 'indexing'}`)}
               value={backlog}
-              sub={backlog > 0
+              sub={backlog > 0 && !onHold
                 ? (indexingShown?.etaSeconds != null ? etaLabel(t, indexingShown.etaSeconds) : t(`${K}.eta.unknown`))
                 : undefined}
               onClick={onViewRecords ? () => onViewRecords(BEING_INDEXED, backlog) : undefined}
@@ -486,7 +487,7 @@ export function ConnectorOverview({
             />
           </Grid>
         ) : null}
-        {indexingShown?.waitingInLine ? (
+        {indexingShown?.waitingInLine && !indexingShown.onHold ? (
           <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.indexing.inLineHelp`)}</Text>
         ) : null}
 

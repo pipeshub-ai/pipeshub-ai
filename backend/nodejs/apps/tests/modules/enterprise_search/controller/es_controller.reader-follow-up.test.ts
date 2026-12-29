@@ -13,6 +13,7 @@ import { configureHeldSources } from '../../../../src/modules/enterprise_search/
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { historyForModel, newReadable, redactConversationFor, sourcesGivenBy, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { answersWithoutLabels } from '../helpers/unlabelled-store'
 
 /**
  * A shared chat as each of its readers reads it in the default build, whose answers carry no label: the owner asks
@@ -372,6 +373,7 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
       it(`gives a reader's own next question nothing of an answer hidden from them (${store})`, async () => {
         stubAccess()
         sinon.stub(getConversationRepository(), 'listRedactedRecordIds').resolves([])
+        sinon.stub(getConversationRepository(), 'listLabelledAnswers').callsFake(answersWithoutLabels)
         const rows = await chat({ read: [REC_FIRST] })
         const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, newReadable(), { agentKey: undefined, ownerId: OWNER })).map((m) => m.content).join(' ')
         expect(await told(READER_B)).to.not.contain(FIRST_SECRET)

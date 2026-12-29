@@ -17,7 +17,10 @@ REPO = Path(__file__).resolve().parents[5]
 DEPLOYMENT = REPO / "deployment" / "docker-compose"
 # What an overlay under deployment/ is merged over.
 BASE = Path("deployment", "docker-compose", "docker-compose.yml")
-AT_LEAST_SECONDS = 600
+# What the installer tells the operator a store gets; every store a stack waits for gets exactly that.
+AT_LEAST_SECONDS = int(
+    re.search(r"^STORE_START_SECONDS=(\d+)$", (REPO / "deployment/docker-compose/install.sh").read_text(), re.M)[1]
+)
 # Waited for, but not a store whose start has data to read back. A new name has to be given the time or be listed here.
 NOT_STORES = {"docker-socket-proxy", "parsing", "pgbouncer"}
 # Stand-ins and third-party applications of the integration tests (and every *-sim and *-guard).
@@ -26,6 +29,10 @@ TEST_FIXTURES = {"bookstack-db", "mailpit", "minio", "zammad-db", "zammad-elasti
 NOT_SEARCHED = {".git", ".next", ".venv", "node_modules", "site-packages", "fixtures", "templates"}
 SECONDS_IN = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 1e-3, "us": 1e-6}
 PART = r"(\d+(?:\.\d+)?)(us|ms|h|m|s)"
+
+
+class _Replaced(dict):
+    """A mapping written under `!override`: it takes the place of the base's, instead of being laid on it."""
 
 
 class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
@@ -37,7 +44,7 @@ def _tagged(loader: yaml.Loader, suffix: str, node: yaml.Node) -> object:
     if suffix.startswith("reset"):
         return None
     if isinstance(node, yaml.MappingNode):
-        return loader.construct_mapping(node, deep=True)
+        return _Replaced(loader.construct_mapping(node, deep=True))
     if isinstance(node, yaml.SequenceNode):
         return loader.construct_sequence(node, deep=True)
     return loader.construct_scalar(node)
@@ -51,9 +58,9 @@ def _services(path: Path) -> dict:
     """The services of a Compose file, and none for any other YAML file."""
     found = {}
     text = path.read_text(encoding="utf-8")
-    # A mapping key `services`, quoted or not, holds the word. Parsing every other YAML file of the repository (the
-    # OpenAPI specs among them) takes longer than a test is given.
-    if "services" not in text:
+    # A key `services` is spelled out, or written with an escape, which takes a backslash. Parsing every other YAML
+    # file of the repository (the OpenAPI specs among them) takes longer than a test is given.
+    if "services" not in text and "\\" not in text:
         return found
     for document in yaml.load_all(text, Loader=_Loader):
         services = document.get("services") if isinstance(document, dict) else None
@@ -132,6 +139,42 @@ def _stack_checks(root: Path = REPO) -> list[tuple[str, str, dict | None]]:
     return found
 
 
+def _weakens(check: dict | None) -> str | None:
+    """What is wrong with a check as one file writes it, on its own or as a layer over another file's."""
+    if check is None or check.get("disable") or check.get("test") in (["NONE"], "NONE"):
+        return "removes the health check"
+    if isinstance(check, _Replaced) and not {"test", "start_period", "retries"} <= check.keys():
+        return "replaces the health check without its test, start_period and retries"
+    if "retries" in check and not check["retries"]:
+        return "sets no retries"
+    if "start_period" in check and _seconds(check["start_period"]) < AT_LEAST_SECONDS:
+        return f"start_period={check['start_period']}"
+    return None
+
+
+def _weakened(root: Path = REPO) -> list[str]:
+    """Compose lays one file over another in any combination its caller names, which no file states. So rather than
+    guess the stacks: no file takes away from a store's check. A stack that has the time then keeps it under any layer,
+    whether it waits for the store itself or inherits the wait."""
+    stores = set(filter(_is_store, _waited_for(_compose_files(root))))
+    found = []
+    for path in _compose_files(root):
+        for name, service in _services(path).items():
+            if name not in stores:
+                continue
+            if "healthcheck" in service:
+                check = service["healthcheck"]
+                # Under a replaced service nothing of the base's check is left either.
+                if isinstance(service, _Replaced) and isinstance(check, dict):
+                    check = _Replaced(check)
+                wrong = _weakens(check)
+            else:
+                wrong = "replaces the service without a health check" if isinstance(service, _Replaced) else None
+            if wrong:
+                found.append(f"{path.relative_to(root)}: {name} {wrong}")
+    return found
+
+
 def _checks() -> list[tuple[str, str, dict]]:
     """What the stacks run, and every check written for a store, so an override nothing here waits on is held too."""
     written = [
@@ -162,7 +205,7 @@ def test_the_search_finds_the_compose_files() -> None:
     } <= found
 
 
-@pytest.mark.parametrize("key", ['"services"', "'services'", "services ", "{services"])
+@pytest.mark.parametrize("key", ['"services"', "'services'", "services ", "{services", '"serv\\u0069ces"', '"\\x73ervices"'])
 def test_a_services_key_written_any_way_is_found(tmp_path: Path, key: str) -> None:
     text = f"{key}: {{a: {{image: a}}}}}}" if key.startswith("{") else f"{key}:\n  a:\n    image: a\n"
     (tmp_path / "compose.yaml").write_text(text, encoding="utf-8")
@@ -202,6 +245,64 @@ def test_a_check_of_the_same_name_elsewhere_does_not_cover_a_stack(tmp_path: Pat
     assert missing == [(str(BASE.with_name("docker-compose.external.yml")), "redis"), (str(BASE), "redis")]
 
 
+@pytest.mark.parametrize(
+    "check",
+    [
+        "!reset null",
+        "{disable: true}",
+        "{test: [NONE]}",
+        "{retries: 0}",
+        "{start_period: 30s}",
+        "!override {test: x, retries: 5}",
+    ],
+)
+def test_an_overlay_that_weakens_a_check_is_reported(tmp_path: Path, check: str) -> None:
+    # a layer over a stack that is not the install's: nothing in it says what it is laid over, or that qdrant is waited for
+    (tmp_path / "stack.yml").write_text(
+        "services:\n  app:\n    image: a\n    depends_on:\n      qdrant: {condition: service_healthy}\n"
+        "  qdrant:\n    image: q\n    healthcheck: {test: x, retries: 5, start_period: 600s}\n",
+        encoding="utf-8",
+    )
+    overlay = tmp_path / "bench.yml"
+    overlay.write_text(f"services:\n  qdrant:\n    cpus: 4\n    healthcheck: {check}\n", encoding="utf-8")
+    assert [problem.split(":")[0] for problem in _weakened(tmp_path)] == ["bench.yml"]
+
+
+def test_an_overlay_that_replaces_a_store_without_a_check_is_reported(tmp_path: Path) -> None:
+    (tmp_path / "stack.yml").write_text(
+        "services:\n  app:\n    image: a\n    depends_on:\n      qdrant: {condition: service_healthy}\n"
+        "  qdrant:\n    image: q\n    healthcheck: {test: x, retries: 5, start_period: 240s}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "bench.yml").write_text("services:\n  qdrant: !override {image: q}\n", encoding="utf-8")
+    assert [problem.split(":")[0] for problem in _weakened(tmp_path)] == ["bench.yml"]
+
+
+def test_an_overlay_that_leaves_the_start_alone_passes(tmp_path: Path) -> None:
+    (tmp_path / "stack.yml").write_text(
+        "services:\n  app:\n    image: a\n    depends_on:\n      qdrant: {condition: service_healthy}\n"
+        "  qdrant:\n    image: q\n    healthcheck: {test: x, retries: 5, start_period: 600s}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "bench.yml").write_text(
+        "services:\n  qdrant:\n    cpus: 4\n    healthcheck: {interval: 1s}\n", encoding="utf-8"
+    )
+    assert _weakened(tmp_path) == []
+
+
+def test_every_store_gets_the_time_the_installer_says() -> None:
+    wrong = [
+        f"{path}: {store} {check.get('start_period')}"
+        for path, store, check in _stack_checks()
+        if check is not None and _seconds(check.get("start_period")) != AT_LEAST_SECONDS
+    ]
+    assert wrong == []
+
+
+def test_no_file_weakens_a_store_check() -> None:
+    assert _weakened() == []
+
+
 def test_every_waited_for_store_has_a_health_check() -> None:
     assert [f"{file}: {name}" for file, name, check in _stack_checks() if check is None] == []
 
@@ -230,3 +331,38 @@ def test_the_installer_looks_at_every_store() -> None:
 
 def test_no_name_is_excused_that_nothing_waits_for() -> None:
     assert NOT_STORES | TEST_FIXTURES <= _waited_for(_compose_files())
+
+
+@pytest.mark.parametrize("check", ["{interval: 1s}", "{test: x}", "{test: x, start_period: 240s}"])
+def test_a_replaced_store_has_to_say_its_whole_check(tmp_path: Path, check: str) -> None:
+    """Nothing of the base's check is left under `!override`, so what the replacement does not say is the default."""
+    base = "services:\n  app:\n    image: a\n    depends_on:\n      qdrant: {condition: service_healthy}\n"
+    for file, text in {
+        BASE: base + "  qdrant:\n    image: q\n    healthcheck: {test: x, start_period: 240s, retries: 3}\n",
+        BASE.with_name("docker-compose.swap.yml"): f"services:\n  qdrant: !override\n    image: q\n    healthcheck: {check}\n",
+    }.items():
+        (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / file).write_text(text, encoding="utf-8")
+    assert [line.split(":")[0] for line in _weakened(tmp_path)] == [str(BASE.with_name("docker-compose.swap.yml"))]
+
+
+@pytest.mark.parametrize(
+    ("file", "tries"),
+    [
+        (BASE, 6),
+        (Path("deployment", "platforms", "compose.yaml"), 5),
+        (Path("deployment", "platforms", "coolify", "pipeshub.yaml"), 5),
+        (Path("deployment", "platforms", "dokploy", "docker-compose.yml"), 5),
+    ],
+    ids=str,
+)
+def test_a_mongosh_check_has_time_on_a_loaded_host(file: Path, tries: int) -> None:
+    """`mongosh` starts a Node.js runtime for every check, which alone can take over 10s. It also gives up on a server
+    that does not answer after a few seconds, so a longer time per check must not be paid for with fewer tries."""
+    [check] = [
+        service["healthcheck"]
+        for service in _services(REPO / file).values()
+        if "mongosh" in str(service.get("healthcheck", {}).get("test"))
+    ]
+    assert _seconds(check["timeout"]) == 30
+    assert check["retries"] == tries

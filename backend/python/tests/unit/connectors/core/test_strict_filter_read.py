@@ -276,3 +276,10 @@ async def test_the_default_read_still_fails_on_them_as_it_did(value: dict, error
     """Connectors that do not read strictly are unchanged, here too: their read raised these errors before."""
     with pytest.raises(error):
         await load_connector_filters(_dated(value), "box", CONNECTOR_ID, LOG)
+
+
+@pytest.mark.parametrize("row", [{"value": True}, {"value": True, "operator": "is"}, {"value": True, "type": "boolean"}])
+def test_the_default_parse_keeps_a_toggle_saved_without_type_or_operator(row: dict) -> None:
+    """Skipped, "enable manual indexing: true" reads as off and every record is queued."""
+    filters = FilterCollection.from_dict({"enable_manual_sync": row})
+    assert filters.get_value("enable_manual_sync") is True

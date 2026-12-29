@@ -131,10 +131,11 @@ _SECRET_PAIR = re.compile(
 
 
 def classify_sync_error(exc: BaseException) -> dict[str, Any]:
-    """``{"code": ..., "detail": ...}`` for a failed run; never raises."""
+    """``{"code": ..., "detail": ...}`` for a failed run; never raises. An error may state its code itself (``sync_error_code``)."""
     try:
         chain = _before_own_store(list(_cause_chain(exc)))
-        code = (
+        stated = next((SyncErrorCode(own) for e in chain if (own := getattr(e, "sync_error_code", None))), None)
+        code = stated or (
             # First: its message says "reconnect", but the sign-in works; the account needs product access.
             (SyncErrorCode.PERMISSION if any(isinstance(e, ProductAccessLostError) for e in chain) else None)
             or _by_name(chain)

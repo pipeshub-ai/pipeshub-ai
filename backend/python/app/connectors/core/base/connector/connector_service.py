@@ -601,6 +601,7 @@ class BaseConnector(ABC):
             SubmitResult,
             SyncSpec,
             get_dispatcher,
+            submit_or_owe,
         )
         from app.core.org_context import (
             MissingOrgContext,
@@ -628,16 +629,7 @@ class BaseConnector(ABC):
         # A few connectors keep the name as its plain value, not the enum member.
         connector_name = getattr(self.connector_name, "value", self.connector_name)
         spec = SyncSpec(connector_id=self.connector_id, connector_name=connector_name, org_id=org_id)
-        result = await dispatcher.submit(spec)
-        if result is SubmitResult.DECLINED_RUNNING:
-            # The running sync may have read the source before this change; its finalizer re-issues the request.
-            await self.data_store_provider.graph_provider.update_node(
-                self.connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True},
-            )
-            # The finalizer reads the flag after it releases the lease: if that sync ended before the flag landed,
-            # nothing re-issues it, so ask again.
-            if not await dispatcher.is_running(self.connector_id):
-                result = await dispatcher.submit(spec)
+        result = await submit_or_owe(dispatcher, self.data_store_provider.graph_provider, spec)
         if result is SubmitResult.FAILED:
             self.logger.error(f"Could not request a sync of {self.connector_id}")
 
@@ -1376,6 +1368,14 @@ class BaseConnector(ABC):
     def _notification_key(self, title: str, message: str, recipient: str) -> str:
         org_id = getattr(self.data_entities_processor, "org_id", None) or ""
         return f"{org_id}:{self.connector_id}:{recipient}:{title}:{message}"
+
+    def _forget_notification(self, title: str) -> None:
+        """Start this connector's repeat backoff for one notice title again, whoever it went to and whatever it said:
+        its cause cleared, so the next time it comes back is told at once. In this process only, as the backoff is."""
+        org_id = getattr(self.data_entities_processor, "org_id", None) or ""
+        prefix, marker = f"{org_id}:{self.connector_id}:", f":{title}:"
+        for key in [k for k in self._notification_cache if k.startswith(prefix) and marker in k]:
+            self._notification_cache.pop(key, None)
 
     def _notification_keys(
         self,

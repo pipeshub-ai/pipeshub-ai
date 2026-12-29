@@ -381,6 +381,7 @@
    "path": "/api/v1/agent-harness/schedules",
    "middleware": [
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",
@@ -411,6 +412,7 @@
    "path": "/api/v1/agent-harness/schedules/:scheduleId",
    "middleware": [
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",
@@ -422,6 +424,7 @@
    "path": "/api/v1/agent-harness/schedules/:scheduleId/agent-version",
    "middleware": [
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",
@@ -464,6 +467,7 @@
    "path": "/api/v1/agent-harness/schedules/:scheduleId/run",
    "middleware": [
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",
@@ -4368,6 +4372,14 @@
   },
   {
    "method": "POST",
+   "path": "/api/v1/conversations/internal/records/withdraw",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
    "path": "/api/v1/conversations/internal/stream",
    "middleware": [
     "handler",
@@ -6989,6 +7001,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "refuseServiceTokens",
     "validateRequest"
    ]
   },
@@ -7007,6 +7020,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "refuseServiceTokens",
     "validateRequest"
    ]
   },
