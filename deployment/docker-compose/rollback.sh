@@ -8,9 +8,9 @@
 # code path a forward upgrade uses and is therefore already exercised.
 #
 #   ./rollback.sh                 # back to the previously recorded tag
-#   ./rollback.sh 0.6.0           # back to a specific version
+#   ./rollback.sh 2.0.0           # back to a specific version
 #   ./rollback.sh --list          # what this deployment has run
-#   ./rollback.sh --dry-run 0.6.0 # print what would happen
+#   ./rollback.sh --dry-run 2.0.0 # print what would happen
 #
 # An install made by `curl | bash` also has the deployment files of the releases it upgraded from, in
 # .pipeshub-releases/: they go back with the image.
@@ -267,7 +267,14 @@ env_lines() { # args: awk-program [tag] -> runs it on .env with "assigns" set to
       c = substr(v, 1, 1); if ((c == "\047" || c == "\"") && !closes(substr(v, 2), c)) q = c }
     '"$1" "$ENV_FILE"
 }
-env_val() { env_lines 'assigns == "'"$1"'" { val = v } END { print val }' | tr -d '\r"'; }
+env_val() { # args: KEY -> its last value without quotes, or a comment after it
+  env_lines 'assigns == "'"$1"'" { val = v }
+    END {
+      c = substr(val, 1, 1)
+      if (c == "\"" || c == "\047") { val = substr(val, 2); sub(c ".*", "", val) } else { sub(/[ \t]+#.*/, "", val); sub(/[ \t\r]+$/, "", val) }
+      print val
+    }' | tr -d "\r\"'"
+}
 
 CURRENT="$(env_val IMAGE_TAG)"
 [[ -n "$CURRENT" ]] || die "IMAGE_TAG is not set in $ENV_FILE"
@@ -282,9 +289,9 @@ record_current() {
     printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$tag" >> "$HISTORY_FILE"
   fi
 }
-record_current "$CURRENT"
 
 if [[ "${LIST_ONLY:-false}" == true ]]; then
+  record_current "$CURRENT"
   log "image history for this deployment (oldest first):"
   if [[ -s "$HISTORY_FILE" ]]; then
     nl -ba "$HISTORY_FILE" | sed 's/^/  /'
@@ -298,10 +305,22 @@ fi
 # Resolve the target: an explicit argument, else the entry before the current one.
 if [[ -z "$TARGET" ]]; then
   TARGET="$(grep -v " ${CURRENT}\$" "$HISTORY_FILE" 2>/dev/null | tail -1 | cut -d' ' -f2 || true)"
-  [[ -n "$TARGET" ]] || die "no previous tag recorded for this deployment. Pass one explicitly: ./rollback.sh 0.6.0"
+  [[ -n "$TARGET" ]] || die "no previous tag recorded for this deployment. Pass one explicitly: ./rollback.sh 2.0.0"
 fi
 
 [[ "$TARGET" != "$CURRENT" ]] || die "already running ${CURRENT}; nothing to roll back to"
+
+# The Compose files of 1.x start its older Qdrant (1.15) on the data that 2.x converted, with no check. The
+# installer of 2.x writes PIPESHUB_DATA_2X before it starts; older .env files name the Qdrant that opened the data. The tag
+# of an image built here can be any name.
+refuse_return_to_1x() {
+  local opened; opened="$(env_val QDRANT_STORAGE_VERSION)"
+  [[ "$TARGET" =~ ^[01]\.[0-9] && "$(env_val IMAGE_SOURCE)" != local ]] || return 0
+  [[ "$(env_val PIPESHUB_DATA_2X)" == true || ( -n "$opened" && "$opened" != 1.15* ) \
+    || "$(env_val IMAGE_TAG)" =~ ^([2-9]|[1-9][0-9]+)\. ]] || return 0
+  die "cannot go back from ${CURRENT} to ${TARGET}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+}
+refuse_return_to_1x
 
 # The repository this install runs (a private mirror, or a distribution's own images).
 _repo="$(env_val PIPESHUB_IMAGE || true)"
@@ -433,6 +452,11 @@ take_upgrade_lock
 # Looked at with the lock held: a restore that began meanwhile cannot be missed.
 [[ ! -e "$SCRIPT_DIR/.restore-incomplete" ]] \
   || die "a restore did not finish; run scripts/pipeshub-backup.sh restore <backup> --overwrite first"
+# An upgrade to 2.x can have finished while this one waited for an answer.
+refuse_return_to_1x
+_now="$(env_val IMAGE_TAG)"
+[[ "$_now" == "$CURRENT" ]] || die "another run changed the version from ${CURRENT} to ${_now} while this one waited. This run changed nothing; start it again."
+record_current "$CURRENT"
 
 restore_env() {
   write_env_file "$ENV_FILE" <"${ENV_FILE}.before-rollback" && rm -f "${ENV_FILE}.before-rollback" \
