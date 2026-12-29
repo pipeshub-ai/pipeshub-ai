@@ -54,6 +54,7 @@ __all__ = [
     "nodes_in_org",
     "repo_names",
     "resolve_symbol",
+    "symbols_only_in_scope",
 ]
 
 TEST_ROLE = "test"
@@ -942,7 +943,8 @@ async def get_record_roles(
                 yield key, row
 
     out = {key: row["fileRole"] for key, row in in_org(rows) if row.get("fileRole")}
-    rest = [k for k in ids if out.get(k) != GENERATED_ROLE]
+    # A test file keeps its role: the test filter (``include_tests``) reads it, and a generated test is still a test.
+    rest = [k for k in ids if out.get(k) not in (GENERATED_ROLE, TEST_ROLE)]
     if rest:
         reasons = await graph_provider.get_nodes_by_field_in(
             collection=_RECORDS, field_name="_key", field_values=rest, return_fields=["_key", "orgId", "reason"],
@@ -1009,6 +1011,23 @@ async def _record_in_connector(
 # files, FILE_TYPE_NOT_SUPPORTED, SKIPPED, PASSWORD_PROTECTED, EMPTY) hide nothing any search mode could find.
 NOT_INDEXED = sorted(s.value for s in (ProgressStatus.NOT_STARTED, ProgressStatus.QUEUED, ProgressStatus.IN_PROGRESS,
                                         ProgressStatus.PAUSED, ProgressStatus.FAILED))
+
+
+async def symbols_only_in_scope(
+    graph_provider: IGraphDBProvider, org_id: str, connector_id: str, groups: set[str] | None,
+) -> bool:
+    """Whether a code record in scope is generated code indexed for navigation only: its text is in no unit, so a keyword
+    miss proves nothing. One existence query; any doubt is a yes."""
+    try:
+        return await graph_provider.has_nodes_by_filters(
+            collection=_RECORDS,
+            filters={"orgId": org_id, "connectorId": connector_id, "recordType": RecordTypes.CODE_FILE.value,
+                     "reason": GENERATED_SYMBOLS_ONLY},
+            in_filters={"recordGroupId": sorted(groups)} if groups else {},
+        )
+    except Exception:
+        logger.warning("the symbols-only check failed", exc_info=True)
+        return True
 
 
 async def indexing_behind(

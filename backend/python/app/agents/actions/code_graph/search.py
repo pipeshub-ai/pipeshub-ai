@@ -44,6 +44,7 @@ from .ops import (
     indexing_behind,
     name_repos_of_shared_paths,
     repo_names,
+    symbols_only_in_scope,
 )
 from .query import files_by_pattern, path_matches
 from .read import _outer_spans
@@ -308,6 +309,7 @@ async def _by_external(
             blocks.append({**row, "externalRefs": refs})
     blocks, hidden = await _in_scope(graph_provider, org_id, blocks, path,
                                      include_tests=include_tests, access=access)
+    blocks.sort(key=lambda b: bool(b.get("generated")))  # hand-written callers first, file order within each (a stable sort)
     out: dict[str, Any] = {
         "mode": "external",
         "connector_id": connector_id,
@@ -393,6 +395,8 @@ async def _by_index(
     if await indexing_behind(graph_provider, org_id, connector_id, groups):
         reasons.append("Some files here are synced but not indexed yet (or failed to index), so the keyword "
                        "index doesn't hold them.")
+    if await symbols_only_in_scope(graph_provider, org_id, connector_id, groups):
+        reasons.append("Generated files here are indexed for code navigation only, so the keyword index doesn't hold them.")
     if partial:
         reasons.append(partial)
     if not whole:
