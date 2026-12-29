@@ -267,7 +267,14 @@ env_lines() { # args: awk-program [tag] -> runs it on .env with "assigns" set to
       c = substr(v, 1, 1); if ((c == "\047" || c == "\"") && !closes(substr(v, 2), c)) q = c }
     '"$1" "$ENV_FILE"
 }
-env_val() { env_lines 'assigns == "'"$1"'" { val = v } END { print val }' | tr -d "\r\"'"; }
+env_val() { # args: KEY -> its last value without quotes, or a comment after it
+  env_lines 'assigns == "'"$1"'" { val = v }
+    END {
+      c = substr(val, 1, 1)
+      if (c == "\"" || c == "\047") { val = substr(val, 2); sub(c ".*", "", val) } else { sub(/[ \t]+#.*/, "", val); sub(/[ \t\r]+$/, "", val) }
+      print val
+    }' | tr -d "\r\"'"
+}
 
 CURRENT="$(env_val IMAGE_TAG)"
 [[ -n "$CURRENT" ]] || die "IMAGE_TAG is not set in $ENV_FILE"
@@ -447,6 +454,8 @@ take_upgrade_lock
   || die "a restore did not finish; run scripts/pipeshub-backup.sh restore <backup> --overwrite first"
 # An upgrade to 2.x can have finished while this one waited for an answer.
 refuse_return_to_1x
+_now="$(env_val IMAGE_TAG)"
+[[ "$_now" == "$CURRENT" ]] || die "another run changed the version from ${CURRENT} to ${_now} while this one waited. This run changed nothing; start it again."
 record_current "$CURRENT"
 
 restore_env() {

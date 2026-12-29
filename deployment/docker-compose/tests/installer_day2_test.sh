@@ -1321,7 +1321,7 @@ for on in 1.3.0 "'1.3.0'" slim; do
   rb "$work" 1.2.0; check_exact "an install on $on whose data is from 1.x goes back within 1.x" "$rc $(val "$work" IMAGE_TAG)" "0 1.2.0"
 done
 # An upgrade that stopped while it converted the data: .env does not name the new Qdrant yet, only that 2.x began.
-work="$TMP_ROOT/back-rb-half"; rollback_install "$work"; printf 'IMAGE_TAG=slim\nPIPESHUB_DATA_2X=true\n' >"$work/.env"
+work="$TMP_ROOT/back-rb-half"; rollback_install "$work"; printf 'IMAGE_TAG=slim # rolling\nPIPESHUB_DATA_2X=true # by 2.x\n' >"$work/.env"
 before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rb "$work" 1.2.0; back_refused "rollback.sh after a conversion that stopped part way" "$work"
 work="$TMP_ROOT/back-inner-half"; new_install "$work" slim; UP_FAILS=1 run_in "$work" --yes
 check_exact "a first start that fails has marked the data" "$rc $(val "$work" PIPESHUB_DATA_2X) $(val "$work" QDRANT_STORAGE_VERSION)" "1 true "
@@ -1333,6 +1333,10 @@ work="$TMP_ROOT/back-race"; rollback_install "$work"; printf 'IMAGE_TAG=1.3.0\n'
 printf '#!/bin/sh\nprintf "IMAGE_TAG=2.0.0\\n" >"%s/.env"\n' "$work" >"$work/scripts/pipeshub-updater.sh"
 rb "$work" 1.2.0; before="$(state_sum "$work")"; back_refused "rollback.sh when an upgrade to 2.0 ends as it takes the lock" "$work"
 check_exact "leaving the upgraded version" "$(val "$work" IMAGE_TAG) $(cat "$work/.pipeshub-release")" "2.0.0 v9.9.9"
+work="$TMP_ROOT/back-race-2x"; rollback_install "$work"; mkdir -p "$work/scripts"; : >"$DOCKER_LOG"
+printf '#!/bin/sh\nprintf "IMAGE_TAG=9.9.10\\n" >"%s/.env"\n' "$work" >"$work/scripts/pipeshub-updater.sh"
+rb "$work" 8.0.0; check "an upgrade within 2.x that ends as it takes the lock stops the rollback too" "$rc:$out" "changed the version from 9.9.9 to 9.9.10"
+check_exact "leaving that version, and no history" "$(val "$work" IMAGE_TAG) $(cat "$work/.pipeshub-release" "$work/.pipeshub-image-history" 2>/dev/null)$(grep -c ' up ' "$DOCKER_LOG")" "9.9.10 v9.9.90"
 for on in 2.0.0 2.0.0-rc.1-slim slim 1.3.0; do
   work="$TMP_ROOT/back-inner-$on"; new_install "$work" "$on"
   [[ "$on" == 2.* ]] || echo "$opened_by_2x" >>"$work/.env"

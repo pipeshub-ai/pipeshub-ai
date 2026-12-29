@@ -340,7 +340,8 @@ B="$HOME/pipeshub-1.x-backup"
 (
   set -e
   I="$PWD"
-  ls "$B/files/.env" "$B/project" "$B/volumes"
+  ls "$B/files/.env" "$B/project"
+  test -s "$B/volumes"
   [ ! -e "$I-2.x" ] || { echo "$I-2.x is in the way: move it"; exit 1; }
   for v in $(cat "$B/volumes"); do gzip -t "$B/$v.tar.gz"; done
   mkdir -p "$I-1.x"
@@ -357,7 +358,7 @@ B="$HOME/pipeshub-1.x-backup"
 )
 ```
 
-If it did not print `Restore complete`, correct what the last line says and run it again. If `~/pipeshub` is gone, only the last step is missing: `mv ~/pipeshub-1.x ~/pipeshub`. Until then some data can be from before the upgrade and some from after, so `.restore-incomplete` keeps the installer from starting PipesHub. Then look at the version in the restored folder:
+If it did not print `Restore complete`, correct what the last line says and run it again. If `~/pipeshub` is gone, only the last step is missing: `mv ~/pipeshub-1.x ~/pipeshub`. Until then some data can be from before the upgrade and some from after, so `.restore-incomplete` keeps the installer from starting PipesHub. If a database runs outside this install, restore its own backup now, before you start PipesHub. Then look at the version in the restored folder:
 
 ```bash
 cd ~/pipeshub
