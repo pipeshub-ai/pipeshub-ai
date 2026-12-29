@@ -101,6 +101,15 @@ async def test_a_failed_copy_shows_the_sentence_users_read_not_the_internal_reas
 
 
 @pytest.mark.asyncio
+async def test_a_copy_of_a_file_too_large_for_the_model_shows_the_same_advice() -> None:
+    from app.utils.user_errors import ENRICHMENT_TOO_LARGE
+    world = World(copies=1)
+    world.seed_state(ProgressStatus.FAILED, output=None, reason=ENRICHMENT_TOO_LARGE)
+    await _settle(world)
+    assert _row(world)["reason"] == ENRICHMENT_TOO_LARGE
+
+
+@pytest.mark.asyncio
 async def test_a_later_completed_outcome_settles_a_failed_kept_copy() -> None:
     world = World(copies=1)
     world.seed_state(ProgressStatus.FAILED, output=None)
