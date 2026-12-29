@@ -363,6 +363,8 @@ class _ItemNotes:
     # Files nobody could read the list of, whose holders were asked instead, with the sync that had stored a list of theirs
     # by then (`_list_stored_by_sync`).
     holders_asked: dict[str, object | None] = field(default_factory=dict)
+    # Files whose sharing Drive refused to who may read it, and whose holders are owed a check for it.
+    sharing_refused: set[str] = field(default_factory=set)
     # The groups of restricted drives already noted by `_add_group_mark`, which need no second write.
     groups_marked: set[tuple[str, str, str | None]] = field(default_factory=set)
 
@@ -1933,7 +1935,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # A My Drive item's list always names its owner, so an empty one is not a list either: only a shared drive
         # item answers its readers with no entries. Taken as the fallback for a stored item, it kept a just-removed
         # grant; a new item has nothing stored to keep, so it still gets the reader's grant.
-        # shortcut: a refusal (403) from such a user is still taken as ordinary, upgrade if one is seen to hide a revoke.
+        # A refusal (403) from such a user is taken as the fallback too: `_read_item_access` asks the owner, or has the holders asked.
         if not permissions and not source_entries and (can_share or (item_is_stored and not (is_drive or item_drive_id))):
             raise _EmptyPermissionList(
                 f"Empty permission list for {resource_id}, from a user who can share it or for a stored My Drive item"
@@ -5247,6 +5249,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             except Exception as e:
                 log_skipped_part(self.logger, e, f"Error processing item in generator: {e}")
                 continue
+        await self._list_refused_sharing()
 
     async def _handle_record_updates(self, record_update: RecordUpdate) -> None:
         """Handle different types of record updates (new, updated, deleted)."""

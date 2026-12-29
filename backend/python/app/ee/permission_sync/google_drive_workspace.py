@@ -173,6 +173,8 @@ EMPTY_LIST_RUNS_SYNC_POINT_KEY = "empty_permission_list_runs"
 HOLDER_RECHECK_SYNC_POINT_KEY = "drive_holder_recheck"
 # The kind of a listed check that a drive's round of questions left (`_ask_who_still_opens`): it keeps the round's rule.
 ASKED_AS_IN_ROUND = "round"
+# The kind of a check of an item whose sharing Drive refused to everybody asked who may read it (`_list_refused_sharing`).
+SHARING_REFUSED = "sharing"
 # Before the person of a listed check whose own grant could not be written, with the failed runs in a row: "=0=person".
 OWED_GRANT = "="
 # Items filed nowhere until their folder is known again: id -> its drive and who else to read it as (`_owe_place`).
@@ -1686,6 +1688,35 @@ class GoogleDriveWorkspacePermissionsMixin:
                 point = await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}
             self._owed_after_move = {str(x) for x in point.get("items") or [] if str(x).endswith(":moved")}
 
+    def _sharing_known(self, file_id: str) -> bool:
+        """Whether somebody read this file's list in this run, stored or not."""
+        return file_id in self._notes.sharing_read or file_id in self._notes.sharing_not_stored
+
+    async def _note_refused_sharing(self, file_id: str) -> None:
+        """Owe a check of all who hold a grant on this file: Drive refused its sharing to who may read it. A sync lists
+        the checks of a page together (`_list_refused_sharing`), a re-index each at once. The token keeps a check that is
+        answered meanwhile from taking this one off the list."""
+        if file_id in self._notes.sharing_refused:
+            return
+        entry = self._checks_to_list[file_id] = f"{file_id}::{secrets.token_hex(4)}:{SHARING_REFUSED}"
+        if self._notes is not self._sync_notes:
+            await self._change_owed_checks(owed={entry})
+        self._notes.sharing_refused.add(file_id)
+
+    async def _list_refused_sharing(self) -> None:
+        """List the checks noted while a page was read, in one write before its checkpoint. When that fails, their files
+        are read again by id, or the page is."""
+        noted = {f: e for f, e in self._checks_to_list.items() if f in self._sync_notes.sharing_refused}
+        if not noted:
+            return
+        try:
+            await self._change_owed_checks(owed=set(noted.values()))
+        except Exception as e:
+            if (failed := _failed_items.get()) is None:
+                raise
+            self.logger.warning(f"The checks owed for {len(noted)} item(s) could not be listed ({type(e).__name__})")
+            failed.update(noted)
+
     async def _checks_owed_at_start(self) -> frozenset[str]:
         """The checks owed before this run reads any list. Unknown is none: each is then asked about."""
         try:
@@ -1710,10 +1741,15 @@ class GoogleDriveWorkspacePermissionsMixin:
         items = [str(x) for x in ((await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}).get("items") or [])]
         answered: set[str] = set()
         again: set[str] = set()
-        for entry in dict.fromkeys([*items, *self._checks_to_list.values()]):
+        questions = 0
+        entries = list(dict.fromkeys([*items, *self._checks_to_list.values()]))
+        # In no order, and last: those the run has no questions left for are not the same ones each time.
+        late = [x for x in entries if x.endswith(f":{SHARING_REFUSED}")]
+        secrets.SystemRandom().shuffle(late)
+        for entry in [*(x for x in entries if not x.endswith(f":{SHARING_REFUSED}")), *late]:
             file_id, _, rest = entry.partition(":")
             reader_email, _, kind = rest.partition(":")
-            runs, owed_to = 0, None
+            runs, owed_to, named = 0, None, None
             if reader_email.startswith(OWED_GRANT):
                 failed, owed_to = reader_email[1:].split(OWED_GRANT, 1)
                 runs, reader_email = int(failed), ""
@@ -1727,12 +1763,20 @@ class GoogleDriveWorkspacePermissionsMixin:
                 # A list read and stored in this run is newer than what was asked before the run. One that came to be owed
                 # in the run may know more than the list, so it is still asked about.
                 settled = not changed_drive and entry in self._owed_at_start and file_id in self._notes.sharing_read
+                if kind.endswith(f":{SHARING_REFUSED}"):
+                    settled = file_id in self._notes.sharing_read  # somebody else read the list in this run
+                    if record is not None and not settled:
+                        if questions >= HOLDER_QUESTIONS_A_RUN:
+                            continue  # it stays listed
+                        # Only who holds a grant on the item itself: asking the others could take nothing away.
+                        named = await self.data_entities_processor.get_roles_on_record(record.id)
+                        questions += len(named[0]) + AUDIENCE_PROBES * len(named[1])
                 if kind == ASKED_AS_IN_ROUND:
                     if record is not None and not settled:
                         await self._ask_holders_again(record)
                 elif record is not None and not settled and (not changed_drive or not_stored):
                     await self._drop_grants_of_people_who_cannot_open(
-                        record, self._holder_sources, skip_email=None if not_stored else reader_email or None
+                        record, self._holder_sources, skip_email=None if not_stored else reader_email or None, named=named
                     )
                 elif record is not None and changed_drive and file_id not in self._notes.sharing_read:  # its grants are the list read
                     await self._settle_moved_item(record, met_by=reader_email or None, owed_to=owed_to)
@@ -1744,8 +1788,9 @@ class GoogleDriveWorkspacePermissionsMixin:
                     answered.add(entry)
                     if runs + 1 < MAX_HELD_RUNS:
                         again.add(f"{file_id}:{OWED_GRANT}{runs + 1}{OWED_GRANT}{owed_to}:moved")
-        if answered:
-            await self._change_owed_checks(owed=again, answered=answered)
+        owed = again | (set(self._checks_to_list.values()) - answered)  # one noted outside a page is not listed yet
+        if answered or owed:
+            await self._change_owed_checks(owed=owed, answered=answered)
 
     async def _ask_holders_again(self, record: Record) -> None:
         """The questions of `_ask_who_still_opens` about one item, for all its holders. Raises while one has no answer."""
@@ -1782,6 +1827,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         *,
         only: AppUser | None = None,
         skip_email: str | None = None,
+        named: tuple[dict[str, str], dict[str, str]] | None = None,
     ) -> None:
         """Remove the grant of each synced user the graph says can open the record (``only``: that user) who Drive
         says cannot: files.get answers 404 notFound when "the user doesn't have read access to a file, or the file
@@ -1796,10 +1842,12 @@ class GoogleDriveWorkspacePermissionsMixin:
         other domains it may reach only show it is still open.
         With ``only`` the groups asked about are that user's, and when that user still opens the item (perhaps through a
         share of their own) up to AUDIENCE_PROBES of the group's other members are asked too; otherwise up to
-        AUDIENCE_PROBES members of each group, picked at random. A refusal or other error on a member's check decides
-        nothing: a group whose asked members all failed to answer is undecided. Every holder and group is tried; then
-        the first failure, or an undecided group, raises, so the item, change or parked item is read again rather than
-        taken as kept. A group the directory will not list keeps its grant.
+        AUDIENCE_PROBES members of each group, picked at random. With ``named`` (as `get_roles_on_record` answers) only
+        those people and groups are asked about. A person whom Google refuses the item loses their own grant like one
+        who gets the 404. For a group, a refusal or other error on a member's check decides nothing: a group whose asked
+        members all failed to answer is undecided. Every holder and group is tried; then the first failure, or an
+        undecided group, raises, so the item, change or parked item is read again rather than taken as kept. A group the
+        directory will not list keeps its grant.
 
         shortcut: a holder outside this deployment's synced users (an external collaborator) cannot be asked and keeps
         their grant; ask through another source if one appears. A group none of whose asked members is cut off keeps
@@ -1818,6 +1866,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 or (only is not None and email != only.email.lower())
                 or email not in synced
                 or email not in by_email
+                or (named is not None and email not in named[0])
             ):
                 continue
             try:
@@ -1845,7 +1894,7 @@ class GoogleDriveWorkspacePermissionsMixin:
 
         for group in groups:
             group_id = group.source_user_group_id
-            if not group_id:
+            if not group_id or (named is not None and group_id not in named[1]):
                 continue
             if _is_audience_group(group_id):
                 # An audience (a discoverable share): the people it always holds decide, those of other domains it
@@ -3008,6 +3057,20 @@ class GoogleDriveWorkspacePermissionsMixin:
                     if read is None:
                         raise
                     new_permissions, is_fallback_permissions, individually_shared_emails = read
+            if (
+                list_read and is_fallback_permissions and existing_record is not None and not item_drive_id
+                and (metadata.get("capabilities") or {}).get("canShare") and not self._sharing_known(file_id)
+            ):
+                # Refused, though Drive says that this reader may share it: its owner can always read the list.
+                try:
+                    read = await self._permissions_as_owner(file_id, metadata, user_email, limited_access=limited_access)
+                except ReindexSuperseded:
+                    raise
+                except Exception as e:
+                    read = None  # its holders are asked below
+                    self.logger.debug(f"The owner of item {file_id} could not read its sharing: {_failure_summary(e)}")
+                if read is not None:
+                    new_permissions, is_fallback_permissions, individually_shared_emails = read
             if list_read and not is_fallback_permissions:  # a new item may have been counted too
                 await self._forget_empty_list_runs(file_id)
             member_reads_through_drive = keeps_own_grant = False
@@ -3070,9 +3133,20 @@ class GoogleDriveWorkspacePermissionsMixin:
                     return changes_drive, changes_drive or (existing_record.id not in self._holders_checked and (
                         folder_unknown if item_drive_id else not owner_emails & await self._synced_user_emails()))
 
+                asks_holders = existing_record is not None and (await holders_to_ask())[1]
+                # Somebody who may read its sharing (the reader, or a member of its drive asked instead) was refused it:
+                # what is stored may be out of date, and nothing reports the item again. Its holders are asked at the end
+                # of the run.
+                refused = (
+                    existing_record is not None and not asks_holders and existing_record.id not in self._holders_checked
+                    and (reader_lists or (in_scope and bool(await self._drive_sharing_readers(item_drive_id))))
+                    and not self._sharing_known(file_id)
+                )
                 # Noted before the first write, which may be refused.
-                if existing_record is not None and (await holders_to_ask())[1]:
+                if asks_holders or refused:
                     self._notes.holders_asked[file_id] = self._list_stored_by_sync(file_id)
+                if refused:
+                    await self._note_refused_sharing(file_id)
                 if limited_access:
                     # Its own metadata says it inherits nothing, whatever the list held. Its stored grants stay:
                     # on a shared drive item they are its own (what it inherits is not stored on it), and a writer
@@ -3145,7 +3219,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                         # so one undecided answer does not hold the reader's feed.
                         try:
                             # Someone read its list in this run, stored or not: who can't be asked may be on it.
-                            list_read = file_id in self._notes.sharing_read or file_id in self._notes.sharing_not_stored
+                            list_read = self._sharing_known(file_id)
                             if changes_drive or (not item_drive_id and not list_read and await self._settles_stored_grants()):
                                 known = user_email if reader_opens else None
                                 if changes_drive:
