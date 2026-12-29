@@ -160,3 +160,14 @@ def test_a_module_nested_in_a_class_reads_its_own_mixins() -> None:
     parsed = parse_code(b"class Outer\n  module Inner\n    include Helpers\n  end\nend\n", "ruby")
     owners = [(parsed.symbols[f.from_symbol].name, f.to_name) for f in parsed.pending if f.relation == IMPLEMENTS]
     assert owners == [("Inner", "Helpers")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mixins", [b"  include Finders\n  extend Finders\n", b"  extend Finders\n  include Finders\n"],
+                         ids=["include-first", "extend-first"])
+async def test_a_module_both_included_and_extended_keeps_its_overrides(graph, index_file, mixins) -> None:
+    """The `extend` writes the same IMPLEMENTS edge as the `include`: the instance side still overrides (review)."""
+    await index_file("f", "lib/finders.rb", b"module Finders\n  def find; end\nend\n", "ruby")
+    await index_file("w", "app/w.rb", b"class W\n" + mixins + b"  def find; end\nend\n", "ruby")
+    await _build(graph)
+    assert _targets(graph, OVERRIDES, "app/w.rb") == {"lib/finders.rb::method:Finders.find"}

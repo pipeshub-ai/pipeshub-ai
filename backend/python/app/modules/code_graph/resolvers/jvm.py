@@ -47,30 +47,34 @@ def package_types(index: SymbolIndex, file_path: str, name: str, qualifier: str 
     key = _package_key(file_path)
     table = index.type_table_by_record[index.record_by_file[file_path] or ""] or {}
     imported = table.get(f"{kotlin.IMPORTED}{name}")
-    if imported is not None and f"{imported.replace('.', '/')}/" != key:
-        return []   # Kotlin: an explicit import of another package's type beats the package
+    if imported is not None and imported.replace(".", "/") != f"{key}{name}":
+        return []   # Kotlin: an explicit import of another type (another package's, or `Other as Name`) beats the package
     if qualifier is not None:
         outer = qualifier[:-len(name) - 1] if qualifier.endswith(f".{name}") else ""
     else:
         outer = table.get(f"{kotlin.QUALIFIED}{name}")
         if outer == "":
             return []   # written several ways in the file
-    enclosing = outer.rpartition(".")[2] if outer else None
-    if enclosing and enclosing[:1].islower():
-        if f"{outer.replace('.', '/')}/" != key:
-            return []
-        enclosing = None
+    # `com.acme.Holder.Builder`: the package (lowercase segments, which must be this one), then the enclosing types.
+    segments = outer.split(".") if outer else []
+    package = [s for s in segments if s[:1].islower()]
+    enclosing = segments[len(package):]
+    if package and (segments[:len(package)] != package or "/".join(package) + "/" != key):
+        return []
     found = [cid for cid in index.type_candidates(name)
              if (row := index.rows[cid]) is not None and row.file_path.endswith(_JVM) and _package_key(row.file_path) == key
-             and _enclosing_name(index, row.parent_block_id) == enclosing]
+             and _enclosing_names(index, row.parent_block_id) == enclosing]
     own = [cid for cid in found if not in_other_module(file_path, index.rows[cid].file_path)]
     return own if len(found) > 1 and own else found
 
 
-def _enclosing_name(index: SymbolIndex, parent: str | None) -> str | None:
-    """The name of the type a type is nested in, None for a top-level one."""
-    row = index.rows[parent] if parent and parent in index.type_blocks else None
-    return row.name if row is not None else None
+def _enclosing_names(index: SymbolIndex, parent: str | None) -> list[str]:
+    """The names of the types a type is nested in, outermost first; none for a top-level one."""
+    names: list[str] = []
+    while parent and parent in index.type_blocks and (row := index.rows[parent]) is not None:
+        names.insert(0, row.name or "")
+        parent = row.parent_block_id
+    return names
 
 
 def in_other_module(file_path: str, other: str) -> bool:

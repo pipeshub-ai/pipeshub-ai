@@ -34,6 +34,7 @@ from app.modules.code_graph.import_resolution import ImportResolution
 from app.modules.code_graph.module_refs import (
     INCLUDES_CHANGED_PREFIX,
     MODULE_PREFIX,
+    module_ref,
     module_refs_of_path,
 )
 from app.modules.code_graph.repo_globals import take_repo_globals
@@ -735,8 +736,9 @@ class _Builder:
         self._impl_names: _ImplNames | None = None
         # Edges this builder wrote on behalf of a type (an impl in one file naming a type of another): see ``resolve_rest``.
         self.owner_sourced: set[tuple[str, str, str]] = set()
-        # Heritage edges from a Ruby `extend M`: no OVERRIDES are derived from them.
+        # Heritage edges from a Ruby `extend M` only (not also an `include M`): no OVERRIDES are derived from them.
         self.singleton_mixins: set[tuple[str, str, str]] = set()
+        self._instance_heritage: set[tuple[str, str, str]] = set()
         self._impl_owners: dict[str, str | None] = {}
         self._impls_of_type: dict[str, list[str]] = {}
         self._py_classes: dict[str, list[str]] | None = None
@@ -1373,8 +1375,12 @@ class _Builder:
                 confidence=confidence, line=fact.get("line"), resolution=resolution,
                 context=fact.get("context"),
             )
-            if fact.get("context") == SINGLETON_MIXIN:
-                self.singleton_mixins.add((source, self._block_key(target), heritage))
+            key = (source, self._block_key(target), heritage)
+            if fact.get("context") != SINGLETON_MIXIN:
+                self._instance_heritage.add(key)
+                self.singleton_mixins.discard(key)
+            elif key not in self._instance_heritage:
+                self.singleton_mixins.add(key)
             if source != self._source_key(block_id, fact):
                 # Written from an owner's point of view: any other file's impl of the same type may write this very edge, so
                 # which fact's data it keeps depends on the order the files are resolved in (see ``claim_owner_edges``).
@@ -3107,22 +3113,41 @@ class _Builder:
                 singleton = STATIC in row.modifiers
                 break
             row = self.index.rows[row.parent_block_id] if row.parent_block_id else None
-        seen: set[tuple[str, bool]] = set()
-        queue = [(owner, False)]   # (container, reached through a mixin: only its instance methods count)
-        while queue:
-            current, mixed = queue.pop(0)
-            if (current, mixed) in seen:
-                continue
-            seen.add((current, mixed))
-            found = self.index.method_index[(current, method_name)] or self._method_by_owner_name(current, method_name)
-            if found and not (mixed and STATIC in self.index.rows[found].modifiers):
-                return found
-            for base, via in self._ruby_bases(current):
-                if via == "inherit" or (via == "include" and (mixed or not singleton)):
-                    queue.append((base, mixed or via == "include"))
-                elif via == "extend" and singleton and not mixed:
-                    queue.append((base, True))
+        for container, mixed in self._ruby_ancestors(owner, singleton=singleton):
+            for found in self._ruby_methods_named(container, method_name):
+                if not (mixed and STATIC in self.index.rows[found].modifiers):
+                    return found
         return None
+
+    def _ruby_ancestors(self, owner: str, *, singleton: bool) -> Iterator[tuple[str, bool]]:
+        """Where Ruby looks a method up from *owner*, nearest first, as (container, reached through a mixin: only its
+        instance methods count) pairs. Each container is all blocks of its constant (a class reopened in another
+        file). The instance side: the class, its `include`d modules (the last one first, each followed by its own
+        includes), then the superclass's side. The singleton side: the same with `extend`ed modules."""
+        seen: set[tuple[str, bool]] = set()
+
+        def visit(container: str, *, mixed: bool) -> Iterator[tuple[str, bool]]:
+            parts = [part for part in self._ruby_parts(container) if (part, mixed) not in seen]
+            seen.update((part, mixed) for part in parts)
+            yield from ((part, mixed) for part in parts)
+            bases = [base for part in parts for base in self._ruby_bases(part)]
+            mixin = "include" if mixed or not singleton else "extend"
+            for base, via in reversed(bases):
+                if via == mixin:
+                    yield from visit(base, mixed=True)
+            for base, via in bases:
+                if via == "inherit" and not mixed:
+                    yield from visit(base, mixed=False)
+
+        return visit(owner, mixed=False)
+
+    def _ruby_parts(self, block_id: str) -> list[str]:
+        """*block_id* and the other blocks of its constant (`class Admin::User` reopened in another file), of its kind:
+        a same-named module elsewhere in the repo is another program's, as Ruby allows only one of them."""
+        path = self._ruby_path(block_id)
+        others = self._ruby_constant(block_id, "::" + path.replace(".", "::"), self._family_of(block_id)) if path else []
+        kind = self._kind(block_id)
+        return [block_id, *(cid for cid in others if cid != block_id and self._kind(cid) == kind)]
 
     def _ruby_constant(self, block_id: str, written: str, family: str | None) -> list[str]:
         """The blocks of the class or module the constant *written* names from *block_id*, by Ruby's lookup: under
@@ -3175,34 +3200,28 @@ class _Builder:
         method of it or a superclass, any method of a module (`module_function`, `extend self`: calling a plain
         instance method on a module fails, so working code means one of those), or an `extend`ed module's instance
         method. An `include`d module gives instance methods only, so it is not walked."""
-        seen: set[tuple[str, bool]] = set()
-        queue = [(owner, False)]   # (container, reached through `extend`: only its instance methods count)
-        while queue:
-            current, mixed = queue.pop(0)
-            if (current, mixed) in seen:
-                continue
-            seen.add((current, mixed))
-            module = not mixed and current == owner and self._kind(current) == "module"
-            for found in self._ruby_methods_named(current, method_name):
-                if (STATIC in self.index.rows[found].modifiers) != mixed or module:
+        own = set(self._ruby_parts(owner)) if self._kind(owner) == "module" else set()
+        for container, mixed in self._ruby_ancestors(owner, singleton=True):
+            for found in self._ruby_methods_named(container, method_name):
+                if (STATIC in self.index.rows[found].modifiers) != mixed or container in own:
                     return found
-            for base, via in self._ruby_bases(current):
-                if via in ("inherit", "extend") and not mixed:
-                    queue.append((base, via == "extend"))
         return None
 
     def _ruby_instance_method(self, owner: str, method_name: str) -> str | None:
-        """*method_name* on an instance of *owner* (`u = User.new; u.m`): its own or an inherited instance method, never
-        a `def self.` one (NoMethodError on an instance), even when `method_index` keeps that one for the name."""
-        own = next((m for m in self._ruby_methods_named(owner, method_name)
-                    if STATIC not in self.index.rows[m].modifiers), None)
-        found = own or self._resolve_self_method(owner, method_name)
-        return found if found and STATIC not in self.index.rows[found].modifiers else None
+        """*method_name* on an instance of *owner* (`u = User.new; u.m`): its own, an inherited or an `include`d
+        instance method, never a `def self.` one or an `extend`ed module's (NoMethodError on an instance)."""
+        for container, _mixed in self._ruby_ancestors(owner, singleton=False):
+            for found in self._ruby_methods_named(container, method_name):
+                if STATIC not in self.index.rows[found].modifiers:
+                    return found
+        return None
 
     def _ruby_methods_named(self, owner: str, method_name: str) -> Iterator[str]:
         """Every method *method_name* of *owner*: `method_index` keeps one per name, and a class may define both
-        `def active` and `def self.active`. The others are only looked for when the first one does not serve."""
-        first = self.index.method_index[(owner, method_name)] or self._method_by_owner_name(owner, method_name)
+        `def active` and `def self.active`. The others are only looked for when the first one does not serve.
+        Not `_method_by_owner_name`: Ruby defines methods in the body, and its `User.foo` path match would take a
+        top-level `User` for an `Admin::User` (a reopened class's other blocks are `_ruby_parts`)."""
+        first = self.index.method_index[(owner, method_name)]
         if first:
             yield first
         yield from (cid for cid in self.index.candidates(method_name)
@@ -4238,9 +4257,10 @@ def _go_package_importers(index: SymbolIndex, imports: ImportResolution, touched
     """The records importing the package of a touched non-test Go file, by its exact import path: a file added to a
     package owes each importer an IMPORTS_FROM edge, and the importer names the package (`module:example.com/app/store`),
     never the file. A body edit selects no more: the package's importers already point into the file."""
-    wanted = {MODULE_PREFIX + import_path for record_id in touched or ()
+    # As the projection writes the importer's name (`module_ref`: a root module `example.com` is `module:example/com`).
+    wanted = {ref for record_id in touched or ()
               if (file_path := index.file_by_record[record_id] or "").endswith(".go")
-              for import_path in imports.go_import_paths(file_path)}
+              for import_path in imports.go_import_paths(file_path) if (ref := module_ref(import_path, file_path))}
     if not wanted:
         return set()
     return {record_id for record_id, names in index.referenced_names_by_record.items()

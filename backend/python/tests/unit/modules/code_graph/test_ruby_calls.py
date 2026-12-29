@@ -286,3 +286,63 @@ async def test_a_bare_name_the_chain_misses_counts_unresolved_or_external(graph,
     result = await build_code_graph_edges(graph_provider=graph, facts_source=graph, org_id=ORG_ID,
                                           record_group_id=GROUP_ID)
     assert (result.unresolved, result.external_refs) == (one[0] - 1, one[1] + 2)
+
+
+def test_a_hash_value_and_a_keyword_default_are_calls_and_a_default_binds_nothing() -> None:
+    """`{key: helper}` and `{helper => 1}` evaluate `helper`; `def f(x = helper())` binds only `x`, so the body's
+    `helper` is still a call (review)."""
+    assert _bare(b"class H\n  def f\n    {key: helper}\n  end\nend\n") == {"helper"}
+    assert _bare(b"class H\n  def f\n    {helper => 1}\n  end\nend\n") == {"helper"}
+    calls = [(f.to_name, f.line) for f in parse_code(b"class A\n  def f(x = helper())\n    helper\n    x\n  end\nend\n",
+                                                     "ruby").pending if f.relation == CALLS and not f.is_member_call]
+    assert ("helper", 3) in calls and "x" not in {name for name, _ in calls}
+
+
+@pytest.mark.asyncio
+async def test_a_top_level_constructor_is_the_top_level_class(graph, index_file) -> None:
+    """`::Top.new` inside `module N` (which has its own `Top`) is the top-level Top; `Top.new` is N::Top (review)."""
+    await index_file("t", "lib/top.rb", b"class Top\nend\n", "ruby")
+    await index_file("n", "lib/n/top.rb", b"module N\n  class Top\n  end\nend\n", "ruby")
+    await index_file("a", "lib/n/a.rb", b"module N\n  class A\n    def f\n      ::Top.new\n    end\n  end\nend\n", "ruby")
+    await index_file("b", "lib/n/b.rb", b"module N\n  class B\n    def f\n      Top.new\n    end\n  end\nend\n", "ruby")
+    await index_file("c", "lib/c.rb", b"class C\n  def f\n    ::Logger.new\n  end\nend\n", "ruby")
+    await _build(graph)
+    assert _targets(graph, CALLS, "lib/n/a.rb") == {"lib/top.rb::class:Top"}
+    assert _targets(graph, CALLS, "lib/n/b.rb") == {"lib/n/top.rb::class:N.Top"}
+    assert _targets(graph, CALLS, "lib/c.rb") == set()
+
+
+@pytest.mark.asyncio
+async def test_a_bare_call_reaches_a_method_of_the_class_reopened_in_another_file(graph, index_file) -> None:
+    await index_file("a", "lib/a.rb", b"module Admin\n  class User\n    def foo; end\n  end\nend\n", "ruby")
+    await index_file("b", "lib/b.rb", b"class Admin::User\n  def bar\n    foo\n  end\nend\n", "ruby")
+    await index_file("o", "lib/o.rb", b"class User\n  def foo; end\nend\n", "ruby")
+    await _build(graph)
+    assert _targets(graph, CALLS, "lib/b.rb") == {"lib/a.rb::method:Admin.User.foo"}
+
+
+@pytest.mark.asyncio
+async def test_mixins_are_searched_in_ruby_s_ancestor_order(graph, index_file) -> None:
+    """`class C < B; include M1; include M2`: C, M2, M1, then B. Class-level: `extend` likewise (review)."""
+    await index_file("b", "lib/b.rb", b"class B\n  def f; end\n  def self.g; end\nend\n", "ruby")
+    await index_file("m1", "lib/m1.rb", b"module M1\n  def f; end\n  def g; end\nend\n", "ruby")
+    await index_file("m2", "lib/m2.rb", b"module M2\n  def f; end\n  def g; end\nend\n", "ruby")
+    await index_file("c", "lib/c.rb", b"class C < B\n  include M1\n  include M2\n  def run\n    f\n  end\nend\n", "ruby")
+    await index_file("d", "lib/d.rb", b"class D < B\n  extend M1\n  extend M2\nend\n", "ruby")
+    await index_file("u", "lib/u.rb", b"class U\n  def run\n    D.g\n  end\nend\n", "ruby")
+    await _build(graph)
+    assert _targets(graph, CALLS, "lib/c.rb") == {"lib/m2.rb::method:M2.f"}
+    assert _targets(graph, CALLS, "lib/u.rb") == {"lib/m2.rb::method:M2.g"}
+
+
+@pytest.mark.asyncio
+async def test_an_extended_module_s_includes_give_class_level_methods_and_never_instance_ones(graph, index_file) -> None:
+    """`module M; include N` extended by C: `C.f` is N#f. `extend M` alone gives an instance of C nothing (review)."""
+    await index_file("n", "lib/n.rb", b"module N\n  def f; end\nend\n", "ruby")
+    await index_file("m", "lib/m.rb", b"module M\n  include N\n  def h; end\nend\n", "ruby")
+    await index_file("c", "lib/c.rb", b"class C\n  extend M\nend\n", "ruby")
+    await index_file("u", "lib/u.rb", b"class U\n  def run\n    C.f\n  end\nend\n", "ruby")
+    await index_file("v", "lib/v.rb", b"class V\n  def run\n    c = C.new\n    c.h\n  end\nend\n", "ruby")
+    await _build(graph)
+    assert _targets(graph, CALLS, "lib/u.rb") == {"lib/n.rb::method:N.f"}
+    assert _targets(graph, CALLS, "lib/v.rb") == {"lib/c.rb::class:C"}

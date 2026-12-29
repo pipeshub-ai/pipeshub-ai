@@ -160,3 +160,19 @@ async def test_a_file_added_under_a_nested_module_reaches_its_importers(graph, i
     await _incremental(graph, {"s2"})
     assert _targets(graph, IMPORTS_FROM, "sub/cmd/main.go") == {"sub/x/s.go", "sub/x/extra.go"}
     await _same_as_full(graph)
+
+
+@pytest.mark.asyncio
+async def test_a_dotted_root_module_s_importer_is_selected(graph, index_file) -> None:
+    """A root module named `example.com` is stored as `module:example/com` (module_ref): the selection must look for
+    that name, or the importer misses the new file's edge until a full build (review)."""
+    await _world(graph, index_file, {
+        "r": ("app.go", b"package app\n\nfunc Root() {}\n"),
+        "c": ("cmd/c/main.go", b"package main\n\nimport \"example.com\"\n\nfunc main() { app.Root() }\n"),
+        "s": ("store/s.go", b"package store\n\nfunc S() {}\n"),
+        "d": ("cmd/d/main.go", b"package main\n\nimport \"example.com/store\"\n\nfunc main() { store.S() }\n")})
+    assert _targets(graph, IMPORTS_FROM, "cmd/c/main.go") == {"app.go"}
+    await index_file("r2", "extra.go", b"package app\n\nfunc Extra() {}\n", "go")
+    await _incremental(graph, {"r2"})
+    assert _targets(graph, IMPORTS_FROM, "cmd/c/main.go") == {"app.go", "extra.go"}
+    await _same_as_full(graph)

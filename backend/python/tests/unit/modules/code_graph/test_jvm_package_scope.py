@@ -94,8 +94,8 @@ async def test_a_match_in_another_module_is_inferred(graph, index_file) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("imports", "linked"), [
     (b"import org.lib.Config\n", False), (b"import org.lib.Other as Config\n", False),
-    (b"import org.lib.*\n", True), (b"import com.acme.Config\n", True),
-], ids=["explicit", "alias", "star", "own-package"])
+    (b"import org.lib.*\n", True), (b"import com.acme.Config\n", True), (b"import com.acme.Other as Config\n", False),
+], ids=["explicit", "alias", "star", "own-package", "own-package-alias"])
 async def test_a_kotlin_import_of_another_package_s_type_beats_the_package(graph, index_file, imports, linked) -> None:
     await _repo(index_file, {
         f"{KT}/Config.kt": b"package com.acme\n\nobject Config {\n    fun load() {}\n}\n",
@@ -324,3 +324,20 @@ def test_the_java_table_keeps_how_a_type_is_written(params, qualifier) -> None:
     _collect_type_table_java(_get_parser(cfg).parse(src).root_node, src, table, cfg)
     assert table.get("a") == "Builder"
     assert table.get(f"{kotlin.QUALIFIED}Builder") == qualifier
+
+
+@pytest.mark.asyncio
+async def test_a_nested_call_through_another_package_or_outer_chain_is_not_the_local_type(graph, index_file) -> None:
+    """`com.external.Holder.Builder.make()` and `Deep.Holder.Builder.make()` name no `Holder.Builder` of this package:
+    the whole qualifier (package, then each enclosing type) must match (review)."""
+    nested = b"  public static class Builder {\n    public static void make() {}\n  }\n}\n"
+    await _repo(index_file, {
+        "src/com/x/Holder.java": b"package com.x;\npublic class Holder {\n" + nested,
+        "src/com/x/Use.java": (b"package com.x;\npublic class Use {\n"
+                               b"  void f() { com.external.Holder.Builder.make(); Deep.Holder.Builder.make(); }\n}\n"),
+        "src/com/x/Use2.java": (b"package com.x;\npublic class Use2 {\n"
+                                b"  void f() { com.x.Holder.Builder.make(); }\n}\n"),
+    })
+    await _build(graph)
+    assert _targets(graph, CALLS, "src/com/x/Use.java") == set()
+    assert _targets(graph, CALLS, "src/com/x/Use2.java") == {"src/com/x/Holder.java::method:Holder.Builder.make"}
