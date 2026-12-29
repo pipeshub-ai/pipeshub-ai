@@ -57,6 +57,16 @@ def test_an_edge_takes_the_key_the_postgres_writer_gives_it() -> None:
     assert child.key[-1] == ""
 
 
+def test_a_link_reference_takes_the_key_the_link_writer_gives_it_and_an_unknown_kind_none() -> None:
+    def key(**doc: object) -> str:
+        return edge_row("linkRefs", {"_from": "records/r1", "_to": "linkKeys/k1", **doc}).key[4]
+    assert key(kind="LIVES_AT", dependent=False) == key(kind="LIVED_AT", dependent=False) == "at"
+    assert key(kind="REFERS_TO", relation="LINKED_TO", matchedBy="url", part="p1") == "REFERS_TO\x1fLINKED_TO\x1fp1"
+    for doc in ({}, {"kind": "SOMETHING_NEW"}, {"kind": "REFERS_TO", "part": "p1"}, {"kind": "REFERS_TO", "relation": "LINKED_TO"}):
+        with pytest.raises(ValueError, match="linkRefs edge of kind"):
+            key(**doc)
+
+
 def test_the_fold_is_order_free_and_sees_any_change() -> None:
     rows = [node_row("apps", {"_key": f"a{i}", "name": f"n{i}", "isActive": True}) for i in range(5)]
     a, b = Fold(), Fold()

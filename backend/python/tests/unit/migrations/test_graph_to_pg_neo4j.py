@@ -9,8 +9,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.config.constants.neo4j import COLLECTION_TO_LABEL
-from app.migrations.graph_to_pg.model import EDGE, NODE
+from app.config.constants.neo4j import COLLECTION_TO_LABEL, Neo4jRelationshipType
+from app.migrations.graph_to_pg.model import EDGE, LINK_REF_TYPES, NODE
 from app.migrations.graph_to_pg.ports import Stream, UnknownShape
 from app.migrations.graph_to_pg.readers.neo4j import (
     _PAIRS,
@@ -35,7 +35,8 @@ def _reader() -> Neo4jReader:
 def test_every_collection_has_one_label_and_every_edge_collection_one_type() -> None:
     labels, types = label_map(), type_map()
     assert {*COLLECTION_TO_LABEL, *(n for n, _ in NODE_COLLECTIONS)} <= set(labels.values())
-    assert {n for n, _ in EDGE_COLLECTIONS} <= set(types.values())
+    assert {n for n, _ in EDGE_COLLECTIONS} - {"linkRefs"} <= set(types.values())
+    assert {t: types.get(t) for t in LINK_REF_TYPES} == {t: t for t in LINK_REF_TYPES} and "linkRefs" not in types.values()
     assert types["RECORD_LINK"] == "recordLinks" and types["NODE_RELATION"] == "nodeRelations"
     assert not (DERIVED_LABELS | NOT_GRAPH.keys()) & (labels.keys() | types.keys())
 
@@ -64,6 +65,31 @@ def test_an_edge_takes_its_ends_from_the_labels_and_drops_the_order_stamps() -> 
     assert (row.kind, row.coll, row.key, row.doc) == (EDGE, "permission", ("users", "u1", "records", "r1", "USER"), {"type": "USER", "role": "READER"})
     link = _reader().edge("recordLinks", {**rec, "fl": ["Record"], "p": {"relationshipType": "BLOCKS"}})
     assert (link.coll, link.key[-1]) == ("nodeRelations", "BLOCKS")
+
+
+@pytest.mark.parametrize(("rel", "props", "ekey"), [
+    ("REFERS_TO", {"relation": "LINKED_TO", "matchedBy": "url", "part": "body"}, "REFERS_TO\x1fLINKED_TO\x1fbody"),
+    ("LIVES_AT", {"origin": "site", "dependent": False}, "at"),
+    ("LIVED_AT", {"dependent": True}, "at"),
+])
+def test_a_link_reference_is_the_row_the_postgresql_link_writer_keeps(rel: str, props: dict, ekey: str) -> None:
+    row = _reader().edge(rel, {"f": "r1", "fl": ["Record"], "t": "k1", "tl": ["LinkKey"], "p": props})
+    assert (row.coll, row.key, row.doc) == ("linkRefs", ("records", "r1", "linkKeys", "k1", ekey), {**props, "kind": rel})
+
+
+def test_every_relationship_type_and_label_the_neo4j_code_names_is_copied_or_left_out_on_purpose() -> None:
+    """A type or label written in a statement but unknown here stops the copy of every install that holds one."""
+    from pathlib import Path
+
+    from app.modules.named_entities import graph_ops
+    from app.services.graph_db.neo4j import neo4j_provider
+    text = "".join(p.read_text() for p in [*Path(neo4j_provider.__file__).parent.glob("*.py"), Path(graph_ops.__file__)])
+    types = {t for found in re.findall(r"\[\w*:!?([A-Z][A-Z_]+(?:\|:?[A-Z][A-Z_]+)*)", text) for t in re.split(r"\|:?", found)}
+    assert {*LINK_REF_TYPES, "RECORD_LINK", "NODE_RELATION"} <= types      # the scan reads the statements
+    assert sorted((types | {t.value for t in Neo4jRelationshipType}) - type_map().keys() - NOT_GRAPH.keys()) == []
+    labels = set(re.findall(r"(?:MERGE|CREATE|MATCH) \(\w*:([A-Z]\w+)", text))
+    assert "Record" in labels
+    assert sorted(labels - label_map().keys() - NOT_GRAPH.keys() - DERIVED_LABELS) == []
 
 
 @pytest.mark.parametrize("labels", [["Record", "File"], ["RecordWaiting"], []])

@@ -35,7 +35,12 @@ from app.services.graph_db.arango.connector_delete import DELETE_NOTES
 from app.services.graph_db.postgres.kg import bootstrap
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.integration.graph_db.code_path_scope_support import write_world
-from tests.integration.graph_to_pg.support import add_chat_node
+from tests.integration.graph_to_pg.support import (
+    add_chat_node,
+    assert_links_live_on,
+    link_rows,
+    save_link_world,
+)
 from tests.integration.real_graph import ARANGO_PASSWORD, connect_arango
 from tests.worldgen import Stores as WorldStores
 from tests.worldgen import WorldSpec, build, passed
@@ -218,6 +223,39 @@ async def test_a_copied_world_is_equal_and_grants_the_same_access_before_and_aft
     await rig.mode("default")                                               # the source left read-only mode: the copy proves nothing any more
     code, report = await rig.run(capsys, "verify")
     assert code == 3 and report["source_writable"] is True
+
+
+async def test_link_references_are_copied_as_the_postgresql_link_writer_keeps_them(rig: Rig, capsys) -> None:
+    await save_link_world(rig.arango, rig.org)
+    await _copy(rig, capsys)
+    code, report = await rig.run(capsys, "verify")
+    assert code == 0 and report["unexplained"] == 0, report
+    await assert_links_live_on(rig)
+
+
+async def test_a_link_reference_without_a_key_is_refused_before_anything_is_copied(rig: Rig, capsys) -> None:
+    await save_link_world(rig.arango, rig.org)
+    await rig.aql("FOR e IN linkRefs FILTER e.kind == 'LIVES_AT' LIMIT 1 UPDATE e WITH {kind: null} IN linkRefs")
+    await rig.aql("FOR e IN linkRefs FILTER e.kind == 'REFERS_TO' LIMIT 1 UPDATE e WITH {part: null} IN linkRefs")
+    await rig.mode("readonly")
+    code, report = await rig.run(capsys, "bulk", "--offline")
+    assert code == 3 and [p["code"] for p in report["preflight"]["problems"]] == ["link_reference"] * 2, report
+    assert await rig.rows() == 0
+
+
+async def test_a_copy_that_kept_link_references_under_another_key_is_found_and_copied_again(rig: Rig, capsys) -> None:
+    """As an earlier version's copy: every reference under the empty key. ``verify`` finds the rows, ``bulk`` alone copies nothing, a wipe and a copy mend them."""
+    await save_link_world(rig.arango, rig.org)
+    await _copy(rig, capsys)
+    right = await link_rows(rig)
+    await rig.pg(lambda tx: tx.execute("UPDATE graph.edges SET ekey = '' WHERE org_id = $1 AND coll = 'linkRefs'", rig.org), write=True)
+    for _ in range(2):
+        code, report = await rig.run(capsys, "verify")
+        assert code == 3 and {c for c, _ in _diffs(report)} | {c.split(":")[1] for c in report["wide"]} == {"linkRefs"}, report
+        assert (await rig.run(capsys, "bulk", "--offline"))[0] == 0      # the job is done: nothing is read again
+    assert (await rig.run(capsys, "reset", "--wipe-target", "--confirm", rig.org))[0] == 0
+    assert (await rig.run(capsys, "bulk", "--offline"))[0] == 0
+    assert (await rig.run(capsys, "verify"))[0] == 0 and await link_rows(rig) == right
 
 
 async def _row_pages(rig: Rig) -> int:

@@ -39,10 +39,12 @@ from tests.integration.graph_to_pg.support import (
     accept_file,
     add_chat_node,
     add_external_org,
+    assert_links_live_on,
     end_jobs,
     identity,
     need,
     pg_env,
+    save_link_world,
 )
 from tests.integration.real_graph import NEO4J_PASSWORD, connect_neo4j
 from tests.worldgen import Stores as WorldStores
@@ -169,6 +171,33 @@ async def test_a_copied_world_is_equal_and_grants_the_same_access_before_and_aft
     await rig.mode(False)                                                   # the source takes writes again: the copy proves nothing any more
     code, report = await rig.run(capsys, "verify")
     assert code == 3 and report["source_writable"] is True
+
+
+async def test_link_references_are_copied_as_the_postgresql_link_writer_keeps_them(rig: Neo4jRig, capsys) -> None:
+    await save_link_world(rig.source, rig.org)
+    await _copy(rig, capsys)
+    code, report = await rig.run(capsys, "verify")
+    assert code == 0 and report["unexplained"] == 0, report
+    refs = report["collections"]["edge:linkRefs"]
+    assert refs["source"] == refs["target"] > 0
+    await assert_links_live_on(rig)
+
+
+async def test_a_page_both_live_and_in_the_trash_at_one_key_is_refused(rig: Neo4jRig, capsys) -> None:
+    """PostgreSQL keeps one row for a record's place at a key: two different ones on the source would lose one."""
+    await save_link_world(rig.source, rig.org)
+    assert await rig.cypher("MATCH (r:Record)-[:LIVED_AT]->(k:LinkKey) WITH r, k LIMIT 1 CREATE (r)-[:LIVES_AT {dependent: false}]->(k) RETURN 1 AS ok")
+    code, report = await rig.run(capsys, "preflight")
+    assert code == 3 and [p["code"] for p in report["problems"]] == ["collapsed"], report
+
+
+async def test_a_link_reference_without_a_key_is_refused_before_anything_is_copied(rig: Neo4jRig, capsys) -> None:
+    await save_link_world(rig.source, rig.org)
+    assert await rig.cypher("MATCH ()-[r:REFERS_TO]->() WITH r LIMIT 1 REMOVE r.part RETURN 1 AS ok")
+    await rig.mode(True)
+    code, report = await rig.run(capsys, "bulk", "--offline")
+    assert code == 3 and [p["code"] for p in report["preflight"]["problems"]] == ["link_reference"], report
+    assert await rig.rows() == 0
 
 
 async def _first_hub_page(rig: Neo4jRig) -> tuple[int, str, str]:

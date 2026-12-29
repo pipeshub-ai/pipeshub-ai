@@ -21,8 +21,10 @@ if TYPE_CHECKING:
 
 NODE, EDGE = "node", "edge"
 _STORE_KEYS = ("_key", "_id", "_rev")
+# The relationship types Neo4j keeps link references in; the other stores keep one collection, the type as each edge's ``kind``.
+LINK_REF_TYPES = ("REFERS_TO", "LIVES_AT", "LIVED_AT")
 # The PostgreSQL writer keeps a link in nodeRelations, keyed by its type (postgres/core.py batch_create_edges).
-PG_EDGE_COLL = {"recordLinks": "nodeRelations"}
+PG_EDGE_COLL = {"recordLinks": "nodeRelations", **dict.fromkeys(LINK_REF_TYPES, "linkRefs")}
 _MOD = 1 << 256
 
 
