@@ -86,10 +86,11 @@ def test_every_relationship_type_and_label_the_neo4j_code_names_is_copied_or_lef
     text = "".join(p.read_text() for p in [*Path(neo4j_provider.__file__).parent.glob("*.py"), Path(graph_ops.__file__)])
     types = {t for found in re.findall(r"\[\w*:!?([A-Z][A-Z_]+(?:\|:?[A-Z][A-Z_]+)*)", text) for t in re.split(r"\|:?", found)}
     assert {*LINK_REF_TYPES, "RECORD_LINK", "NODE_RELATION"} <= types      # the scan reads the statements
-    assert sorted((types | {t.value for t in Neo4jRelationshipType}) - type_map().keys() - NOT_GRAPH.keys()) == []
+    # TYPE and Label stand for any type and label in the code's own docstrings
+    assert sorted((types | {t.value for t in Neo4jRelationshipType}) - type_map().keys() - NOT_GRAPH.keys() - {"TYPE"}) == []
     labels = set(re.findall(r"(?:MERGE|CREATE|MATCH) \(\w*:([A-Z]\w+)", text))
     assert "Record" in labels
-    assert sorted(labels - label_map().keys() - NOT_GRAPH.keys() - DERIVED_LABELS) == []
+    assert sorted(labels - label_map().keys() - NOT_GRAPH.keys() - DERIVED_LABELS - {"Label"}) == []
 
 
 @pytest.mark.parametrize("labels", [["Record", "File"], ["RecordWaiting"], []])
@@ -272,3 +273,40 @@ def test_parallel_relationships_are_found_without_holding_a_start_nodes_relation
     q = _PAIRS.format(l="Organization", t="PERMISSION")
     assert q.startswith("MATCH (a:`Organization`)-[r:`PERMISSION`]->(b) WHERE COUNT { (a)-[:`PERMISSION`]->(b) } > 1 RETURN ")
     assert "collect(" not in q and "CALL" not in q
+
+
+def test_every_node_the_neo4j_code_creates_is_found_by_id_or_read_another_way_on_purpose() -> None:
+    """The copy reads a node by its id. One created under another property and no id would stop the copy of every install that holds one."""
+    from pathlib import Path
+
+    from app.models.entities import Person
+    from app.modules.named_entities import graph_ops
+    from app.services.graph_db.neo4j import neo4j_provider
+    text = "".join(p.read_text() for p in [*Path(neo4j_provider.__file__).parent.glob("*.py"), Path(graph_ops.__file__)])
+    text = re.sub(r"\{\w*Neo4jLabel\.\w+\.value\}", "{label}", text)
+    created = set(re.findall(r"(?:MERGE|CREATE) \(\w*:(\{?\w+\}?) \{+(\w+):", text))
+    assert {("{label}", "id"), ("App", "id"), ("{LINK_KEY_LABEL}", "id")} <= created      # the scan reads the statements
+    assert {(label, key) for label, key in created if key != "id"} == {
+        ("{label}", "syncPointKey"),                                        # read by that key (_NODE_ID)
+        ("{label}", "email"), ("{label}", "sourceKey"),                     # a person, created with all its properties: below
+        ("{label}", "connectorId"), ("{DELETE_NOTE_LABEL}", "connectorId"),  # a running delete's handles: refused while one exists
+        ("{DELETION_LOG_NEO4J_LABEL}", "orgId"),                            # refused while it holds rows
+        ("{TAXONOMY_ALIAS_LABEL}", "orgId"), ("TaxonomyAlias", "orgId"), ("KhScopeMeta", "connectorId"), ("KhScope", "connectorId"),      # NOT_GRAPH
+    }
+    person = Person(id="p1", org_id="o1", email="a@x.com", full_name="A")
+    assert _reader()._p._arango_to_neo4j_node(person.to_arango_person(), "people")["id"] == "p1"
+
+
+async def test_a_sync_point_is_paged_by_its_key_and_any_other_node_by_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    r, asked = _reader(), []
+
+    async def read(query: str, **params: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        asked.append((query, params["after"]))
+        label = "SyncPoint" if "SyncPoint" in query else "Record"
+        return [{"id": "o/c/records/k", "doc": {"syncPointKey": "o/c/records/k", "pageToken": "p"}, "labels": [label]}]
+    monkeypatch.setattr(r, "_read", read)
+    page = await r.page(Stream(NODE, "syncPoints"), "a", 1)
+    assert [(x.key, x.doc) for x in page.rows] == [(("o/c/records/k",), {"id": "o/c/records/k", "syncPointKey": "o/c/records/k", "pageToken": "p"})]
+    assert page.after == "o/c/records/k"
+    await r.page(Stream(NODE, "records"), None, 1)
+    assert "coalesce(n.id, n.syncPointKey) > $after" in asked[0][0] and "coalesce" not in asked[1][0] and "ORDER BY n.id" in asked[1][0]

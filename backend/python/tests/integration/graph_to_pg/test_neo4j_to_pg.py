@@ -28,7 +28,8 @@ from app.core.db import DbConfig, KernelDB
 from app.core.org_context import for_org
 from app.migrations.graph_to_pg import stage
 from app.migrations.graph_to_pg.model import EDGE, NODE
-from app.migrations.graph_to_pg.readers.neo4j import Neo4jReader
+from app.migrations.graph_to_pg.ports import Stream
+from app.migrations.graph_to_pg.readers.neo4j import NOT_GRAPH, Neo4jReader
 from app.services.graph_db.postgres.kg import bootstrap
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.integration.graph_db.code_path_scope_support import write_world
@@ -40,11 +41,14 @@ from tests.integration.graph_to_pg.support import (
     add_chat_node,
     add_external_org,
     assert_links_live_on,
+    assert_sync_goes_on,
     end_jobs,
     identity,
     need,
     pg_env,
     save_link_world,
+    save_synced_connector,
+    sync_rows,
 )
 from tests.integration.real_graph import NEO4J_PASSWORD, connect_neo4j
 from tests.worldgen import Stores as WorldStores
@@ -181,6 +185,42 @@ async def test_link_references_are_copied_as_the_postgresql_link_writer_keeps_th
     refs = report["collections"]["edge:linkRefs"]
     assert refs["source"] == refs["target"] > 0
     await assert_links_live_on(rig)
+
+
+async def test_a_synced_connector_goes_on_from_its_sync_points(rig: Neo4jRig, capsys) -> None:
+    """Neo4j keeps a sync point under its key and no id; the copy gives it the id PostgreSQL's own writer gives a new one."""
+    await save_synced_connector(rig.source, rig.org)
+    unnamed = {r["label"] for r in await rig.cypher("MATCH (n) WHERE n.id IS NULL RETURN DISTINCT labels(n)[0] AS label")}
+    assert unnamed - NOT_GRAPH.keys() == {"SyncPoint"}      # of everything the application wrote here
+    reader, stream, read, after = rig.reader(), Stream(NODE, "syncPoints"), [], None
+    while True:
+        page = await reader.page(stream, after, 2)
+        read += [r.key[0] for r in page.rows]
+        if (after := page.after) is None:
+            break
+    assert read == sorted(set(read)) and len(read) == await reader.count(stream) == 6      # pages end between points and lose none
+    await _copy(rig, capsys)
+    code, report = await rig.run(capsys, "verify")
+    assert code == 0 and report["unexplained"] == 0, report
+    assert all(report["collections"][s]["target"] for s in ("node:syncPoints", "node:stageStates", "node:blocks", "edge:permission")), report
+    copied = await sync_rows(rig)
+    await assert_sync_goes_on(rig)
+    await rig.wipe_pg()
+    stores = await rig.build()
+    try:
+        await save_synced_connector(stores.target, rig.org)
+    finally:
+        await stores.db.close()
+    assert copied == await sync_rows(rig)      # as if PostgreSQL's own provider had written them
+
+
+@pytest.mark.parametrize("change", ["MATCH (p:SyncPoint) WHERE p.id IS NULL WITH p LIMIT 1 CREATE (:SyncPoint {id: p.syncPointKey, mark: 'x'}) RETURN 1 AS ok",
+                                    "MATCH (p:SyncPoint), (r:Record) WHERE p.id IS NULL WITH p, r LIMIT 1 CREATE (p)-[:IS_OF_TYPE]->(r) RETURN 1 AS ok"])
+async def test_a_sync_point_the_copy_would_lose_is_refused(rig: Neo4jRig, capsys, change: str) -> None:
+    await save_synced_connector(rig.source, rig.org)
+    assert await rig.cypher(change)
+    code, report = await rig.run(capsys, "preflight")
+    assert code == 3 and "sync_point" in [p["code"] for p in report["problems"]], report
 
 
 async def test_a_page_both_live_and_in_the_trash_at_one_key_is_refused(rig: Neo4jRig, capsys) -> None:

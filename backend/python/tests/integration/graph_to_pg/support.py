@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 import asyncpg
 import pytest
 
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.base.sync_point.sync_point import SyncDataPointType, SyncPoint
 from app.core.db import DbConfig, KernelDB
 from app.core.org_context import for_org
 from app.harness.memory_graph import ChatNode, MemoryGraph, chat_node_key
@@ -20,7 +22,9 @@ from app.migrations.graph_to_pg.checkpoints import CheckpointStore, asyncpg_url
 from app.migrations.graph_to_pg.stage import Stores
 from app.models.entities import Org
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
+from app.services.vector_db import membership_seq
 from tests.integration.graph_db import link_order_support as links
+from tests.integration.graph_db.stage_forward_compat_support import stage_document
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -122,6 +126,53 @@ async def change_link_world(graph: Any, org: str) -> None:  # noqa: ANN401
             await world.runner.run(work, trigger="restore")
         await world.save("holder", f"{links.SITE}/browse/ENG-1", [links.WIKI])
         await world.save("live", f"{links.SITE}/wiki/spaces/ENG/pages/4243/Moved")
+
+
+def sync_points(graph: Any, org: str, kind: SyncDataPointType = SyncDataPointType.RECORDS) -> SyncPoint:  # noqa: ANN401
+    return SyncPoint("conn-synced", org, kind, GraphDataStore(LOG, graph))
+
+
+async def save_synced_connector(graph: Any, org: str) -> None:  # noqa: ANN401
+    """What a connector that synced once leaves beside its records, written by the application: its sync points, the vector store's refused mark
+    (kept among them, under an id and no key) and a stage state."""
+    with for_org(org, job=TEST_JOB):
+        for n in range(4):
+            await sync_points(graph, org).update_sync_point(f"drive/{n}", {"pageToken": f"p-{n}", "deltaLink": f"https://x/{n}"}, encrypt_fields=["deltaLink"])
+        users = sync_points(graph, org, SyncDataPointType.USERS)
+        assert await users.create_sync_point_if_absent("changes", {"cursor": "c-1"})
+        assert await users.update_sync_point_if("changes", {"cursor": "c-1"}, {"cursor": "c-2"})
+        await graph.batch_upsert_nodes([{"id": membership_seq.REFUSED_MARK_ID, "mark": "m-1"}], "syncPoints")
+        assert await graph.stage_state_create(stage_document(org, "vr-synced"))
+
+
+async def sync_rows(rig: Any) -> dict[tuple[str, str], dict]:  # noqa: ANN401
+    """The rows of ``save_synced_connector``; a time and the sealed link (sealed anew each time) only as set."""
+    rows = await rig.pg(lambda tx: tx.fetch("SELECT n.coll, n.id, n.doc::text AS doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll IN ('syncPoints', 'stageStates')", rig.org))
+    return {(r["coll"], r["id"]): {k: k in (*_STAMPS, "deltaLink") or v for k, v in json.loads(r["doc"]).items()} for r in rows}
+
+
+async def assert_sync_goes_on(rig: Any) -> None:  # noqa: ANN401
+    """After a copy of ``save_synced_connector``: the connector reads where it stopped and moves on from there, in the row the copy wrote."""
+    held = await sync_rows(rig)
+    assert len(held) == 7
+    stores = await rig.build()
+    try:
+        with for_org(rig.org, job=TEST_JOB):
+            records, users = sync_points(stores.target, rig.org), sync_points(stores.target, rig.org, SyncDataPointType.USERS)
+            for n in range(4):
+                point = await records.read_sync_point(f"drive/{n}")
+                assert (point["pageToken"], point["deltaLink"]) == (f"p-{n}", f"https://x/{n}")
+                await records.update_sync_point(f"drive/{n}", {"pageToken": "next"})
+                assert (await records.read_sync_point(f"drive/{n}"))["pageToken"] == "next"
+            assert not await users.create_sync_point_if_absent("changes", {"cursor": "c-9"})
+            assert await users.update_sync_point_if("changes", {"cursor": "c-2"}, {"cursor": "c-3"})
+            assert (await stores.target.get_document(membership_seq.REFUSED_MARK_ID, "syncPoints"))["mark"] == "m-1"
+            state = stage_document(rig.org, "vr-synced")
+            assert not await stores.target.stage_state_create(state)
+            assert await stores.target.stage_state_compare_and_set(state["id"], state["status"], "COMPLETED", {"updatedAtMs": 2})
+        assert (await sync_rows(rig)).keys() == held.keys()      # one row per key: nothing was written beside the copied ones
+    finally:
+        await stores.db.close()
 
 
 async def wipe_pg(rig: Any) -> None:  # noqa: ANN401

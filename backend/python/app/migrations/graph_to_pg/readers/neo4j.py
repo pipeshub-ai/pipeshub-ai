@@ -1,6 +1,7 @@
-"""Neo4j as a copy source: nodes by label in ``n.id`` order, relationships by type from their start node, so each is read once.
+"""Neo4j as a copy source: nodes by label in id order, relationships by type from their start node, so each is read once.
 
 A node page is one range of the label's ``id`` uniqueness constraint, whose range index holds the ids in order, so the read needs no sort.
+Sync points have no id there: they are sorted by their key, page by page, and an install holds a few per connector.
 A relationship stream walks the start labels that hold its type (the count store says which) and, per label, the start nodes in ``id``
 order, ending a page only after a whole start node. A start node with more relationships of the type than a page holds is read alone, its
 read transaction kept open across pages; a run stopped inside it, or a page asked for again, reads that node again from its first
@@ -81,11 +82,16 @@ NOT_GRAPH: dict[str, str] = {
 
 _UNIQUE_IDS = ("SHOW CONSTRAINTS YIELD labelsOrTypes, properties, type, entityType WHERE entityType = 'NODE' AND properties = ['id'] "
                "AND type CONTAINS 'UNIQUENESS' RETURN labelsOrTypes[0] AS label")
-_BAD_ID = "n.id IS NULL OR NOT n.id IS :: STRING NOT NULL OR n.id = ''"
+# The provider writes a sync point under its syncPointKey and no id: it takes the id PostgreSQL's own writer gives a new point, its key.
+_NODE_ID = {"syncPoints": "coalesce(n.id, n.syncPointKey)"}
+_BAD_ID = "{i} IS NULL OR NOT {i} IS :: STRING NOT NULL OR {i} = ''"
 # The paging misses a node whose id is missing or not a string (indexes hold no nulls, and a string range holds no numbers).
 _NODE_CHECK = (f"MATCH (n:`{{l}}`) RETURN count(CASE WHEN {_BAD_ID} THEN 1 END) AS bad_id, "
                "count(CASE WHEN coalesce(n.orgId, n.org_id) <> $org THEN 1 END) AS foreign")
-_NODES = "MATCH (n:`{l}`) WHERE n.id > $after WITH n ORDER BY n.id LIMIT $k RETURN properties(n) AS doc, labels(n) AS labels"
+_NODES = "MATCH (n:`{l}`) WHERE {i} > $after WITH n ORDER BY {i} LIMIT $k RETURN {i} AS id, properties(n) AS doc, labels(n) AS labels"
+# Two points under one id or one key would lose one; relationships name a node by the id it stores.
+_POINT_CHECK = (f"MATCH (n:`{{l}}`) WITH {_NODE_ID['syncPoints']} AS i, n.syncPointKey AS k, n.id IS NULL AND EXISTS {{{{ (n)--() }}}} AS tied "
+                "RETURN count(i) - count(DISTINCT i) AS ids, count(k) - count(DISTINCT k) AS keys, count(CASE WHEN tied THEN 1 END) AS tied")
 _EDGES = """MATCH (n:`{l}`) WHERE n.id > $after AND EXISTS {{ (n)-[:`{t}`]->() }} WITH n ORDER BY n.id LIMIT $k
     MATCH (n)-[r:`{t}`]->(m) RETURN n.id AS f, labels(n) AS fl, m.id AS t, labels(m) AS tl, properties(r) AS p ORDER BY n.id"""
 _EDGE_COLS = "type(r) AS rt, a.id AS f, labels(a) AS fl, b.id AS t, labels(b) AS tl, properties(r) AS p"
@@ -227,11 +233,11 @@ class Neo4jReader:
     async def page(self, stream: Stream, after: str | None, limit: int) -> Page:
         if stream.kind == NODE:
             label = collection_to_label(stream.coll)
-            got = await self._read(_NODES.format(l=label), after=after or "", k=limit)
+            got = await self._read(_NODES.format(l=label, i=_NODE_ID.get(stream.coll, "n.id")), after=after or "", k=limit)
             for r in got:
                 if self._coll(r["labels"]) != stream.coll:
                     raise UnknownShape(f"a {label} node is also in {self._coll(r['labels'])}")
-            return Page([self.node(stream.coll, r["doc"]) for r in got], got[-1]["doc"]["id"] if len(got) == limit else None)
+            return Page([self.node(stream.coll, {**r["doc"], "id": r["id"]}) for r in got], got[-1]["id"] if len(got) == limit else None)
         return await self._edge_page(stream, after, limit)
 
     async def _open(self, label: str, rel: str, after: str, k: int) -> tuple[AsyncIterator[dict[str, Any]], Callable[[], Awaitable[None]]]:
@@ -321,11 +327,16 @@ class Neo4jReader:
             problems.append(Problem("connector_delete_running", f"{handles} connector deletes are running or failed partway: "
                                     "finish or retry them, then copy"))
         for c in nodes:
-            got = (await self._read(_NODE_CHECK.format(l=collection_to_label(c)), org=org))[0]
+            got = (await self._read(_NODE_CHECK.format(l=collection_to_label(c), i=_NODE_ID.get(c, "n.id")), org=org))[0]
             if got["bad_id"]:
                 problems.append(Problem("node_id", f"{c}: {got['bad_id']} nodes have no string id"))
             if got["foreign"]:
                 problems.append(Problem("foreign_org", f"{c}: {got['foreign']} nodes name another org"))
+        if "syncPoints" in nodes:
+            got = (await self._read(_POINT_CHECK.format(l=collection_to_label("syncPoints"))))[0]
+            if any(got.values()):
+                problems.append(Problem("sync_point", f"syncPoints: {got['ids']} share an id with another, {got['keys']} share a syncPointKey, "
+                                        f"{got['tied']} have relationships and no id"))
         held = sum([await self.count(Stream(NODE, c)) for c in nodes]
                    + [await self._one(f"MATCH (n:`{x}`) RETURN count(n)") for x in NOT_GRAPH if not x.isupper()])      # relationship types are upper case
         if (total := await self._one("MATCH (n) RETURN count(n)")) != held:
