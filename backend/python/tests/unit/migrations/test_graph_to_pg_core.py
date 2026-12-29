@@ -120,6 +120,28 @@ async def test_a_refused_row_counts_and_one_the_access_check_reads_is_never_acce
         assert (code, [("cannot be accepted" in p["detail"], p["accepted"]) for p in report["problems"]]) == (0 if accepted else 3, [(not accepted, accepted)])
 
 
+async def test_a_grant_refused_beside_a_kept_one_of_its_pair_stays_red_in_verify(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, jobs = _stage(1, 0, monkeypatch)
+    pair = {"_from": "users/u", "_to": "records/r"}
+    kept, lost = edge_row("permission", {**pair, "type": "USER"}), edge_row("permission", {**pair, "type": "GROUP", "v": "\x00"})
+    assert kept.ident == lost.ident
+    stream = Stream(EDGE, "permission")
+    jobs._written.add(stream.name)
+    monkeypatch.setattr(stage.s.reader, "page", AsyncMock(return_value=Page([kept, lost], None)))
+    monkeypatch.setattr(stage.s.reader, "streams", AsyncMock(return_value=[stream]))
+    monkeypatch.setattr(stage_mod.PgGraphWriter, "write", AsyncMock(return_value=[(lost.ident, "no")]))
+    code, report = await stage.bulk()
+    assert (code, report["unaccepted"]) == (3, 1)
+    monkeypatch.setattr(stage_mod.PgGraphReader, "census", AsyncMock(return_value={(EDGE, "permission"): 1}))
+    monkeypatch.setattr(stage_mod.PgGraphReader, "page", AsyncMock(return_value=([kept], None)))
+    _, report = await stage.verify()
+    [diff] = report["diffs"]
+    assert diff["diff"] == "collapsed"
+    everything = frozenset(tuple(e[k] for k in ("row", "diff", "digest")) for e in diff["entries"]) | {(lost.ident, "missing", f"{digest(lost):064x}")}
+    code, report = await stage.verify(accept=everything)
+    assert (code, report["ok"], report["unexplained"], report["refused_unaccepted"]) == (3, False, 0, 1)
+
+
 def test_an_edge_takes_the_key_the_postgres_writer_gives_it() -> None:
     grant = edge_row("permission", {"_key": "k", "_from": "users/u1", "_to": "records/r1", "type": "USER", "role": "READER"})
     assert (grant.kind, grant.coll, grant.key) == (EDGE, "permission", ("users", "u1", "records", "r1", "USER"))
