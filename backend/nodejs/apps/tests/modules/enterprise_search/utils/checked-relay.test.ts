@@ -740,6 +740,33 @@ describe('a source of a running answer its asker can no longer open', () => {
         })
       }
 
+      for (const [when, before, after] of [
+        ['read, then closed while another tool runs', 'lost', 'kept'],
+        ['closed while the tool that reads it runs', 'kept', 'lost'],
+      ] as const) {
+        it(`${flow.name}: ${when}: not one word of the closing answer goes out`, async () => {
+          const run = await start(flow)
+          const result = async (toolCallId: string, id: string) => {
+            run.ai.send('TOOL_CALL_RESULT', { runId: RUN, toolCallId, content: 'Found', role: 'tool', sourcesRead: { recordIds: [id], complete: true } })
+            await settle(20)
+          }
+          run.ai.send('TOOL_CALL_START', { runId: RUN, toolCallId: 'c0', toolCallName: 'search' })
+          await result('c0', before)
+          await later(600)
+          run.ai.send('TOOL_CALL_START', { runId: RUN, toolCallId: 'c1', toolCallName: 'search' })
+          await later(600)
+          closed = ['lost']
+          await later(2000)
+          await result('c1', after)
+          await later(100)
+          await speaks(run)
+          await later(5000)
+          expect(marks(run)).to.deep.equal([])
+          await ends(run)
+          expect(run.res.body).to.include('Saved.').and.not.include('MARK-')
+        })
+      }
+
       for (const [id, isRead] of [['lost', true], ['other', false]] as const) {
         it(`${flow.name}: a record it ${isRead ? 'read is deleted: no word more, and what it shows is taken back' : 'does not rest on is deleted: it goes on'}`, async () => {
           const run = await start(flow)

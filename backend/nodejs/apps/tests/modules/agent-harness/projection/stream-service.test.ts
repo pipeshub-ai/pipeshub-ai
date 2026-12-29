@@ -1075,6 +1075,131 @@ describe('agent-harness projection: RunStreamService', () => {
       });
     }
 
+    /** A source is closed while a second tool runs; the times count from then. `lagMs`: for how long the check still says it is open. */
+    const closedWhileToolRuns = async (named: 'before' | 'after', waits: number, toolMs: number, { lagMs = 0, thinksMs = 0, isSilent = false } = {}) => {
+      const NAMED = 'MARK-name';
+      const world = new World('agent_quick_tool_call');
+      world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds.filter((id) => !closed.includes(id)))));
+      // The chat judges the saved answer by the same sources.
+      world.hidden.callsFake(() => Promise.resolve(closed.length > 0));
+      const inline = (value: string) => ({
+        ref: `inline:${Buffer.from(value).toString('base64')}`,
+        hash: `sha256:${createHash('sha256').update(value).digest('hex')}`,
+        size: Buffer.byteLength(value),
+      });
+      const naming = (event: JournalEvent, says: string): JournalEvent => {
+        const data = JSON.parse(JSON.stringify(event.data).replaceAll('You get 25 days of paid leave a year.', says)) as Record<string, unknown>;
+        if (event.type === 'model.response') data['messageRef'] = inline(JSON.stringify({ text: says, toolCalls: [] }));
+        if (event.type === 'message.completed') data['textRef'] = inline(says);
+        return { ...event, data };
+      };
+      const recorded = world.journal.events;
+      const cites = (callId: string, id: string): JournalEvent => ({ ...recorded[READ - 1]!, type: CITATIONS, data: { callId, knownRecordIds: [id] } });
+      // A second call between the first one's result and the answer: its reply says something and starts a tool.
+      const again = recorded.slice(11, 21).map((e) => ({
+        ...e,
+        data: {
+          ...(JSON.parse(
+            JSON.stringify(e.data).replaceAll('call-search', 'call-2').replaceAll('t1.0', 't2.0').replaceAll('"modelAttempt":1', '"modelAttempt":2').replaceAll('"turn":2', '"turn":3').replaceAll('"turn":1', '"turn":2'),
+          ) as Record<string, unknown>),
+          ...(e.type === 'model.response' && {
+            messageRef: inline(JSON.stringify({ text: '', toolCalls: [{ id: 'call-2', name: 'goldendocs__search_docs', args: { query: 'paid leave' } }] })),
+          }),
+        },
+      }));
+      const answer = recorded.slice(21).map((e) => naming({ ...e, data: JSON.parse(JSON.stringify(e.data).replaceAll('"modelAttempt":2', '"modelAttempt":3').replaceAll('"turn":2', '"turn":3')) as JournalEvent['data'] }, NAMED));
+      const events = [
+        ...recorded.slice(0, READ), cites('call-search', named === 'before' ? 'rec-read' : 'rec-other'), ...recorded.slice(READ, 21),
+        ...again.slice(0, 5), ...again.slice(5, 7), cites('call-2', named === 'after' ? 'rec-read' : 'rec-other'), ...again.slice(7),
+        ...answer,
+      ].map((e, i) => ({ ...e, seq: i + 1 }));
+      recorded.splice(0, recorded.length, ...events);
+      const started = events.filter((e) => e.type === 'tool.intent')[1]!.seq;
+      const [first] = world.journal.live.filter((d) => d.frame.kind === 'text_delta');
+      const says = (modelAttempt: number, words: string, n = 1) =>
+        world.bus.publish({ ...first!.frame, modelAttempt, n, data: { text: words, answer: words, citations: [] } });
+
+      const { sink, handle } = open(world);
+      world.commit(READ + 1);
+      await later(1000);
+      world.commit(READ + 5);
+      await settle();
+      const saysFirst = named === 'before' && !isSilent;
+      if (saysFirst) says(2, NAMED);
+      for (let i = 0; saysFirst && i < 100 && !sink.body.includes(NAMED); i += 1) await later(100);
+      if (saysFirst) expect(sink.body, 'shown while it was open').to.include(NAMED);
+      world.commit(started);
+      await later(waits);
+      if (lagMs === 0) closed = ['rec-read'];
+      let at = sink.body.length;
+      let ms = 0;
+      let takenBack: number | undefined;
+      let lastNamed: number | undefined;
+      const pass = async (total: number, step = 100) => {
+        for (let gone = 0; gone < total; gone += step) {
+          await later(step);
+          ms += step;
+          if (ms >= lagMs) closed = ['rec-read'];
+          const more = sink.body.slice(at);
+          at = sink.body.length;
+          if (more.includes('/answerHidden')) takenBack ??= ms;
+          if (more.includes(NAMED)) lastNamed = ms;
+        }
+      };
+      await pass(toolMs);
+      world.commit(events.at(-9)!.seq);
+      await settle();
+      await pass(thinksMs);
+      says(3, NAMED);
+      await pass(12_000);
+      const beforeEnd = lastNamed;
+      world.commit(Number.MAX_SAFE_INTEGER);
+      await pass(6000);
+      await handle.done;
+      expect(sink.frames().at(-1)!.type).to.equal('RUN_FINISHED');
+      return { takenBack, lastNamed, beforeEnd, isShown: beforeEnd !== undefined || saysFirst };
+    };
+
+    for (const named of ['before', 'after'] as const)
+      for (const toolMs of [600, 99_000])
+        it(`closed while a tool runs (${toolMs / 1000} s more), named by a result ${named} that: hidden within 10 s, and nothing later names it`, async () => {
+          const seen = [];
+          for (const waits of [0, 700, 1900, 3300, 4900]) {
+            closed = [];
+            seen.push(await closedWhileToolRuns(named, waits, toolMs));
+          }
+          for (const s of seen) {
+            if (s.isShown) expect(s.takenBack, 'ms until it is taken back').to.be.within(1, 10_000);
+            expect(s.lastNamed ?? 0, 'ms of the last frame that names it').to.be.at.most(10_000);
+          }
+        });
+
+    for (const [form, named, ends] of [
+      ['ended just before it was closed', 'before', [0]],
+      ['ran as it was closed', 'after', [1000, 2000, 3600]],
+    ] as const)
+      it(`the search that found it ${form}, then the closing answer: it never names it`, async () => {
+        for (const toolMs of ends)
+          for (const thinksMs of [0, 700, 5000, 20_000, 100_000]) {
+            closed = [];
+            const { isShown } = await closedWhileToolRuns(named, 100, toolMs, { thinksMs, isSilent: true });
+            expect(isShown, `the tool ended after ${toolMs} ms, the answer came ${thinksMs} ms later`).to.equal(false);
+          }
+      });
+
+    for (const lagMs of [1000, 3000, 5000])
+      it(`closed, then a search returns it and the check still says yes for ${lagMs / 1000} s, then the closing answer: nothing names it 10 s after`, async () => {
+        const seen = [];
+        for (const toolMs of [600, lagMs - 100, lagMs + 600]) {
+          closed = [];
+          seen.push({ toolMs, ...(await closedWhileToolRuns('after', 1900, toolMs, { lagMs })) });
+        }
+        for (const s of seen) {
+          if (s.isShown) expect(s.takenBack, 'ms until it is taken back').to.be.within(1, 10_000);
+          expect(s.lastNamed ?? 0, 'ms of the last frame that names it').to.be.at.most(10_000);
+        }
+      });
+
     it('cited, then 30 s without a frame: its place is empty within one interval, and no word follows', async () => {
       const world = new World('agent_quick_tool_call');
       world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds.filter((id) => !closed.includes(id)))));
