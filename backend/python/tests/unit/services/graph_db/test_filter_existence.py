@@ -1,3 +1,4 @@
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -49,6 +50,23 @@ async def test_arango_existence_query_stops_after_first_match() -> None:
         },
         "txn_id": "txn-1",
     }
+
+
+@pytest.mark.asyncio
+async def test_arango_existence_query_runs_unhinted_when_the_index_list_fails(caplog: pytest.LogCaptureFixture) -> None:
+    """The hint only speeds the read up: a failed index listing must not stop the drain check from answering."""
+    provider = ArangoHTTPProvider(MagicMock(), MagicMock())
+    provider.logger = logging.getLogger("test.arango_hint")
+    provider.http_client = AsyncMock()
+    provider.http_client.execute_aql.return_value = [1]
+    provider.http_client.get_indexes.side_effect = ConnectionError("index list down at 10.0.0.7")
+
+    with caplog.at_level(logging.DEBUG, logger="test.arango_hint"):
+        assert await provider.has_nodes_by_filters(CollectionNames.RECORDS.value, FILTERS, IN_FILTERS) is True
+    query = provider.http_client.execute_aql.await_args.args[0]
+    assert "indexHint" not in query
+    assert "repository_index" not in provider.http_client.execute_aql.await_args.kwargs["bind_vars"]
+    assert "10.0.0.7" not in caplog.text and "graph.provider.failed" in caplog.text
 
 
 @pytest.mark.asyncio
