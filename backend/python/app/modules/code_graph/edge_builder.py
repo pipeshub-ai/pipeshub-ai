@@ -3917,10 +3917,11 @@ async def _load_ts_configs(source: CodeFactsSource | None, org_id: str, paths: d
     if source is None or not configs:
         return TsConfigs({})
     loaded = await source.load(org_id, set(configs))
-    # No blob (the JSON did not parse) or no fields in it: unread. Reading stored lines parses JSON: off the loop.
-    fields = await _off_loop(lambda: {path: (loaded[record_id].data_fields() or None) if record_id in loaded else None
-                                      for record_id, path in configs.items()})
-    return TsConfigs(fields)
+    # No blob (the JSON did not parse) or no fields in it: unread. Parsing stored lines and merging `extends` chains is
+    # repo-controlled work: off the loop.
+    return await _off_loop(lambda: TsConfigs({
+        path: (loaded[record_id].data_fields() or None) if record_id in loaded else None
+        for record_id, path in configs.items()}))
 
 
 def _under_changed_ts_configs(configs: TsConfigs, paths: dict[str, str], touched: set[str],

@@ -17,6 +17,7 @@ from app.modules.code_graph.facts_source import (
     facts_from_blob_record,
     structured_fields_from_source,
 )
+from app.modules.code_graph.ts_config import TsConfigs
 from app.modules.parsers.json.json_parser import JSONParser
 from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
 from app.modules.transformers.blob_storage import clean_stored_record
@@ -216,9 +217,13 @@ async def test_configs_are_parsed_off_the_event_loop(monkeypatch: pytest.MonkeyP
         seen.append(threading.get_ident())
         return real(text)
     monkeypatch.setattr(facts_source, "structured_fields_from_source", spy)
+    merged: list[int] = []
+    real_merge = TsConfigs._merge
+    monkeypatch.setattr(TsConfigs, "_merge", lambda self, *a: merged.append(threading.get_ident()) or real_merge(self, *a))
     graph = await _repo({})
     graph.code_files["cfg"] = "web/tsconfig.json"
     graph.blobs["cfg"] = await _stored_blob("tsconfig.json", TSCONFIG)
     result = await _build(graph)
     assert result.ts_configs_unread == 0
     assert seen and threading.get_ident() not in seen
+    assert merged and threading.get_ident() not in merged   # extends chains are merged off the loop too

@@ -130,6 +130,26 @@ def test_own_base_url_overrides_the_extended_one_and_extends_cycles_end() -> Non
     assert _resolve({"tsconfig.json": a, "tsconfig.b.json": b}, files, "util", "main.ts") == "src/util.ts"
 
 
+def test_shared_ancestors_are_merged_once_per_depth(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nine layers of five configs, each extending all five below: without the memo, 5**8 merges per root."""
+    width, layers = 5, 9
+    configs = {}
+    for layer in range(layers):
+        below = ", ".join(f"./tsconfig.{layer + 1}.{i}.json" for i in range(width)) if layer + 1 < layers else ""
+        for i in range(width):
+            configs[f"tsconfig.{layer}.{i}.json"] = {"extends": below} if below else {"compilerOptions.baseUrl": "src"}
+    configs["tsconfig.json"] = {"extends": ", ".join(f"./tsconfig.0.{i}.json" for i in range(width))}
+    calls = []
+    real = TsConfigs._merge
+    monkeypatch.setattr(TsConfigs, "_merge", lambda self, path, depth: calls.append(path) or real(self, path, depth))
+    ts = TsConfigs(configs)
+    # Each (config, depth) pair is merged at most once, each call visiting its *width* parents.
+    assert len(calls) <= (len(configs) * (layers + 1)) * (width + 1)
+    # The deepest layer sits past the depth cap from the root, so its baseUrl never reaches it, as before the memo.
+    assert ts.candidates("util", "main.ts") == []
+    assert ts._chains[""] >= {f"tsconfig.7.{i}.json" for i in range(width)}
+
+
 def test_the_nearest_config_wins_and_tsconfig_outranks_jsconfig() -> None:
     root = b'{"compilerOptions": {"paths": {"@/*": ["./shared/*"]}}}'
     nested = b'{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}'
