@@ -38,7 +38,7 @@ jobs:
       legs: ${{ steps.decide.outputs.legs }}
       files: ${{ steps.decide.outputs.files }}
     steps:
-      - if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1
+      - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         continue-on-error: true
         timeout-minutes: 2
@@ -48,7 +48,7 @@ jobs:
             .github/workflows
             scripts
       # A failed gate would skip every job behind it, so trouble here only means that none is named.
-      - if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1
+      - if: github.event_name == 'pull_request'
         id: decide
         name: Read the jobs' last results on this pull request
         continue-on-error: true
@@ -59,6 +59,7 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           CREATED_AT: ${{ github.event.pull_request.created_at }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
+          NEW_COMMIT: ${{ github.event.action == 'synchronize' && github.run_attempt == 1 }}
         run: |
           file="${GITHUB_WORKFLOW_REF%%@*}"
           yq -o=json . ".github/workflows/${file##*/}" | python3 scripts/rerun_gate.py "${file##*/}" >> "$GITHUB_OUTPUT"

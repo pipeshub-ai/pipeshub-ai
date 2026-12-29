@@ -2,12 +2,14 @@
 
 Called by .github/workflows/rerun-gate.yml with the workflow on stdin (as JSON) and its file name as the argument.
 Prints three outputs:
-  passed="job-a" "job-b"            the jobs to skip; for a matrix below also the name of each of its jobs that is skipped
+  passed="job-a" "job-b"            the jobs to skip; for a matrix below also the name of each of its jobs that is skipped.
+                                    Any other matrix leaves its mark ("job-d@1f0c2a9b"), whether it is skipped or not
   legs={"job-c": [{"pg": "17"}]}    for a matrix that runs in part, the combinations to leave out of it
   files=[{"run": 1, "name": "x"}]   the artifacts of those left out that a job needing the matrix downloads
 
 A matrix runs in part only if it says so: `exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['<job>'] || ... }}`.
-Any other matrix runs again whole when one of its jobs has not passed.
+Any other matrix runs again whole when one of its jobs has not passed, or when the matrix itself changed: its mark is no
+longer the one the earlier commit left, so a combination added since is not taken for one that passed.
 
 A job that passed still runs when a job that runs now cannot do without it: it reads that job's outputs or downloads
 files the workflow uploads, or GitHub would skip it together with that job. It also runs after one it needs that has not
@@ -17,6 +19,7 @@ passed, so that a summary covers a job added since.
 from __future__ import annotations
 
 import functools
+import hashlib
 import itertools
 import json
 import os
@@ -65,6 +68,14 @@ def matrix_legs(job_id: str, job: dict) -> dict[str, dict]:
     return {_fill(str(job.get("name") or default), leg): leg for leg in legs}
 
 
+def whole_matrix_mark(job_id: str, job: dict) -> set[str]:
+    """What stands for the matrix a job had, for one that only runs whole. Empty for any other job."""
+    matrix = (job.get("strategy") or {}).get("matrix")
+    if not matrix or matrix_legs(job_id, job):
+        return set()
+    return {f"{job_id}@{hashlib.sha256(json.dumps(matrix, sort_keys=True).encode()).hexdigest()[:8]}"}
+
+
 def _gate_answers(ran: list[dict], pull_request: str) -> list[str]:
     """What the gate of a run said. Empty for a run of another pull request, which can have the same branch and a different
     base, and for one stopped before its other jobs began."""
@@ -100,7 +111,7 @@ def last_results(jobs: dict[str, dict], runs: Iterable[dict], jobs_of: Callable[
     known: dict[str, bool | None] = {}
     for job_id in jobs:
         names = legs[job_id].keys() or {job_id}
-        if names <= passed:
+        if names | whole_matrix_mark(job_id, jobs[job_id]) <= passed:
             known[job_id] = True
         elif names & (passed | results.keys()):
             known[job_id] = False
@@ -194,6 +205,11 @@ def _find_artifacts(runs: list[dict], needed: dict[str, str], jobs_of: Callable[
 
 def main() -> None:
     jobs = json.load(sys.stdin)["jobs"]
+    marks = [mark for job_id, job in jobs.items() for mark in whole_matrix_mark(job_id, job)]
+    if os.environ["NEW_COMMIT"] != "true":
+        # Nothing is skipped, but the next commit's gate has to know the matrices this run had.
+        print("passed=" + " ".join(f'"{mark}"' for mark in marks))
+        return
     runs = _api(f"workflows/{sys.argv[1]}/runs", ".workflow_runs[] | {id, head_sha, conclusion, repo: .head_repository.full_name}",
                 "-f", "event=pull_request", "-f", f"branch={os.environ['BRANCH']}", "-f", f"created=>={os.environ['CREATED_AT']}")
     # The branch name alone may also be another repository's. A skipped run says nothing.
@@ -207,7 +223,7 @@ def main() -> None:
     left_out, files = to_leave_out(jobs, results, passed, skip, lambda needed: _find_artifacts(earlier, needed, jobs_of, pull_request))
     # The next commit's gate reads these names: a matrix is remembered by its jobs, so that one added to it still runs.
     names = [*skip, *(name for job_id in skip for name in matrix_legs(job_id, jobs[job_id])), *(name for legs in left_out.values() for name in legs)]
-    print("passed=" + " ".join(f'"{name}"' for name in names))
+    print("passed=" + " ".join(f'"{name}"' for name in [*names, *marks]))
     print("legs=" + json.dumps({job_id: list(legs.values()) for job_id, legs in left_out.items()}))
     print("files=" + json.dumps(files))
 

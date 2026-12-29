@@ -54,6 +54,27 @@ class Decision(unittest.TestCase):
     def test_one_failed_shard_runs_the_job(self) -> None:
         self.assertEqual(skipped(PASSED | {"unit (2/2)": "failure"}), ["lint"])
 
+    def test_a_matrix_that_only_runs_whole_runs_again_when_it_changed(self) -> None:
+        def shards(*values: int) -> dict:
+            return {"unit": {"name": "unit (${{ matrix.shard }})", "strategy": {"matrix": {"shard": list(values)}}}}
+        ran = [{"name": f"unit ({shard})", "conclusion": "success"} for shard in (1, 2)]
+        mark, = rerun_gate.whole_matrix_mark("unit", shards(1, 2)["unit"])
+        for said, now, skip in ((f'"{mark}"', shards(1, 2), ["unit"]), (f'"{mark}"', shards(1, 2, 3), []),
+                                (f'"{mark}"', shards(1, 3), []), ("", shards(1, 2), [])):
+            gate = {"name": "rerun-gate / last-result", "conclusion": "success", "steps": [{"name": f"Already passed on #7: {said}"}]}
+            skipped_earlier = [gate | {"steps": [{"name": f'Already passed on #7: "unit" {said}'}]}]
+            for listing in ([gate, *ran], skipped_earlier):
+                with self.subTest(said=said, now=now, listing=listing):
+                    results = rerun_gate.last_results(now, [{"id": 1, "head_sha": "a"}], lambda _, jobs=listing: jobs, "7")[0]
+                    self.assertEqual(rerun_gate.to_skip(now, results), skip)
+
+    def test_a_run_that_is_no_new_commit_skips_nothing_and_leaves_its_marks(self) -> None:
+        script = Path(rerun_gate.__file__)
+        workflow = json.dumps({"jobs": {"unit": {"strategy": {"matrix": {"shard": [1, 2]}}}, "lint": {}}})
+        out = subprocess.run(["python3", str(script), "x.yml"], input=workflow, env={"NEW_COMMIT": "false", "PATH": "/usr/bin:/bin"},
+                             check=True, capture_output=True, text=True).stdout
+        self.assertRegex(out, r'^passed="unit@[0-9a-f]{8}"\n$')
+
     def test_a_summary_runs_after_a_job_added_since(self) -> None:
         jobs = JOBS | {"new": {"needs": "rerun-gate"}, "summary": {"needs": ["rerun-gate", "lint", "new"], "if": "always()"}}
         self.assertEqual(rerun_gate.to_skip(jobs, dict.fromkeys(JOBS, True)), sorted(JOBS.keys() - {"rerun-gate", "summary"}))
