@@ -3732,6 +3732,14 @@ class VectorStore(Transformer):
             rate_limit=rate_limit_of((getattr(self, "_embedding_entry", None) or {}).get("configuration")),
         )
 
+    async def ask_embedding_model(self) -> None:
+        """Send the built client one small request, repeated like any other; raises what the model raised."""
+        if self._is_local_cpu_embedding():
+            # Its client repeats on its own.
+            await self.dense_embeddings.aembed_query("test")
+        else:
+            await get_embedding_gateway().call(lambda: self.dense_embeddings.aembed_query("test"))
+
     def _batches_by_tokens(self) -> bool:
         """Whether this provider's batches are bounded by tokens (see
         ``_TOKEN_BATCHED_EMBEDDING_PROVIDERS``). OpenAI only on its own API: a

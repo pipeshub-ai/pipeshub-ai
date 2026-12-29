@@ -2562,7 +2562,7 @@ class RecordEventHandler(BaseEventService):
         try:
             await vector_store.get_embedding_model_instance()
             # That client may date from before the model went away: ask the model itself.
-            await vector_store.dense_embeddings.aembed_query("test")
+            await vector_store.ask_embedding_model()
         except Exception as exc:
             self.logger.warning(
                 "The embedding model does not answer (%s); the search index is recreated at the vector size recorded for it",

@@ -84,7 +84,7 @@ async def test_the_cleanup_releases_the_pins_of_what_it_dropped_and_refreshes_th
         return await pins.release_orphans(exists)
 
     vector_store = SimpleNamespace(
-        get_embedding_model_instance=AsyncMock(), dense_embeddings=AsyncMock(), embedding_size=4, model_name="m",
+        get_embedding_model_instance=AsyncMock(), ask_embedding_model=AsyncMock(), embedding_size=4, model_name="m",
     )
     sweep_dead_epochs = AsyncMock()
     handler = object.__new__(RecordEventHandler)

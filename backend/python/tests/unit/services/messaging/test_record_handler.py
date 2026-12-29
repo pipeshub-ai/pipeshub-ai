@@ -1079,7 +1079,6 @@ class TestDeleteVectorCollectionEvent:
         sink = MagicMock()
         sink.vector_store = MagicMock(spec=VectorStore)
         sink.vector_store.get_embedding_model_instance = AsyncMock(return_value=False)
-        sink.vector_store.dense_embeddings = AsyncMock()
         sink.vector_store.embedding_size = embedding_size
         sink.vector_store.model_name = "BAAI/bge-m3"
         sink.entity_vector_store = MagicMock(reset_collection=AsyncMock(return_value=True))
@@ -1247,7 +1246,7 @@ class TestDeleteVectorCollectionEvent:
         store = sink.vector_store
         gone = AsyncMock(side_effect=RuntimeError("404: no such model"))
         if client_from_before:  # built while the model was there, so only asking the model shows that it is gone
-            store.dense_embeddings.aembed_query = gone
+            store.ask_embedding_model = gone
         else:
             store.get_embedding_model_instance = gone
         registry, vdb = await self._with_real_registry(handler)

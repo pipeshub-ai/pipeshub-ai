@@ -196,7 +196,7 @@ def _handler(w, monkeypatch, *, entity_store=True):  # noqa: ANN202
     handler.event_processor = SimpleNamespace(
         sink_orchestrator=SimpleNamespace(
             vector_store=SimpleNamespace(
-                get_embedding_model_instance=AsyncMock(), dense_embeddings=AsyncMock(), embedding_size=4, model_name="m",
+                get_embedding_model_instance=AsyncMock(), ask_embedding_model=AsyncMock(), embedding_size=4, model_name="m",
             ),
             entity_vector_store=w.store if entity_store else None,
         ),
