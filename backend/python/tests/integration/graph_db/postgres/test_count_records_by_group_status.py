@@ -109,7 +109,7 @@ async def test_the_function_reads_the_group_by_the_index_where_the_generic_state
 
 
 async def test_the_existence_check_answers_the_count_and_stops_at_the_first_entry(pg_db, pg_provider) -> None:
-    """``has_nodes_by_filters`` goes to ``graph.records_exist_by_group`` (graph_0056): the indexing handler asks it once per finished file, and a count there
+    """``has_nodes_by_filters`` goes to ``graph.records_exist_by_group`` (graph_0057): the indexing handler asks it once per finished file, and a count there
     read the group's whole backlog each time (about N^2/2 index entries over a first index of N files)."""
     org = new_org()
     await _seed(pg_db, org)

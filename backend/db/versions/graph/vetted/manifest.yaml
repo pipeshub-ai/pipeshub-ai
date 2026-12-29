@@ -1002,7 +1002,7 @@ functions:
           AND (p_statuses IS NULL OR n.doc->>'indexingStatus' = ANY(p_statuses))
           AND (p_stamp IS NULL OR n.doc->>'orgId' = p_stamp));
 
-  # Whether any of those records exists (graph_0056): the same rows as records_count_by_group, stopping at the first. The indexing handler asks it once per
+  # Whether any of those records exists (graph_0057): the same rows as records_count_by_group, stopping at the first. The indexing handler asks it once per
   # finished file of a repository (is the repository still indexing?), so a count there read about N^2/2 index entries over a first index of N files.
   - name: graph.records_exist_by_group
     class: read
