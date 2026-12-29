@@ -14,6 +14,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.config.constants.neo4j import (
+    collection_to_label,
+    edge_collection_to_relationship,
+)
 from app.services.graph_db.arango.connector_delete import DELETE_NOTES, EDGES_PER_DELETE
 from app.services.graph_db.common import connector_delete
 from app.services.graph_db.common.cascade_retry import CASCADE_ATTEMPTS
@@ -464,3 +468,16 @@ async def test_no_neo4j_statement_of_a_delete_waits_without_a_limit() -> None:
     assert (await neo4j.delete_connector_instance(CONNECTOR, ORG))["success"] is True
     assert limits == [300.0, 300.0, 300.0]
     assert store_timeout(None) is None
+
+
+async def test_the_neo4j_statement_for_people_uses_the_names_the_graph_has() -> None:
+    """Its labels and types are written out: a wrong one matches nothing, and the people stay without a word."""
+    neo4j = MagicMock(_delete_page_size=1)
+    neo4j.client.execute_query = AsyncMock(return_value=[{"id": "p1"}])
+    for collection in ("records", *connector_delete._NAME_PEOPLE, "apps"):
+        for link in PEOPLE_LINKS:
+            assert await Neo4jProvider._people_of(neo4j, collection, ["n1"], link, "") == ["p1"]
+            call = neo4j.client.execute_query.await_args
+            types = call.args[0].split("[r:")[1].split("]")[0].split("|")
+            assert f"(n:{collection_to_label(collection)} " in call.args[0] and f"(p:{collection_to_label('person')})" in call.args[0]
+            assert call.kwargs["parameters"]["type"] == edge_collection_to_relationship(link.collection) in types
