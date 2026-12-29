@@ -538,8 +538,8 @@ async def test_a_file_drive_showed_in_between_is_not_given_up_though_that_sync_w
             break
     assert ":4'" in refusals() and drive.stored("f", "g") == [False, False]
     drive.http.clear_faults()
-    asked = len(drive.reads("f"))
-    await stopped_sync(drive.harness, lambda r: len(drive.reads("f")) > asked and r.path.endswith("/files/g"))
+    asked = drive.reads("f")
+    await stopped_sync(drive.harness, lambda r: drive.reads("f") > asked and r.path.endswith("/files/g"))
     assert drive.stored("f") == [False]
     drive.http.fail("GET", "/drive/v3/files/f", 403, "someNewReason")
     await drive.harness.sync()
