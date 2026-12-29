@@ -4861,13 +4861,13 @@ give_to_dir_owner() { # args: path...
   chown -R "$(stat -c '%u:%g' "$SCRIPT_DIR" 2>/dev/null || stat -f '%u:%g' "$SCRIPT_DIR")" "$@" 2>/dev/null || true
 }
 
-# 2.x leaves .pipeshub-data-2x when it starts to convert the search data, and names the Qdrant that opened it in .env (1.x ran
-# 1.15 and records nothing). The saved release covers a start that did not get that far, and a Qdrant outside this install.
+# PIPESHUB_DATA_2X: mark_started. Installs from before that line name the Qdrant that opened their data (1.x ran 1.15 and
+# records nothing), or a 2.x release.
 refuse_return_to_1x() { # args: the version asked for
   local here opened
   here="$(_unquote "$(_saved_env_val IMAGE_TAG)")"; opened="$(_unquote "$(_saved_env_val QDRANT_STORAGE_VERSION)")"
   [[ "$1" =~ ^v?[01]\.[0-9] ]] || return 0
-  [[ -e "${SCRIPT_DIR}/.pipeshub-data-2x" || ( -n "$opened" && "$opened" != 1.15* ) || "$here" =~ ^([2-9]|[1-9][0-9]+)\. ]] || return 0
+  [[ "$(_unquote "$(_saved_env_val PIPESHUB_DATA_2X)")" == true || ( -n "$opened" && "$opened" != 1.15* ) || "$here" =~ ^([2-9]|[1-9][0-9]+)\. ]] || return 0
   die "This install cannot go back from ${here} to ${1#v}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
 }
 
@@ -5421,7 +5421,7 @@ if $FLAG_UNINSTALL; then
   fi
   docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down -v --remove-orphans
   # There is no data left for an unfinished restore or upgrade to be about.
-  rm -f "${SCRIPT_DIR}/.restore-incomplete" "${SCRIPT_DIR}/.pipeshub-swap" "${SCRIPT_DIR}/.pipeshub-data-2x"
+  rm -f "${SCRIPT_DIR}/.restore-incomplete" "${SCRIPT_DIR}/.pipeshub-swap"
   success "PipesHub stopped and all data volumes removed (project ${PROJECT_NAME})."
   exit 0
 fi
@@ -6349,8 +6349,8 @@ if ! ${SKIP_WIZARD:-false}; then
       printf "  - A specific version (e.g. 0.7.0) for reproducible deployments.\n"
       printf "    Available tags: https://hub.docker.com/r/pipeshubai/pipeshub-ai/tags\n\n"
       prompt_input IMAGE_TAG "Image tag to deploy?" "${_saved_tag:-$DEFAULT_IMAGE_TAG}"
-      refuse_return_to_1x "$IMAGE_TAG"
     fi
+    refuse_return_to_1x "$IMAGE_TAG"
   fi
 
   if $_pg_default_ok; then
@@ -6674,6 +6674,7 @@ if ! ${SKIP_WIZARD:-false}; then
   QDRANT_MEMORY_LIMIT="$(get_existing_val QDRANT_MEMORY_LIMIT "${QDRANT_MEMORY_LIMIT:-}")"
   # The Qdrant release that last opened the volume; upgrade_qdrant_storage steps from it.
   QDRANT_STORAGE_VERSION="$(get_existing_val QDRANT_STORAGE_VERSION "")"
+  PIPESHUB_DATA_2X="$(get_existing_val PIPESHUB_DATA_2X "")"
   # The operator's word for an unmarked volume's release (read by the storage guard and upgrade_qdrant_storage).
   PIPESHUB_QDRANT_STORAGE_VERSION="$(get_existing_val PIPESHUB_QDRANT_STORAGE_VERSION "${PIPESHUB_QDRANT_STORAGE_VERSION:-}")"
 
@@ -6970,6 +6971,8 @@ $(optional_env_line QDRANT_MEMORY_RESERVATION "$QDRANT_MEMORY_RESERVATION" "2G")
 # The Qdrant release that last opened its volume. install.sh keeps it; it decides which
 # intermediate releases an upgrade walks through (Qdrant migrates one minor at a time).
 $(optional_env_line QDRANT_STORAGE_VERSION "$QDRANT_STORAGE_VERSION" "1.20.2")
+# Written when 2.x first starts on this data. It cannot go back to 1.x after that.
+$(optional_env_line PIPESHUB_DATA_2X "$PIPESHUB_DATA_2X" "true")
 # Only for a volume with collections and no record of its own: the release that last opened it, if not 1.15.
 $(optional_env_line PIPESHUB_QDRANT_STORAGE_VERSION "$PIPESHUB_QDRANT_STORAGE_VERSION" "1.19.2")
 
@@ -8596,9 +8599,6 @@ upgrade_qdrant_storage_locked() {
     info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted before upgrading."
   fi
   stop_qdrant_probe
-  # Read by refuse_return_to_1x and rollback.sh: .env names the new Qdrant only once the whole walk is done, and a rolling
-  # tag says nothing of an upgrade that stops part way.
-  : >"${SCRIPT_DIR}/.pipeshub-data-2x" || die "Cannot write to ${SCRIPT_DIR}; nothing was upgraded. Run install.sh again once it can."
   # bash 3.2 under set -u calls an empty array unbound.
   mark_started
   for step in ${walk[@]+"${walk[@]}"} "$target"; do
@@ -8713,6 +8713,8 @@ prepare_local_model_server() {
 # old ones back.
 mark_started() {
   persist_requested_image_source
+  # Before anything of 2.x opens the data: a start or a conversion that stops part way has changed it too.
+  [[ "$(_unquote "$(_saved_env_val PIPESHUB_DATA_2X)")" == true ]] || persist_env_var PIPESHUB_DATA_2X true
   [[ -z "${PIPESHUB_STARTED_MARK:-}" ]] || : >"$PIPESHUB_STARTED_MARK"
 }
 

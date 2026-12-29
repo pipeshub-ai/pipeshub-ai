@@ -313,6 +313,7 @@ B="$HOME/pipeshub-1.x-backup"
 (
   set -e
   mkdir -m 700 "$B"
+  echo "$P" > "$B/project"
   docker ps -q --filter "label=com.docker.compose.project=$P" > "$B/containers"
   docker volume ls -q --filter "label=com.docker.compose.project=$P" > "$B/volumes"
   test -s "$B/volumes"
@@ -338,13 +339,14 @@ cd ~/pipeshub
 B="$HOME/pipeshub-1.x-backup"
 (
   set -e
-  test -s "$B/volumes"
-  for v in $(cat "$B/volumes"); do gzip -t "$B/$v.tar.gz"; done
   I="$PWD"
+  ls "$B/files/.env" "$B/project" "$B/volumes"
+  [ ! -e "$I-2.x" ] || { echo "$I-2.x is in the way: move it"; exit 1; }
+  for v in $(cat "$B/volumes"); do gzip -t "$B/$v.tar.gz"; done
   mkdir -p "$I-1.x"
   cp -a "$B/files/." "$I-1.x/"
   touch .restore-incomplete
-  ./install.sh --stop
+  PIPESHUB_PROJECT="$(cat "$B/project")" ./install.sh --stop
   for v in $(cat "$B/volumes"); do
     docker run --rm --entrypoint sh -v "$v:/data" -v "$B:/backup:ro" redis:7.4-bookworm \
       -c 'find /data -mindepth 1 -delete && tar -C /data -xzf "/backup/$1"' sh "$v.tar.gz"
@@ -364,7 +366,7 @@ grep '^IMAGE_TAG=' .env
 
 If it is `latest` or `slim`, it now means 2.x: change it in `.env` to the release you ran, such as `1.3.0` or `1.3.0-slim`. Then start it with `./install.sh`.
 
-If you do not need the data, there is no backup to restore: remove the install with `./install.sh --uninstall`, delete its `.env`, and install the 1.x release as new.
+If you do not need the data, there is no backup to restore: delete it all with `./install.sh --uninstall --delete-postgres`, delete the `.env`, and install the 1.x release as new.
 
 ## One-click upgrades from the update notice
 

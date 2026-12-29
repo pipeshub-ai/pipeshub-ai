@@ -303,18 +303,17 @@ fi
 
 [[ "$TARGET" != "$CURRENT" ]] || die "already running ${CURRENT}; nothing to roll back to"
 
-# The Compose files of 1.x start its older Qdrant (1.15) on the data that 2.x converted, with no check. 2.x leaves
-# .pipeshub-data-2x when it starts to convert it, and names in .env the Qdrant that opened it. The tag of an image built here
-# can be any name.
+# The Compose files of 1.x start its older Qdrant (1.15) on the data that 2.x converted, with no check. The
+# installer of 2.x writes PIPESHUB_DATA_2X before it starts; older .env files name the Qdrant that opened the data. The tag
+# of an image built here can be any name.
 refuse_return_to_1x() {
   local opened; opened="$(env_val QDRANT_STORAGE_VERSION)"
   [[ "$TARGET" =~ ^[01]\.[0-9] && "$(env_val IMAGE_SOURCE)" != local ]] || return 0
-  [[ -e "$SCRIPT_DIR/.pipeshub-data-2x" || ( -n "$opened" && "$opened" != 1.15* ) \
+  [[ "$(env_val PIPESHUB_DATA_2X)" == true || ( -n "$opened" && "$opened" != 1.15* ) \
     || "$(env_val IMAGE_TAG)" =~ ^([2-9]|[1-9][0-9]+)\. ]] || return 0
   die "cannot go back from ${CURRENT} to ${TARGET}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
 }
 refuse_return_to_1x
-record_current "$CURRENT"
 
 # The repository this install runs (a private mirror, or a distribution's own images).
 _repo="$(env_val PIPESHUB_IMAGE || true)"
@@ -448,6 +447,7 @@ take_upgrade_lock
   || die "a restore did not finish; run scripts/pipeshub-backup.sh restore <backup> --overwrite first"
 # An upgrade to 2.x can have finished while this one waited for an answer.
 refuse_return_to_1x
+record_current "$CURRENT"
 
 restore_env() {
   write_env_file "$ENV_FILE" <"${ENV_FILE}.before-rollback" && rm -f "${ENV_FILE}.before-rollback" \

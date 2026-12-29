@@ -157,7 +157,6 @@ deployment/docker-compose/.pipeshub-updater.out
 deployment/docker-compose/.pipeshub-updater.env
 # A replacement of the files that is under way, and the mark that the new version started
 deployment/docker-compose/.pipeshub-swap*
-deployment/docker-compose/.pipeshub-data-2x
 deployment/docker-compose/.pipeshub-started.*
 # Support bundles, written to wherever the command was run
 pipeshub-support-*.tar.gz

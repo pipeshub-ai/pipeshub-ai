@@ -1320,12 +1320,13 @@ for on in 1.3.0 "'1.3.0'" slim; do
   work="$TMP_ROOT/back-1x"; rm -rf "${work:?}"; rollback_install "$work"; printf 'IMAGE_TAG=%s\nAPP_PORT=3000\n' "$on" >"$work/.env"
   rb "$work" 1.2.0; check_exact "an install on $on whose data is from 1.x goes back within 1.x" "$rc $(val "$work" IMAGE_TAG)" "0 1.2.0"
 done
-# An upgrade that stopped while it converted the data: .env does not name the new Qdrant yet.
-work="$TMP_ROOT/back-rb-half"; rollback_install "$work"; echo IMAGE_TAG=slim >"$work/.env"; : >"$work/.pipeshub-data-2x"
+# An upgrade that stopped while it converted the data: .env does not name the new Qdrant yet, only that 2.x began.
+work="$TMP_ROOT/back-rb-half"; rollback_install "$work"; printf 'IMAGE_TAG=slim\nPIPESHUB_DATA_2X=true\n' >"$work/.env"
 before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rb "$work" 1.2.0; back_refused "rollback.sh after a conversion that stopped part way" "$work"
-work="$TMP_ROOT/back-inner-half"; new_install "$work" slim; : >"$work/.pipeshub-data-2x"; before="$(state_sum "$work")"
-run_in "$work" --upgrade --version 1.2.0 --yes; back_refused "./install.sh after a conversion that stopped part way" "$work"
-run_in "$work" --uninstall --yes; check_exact "removing all data removes that record" "$rc $(find "$work" -name .pipeshub-data-2x)" "0 "
+work="$TMP_ROOT/back-inner-half"; new_install "$work" slim; UP_FAILS=1 run_in "$work" --yes
+check_exact "a first start that fails has marked the data" "$rc $(val "$work" PIPESHUB_DATA_2X) $(val "$work" QDRANT_STORAGE_VERSION)" "1 true "
+before="$(state_sum "$work")"; run_in "$work" --upgrade --version 1.3.0 --yes; back_refused "./install.sh after it" "$work"
+HEALTHY=1 run_in "$work" --reconfigure --yes --print-env-only; check_exact "--reconfigure keeps the mark" "$(val "$work" PIPESHUB_DATA_2X)" true
 work="$TMP_ROOT/back-rb-built"; rollback_install "$work"; echo IMAGE_SOURCE=local >>"$work/.env"
 rb "$work" 1.3.0; check_exact "rollback.sh: a tag that names an image built here is not a release" "$rc" 0
 work="$TMP_ROOT/back-race"; rollback_install "$work"; printf 'IMAGE_TAG=1.3.0\n' >"$work/.env"; mkdir -p "$work/scripts"; : >"$DOCKER_LOG"
@@ -1347,6 +1348,11 @@ check_exact "a tag for an image that this run builds is not a release" "$rc $(va
 check "which is a build" "$(cat "$DOCKER_LOG")" " up -d --build"
 HEALTHY=1 run_in "$work" --upgrade --version 1.2.0 --yes
 check_exact "nor is one for an image built here earlier" "$rc $(val "$work" IMAGE_SOURCE) $(val "$work" IMAGE_TAG)" "0 local 1.2.0"
+work="$TMP_ROOT/back-wizard-source"; new_install "$work" local; printf 'IMAGE_SOURCE=local\n%s\n' "$opened_by_2x" >>"$work/.env"
+before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rc=0
+out="$(cd "$work" && printf '1\n%.0s' {1..30} | PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_GRAPH_DB=neo4j PIPESHUB_BROKER=redis PIPESHUB_KV_STORE=redis \
+  PIPESHUB_STORES=classic bash ./install.sh --reconfigure --version 1.3.0 2>&1)" || rc=$?
+check "the wizard asks for the source" "$out" "Image source?"; back_refused "1.3.0 with the published image as the wizard's answer" "$work"
 work="$TMP_ROOT/back-wizard"; new_install "$work" 2.0.0; before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rc=0
 out="$(cd "$work" && printf '1.3.0\n%.0s' {1..30} | PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_GRAPH_DB=neo4j PIPESHUB_BROKER=redis PIPESHUB_KV_STORE=redis \
   PIPESHUB_STORES=classic PIPESHUB_IMAGE_SOURCE=prebuilt bash ./install.sh --reconfigure 2>&1)" || rc=$?
