@@ -16,6 +16,11 @@ concurrency:
   group: rerun-only-failing-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   stop-passed:
     name: Stop the workflows that already passed
@@ -26,21 +31,15 @@ jobs:
     permissions:
       actions: write
       contents: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            scripts
-            .github/workflows
+          sparse-checkout: scripts
       - name: Cancel the runs of workflows that already passed
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: python3 scripts/rerun_only_failing.py
