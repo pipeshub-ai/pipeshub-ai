@@ -7,7 +7,9 @@ the newest first. The row a handle names then stands at the same place in both, 
 from __future__ import annotations
 
 import ast
+import random
 import re
+from copy import deepcopy
 from dataclasses import replace
 from itertools import chain, cycle, repeat
 from typing import TYPE_CHECKING, Any
@@ -431,6 +433,34 @@ class TestAPageNumberWithoutWhatTheListWasOpenedWith:
         else:
             assert _listed(text) == _listed(await _call(_browsing(name), window=_WHOLE_PAGES, **plain, page=2)) != []
 
+    @narrowed
+    async def test_means_a_list_of_an_earlier_question_that_went_on_by_its_cursor(self, name: str) -> None:
+        """Its pages have no numbers in this run, but it is the list that is open. The call goes on with it, not with another."""
+        asked, *_ = _NARROWED[name]
+        plain = {"node_id": "space-1", "limit": 60}
+        tool, first = _browsing(name), await _call(_browsing(name), window=_WHOLE_PAGES, **plain, **asked)
+        second = await _call(tool, window=_WHOLE_PAGES, **_printed(first))
+        assert _listed(second) == list(range(60, 120))
+
+        said = await _call(tool, window=_WHOLE_PAGES, **plain, page=3)
+
+        assert "Page 3 of this list is not known yet" in said and not _listed(said)
+        assert _printed(said) == {**plain, **asked, "cursor": _handle(second)}
+        assert _listed(await _call(tool, window=_WHOLE_PAGES, **_printed(said))) == list(range(120, _LISTED))
+        # Read to its end, it is open no more.
+        whole = await _call(tool, window=_WHOLE_PAGES, **plain, page=2)
+        assert _listed(whole) == _listed(await _call(_browsing(name), window=_WHOLE_PAGES, **plain, page=2)) != []
+
+    async def test_after_an_empty_page_far_ahead_still_means_the_list_that_is_open(self) -> None:
+        tool, dated = _browsing("modified after"), {"node_id": "space-1", "limit": 60, "modified_after": _DAY}
+        first = await _call(tool, window=_WHOLE_PAGES, **dated)
+        assert "nothing on page 9" in await _call(tool, window=_WHOLE_PAGES, **dated, page=9)
+
+        second = await _call(tool, window=_WHOLE_PAGES, node_id="space-1", limit=60, page=2)
+
+        assert second.startswith(f'(Page 2 of the list opened with modified_after="{_DAY}".)')
+        assert _listed(first) + _listed(second) == list(range(120))
+
     async def test_of_two_lists_that_ended_means_the_one_it_names(self) -> None:
         tool, plain = _browsing("depth"), {"node_id": "space-1", "limit": 60}
         for asked, pages in ({}, 2), ({"depth": 2}, 3):
@@ -611,6 +641,7 @@ class TestTheFileListing:
         second = await _files_text(tool, page=2, limit=50)
 
         assert _files_listed(first) == list(range(50)) and _files_listed(second) == list(range(50, 100))
+        assert "ended on an earlier page" in await _files_text(tool, source_ids=["conn-jira"], limit=50, query="budget", page=9)
         assert second.startswith('(Page 2 of the list opened with query="budget", source_ids=["conn-jira"].)\n')
         third = await _files_text(tool, page=3, limit=50)
         assert _files_listed(third) == list(range(100, _LISTED)) and NOT_THE_WHOLE_LIST not in third
@@ -632,6 +663,24 @@ class TestTheFileListing:
         said = await _files_text(tool, page=2, limit=50)
         assert said.startswith("Page 2 of which list?") and not _files_listed(said)
         assert [call.get("sort_by") for call in _calls_to_choose(said)] == [None, "name"]
+
+    async def test_that_went_on_by_the_cursor_of_an_earlier_question_is_one_that_a_page_number_can_mean(self) -> None:
+        source = {"source_ids": ["conn-jira"], "limit": 50}
+        first = await _files_text(_budgets(), **source, query="budget")
+        for other in (None, {}, {"query": "ticket"}):
+            await _files_text(tool := _budgets(), **_printed(first))
+            if other is not None:
+                await _files_text(tool, **source, **other)
+
+            text = await _files_text(tool, **source, page=2 if other is not None else 3)
+
+            if other is None:
+                assert _files_listed(text) == list(range(100, _LISTED)) and text.startswith("(Page 3 of the list opened with query=\"budget\" is counted")
+            else:
+                assert text.startswith("Page 2 of which list?") and not _files_listed(text)
+                assert [call.get("query") for call in _calls_to_choose(text)] == ["budget", other.get("query")]
+                for call, row in zip(_calls_to_choose(text), (100, 50), strict=True):
+                    assert _files_listed(await _files_text(tool, **call))[0] == row
 
     async def test_is_another_one_under_the_turns_people(self) -> None:
         call = _printed(await _files_text(_budgets(), source_ids=["conn-jira"], limit=50))
@@ -688,6 +737,121 @@ class TestAFileListThatGoesByNumbersAlone:
 
         assert _files_listed(first) == [1] and stopped in first
         assert second.startswith("No more items found.\n(Stopped after") and stopped in second
+
+
+# The lists of one place that the mixes below open: each fits a call for one that has fewer of its arguments.
+_BROWSED = [{}, {"depth": 2}, {"modified_after": _DAY}, {"node_types": ["record"]}, {"node_types": ["record"], "modified_after": _DAY}]
+_SEARCHED = [{}, {"query": "budget"}, {"node_types": ["record"]}, {"query": "budget", "node_types": ["record"]}]
+_PLAIN_END = re.compile(r"There is no page|nothing on page|No more items|No items found|\(no children\)")
+
+
+class TestACallThatIsPrinted:
+    """What the tool answers instead of a page prints calls. Each of them, made word for word, gives the page or says that
+    nothing is on it: in one step, and never the question again."""
+
+    @staticmethod
+    def _calls(text: str) -> list[dict[str, Any]]:
+        return _calls_to_choose(text) if "of which list?" in text else [_printed(text)]
+
+    @pytest.mark.parametrize("kind", ["browsed", "searched", "searched inside a bound"])
+    async def test_gives_a_page_or_a_plain_end_in_one_step(self, kind: str, bounded: Callable[..., None]) -> None:
+        if kind == "searched inside a bound":
+            bounded(lambda ids: {i for i in ids if int(i.removeprefix("rec-")) % 3})
+        browsed = kind == "browsed"
+        lists, limits = (_BROWSED, (60, 100)) if browsed else (_SEARCHED, (30, 50))
+        place = {"node_id": "space-1"} if browsed else {"source_ids": ["conn-jira"]}
+
+        async def ask(tool: KnowledgeGraph, call: dict[str, Any], window: int = _WHOLE_PAGES) -> str:
+            return await (_call(tool, window=window, **call) if browsed else _files_text(tool, **call))
+
+        followed = questions = 0
+        for seed in range(30):
+            mix, tool, earlier, said = random.Random(seed), None, [], []
+            for step in range(10):
+                if step in (0, 3):  # the first two answers are of an earlier question: only what was printed is left of them
+                    tool = _browsing("several") if browsed else _budgets()
+                its = {**place, **mix.choice(lists), "limit": mix.choice(limits)}
+                number = mix.choice([None, None, 2, 2, 2, 3, 4, 9]) if step >= 3 else None
+                call = its | ({"page": number} if number else {})
+                if number and mix.random() < 0.6:
+                    call = {name: value for name, value in call.items() if name in (*place, "limit", "page")}
+                elif step >= 3 and earlier and mix.random() < 0.25:
+                    call = mix.choice(earlier)
+                text = await ask(tool, call, mix.choice([20_000, _WHOLE_PAGES]))
+                said.append(f"{call} -> {text.strip()[:70]!r}")
+                if NOT_THE_WHOLE_LIST in text:
+                    earlier.append(_printed(text))
+                if _listed(text) or _files_listed(text) or _PLAIN_END.search(text):
+                    continue
+
+                questions += "of which list?" in text
+                for printed in self._calls(text):
+                    run = deepcopy(tool.state[PAGE_HANDLES_KEY])
+                    answer = await ask(tool, printed)
+                    assert _listed(answer) or _files_listed(answer) or _PLAIN_END.search(answer), (seed, said, printed, answer[:200])
+                    tool.state[PAGE_HANDLES_KEY], followed = run, followed + 1
+        # The scenario happened, and often.
+        assert questions > 15 and followed > 40, (questions, followed)
+
+    @pytest.mark.parametrize("depth", [2, 1], ids=["named whole", "with the depth left out"])
+    async def test_to_choose_a_list_that_was_only_asked_for_an_empty_page_is_not_asked_about_again(self, depth: int) -> None:
+        tool, first = _browsing("several"), {"node_id": "space-1", "limit": 60, "depth": 2}
+        assert "nothing on page 40" in await _call(tool, window=_WHOLE_PAGES, **first, page=40)
+        await _call(tool, window=_WHOLE_PAGES, **first, node_types=["record"], modified_after=_DAY)
+
+        question = await _call(tool, window=_WHOLE_PAGES, **{**first, "depth": depth}, page=2)
+
+        assert question.startswith("Page 2 of which list?")
+        ours, other = _calls_to_choose(question)
+        assert ours == {**first, "page": 2}
+        assert "Children 61-120 of " in await _call(tool, window=_WHOLE_PAGES, **ours)
+        assert "Children 61-120 of 127:" in await _call(tool, window=_WHOLE_PAGES, **other)
+
+    async def test_to_choose_a_list_that_goes_by_numbers_alone_is_not_asked_about_again(self, bounded: Callable[..., None]) -> None:
+        bounded()
+        tool, search = _budgets(), {"source_ids": ["conn-jira"], "limit": 30, "query": "budget"}
+        for more in ({}, {"node_types": ["record"]}, {"node_types": ["record"], "record_types": ["TICKET"]}):
+            await _files_text(tool, **search, **more)
+
+        question = await _files_text(tool, **search, page=2)
+
+        calls = _calls_to_choose(question)
+        assert question.startswith("Page 2 of which list?") and len(calls) == 3 and all(call["page"] == 2 for call in calls)
+        for call in calls:
+            assert _files_listed(await _files_text(tool, **call)) == list(range(30, 60))
+
+    async def test_to_choose_a_page_leads_to_that_page_and_not_to_a_later_one(self) -> None:
+        tool, source = _budgets(), {"source_ids": ["conn-jira"], "limit": 50}
+        assert _files_listed(await _files_text(tool, **source, page=3)) == list(range(100, 150))
+        await _files_text(tool, **source, query="budget")
+
+        plain, budget = _calls_to_choose(await _files_text(tool, **source, page=2))
+
+        assert _files_listed(await _files_text(tool, **plain)) == list(range(50, 100))
+        assert _files_listed(await _files_text(tool, **budget)) == list(range(50, 100))
+
+    async def test_to_choose_a_page_nobody_can_place_leads_to_one_before_it(self) -> None:
+        """Page 3 was cut, so page 2 cannot be counted: the list is read from its start, not from its page 4."""
+        tool, plain = _browsing("node types"), {"node_id": "space-1", "limit": 60}
+        assert 0 < len(_listed(await _call(tool, window=18_000, **plain, page=3))) < 60
+        await _call(tool, window=_WHOLE_PAGES, **plain, node_types=["record"])
+
+        ours, _ = _calls_to_choose(await _call(tool, window=_WHOLE_PAGES, **plain, page=2))
+
+        assert ours == plain and _listed(await _call(tool, window=_WHOLE_PAGES, **ours)) == list(range(60))
+
+
+async def test_a_list_whose_last_page_was_shown_is_open_again_when_its_older_cursor_goes_on() -> None:
+    dated = {"node_id": "space-1", "limit": 60, "modified_after": _DAY}
+    first = await _call(_browsing("modified after"), window=_WHOLE_PAGES, **dated)
+    tool = _browsing("modified after")
+    assert _listed(await _call(tool, window=_WHOLE_PAGES, **dated, page=3)) == list(range(120, _LISTED))
+    assert _listed(await _call(tool, window=_WHOLE_PAGES, **_printed(first))) == list(range(60, 120))
+
+    text = await _call(tool, window=_WHOLE_PAGES, node_id="space-1", limit=60, page=3)
+
+    # Not the list without the filter, which has other rows there.
+    assert not _listed(text) or _listed(text) == list(range(120, _LISTED)), text[:200]
 
 
 def test_the_api_answers_as_before() -> None:

@@ -905,7 +905,9 @@ class KnowledgeGraph:
         # A listing still being prepared looked at nothing yet: it has not ended, it says so itself, and no dates note goes with it.
         preparing = bool(getattr(view, "preparing", False)) and not view.rows
         if view.pagination is not None and not preparing and (view.pagination.next_cursor or not view.pagination.has_next):
-            pages.keep(view.pagination.next_cursor, page=number, cut=len(view.rows) < rows_read)
+            # An empty page that was asked for by its number does not tell that the ones before it were read.
+            empty = page > 1 and not (handle or listed_ids)
+            pages.keep(view.pagination.next_cursor, page=number, cut=len(view.rows) < rows_read, more=empty)
         fetchable = set(_record_ids_in_view(view))
         facts = _listed_facts(view, fetchable)
         renders: list[tuple[str, list[str]]] = []

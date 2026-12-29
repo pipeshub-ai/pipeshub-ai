@@ -788,7 +788,8 @@ async def execute_list_files(
         completed = response.success and not (not response.items and getattr(response, "preparing", None) is True)
         if completed:
             # Where there are no cursors the list goes on by numbers alone. Inside a bound the hint says that more follow or may.
-            more = bool(getattr(pagination, "hasNext", False) or hint)
+            # And an empty page that was asked for by its number does not tell that the ones before it were read.
+            more = bool(getattr(pagination, "hasNext", False) or hint or page > 1 and not (handle or listed_ids))
             pages.keep(getattr(pagination, "nextCursor", None), page=number, cut=False, more=more)
         text = _render_flat_text(
             response, planned.query, record_id_shortener, cite_refs, page=2 if cursor else page,

@@ -59,15 +59,18 @@ class _Listing:
     tool: str
     key: str  # a digest of everything that decides its rows
     call: dict[str, Any]  # the call's arguments without its page, None where one is not given
-    opens: dict[int, str] = field(default_factory=dict)  # page number -> the handle that opens it
+    opens: dict[int, str] = field(default_factory=dict)  # page number -> the handle that opens it; 0: after a page without one
     shown: set[int] = field(default_factory=set)  # the numbers of its pages that were shown
     end: int | None = None  # the number of the page the list ended with
     cut: bool = False  # not every page since the first is as long as one limit, so page numbers do not count in limits
 
     def call_for(self, page: int) -> str:
-        """The call for page ``page``, or for the furthest page known before it."""
-        at = {"cursor": self.opens.get(page) or self.opens[max(self.opens)]} if self.opens else {"page": page}
-        return call_text(self.tool, **self.call, **at)
+        """The call that gives page ``page``. Where pages cannot be counted, it gives the furthest one known before it, or the
+        first."""
+        if page not in self.opens and self.shown and not self.cut:
+            return call_text(self.tool, **self.call, page=page)
+        known = [number for number in self.opens if number <= page]
+        return call_text(self.tool, **self.call, cursor=self.opens[max(known)] if known else None)
 
 
 @dataclass(frozen=True)
@@ -83,6 +86,7 @@ class _Printed:
 class _Run:
     handles: dict[str, _Printed] = field(default_factory=dict)
     listings: dict[str, _Listing] = field(default_factory=dict)
+    offered: set[tuple[str, int]] = field(default_factory=set)  # the lists and pages that ``which_list`` printed calls for
 
 
 def is_page_handle(cursor: str | None) -> bool:
@@ -145,10 +149,11 @@ def _meant(state: dict[str, Any], tool: str, cursor: str | None, call: dict[str,
         return [printed.listing] if printed and printed.listing.tool == tool and _names_no_other(call, printed.listing.call) else []
     lists = [
         one for one in run.listings.values()
-        if one.shown and one.tool == tool and one.call.get("node_id") == call.get("node_id") and _names_no_other(call, one.call)
+        if (one.shown or one.opens) and one.tool == tool and one.call.get("node_id") == call.get("node_id") and _names_no_other(call, one.call)
     ]
     if unread := [one for one in lists if one.end is None]:
-        return unread
+        # A call that was printed to choose with names its list whole. It is answered, not asked about again, though others fit it.
+        return [one for one in unread if (one.key, page) in run.offered and not _left_out(call, one.call)] or unread
     ended = [one for one in reversed(lists) if _left_out(call, one.call).keys() <= _LEAVE_OUT_NO_ROW]
     return sorted(ended, key=lambda one: len(_left_out(call, one.call)))[:1]
 
@@ -158,6 +163,7 @@ def which_list(state: dict[str, Any], tool: str, cursor: str | None, call: dict[
     lists = _meant(state, tool, cursor, call, page)
     if len(lists) <= 1:
         return None
+    state[PAGE_HANDLES_KEY].offered.update((one.key, page) for one in lists)
     return (
         f"Page {page} of which list? You opened {len(lists)} lists that this call can mean, and none is read to its end. "
         f"Call the one you mean: {'; or: '.join(one.call_for(page) for one in lists)}"
@@ -247,7 +253,7 @@ class ListingPages:
 
     def keep(self, handle: str | None, *, page: int | None, cut: bool, more: bool = False) -> None:
         """Remember what a page printed for the rest of the list: one of the handles ``after`` gave, or None when the list
-        ended with it, or goes on by numbers alone (``more``). ``page``: the page's number, None when it has none."""
+        ended with it, or else ``more`` is to be read of it. ``page``: the page's number, None when it has none."""
         its = self._shown
         if handle:
             self._run.handles[handle] = self._offered[handle]
@@ -262,6 +268,10 @@ class ListingPages:
             its.shown = {n for n in its.shown if n < page} | {page}
             # The list shown last comes last.
             self._run.listings[its.key] = self._run.listings.pop(its.key)
+        elif its is self._listing:
+            # It went on by the cursor of an earlier question, and is open as long as more follows.
+            its.opens = {n: h for n, h in its.opens.items() if n} | ({0: handle} if handle else {})
+            its.end = None if handle else its.end
 
     def resume(self, cursor: str | None, page: int) -> tuple[str | None, str | None, int | None]:
         """The page a call asks for, by ``cursor`` or else by number: its handle, the cursor to read it with and its
@@ -274,7 +284,7 @@ class ListingPages:
             return None, cursor, None
         if cursor:
             handle = cursor.strip()
-            page = next((number for number, opened_by in self._listing.opens.items() if opened_by == handle), 0)
+            page = max((number for number, opened_by in self._listing.opens.items() if opened_by == handle), default=0)
         else:
             handle = self._listing.opens.get(page)
             if page > 1 and not handle and 1 not in self._listing.shown:

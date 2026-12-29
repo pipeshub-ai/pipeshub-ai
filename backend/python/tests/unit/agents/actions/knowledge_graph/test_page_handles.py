@@ -435,18 +435,30 @@ class TestAPageAskedForByItsNumberInAQuestionOfItsOwn:
         """Rows 101 to 127 are its page 3. Page 4 has rows in a shorter limit, and nobody has seen those before them."""
         tool = _question()
         assert "for more" not in await _list(tool, window=1_000_000, limit=60, page=page)
-        assert await _list(tool, window=1_000_000, limit=60, page=page + 1) == f"There is no page {page + 1}: the list ended on an earlier page."
+        after = await _list(tool, window=1_000_000, limit=60, page=page + 1)
+        assert after == "There is no page 4: the list ended on an earlier page." if page == 3 else "nothing on page 10" in after
 
         refused = await _ask(tool, window=1_000_000, limit=100, page=page + 1)
 
         assert not refused.success and "is not known yet" in refused.error
         assert refused.error.endswith(f'{_START_AGAIN}{NAVIGATE_TOOL_NAME}(node_id="space-1", limit=100)')
 
+    async def test_a_page_keeps_its_number_where_its_cursor_was_printed_without_one_before(self) -> None:
+        tool, first = _question(), await _list(_question(), window=1_000_000, limit=50)
+        went_on = await _list(tool, window=1_000_000, limit=50, cursor=_handle(first))
+        _, second = [await _list(tool, window=1_000_000, limit=50, page=page) for page in (1, 2)]
+        assert _handle(second) == _handle(went_on)
+
+        assert _listed(await _list(tool, window=1_000_000, limit=50, cursor=_handle(second))) == list(range(100, _ROWS))
+
+        assert await _list(tool, window=1_000_000, limit=50, page=4) == "There is no page 4: the list ended on an earlier page."
+
     async def test_does_not_tell_it_by_pages_shown_before_the_list_was_started_again(self) -> None:
-        """Rows 181 to 300 were never shown: pages 1 to 3 were of the shorter limit."""
+        """Rows 181 to 200 were never shown: pages 1 to 3 were of the shorter limit."""
         tool = _question(_rows(300))
-        for limit, page in ((60, 1), (60, 2), (60, 3), (100, 1), (100, 4)):
-            await _list(tool, window=1_000_000, limit=limit, page=page)
+        for limit, page in ((60, 1), (60, 2), (60, 3), (100, 1), (100, 3)):
+            text = await _list(tool, window=1_000_000, limit=limit, page=page)
+        assert "Children 201-300 of 300:" in text
 
         assert "is not known yet" in (await _ask(tool, window=1_000_000, limit=60, page=5)).error
 
