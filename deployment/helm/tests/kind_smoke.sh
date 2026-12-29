@@ -196,6 +196,8 @@ if [[ -n "$CAPABILITIES" ]]; then
   CAPABILITY_ARGS=(--set-string "image.capabilities=${CAPABILITIES//,/\\,}")
   echo "${LOG_PREFIX}: image capabilities: ${CAPABILITIES}"
 fi
+# Every image with the label serves /_pipeshub/usage; without this a refused call would pass as an old image.
+if [[ -n "$CAPABILITIES" && "$CAPABILITIES" != none ]]; then SMOKE_REQUIRE_USAGE="${SMOKE_REQUIRE_USAGE:-1}"; fi
 
 # values-local.yaml is the preset the README gives for kind. The overrides only
 # supply secrets and trim CPU requests so every pod schedules on one 4-CPU node.
@@ -368,10 +370,15 @@ PY
   else
   # The default profile's sandbox runs in the app pod's DinD sidecar, reached only through docker-proxy.
   kubectl exec -i -n "$NAMESPACE" "$APP_POD" -c pipeshub-ai -- sh -c "$APP_PYTHON" <<'PY' || die "sandbox run_code via DinD and docker-proxy failed"
-import os
+import os, sys
 os.environ.setdefault("DOCKER_HOST", "tcp://127.0.0.1:2375")
 import docker
-client = docker.from_env()
+sys.path.insert(0, "/app/python")
+try:  # The app's own client, which sends its credential to docker-proxy.
+    from app.harness.sandbox.docker_client import proxied_docker_client as connect
+except ImportError:  # An image before 2.0: its docker-proxy asks for none.
+    connect = docker.from_env
+client = connect()
 image = os.environ["SANDBOX_DOCKER_IMAGE"]
 client.images.pull(image)
 # docker-proxy refuses a create without memory, CPU and process limits.
@@ -408,9 +415,11 @@ PY
     || die "docker-proxy /_pipeshub/usage did not report the dind sidecar"
 import json, os, time, urllib.error, urllib.request
 host = os.environ.get("DOCKER_HOST", "tcp://127.0.0.1:2375").replace("tcp://", "http://")
+token = os.environ.get("DOCKER_PROXY_TOKEN", "")
 def get(path):
+    asked = urllib.request.Request(host + path, headers={"Authorization": f"Bearer {token}"} if token else {})
     try:
-        with urllib.request.urlopen(host + path, timeout=10) as resp:
+        with urllib.request.urlopen(asked, timeout=10) as resp:
             return resp.status, json.load(resp)
     except urllib.error.HTTPError as exc:
         return exc.code, None
