@@ -33,6 +33,12 @@ TSCONFIG = (b'{\n  // aliases for the web app\n  "compilerOptions": {\n    "targ
             b'    "baseUrl": ".",\n    "paths": {\n      "@/*": ["./*"],\n    },\n  },\n}\n')
 
 
+@pytest.fixture(autouse=True)
+def _restore_pipeline_applied(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_stored_blob` resets another module's class attribute; put it back after each test."""
+    monkeypatch.setattr(_Pipeline, "applied", _Pipeline.applied)
+
+
 async def _stored_blob(name: str, content: bytes, connector: str = "GITHUB") -> dict:
     """The record blob production stores for *content* indexed by *connector* (BlobStorage: model_dump + clean)."""
     _Pipeline.applied = []
