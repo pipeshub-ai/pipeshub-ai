@@ -84,6 +84,14 @@ def is_service_token(user: Mapping[str, Any] | None) -> bool:
     return user is not None and user.get("token_type") == AuthTokenType.SCOPED.value
 
 
+def token_lacks_scope(user: Mapping[str, Any] | None, scope: ScopeLike) -> bool:
+    """Whether the caller is an OAuth access token or PAT that was not granted ``scope``. Sessions and service
+    tokens are not restricted here."""
+    if user is None or is_service_token(user) or user.get("isOAuth") is not True:
+        return False
+    return scope_value(scope) not in user.get("oauthScopes", [])
+
+
 def has_service_scope(user: Mapping[str, Any] | None, *scopes: ScopeLike) -> bool:
     if user is None or not is_service_token(user):
         return False

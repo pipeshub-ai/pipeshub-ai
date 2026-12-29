@@ -289,6 +289,8 @@ class ChatState(TypedDict):
     # The request's own Authorization, for a tool that acts in Node as this person (`schedule_create`). Taken out
     # of the state by `AgentContext.from_chat_state`, so it is never kept with it.
     node_authorization: str | None
+    # False for an OAuth token or PAT without `skill:write`: the run is not offered `skill_manage`.
+    can_write_skills: bool
 
 def _build_tool_to_toolset_map(toolsets: list[dict[str, Any]]) -> dict[str, str]:
     """
@@ -861,4 +863,5 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "tool_approval": chat_query.get("toolApproval"),
         "schedule_firing": chat_query.get("scheduleFiring"),
         "node_authorization": chat_query.get("nodeAuthorization"),
+        "can_write_skills": chat_query.get("canWriteSkills", True) is not False,
     }

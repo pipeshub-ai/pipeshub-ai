@@ -2057,8 +2057,15 @@ STUB
     out="$(cd "$work" && yes '' 2>/dev/null | env -u PIPESHUB_STORES PATH="$root/bin:$bare_path" PIPESHUB_IMAGE_SOURCE=local \
       PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml:mongo.yml bash ./install.sh --print-env-only 2>&1)" || true
     check_exact "the component menu names it too" "$(printf '%s\n' "$out" | tr -s ' ' | grep '^ Documents' | tr -d ' ' | tr '\n' ' ')" "Documents:mongodb Documents:mongodb "
+    # The same for the graph: a later file's DATA_STORE wins over the PostgreSQL graph file's name.
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      - DATA_STORE=neo4j\n' >"$work/neo4j.yml"
+    out="$(cd "$work" && rm -f .env && yes '' 2>/dev/null | env -u PIPESHUB_STORES PATH="$root/bin:$bare_path" PIPESHUB_IMAGE_SOURCE=local \
+      PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-graph.yml:neo4j.yml bash ./install.sh --print-env-only 2>&1)" || true
+    check "the component menu names a later file's graph" "$(printf '%s\n' "$out" | tr -s ' ')" " Graph DB : neo4j (PIPESHUB_COMPOSE_OVERRIDES)"
+    rm -f "$work/neo4j.yml"
   else
     pass "the component menu names it too (skipped: no docker compose here)"
+    pass "the component menu names a later file's graph (skipped: no docker compose here)"
     pass "a later override's document store is named (skipped: no docker compose here)"
     pass "with the graph still on PostgreSQL (skipped: no docker compose here)"
   fi
@@ -4619,7 +4626,15 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
           ${KEEP_BASELINE:-false} || rm -f "$BASELINE"
           (walk) 2>&1; }
 
+  # mark_started is where .env gets PIPESHUB_DATA_2X, which rollback.sh reads.
+  MARKED="$TMP_ROOT/qdrant.marked"; mark_started() { : >"$MARKED"; }
+  out="$(FAIL_STEP=1.16.3; run "" "")"
+  check_exact "a walk that fails at its first step has marked the data" "$([[ -e "$MARKED" ]] && echo marked)" marked
+  rm -f "$MARKED"; out="$(NO_QDRANT=1; run "" "")" || true
+  check_exact "one that ends before it converts anything has not" "$([[ -e "$MARKED" ]] && echo marked)" ""
+
   out="$(run "" "")"
+  check "a volume from 1.x: says first that there is no way back without a backup" "$out" "cannot go back to 1.x without a backup"
   check_exact "an unrecorded volume walks from 1.15.5 through every minor" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 1.17.1 1.18.3 1.19.2 1.20.2 "
   check_exact "and records the pinned release" "$(cat "$RECORD") $(cat "$ENV_FILE")" "1.20.2 QDRANT_STORAGE_VERSION=1.20.2"
 
@@ -4640,6 +4655,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   check_exact "missing images that can be pulled do not stop the walk" "$(tr '\n' ' ' <"$OPENED")" "1.17.1 1.18.3 1.19.2 1.20.2 "
 
   out="$(run 1.17.1 1.15.5)"
+  check_exact "one that 2.0 or later wrote: says nothing of it" "$(grep -c 'cannot go back to 1.x' <<<"$out")" 0
   check_exact "a rerun resumes from the volume's record, not .env" "$(tr '\n' ' ' <"$OPENED")" "1.17.1 1.18.3 1.19.2 1.20.2 "
 
   out="$(run "" 1.20.2)"
