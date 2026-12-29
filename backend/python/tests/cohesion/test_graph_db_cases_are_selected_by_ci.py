@@ -57,7 +57,6 @@ NOT_SELECTED: dict[str, str] = {
     "test_replace_edges_to_memory_real_neo4j.py": "by hand, on a server started at the small memory preset",
     "test_merge_people_real_backends.py::test_a_batch_of_moves_reads_no_further_than_its_limit": "no job yet: its id does not name the store",
     "test_people_lookup_real_backends.py::test_broad_prefix_at_scale": "a stress case, by hand",
-    "postgres/test_gitlab_deletion_state.py": "no job yet",
 }
 
 

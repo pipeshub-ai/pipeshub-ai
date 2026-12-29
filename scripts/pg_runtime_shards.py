@@ -309,6 +309,13 @@ def _collect(args: list[str]) -> tuple[list[str], str]:
     return collect(args, cwd=PYTHON)
 
 
+def left_out(folder: list[str]) -> list[str]:
+    """The folder's cases without the integration marker: `SELECT` leaves them out, so no shard would run them."""
+    every, problem = _collect([SUITE, "-m", "not stress"])
+    chosen = set(folder)
+    return [problem] if problem else [f"no integration marker, so no shard runs it: {i}" for i in every if i not in chosen]
+
+
 def collected_problems() -> list[str]:
     """Collect the folder and each shard as the workflow runs them; every case must run in exactly one shard, within the budget."""
     from assert_no_skips import shard_problems
@@ -317,7 +324,7 @@ def collected_problems() -> list[str]:
     folder, problem = _collect([SUITE, *SELECT])
     if problem:
         return [problem]
-    found = problems(folder, load())
+    found = problems(folder, load()) + left_out(folder)
 
     def one(k: int) -> tuple[list[str], str]:
         return _collect([SUITE, *SELECT, "-p", "pg_runtime_shards", "--pg-shard", str(k)])

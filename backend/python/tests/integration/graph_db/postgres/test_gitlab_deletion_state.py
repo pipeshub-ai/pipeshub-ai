@@ -21,6 +21,8 @@ from tests.integration.graph_db.deletion_state_contract import (
 
 from .pg_support import new_org
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture(autouse=True)
 def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
