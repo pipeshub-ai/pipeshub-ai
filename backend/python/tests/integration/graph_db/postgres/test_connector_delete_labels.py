@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import app.services.graph_db.postgres.delete as delete_module
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.core.db import LockTimeout
 from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.models.blocks import SemanticMetadata
@@ -344,3 +345,21 @@ async def test_people_of_nodes_with_more_links_than_one_transaction_takes_go_too
             await w.edge("permission", ("person", f"many{i}"), node, type="USER", role="READER")
     assert (await w.p.delete_connector_instance("c1", w.org))["success"] is True
     assert await _people_left(w) == KEPT_PEOPLE
+
+
+async def test_a_person_removed_between_the_look_up_and_the_link_is_made_again(w: World) -> None:
+    await _with_people(w)
+    looked_up: list[str] = []
+
+    async def save(tx: Any) -> None:      # noqa: ANN401
+        found = await w.p.get_person_by_email("author@example.test", w.org, tx.txn)
+        looked_up.append(found.id if found else await tx.upsert_person_by_email(Person(email="author@example.test", org_id=w.org), raise_on_error=True))
+        if len(looked_up) == 1:
+            assert (await w.p.delete_connector_instance("c1", w.org))["success"] is True
+        edge = {"from_collection": "records", "from_id": "new", "to_collection": "person", "to_id": looked_up[-1], "edgeType": "OWNED_BY"}
+        await tx.replace_record_entity_relations("new", ["person"], "INFERRED", [edge])
+    await GraphDataStore(logging.getLogger("t"), w.p).execute_in_transaction(save, explicit=True)
+
+    assert looked_up[0] == "author" != looked_up[1]
+    edges = await w.p._q(lambda tx: tx.fetch("SELECT to_id FROM graph.edges WHERE org_id = $1 AND coll = 'entityRelations' AND from_id = 'new' AND to_coll = 'person'", w.org), None)
+    assert looked_up[1] in {e["to_id"] for e in edges} <= await _people_left(w)
