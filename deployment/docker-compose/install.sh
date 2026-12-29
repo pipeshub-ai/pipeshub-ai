@@ -4861,6 +4861,16 @@ give_to_dir_owner() { # args: path...
   chown -R "$(stat -c '%u:%g' "$SCRIPT_DIR" 2>/dev/null || stat -f '%u:%g' "$SCRIPT_DIR")" "$@" 2>/dev/null || true
 }
 
+# PIPESHUB_DATA_2X: mark_started. Installs from before that line name the Qdrant that opened their data (1.x ran 1.15 and
+# records nothing), or a 2.x release.
+refuse_return_to_1x() { # args: the version asked for
+  local here opened
+  here="$(_unquote "$(_saved_env_val IMAGE_TAG)")"; opened="$(_unquote "$(_saved_env_val QDRANT_STORAGE_VERSION)")"
+  [[ "$1" =~ ^v?[01]\.[0-9] ]] || return 0
+  [[ "$(_unquote "$(_saved_env_val PIPESHUB_DATA_2X)")" == true || ( -n "$opened" && "$opened" != 1.15* ) || "$here" =~ ^([2-9]|[1-9][0-9]+)\. ]] || return 0
+  die "This install cannot go back from ${here} to ${1#v}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+}
+
 update_release_files() {
   [[ -f "$RELEASE_MARKER" && -f "$ENV_FILE" && -z "${PIPESHUB_KEEP_FILES:-}" ]] || return 0
   # Whoever is replacing the files now has chosen them.
@@ -4891,6 +4901,8 @@ update_release_files() {
     warn "Nothing is downloaded on this run, so the deployment files stay at ${old}. Copy ${ref}'s deployment/docker-compose files here to move them with the image."
     return 0
   fi
+  # Also when a rolling tag led here: the latest release can be a 1.x while this install runs a candidate of 2.0.
+  refuse_return_to_1x "$ref"
   header "Deployment files: ${old} -> ${ref}"
   _RELEASE_STAGE="$(mktemp -d "${SCRIPT_DIR}/.download.XXXXXX")" || die "Cannot write to ${SCRIPT_DIR}."
   if ! stage_release "$ref"; then
@@ -5145,7 +5157,12 @@ if [[ -f "$ENV_FILE" ]] && ! $FLAG_STOP && ! $FLAG_UNINSTALL && ! $FLAG_DOCTOR; 
    [[ -z "${PIPESHUB_ENV_EXTRA:-}" || ! -f "${PIPESHUB_ENV_EXTRA}" ]] || load_env_file "$PIPESHUB_ENV_EXTRA" append)
 fi
 
-update_release_files
+# Stopping, removing and --doctor change neither the version nor the files. The tag of an image built here can be any name.
+if ! $FLAG_STOP && ! $FLAG_UNINSTALL && ! $FLAG_DOCTOR; then
+  $FLAG_BUILD || [[ "${PIPESHUB_IMAGE_SOURCE:-$(_unquote "$(_saved_env_val IMAGE_SOURCE)")}" == local ]] \
+    || refuse_return_to_1x "${CLI_VERSION:-${PIPESHUB_VERSION:-}}"
+  update_release_files
+fi
 
 # ==============================================================================
 # 1. BANNER
@@ -5859,13 +5876,21 @@ refuse_unapplied_stores_request() {
 # Reads which services to cover (stack_has_parsing) from the run's files without the CA override, which would name its own
 # stale entries, then adds the override back while it exists.
 apply_ca_settings() {
-  local i
-  local -a kept=()
+  local i entry
+  local -a kept=() entries=()
   for ((i = 0; i < ${#COMPOSE_FILES[@]}; i++)); do
     if [[ "${COMPOSE_FILES[i]}" == -f && "${COMPOSE_FILES[i + 1]:-}" -ef "$CA_COMPOSE_FILE" ]]; then i=$((i + 1)); continue; fi
     kept+=("${COMPOSE_FILES[i]}")
   done
   COMPOSE_FILES=("${kept[@]}")
+  if $FLAG_REMOVE_CA_CERTS && [[ -f "$CA_COMPOSE_FILE" && -n "${SAVED_COMPOSE_FILE:-}" ]]; then
+    IFS="${SAVED_COMPOSE_PATH_SEPARATOR:-:}" read -r -a entries <<< "$SAVED_COMPOSE_FILE"
+    for entry in ${entries[@]+"${entries[@]}"}; do
+      # Deleting it would leave .env naming a missing file, which the next engine step and every bare `docker compose` stop on.
+      [[ ! "$entry" -ef "$CA_COMPOSE_FILE" ]] \
+        || die "COMPOSE_FILE in ${ENV_FILE} names ${entry}, the file --remove-ca-certs deletes. Nothing was changed. Take it out of COMPOSE_FILE, then run ./install.sh --remove-ca-certs again."
+    done
+  fi
   if [[ ${#CLI_CA_CERTS[@]} -gt 0 ]]; then
     mkdir -p "$CA_DIR"
     chmod 755 "$CA_DIR"
@@ -6333,6 +6358,7 @@ if ! ${SKIP_WIZARD:-false}; then
       printf "    Available tags: https://hub.docker.com/r/pipeshubai/pipeshub-ai/tags\n\n"
       prompt_input IMAGE_TAG "Image tag to deploy?" "${_saved_tag:-$DEFAULT_IMAGE_TAG}"
     fi
+    refuse_return_to_1x "$IMAGE_TAG"
   fi
 
   if $_pg_default_ok; then
@@ -6374,9 +6400,10 @@ if ! ${SKIP_WIZARD:-false}; then
 
   # What an override fixes is shown as it is and not asked: the app runs it whatever .env says.
   _graph_fixed=""
-  if pg_only_override; then _graph_fixed="postgres (docker-compose.postgres-only.yml)"
-  elif pg_graph_override; then _graph_fixed="postgres (docker-compose.postgres-graph.yml)"
-  elif [[ -n "$_custom_graph" ]]; then _graph_fixed="${_custom_graph} (PIPESHUB_COMPOSE_OVERRIDES)"; fi
+  # A file that sets the graph wins over the file names: a later one can put back what an earlier one moved.
+  if [[ -n "$_custom_graph" ]]; then _graph_fixed="${_custom_graph} (PIPESHUB_COMPOSE_OVERRIDES)"
+  elif pg_only_override; then _graph_fixed="postgres (docker-compose.postgres-only.yml)"
+  elif pg_graph_override; then _graph_fixed="postgres (docker-compose.postgres-graph.yml)"; fi
 
   if pg_only_override; then
     GRAPH_DB="$DEFAULT_GRAPH"; BROKER="$DEFAULT_BROKER"; KV_STORE="$DEFAULT_KV"
@@ -6656,6 +6683,7 @@ if ! ${SKIP_WIZARD:-false}; then
   QDRANT_MEMORY_LIMIT="$(get_existing_val QDRANT_MEMORY_LIMIT "${QDRANT_MEMORY_LIMIT:-}")"
   # The Qdrant release that last opened the volume; upgrade_qdrant_storage steps from it.
   QDRANT_STORAGE_VERSION="$(get_existing_val QDRANT_STORAGE_VERSION "")"
+  PIPESHUB_DATA_2X="$(get_existing_val PIPESHUB_DATA_2X "")"
   # The operator's word for an unmarked volume's release (read by the storage guard and upgrade_qdrant_storage).
   PIPESHUB_QDRANT_STORAGE_VERSION="$(get_existing_val PIPESHUB_QDRANT_STORAGE_VERSION "${PIPESHUB_QDRANT_STORAGE_VERSION:-}")"
 
@@ -6952,6 +6980,8 @@ $(optional_env_line QDRANT_MEMORY_RESERVATION "$QDRANT_MEMORY_RESERVATION" "2G")
 # The Qdrant release that last opened its volume. install.sh keeps it; it decides which
 # intermediate releases an upgrade walks through (Qdrant migrates one minor at a time).
 $(optional_env_line QDRANT_STORAGE_VERSION "$QDRANT_STORAGE_VERSION" "1.20.2")
+# Written when 2.x first starts on this data. It cannot go back to 1.x after that.
+$(optional_env_line PIPESHUB_DATA_2X "$PIPESHUB_DATA_2X" "true")
 # Only for a volume with collections and no record of its own: the release that last opened it, if not 1.15.
 $(optional_env_line PIPESHUB_QDRANT_STORAGE_VERSION "$PIPESHUB_QDRANT_STORAGE_VERSION" "1.19.2")
 
@@ -8475,6 +8505,11 @@ upgrade_qdrant_storage_locked() {
     missing+=" qdrant/qdrant:v${step}"
   done
   [[ -z "$missing" ]] || die "The Qdrant upgrade needs images this host does not have$([[ "$do_pull" == true ]] && echo " and could not pull" || echo " (--no-pull)"):${missing}. docker pull them, or docker load them on an air-gapped host, and run install.sh again. Nothing was stopped or changed."
+  # 1.x ran Qdrant 1.15: from here on that install cannot go back (refuse_return_to_1x).
+  if (( from_minor == 15 )); then
+    warn "After this upgrade PipesHub cannot go back to 1.x without a backup of all its volumes and this folder from before it."
+    warn "If you have none, stop here (Ctrl-C) and make one: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+  fi
   # Sized and asked before anything is stopped: an operator who declines here leaves PipesHub running as it was.
   # (Sizing a running volume read-only is only an estimate of the copy, which is taken once it is stopped.)
   need="$(docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint du "qdrant/qdrant:v${from}" \
@@ -8687,6 +8722,8 @@ prepare_local_model_server() {
 # old ones back.
 mark_started() {
   persist_requested_image_source
+  # Before anything of 2.x opens the data: a start or a conversion that stops part way has changed it too.
+  [[ "$(_unquote "$(_saved_env_val PIPESHUB_DATA_2X)")" == true ]] || persist_env_var PIPESHUB_DATA_2X true
   [[ -z "${PIPESHUB_STARTED_MARK:-}" ]] || : >"$PIPESHUB_STARTED_MARK"
 }
 
