@@ -55,6 +55,21 @@ jobs:
             --hypothesis-profile=nightly --timeout=0 -p no:cacheprovider \
             --junitxml "$RUNNER_TEMP/properties/junit.xml"
 
+      # The custom source permission rules against a model, over random push histories: pull requests run 2,000 (unit-test.yml),
+      # this the full 20,000 from a fresh seed. A failure names its own seed: CUSTOM_SOURCE_RANDOM_SEED=<seed>
+      # CUSTOM_SOURCE_RANDOM_RUNS=1 repeats it.
+      - name: Run the custom source random permission histories (20,000)
+        if: ${{ !cancelled() }}
+        working-directory: backend/python
+        env:
+          CUSTOM_SOURCE_RANDOM_RUNS: '20000'
+        run: |
+          export CUSTOM_SOURCE_RANDOM_SEED=$(( (RANDOM * 32768 + RANDOM) * 32768 + RANDOM ))
+          echo "CUSTOM_SOURCE_RANDOM_SEED=$CUSTOM_SOURCE_RANDOM_SEED CUSTOM_SOURCE_RANDOM_RUNS=$CUSTOM_SOURCE_RANDOM_RUNS"
+          mkdir -p "$RUNNER_TEMP/properties"
+          python -m pytest tests/unit/connectors/sources/custom_source/test_rules_random.py -n logical --timeout=0 \
+            -p no:cacheprovider --junitxml "$RUNNER_TEMP/properties/custom-source-random.xml"
+
       - name: Keep the failing examples
         if: failure()
         run: cp -r backend/python/.hypothesis "$RUNNER_TEMP/properties/" || true

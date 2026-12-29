@@ -43,6 +43,7 @@ EXPECTED: dict[tuple[str, str], tuple[str, int]] = {
     ("services/messaging/kafka/handlers/record.py", "process_event"): ("W", 2),           # __update_document_status, and the parse-now marker (not a record reason)
     ("services/messaging/kafka/handlers/record.py", "_parked_while_off_on_manual"): ("R", 1),  # held for a manual index until its release
     ("modules/pipeline/followers.py", "_parked_while_connector_off"): ("R", 1),            # compares the stored reason of a twin: whether it will be indexed again
+    ("modules/indexing/replaced_content.py", "write_end"): ("R", 1),                      # compares it; the store sets the flag on what it writes
     ("modules/indexing/record_diagnostics.py", "parked_flag"): ("F", 3),
     ("modules/indexing/record_diagnostics.py", "cypher_parked_flag"): ("F", 1),
     ("services/graph_db/neo4j/neo4j_provider.py", "get_documents_paginated"): ("R", 1),

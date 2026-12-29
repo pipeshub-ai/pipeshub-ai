@@ -6,7 +6,9 @@ import {
   unitsAreAtomic,
 } from '../../../libs/repositories/doc-store';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
+import type { AppConfig } from '../../tokens_manager/config/config';
 import type { PrincipalDeactivationPort } from '../../agent-harness/application/principal-deactivation';
+import { closeBeforeReturn } from './account-return.service';
 import { appendEntityEvent, EventType } from './entity_events.service';
 import {
   oauthUserTokenRevoker,
@@ -36,15 +38,31 @@ export function isDemoAccountEmail(email: unknown): boolean {
  * with the demo. Never the person making the change, whatever their address.
  * `isDisabled` refuses new sign-ins and ends existing sessions; switching
  * them off also revokes their tokens and stops their harness runs and
- * schedules, as an admin's deactivation does (SEC-AZ-08).
+ * schedules, as an admin's deactivation does (SEC-AZ-08). Switching them on
+ * goes through the one step every way back takes; without `config` the store
+ * leaves off whoever still needs it.
  */
 export async function setSampleAccountsSignIn(
   orgId: string,
   callerUserId: string,
   enabled: boolean,
   stops: SampleAccountStops = {},
+  config?: Pick<AppConfig, 'connectorBackend' | 'scopedJwtSecret'>,
 ): Promise<number> {
   const users = getUserRepository();
+  if (enabled && config) {
+    const back = (await users.listAllLive(orgId)).filter(
+      (user) =>
+        isDemoAccountEmail(user.email) &&
+        user.isDisabled === true &&
+        user._id !== callerUserId,
+    );
+    await closeBeforeReturn(
+      config,
+      orgId,
+      back.map((user) => user._id),
+    );
+  }
   // Read before the switch: these are the accounts whose handed-out work is then stopped.
   const switchedOff = enabled
     ? []
@@ -119,6 +137,7 @@ export async function releaseRemovedSampleAddress(
       .catch(async (error: unknown) => {
         // Without transactions the address this call wrote is changed already: put it back, so
         // that a retry finds the account. Any other one at that address is another call's work.
+        // It stays remembered as used: the removed account did have it.
         if (written && !unitsAreAtomic(isReplicaSet()))
           await users
             .releaseRemovedAddress(orgId, id, releasedAddress(id), email)

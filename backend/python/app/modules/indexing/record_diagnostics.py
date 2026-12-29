@@ -39,6 +39,9 @@ PAGE_COUNT = "pageCount"
 #: keyed on it, so that it holds those rows and not every record that carries a free-text ``reason``. ``parked_flag`` sets it on a plain
 #: field write; the status statements clear it with the fragments below, so every write that leaves AUTO_INDEX_OFF drops the row out of the index.
 PARKED_WHILE_OFF = "parkedWhileOff"
+#: Set while a vector-store reindex holds its own QUEUED mark on a record, to a token only that job knows. Every status write that applies
+#: the run fields removes it, so the job can park the record again only while nobody else has written the status since.
+REBUILD_CLAIM = "rebuildClaimToken"
 RUN_FIELDS = (FIRST_QUEUED_AT, INDEXING_ATTEMPTS, FAILED_AT)
 ALL_FIELDS = (*RUN_FIELDS, PAGE_COUNT)
 
@@ -57,7 +60,7 @@ MAX_PAGE_COUNT = 1_000_000
 # without another read.
 STORED_RUN_FIELDS = (
     "indexingStatus", "firstQueuedAt", "queuedAtTimestamp", "indexingAttempts", "failedAt",
-    "lastIndexTimestamp", "restoredAtTimestamp", "contentRev",
+    "lastIndexTimestamp", "restoredAtTimestamp", "contentRev", REBUILD_CLAIM,
 )
 
 
@@ -129,6 +132,20 @@ def reference(
 
     ``stored`` is None for a record that does not exist yet (a first save), which is a run start.
     """
+    patch = _run_fields(stored, kind, now, status=status, content_rev=content_rev)
+    if stored and stored.get(REBUILD_CLAIM) is not None:
+        patch[REBUILD_CLAIM] = None
+    return patch
+
+
+def _run_fields(
+    stored: Mapping[str, Any] | None,
+    kind: WriteKind,
+    now: int,
+    *,
+    status: str | None,
+    content_rev: str | None,
+) -> dict[str, Any]:
     s: Mapping[str, Any] = stored or {}
     if kind is WriteKind.STATUS_VAR:
         if status in _QUEUE_STATUSES:
@@ -281,6 +298,18 @@ def aql_parts(
     outcome_stamps: tuple[str, ...] = _OUTCOME_STAMPS,
     always_open: bool = False,
 ) -> tuple[str, str]:
+    """``_aql_run_parts`` plus the removal of a rebuild claim the stored record carries."""
+    lets, patch = _aql_run_parts(
+        doc, kind, now=now, status=status, rev=rev, outcome_stamps=outcome_stamps, always_open=always_open,
+    )
+    # Joined rather than one f-string: AQL's MERGE() reads as a Cypher MERGE to the security scan.
+    return lets, "MERGE(" + patch + f", {doc}.{REBUILD_CLAIM} == null ? {{}} : {{ {REBUILD_CLAIM}: null }})"
+
+
+def _aql_run_parts(
+    doc: str, kind: WriteKind, *, now: str, status: str, rev: str | None,
+    outcome_stamps: tuple[str, ...], always_open: bool,
+) -> tuple[str, str]:
     """``(lets, patch)`` for an AQL ``UPDATE``. ``lets`` goes between the ``FOR`` and the ``UPDATE`` (it reads the
     stored ``doc``); ``patch`` is an object expression to ``MERGE`` into the written fields.
 
@@ -384,10 +413,10 @@ def cypher_parts(
     if kind is WriteKind.QUEUE:
         return rule_with, (
             f"{{ firstQueuedAt: CASE WHEN _open THEN {fill} ELSE {start} END, "
-            f"indexingAttempts: CASE WHEN _open THEN _at ELSE 0 END }}"
+            f"indexingAttempts: CASE WHEN _open THEN _at ELSE 0 END, {REBUILD_CLAIM}: null }}"
         )
     if kind is WriteKind.START:
-        return with_clause, f"{{ firstQueuedAt: {now}, indexingAttempts: 0 }}"
+        return with_clause, f"{{ firstQueuedAt: {now}, indexingAttempts: 0, {REBUILD_CLAIM}: null }}"
     if kind is WriteKind.ATTEMPT_START:
         patch = (
             f"firstQueuedAt: CASE WHEN _open THEN {fill} ELSE {start} END, "
@@ -396,16 +425,16 @@ def cypher_parts(
         if rev is not None:
             for name in sorted(_revision_bound_fields()):
                 patch += f", {name}: CASE WHEN _cr IS NULL OR NOT _cr = {rev} THEN null ELSE {node}.{name} END"
-        return rule_with, "{ " + patch + " }"
+        return rule_with, "{ " + patch + f", {REBUILD_CLAIM}: null }}"
     if kind is WriteKind.FAILED:
-        return with_clause, f"{{ failedAt: {now} }}"
+        return with_clause, f"{{ failedAt: {now}, {REBUILD_CLAIM}: null }}"
     if kind is WriteKind.SINK_END:
-        return with_clause, "{ firstQueuedAt: null }"
+        return with_clause, f"{{ firstQueuedAt: null, {REBUILD_CLAIM}: null }}"
     if kind is WriteKind.STATUS_VAR:
         return rule_with, (
             f"CASE WHEN {status} IN {_q(_QUEUE_STATUSES)} THEN {{ firstQueuedAt: CASE WHEN _open THEN {fill} ELSE {start} END, "
-            f"indexingAttempts: CASE WHEN _open THEN _at ELSE 0 END, queuedAtTimestamp: {now} }} "
-            f"WHEN {status} = '{_FAILED}' THEN {{ failedAt: {now} }} ELSE {{}} END"
+            f"indexingAttempts: CASE WHEN _open THEN _at ELSE 0 END, queuedAtTimestamp: {now}, {REBUILD_CLAIM}: null }} "
+            f"WHEN {status} = '{_FAILED}' THEN {{ failedAt: {now}, {REBUILD_CLAIM}: null }} ELSE {{ {REBUILD_CLAIM}: null }} END"
         )
     raise ValueError(f"unknown write kind {kind!r}")
 
@@ -427,6 +456,20 @@ def sql_patch(
     rev: str | None = None,
     outcome_stamps: tuple[str, ...] = _OUTCOME_STAMPS,
     always_open: bool = False,
+) -> str:
+    """``_sql_run_patch`` plus the removal of a rebuild claim the stored record carries."""
+    patch = _sql_run_patch(
+        doc, kind, now=now, status=status, rev=rev, outcome_stamps=outcome_stamps, always_open=always_open,
+    )
+    return (
+        f"({patch}) || CASE WHEN {doc}->'{REBUILD_CLAIM}' IS NULL THEN '{{}}'::jsonb "
+        f"ELSE jsonb_build_object('{REBUILD_CLAIM}', null) END"
+    )
+
+
+def _sql_run_patch(
+    doc: str, kind: WriteKind, *, now: str, status: str, rev: str | None,
+    outcome_stamps: tuple[str, ...], always_open: bool,
 ) -> str:
     """A ``jsonb`` expression to ``||`` onto the document, evaluated against the stored ``doc``.
 

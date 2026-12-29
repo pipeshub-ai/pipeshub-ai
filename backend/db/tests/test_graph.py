@@ -247,6 +247,8 @@ HOT = {
     "blocks_by_record": ("blocks", "n.doc->>'recordId' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
     "blocks_by_name": ("blocks", "n.doc->>'connectorId' = %s AND n.doc->>'nameFolded' = %s", "(%s, %s, %s::text[], %s::jsonb[], %s, '', 1000)"),
     "code_files_by_path": ("codeFiles", "n.doc->>'filePath' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
+    "records_by_status_page": ("records", "n.doc->>'connectorId' = %s AND n.doc->>'indexingStatus' = %s",
+                               "(%s, %s, %s::text[], %s::jsonb[], %s, '', 1000)"),                             # graph_0056
     "mails_by_thread": ("mails", "n.doc->>'threadId' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
 }
 
@@ -261,10 +263,13 @@ def _seed_small(c):
             (A, "blocks", "b7", json.dumps({"orgId": A, "recordId": "r1", "connectorId": "c1"})),                    # no nameFolded, qualifiedName
             (A, "codeFiles", "f1", json.dumps({"orgId": A, "filePath": "src/a.py"})), (A, "codeFiles", "f2", json.dumps({"orgId": A, "filePath": "src/b.py"})),
             *((A, "mails", f"m{i}", json.dumps({"threadId": "t1" if i < 3 else "t2", "conversationIndex": f"i{i}"})) for i in range(1, 4))]
+    rows += [(A, "records", f"r{i}", json.dumps({"orgId": A, "connectorId": conn, "indexingStatus": status}))
+             for i, (conn, status) in enumerate((("c1", "FAILED"), ("c1", "EMPTY"), ("c1", "COMPLETED"), ("c2", "FAILED"), ("c1", "FAILED")))]
     for r in rows:
         c.execute(NODE, r)
     as_role(c, "pipeshub_connectors", B)                                           # another org with the same ids and keys
-    for r in [_block(1, B), _block(2, B), (B, "codeFiles", "f1", json.dumps({"orgId": B, "filePath": "src/a.py"})), (B, "mails", "m1", json.dumps({"threadId": "t1"}))]:
+    for r in [_block(1, B), _block(2, B), (B, "codeFiles", "f1", json.dumps({"orgId": B, "filePath": "src/a.py"})), (B, "mails", "m1", json.dumps({"threadId": "t1"})),
+              (B, "records", "r0", json.dumps({"orgId": B, "connectorId": "c1", "indexingStatus": "FAILED"}))]:
         c.execute(NODE, r)
 
 
@@ -284,6 +289,10 @@ CASES = [
     ("code_files_by_path", ("src/a.py",), {"orgId": A, "filePath": "src/a.py"}),
     ("code_files_by_path", ("src/a.py",), {"filePath": "src/a.py", "orgId": B}),
     ("code_files_by_path", ("src/zz.py",), {"filePath": "src/zz.py"}),
+    ("records_by_status_page", ("c1", "FAILED"), {"orgId": A, "connectorId": "c1", "indexingStatus": "FAILED"}),
+    ("records_by_status_page", ("c1", "EMPTY"), {"connectorId": "c1", "indexingStatus": "EMPTY"}),
+    ("records_by_status_page", ("c1", "FAILED"), {"orgId": B, "connectorId": "c1", "indexingStatus": "FAILED"}),
+    ("records_by_status_page", ("nope", "FAILED"), {"connectorId": "nope", "indexingStatus": "FAILED"}),
     ("mails_by_thread", ("t1",), {"threadId": "t1"}),                                                       # a mail's document carries no org of its own
     ("mails_by_thread", ("t1",), {"threadId": "t1", "conversationIndex": "i2"}),
     ("mails_by_thread", ("none",), {"threadId": "none"}),
@@ -1691,7 +1700,7 @@ ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_
           "nodes_record_classify_owed_due", "nodes_record_entities_owed_due", "nodes_stage_followers_due",
           "nodes_record_extraction_queued", "nodes_record_extraction_deferred",
           "nodes_source_account_email", "nodes_source_account_connector", "nodes_record_change", "nodes_record_md5", "nodes_record_ext_revision", "nodes_record_group_page",
-          "nodes_link_state_owed", "nodes_link_key_owed")
+          "nodes_link_state_owed", "nodes_link_key_owed", "nodes_record_unsearchable")
 ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_app_by_grantee", "edges_by_record_group", "edges_group_parent")      # graph_0026, graph_0033, graph_0042 and graph_0043, on graph.edges, which holds no rows here
 RETIRED_EDGES = ("edges_app_by_holder",)      # graph_0032 builds it, graph_0033 retires it
 RETIRED = ("nodes_block_record", "nodes_block_name")
@@ -2375,28 +2384,40 @@ def test_the_planner_is_told_how_many_ids_the_graph_holds(rdb):
 
 def test_an_upgrade_analyzes_the_graph_after_its_commit_and_its_writers_do_not_wait_for_it(rdb):
     """graph_0053 gives graph.nodes triggers, whose lock lasts to the commit; graph_0054's ANALYZE, minutes on a large graph on a slow disk, must not be inside it.
-    A session that keeps every ANALYZE from storing its result stands in for the long one."""
+    A revision's expression index (graph_0056) has graph.nodes analyzed too, before the upgrade's transaction. Writers wait for neither.
+    A session that keeps every ANALYZE from storing its result stands in for the long one; one that holds the schema epochs lets the first ANALYZE end while the upgrade
+    stays uncommitted."""
     from .conftest import run_migrate, start_migrate
     from .test_integration import MIGRATE, _holder, _upgrade_waits_on
     cluster, name = rdb
     url = cluster.url(name, MIGRATE)
+    epoch = "SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'"
     with connect(cluster, name) as c:
-        head = c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0]
+        head = c.execute(epoch).fetchone()[0]
         c.execute(NODE, (A, "records", "r1", "{}"))      # ANALYZE stores nothing of an empty table
         c.execute(EDGE, (A, "USER"))
     r = run_migrate(url, "downgrade", "graph_0052", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout
-    with _holder(cluster, name, "LOCK TABLE pg_catalog.pg_statistic IN SHARE MODE") as h, connect(cluster, name) as c:
+    stats = "LOCK TABLE pg_catalog.pg_statistic IN SHARE MODE"
+    with _holder(cluster, name, stats) as h, connect(cluster, name) as c:
         p = start_migrate(url)
         try:
-            _upgrade_waits_on(cluster, name, h.info.backend_pid)
             c.execute("SET lock_timeout = '500ms'")
+            _upgrade_waits_on(cluster, name, h.info.backend_pid)      # the ANALYZE for the expression index, before the transaction
             c.execute(NODE, (A, "records", "r2", "{}"))
-            assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'").fetchone()[0] == head
+            assert c.execute(epoch).fetchone()[0] < head
+            with _holder(cluster, name, "SELECT 1 FROM kernel.schema_epoch FOR UPDATE") as gate:
+                h.rollback()
+                _upgrade_waits_on(cluster, name, gate.info.backend_pid)
+                h.execute(stats)
+                gate.rollback()
+            _upgrade_waits_on(cluster, name, h.info.backend_pid)      # the ANALYZE after the commit
+            c.execute(NODE, (A, "records", "r3", "{}"))
+            assert c.execute(epoch).fetchone()[0] == head
         finally:
             h.rollback()
             out = p.communicate(timeout=300)[0]
-    assert p.returncode == 0 and "graph.nodes (id): analyzed in" in out, out
+    assert p.returncode == 0 and "table graph.nodes: analyzed in" in out and "graph.nodes (id): analyzed in" in out, out
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM pg_stats WHERE schemaname = 'graph' AND tablename = 'nodes' AND attname = 'id' AND inherited AND n_distinct = -0.5").fetchone()[0] == 1
 

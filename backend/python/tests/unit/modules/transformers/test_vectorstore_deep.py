@@ -1311,6 +1311,7 @@ class TestTextProcessingTimeout:
         """The record executor's only thread is held until `free` is set; the split queues behind it."""
         pool = _CountingPool()
         monkeypatch.setattr(f"{_VS}._RECORD_CPU", pool)
+        monkeypatch.setattr(f"{_VS}._SMALL_RECORD_CPU", pool)
         free = threading.Event()
         pool.submit(free.wait, 10)
         yield pool, free

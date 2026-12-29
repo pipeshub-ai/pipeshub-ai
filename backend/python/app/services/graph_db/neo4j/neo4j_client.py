@@ -192,7 +192,7 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
         cls = "conflict"
     elif isinstance(code, str) and code.startswith("Neo.ClientError.Security."):
         cls = "misconfigured"
-    elif isinstance(code, str) and code.startswith(TRANSACTION_TIMED_OUT):
+    elif isinstance(code, str) and (code.startswith(TRANSACTION_TIMED_OUT) or code == LOCK_CLIENT_STOPPED):
         cls = "timeout"
     elif isinstance(gql_status, str) and gql_status.startswith("22"):
         cls = "bad_request"  # a data exception: a value the caller passed (the code may still say Statement.SyntaxError)

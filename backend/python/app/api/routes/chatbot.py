@@ -60,6 +60,7 @@ from app.api.middlewares.identified_caller import (
     require_identified_caller,
     require_live_person,
 )
+from app.api.middlewares.token_policy import token_lacks_scope
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import validate_reasoning_effort
@@ -3198,6 +3199,7 @@ async def _stream_chat_via_agent_loop(
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
         "scheduleFiring": scheduled_turn(request.headers),
         "nodeAuthorization": request.headers.get("authorization"),
+        "canWriteSkills": not token_lacks_scope(user, OAuthScopes.SKILL_WRITE),
     }
     query_dict.update(extension_fields)
     user_info = {

@@ -114,6 +114,7 @@ from app.modules.indexing.recovery_budget import (
     recovery_exhausted,
     recovery_tracking_id,
 )
+from app.modules.indexing.replaced_content import send_clean_ups
 from app.modules.indexing.scope_sweep_loop import run_scope_sweep_loop
 from app.modules.indexing.symbol_unit_kind_backfill import (
     run_symbol_unit_kind_backfill_loop,
@@ -910,6 +911,20 @@ async def recover_in_progress_records(
             read_backlog=read_backlog,
             logger=logger,
         )
+
+        # A replaced text of a custom source is out of search from the moment its run ended without an index. Where the
+        # clean-up of what it left failed or never ran, the consumer is asked to do it.
+        async def _ask_to_clean_up(record_id: str, payload: dict[str, object]) -> None:
+            await run_coordination(retry_producer.send_event(
+                topic=Topic.RECORD_EVENTS.value, event_type=EventTypes.DEINDEX_RECORD.value, payload=payload, key=record_id,
+            ))
+
+        for org_id in org_ids:
+            try:
+                with for_org(org_id, job="replaced_copies"):
+                    total_records += await send_clean_ups(graph_provider, org_id, _ask_to_clean_up, page_size=page_size)
+            except Exception as exc:
+                _org_pass_failed(logger, "replaced_copies", org_id, exc)
 
         # Vectors whose last referencing record was repointed elsewhere are
         # reachable from neither the record scan above nor the membership

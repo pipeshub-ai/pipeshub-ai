@@ -476,12 +476,18 @@ export class MongoDocumentRepository implements DocumentRepository {
     await DocumentModel.deleteOne({ _id: id, orgId: ambientOrgAs(orgId) });
   }
 
-  async removeUnstored(id: string, vendor: StorageVendor): Promise<void> {
-    await DocumentModel.deleteOne({
+  async removeUnstored(
+    id: string,
+    vendor: StorageVendor,
+    holdLease?: string,
+  ): Promise<boolean> {
+    const removed = await DocumentModel.deleteOne({
       _id: id,
       orgId: ambientOrgId(),
       [vendor]: { $exists: false },
+      ...(holdLease === undefined ? {} : { uploadLeaseToken: holdLease }),
     });
+    return removed.deletedCount === 1;
   }
 
   async removeAwaitingDirectUpload(

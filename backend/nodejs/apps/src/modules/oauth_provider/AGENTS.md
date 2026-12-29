@@ -68,6 +68,8 @@ The change revokes the app's tokens, but that write can fail, or the process can
 **The `/authorize` redirect never logs the query.**
 It is unvalidated client input, and `login_hint` is usually an email (`oauth.redirect.middleware.ts`).
 
+**`connector:ingest` is held only by a push client.** `OAuthAppService.createIngestClient` is the one way to make one and `revokeIngestClient` the way to end it; the scope is in no scope list, so nothing else can grant it, and the client is in no list of apps (clientId prefix `ingest-`). `verifyAccessToken` refuses the token unless the route carries `acceptsIngestToken` (`libs/middlewares/ingest-token.ts`). Turning an organization off deletes its push clients for good (ordinary apps are only suspended: a push client is in no list to switch it on again from), so each source needs a new credential afterwards. Tested in `tests/modules/custom_source/`, which probes every route of the app.
+
 ## Decisions
 
 - **The provider answers its own failures as 500 or 503** (#6327). `/token` used to answer our failures as `400 server_error` with the error's own text, `/revoke` answered 200 for a revocation it failed to write, and the bearer check answered a store outage 401. A dead refresh token was `server_error` instead of `invalid_grant`. Rejected: one generic 4xx for everything, which tells a client to drop a token that may still be good.

@@ -298,14 +298,16 @@ class TestResolveForQuery:
         assert result == []
 
     @pytest.mark.asyncio
-    async def test_existence_check_error_is_swallowed(self):
+    async def test_a_collection_the_store_could_not_be_asked_about_is_kept(self):
+        """Leaving it out would answer "nothing found" for a store that is down; the search itself says it is."""
         vdb = AsyncMock()
-        vdb.collection_exists = AsyncMock(side_effect=Exception("boom"))
+        vdb.collection_exists = AsyncMock(side_effect=[Exception("boom"), True])
         registry = _make_registry(vector_db_service=vdb)
 
-        result = await registry.resolve_for_query(QueryContext(org_id="org-1"))
-
-        assert result == []
+        assert await registry.resolve_for_query(QueryContext(org_id="org-1")) == ["records"]
+        # A failed check is not remembered as an answer.
+        assert await registry.resolve_for_query(QueryContext(org_id="org-1")) == ["records"]
+        assert vdb.collection_exists.await_count == 2
 
 
 # ---------------------------------------------------------------------------

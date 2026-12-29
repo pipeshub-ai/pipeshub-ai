@@ -27,6 +27,18 @@ export type UserActivityType =
   (typeof userActivitiesType)[keyof typeof userActivitiesType];
 
 /**
+ * The entries of an account removed, switched off or back on. Every release stores the entry before it changes the account, and leaves
+ * the account as it is when that fails. The least and the greatest as text: no other type is between them.
+ */
+export const ACCOUNT_CHANGES = {
+  first: userActivitiesType.ACCOUNT_DELETED,
+  last: userActivitiesType.ACCOUNT_RESTORED,
+} as const;
+
+export const isAccountChange = (activityType: string): boolean =>
+  activityType >= ACCOUNT_CHANGES.first && activityType <= ACCOUNT_CHANGES.last;
+
+/**
  * Every activity type a store must accept: the document schema and the PostgreSQL store both check against this list.
  * An edition adds its own through `EDITION_ACTIVITY_TYPES`.
  */

@@ -933,6 +933,8 @@ class _ClaimedRun:
         self._model_attempt = 0
         # The answer text streamed by the model call in flight: what a Stop keeps (UX3).
         self._streamed: list[str] = []
+        # The answer of a Complete Node refused: a stop that landed after the last check keeps it (SL-05).
+        self._refused_answer: str | None = None
         # The per-result cap the last compiled request was cut to (P4.9: what a too-large refusal halves).
         self._result_cap: int | None = None
         # The tokens of the message whose calls are running.
@@ -3726,7 +3728,9 @@ class _ClaimedRun:
                     return False
             await self._after_committed(landed=False)
             raise
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, CommitRejected):
+                self._refused_answer = answer
             await self._after_committed(landed=False)
             raise
         await self._after_committed(landed=True)
@@ -4834,7 +4838,8 @@ class _ClaimedRun:
             await self._sync()
             if self.run.cancel_requested:
                 self.log.info("run.cancel", reason="cancel_requested", during="commit")
-                return await self._terminate(Cancelled(), "cancelled", "stopped")
+                # The answer a refused Complete carried is the stopped reply's, as a mid-call stop keeps its text.
+                return await self._terminate(Cancelled(), "cancelled", "stopped", answer=self._refused_answer)
         return None
 
     async def _fail_safely(self, error_type: str, message: str) -> Disposition:

@@ -602,6 +602,7 @@ _NESTED_SAMPLES = {
     ("virtualRecordToDocIdMapping", "retired"): [{"key": "k", "at": 1}],
     ("artifacts", "resultSchema"): {"type": "object", "properties": {"a": {"type": "string"}}},
     ("sqlTables", "foreignKeys"): [{"column": "a", "ref": {"table": "t", "column": "id"}}],
+    ("apps", "ingestTotals"): {"items": 3, "containers": 1, "groups": 0, "undefined": 0},
 }
 _NESTED_CASES = [
     pytest.param(c, f, id=f"{c}.{f}") for c, fields in JSON_ENCODED_FIELDS.items() for f in sorted(fields)

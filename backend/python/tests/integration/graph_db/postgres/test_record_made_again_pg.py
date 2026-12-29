@@ -37,6 +37,10 @@ async def test_deleted_after_the_slice_was_read(pg_provider: Any, pg_db: Any, mo
     await scenario.deleted_after_the_slice_was_read(pg_provider, _drop(pg_db), monkeypatch)
 
 
+async def test_a_delete_at_the_records_turn_waits_for_the_save(pg_provider: Any, pg_db: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
+    await scenario.a_delete_at_its_turn_waits(pg_provider, _drop(pg_db), monkeypatch)
+
+
 @pytest.mark.parametrize("path", scenario.FAILS)
 async def test_a_failed_clear_writes_nothing(pg_provider: Any, pg_db: Any, monkeypatch: pytest.MonkeyPatch, path: str) -> None:  # noqa: ANN401
     await scenario.a_failed_clear_writes_nothing(pg_provider, _drop(pg_db), monkeypatch, path)

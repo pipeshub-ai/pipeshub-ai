@@ -16,6 +16,7 @@ NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import uuid
@@ -29,7 +30,10 @@ from app.config.constants.arangodb import CollectionNames, Connectors, OriginTyp
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
-from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.base.data_store.graph_data_store import (
+    GraphDataStore,
+    GraphTransactionStore,
+)
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.models.entities import FileRecord, RecordType
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -242,6 +246,73 @@ async def test_a_move_next_to_it_is_refused(kb: _Kb) -> None:
     assert result["success"] is False and result["code"] == 409, result
     parent = await kb.graph.get_record_parent_info(kb.file_in_folder)
     assert parent and parent.get("id") == kb.folder, f"the refused move still moved the file: {parent}"
+
+
+async def overlapping_moves(
+    service: KnowledgeBaseService, kb_id: str, user_id: str, a: str, b: str, order: str, monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[dict], list[str]]:
+    """Move *a* into *b* (side A) and *b* into *a* (side B), each in its own transaction, side A stopped at the
+    collection's lock while side B runs: before A takes the lock (B commits first), or while A holds it."""
+    real = GraphTransactionStore.lock_app_if_unchanged
+    steps: list[str] = []
+    a_stopped, b_asks, b_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    sides: dict[asyncio.Task, str] = {}
+
+    async def lock(store: GraphTransactionStore, *args: object, **kwargs: object) -> bool:
+        side = sides.setdefault(asyncio.current_task(), "B" if sides else "A")
+        first_of_a = side == "A" and not a_stopped.is_set()
+        if first_of_a and order == "b-commits-before-a-locks":
+            steps.append("A inside its transaction, no lock yet")
+            a_stopped.set()
+            await asyncio.wait_for(b_done.wait(), 30)
+        if side == "B":
+            steps.append("B inside its transaction, asks for the lock")
+            b_asks.set()
+        try:
+            held = await real(store, *args, **kwargs)
+        except Exception as exc:
+            steps.append(f"{side} was refused the lock: {type(exc).__name__}")
+            raise
+        steps.append(f"{side} took the lock")
+        if first_of_a and order == "b-runs-while-a-holds":
+            a_stopped.set()
+            await asyncio.wait_for(b_asks.wait(), 30)
+            finished, _ = await asyncio.wait({moving_b[0]}, timeout=3)
+            steps.append(f"B while A holds the lock: {'finished' if finished else 'waiting or retrying'}")
+        return held
+
+    monkeypatch.setattr(GraphTransactionStore, "lock_app_if_unchanged", lock)
+
+    async def move(side: str, record_id: str, parent: str) -> dict:
+        sides[asyncio.current_task()] = side
+        answer = await service.move_record(kb_id=kb_id, record_id=record_id, new_parent_id=parent, user_id=user_id)
+        steps.append(f"{side} answered {answer.get('code', 200)}")
+        return answer
+
+    moving_b: list[asyncio.Task] = []
+    moving_a = asyncio.create_task(move("A", a, b))
+    await asyncio.wait_for(a_stopped.wait(), 30)
+    moving_b.append(asyncio.create_task(move("B", b, a)))
+    await asyncio.wait({moving_b[0]}, timeout=30 if order == "b-commits-before-a-locks" else 0)
+    b_done.set()
+    answers = list(await asyncio.gather(moving_a, moving_b[0]))
+    return answers, steps
+
+
+@pytest.mark.parametrize("order", ["b-commits-before-a-locks", "b-runs-while-a-holds"])
+async def test_two_moves_that_would_close_a_cycle_leave_none(kb: _Kb, order: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    org_id = (await kb.graph.get_document(kb.folder, CollectionNames.RECORDS.value))["orgId"]
+    other = await _store(kb.graph, kb.kb_id, _record(kb.kb_id, org_id, "archive", folder=True))
+    try:
+        answers, steps = await overlapping_moves(kb.service, kb.kb_id, kb.user_id, kb.folder, other, order, monkeypatch)
+        below = [await kb.graph.is_record_descendant_of(kb.folder, other), await kb.graph.is_record_descendant_of(other, kb.folder)]
+    finally:
+        await _remove(kb.graph, {CollectionNames.RECORDS.value: [other]})
+
+    print(f"STEPS moves {type(kb.graph).__name__} {order}: " + " | ".join(steps))
+    assert any(step.startswith("B inside") for step in steps), steps
+    assert [r["success"] for r in answers].count(True) == 1, (answers, steps)
+    assert sorted(below) == [False, True], f"each folder lies below the other: {steps}"
 
 
 async def test_an_upload_counts_it_as_an_existing_name(kb: _Kb) -> None:

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, EventTypes
+from app.connectors.services.owed_files import OWED_DIRECTORY
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -47,7 +48,7 @@ async def test_the_files_are_listed_and_their_removal_published_before_the_delet
     assert result["success"] is True
     assert order[:3] == ["list", EventTypes.DELETE_STORED_DOCUMENTS.value, "delete"]
     storage_events = [e for e in _published(service) if e["eventType"] == EventTypes.DELETE_STORED_DOCUMENTS.value]
-    assert [{k: v for k, v in e["payload"].items() if k != "scheduledAt"} for e in storage_events] == [
+    assert [{k: v for k, v in e["payload"].items() if k not in ("scheduledAt", "owedId")} for e in storage_events] == [
         {"orgId": "org1", "connectorId": "kb1", "documentIds": DOC_IDS}
     ]
     assert all(isinstance(e["payload"]["scheduledAt"], int) for e in storage_events)
@@ -150,6 +151,9 @@ ROOTS = {"folder": ["f1"], "records at the root": ["r1", "r2"], "records in a fo
 async def test_the_files_under_what_is_deleted_are_scheduled_first(service, kind):
     _writer(service)
     order = []
+    service.config_service.create_config_if_absent = AsyncMock(
+        side_effect=lambda key, _entry, **_: order.append("save") or key.startswith(f"{OWED_DIRECTORY}org1/")
+    )
     service.kafka_service.publish_event = AsyncMock(side_effect=lambda topic, event: order.append("publish"))
     service.processor_for_kb.return_value.on_records_deleted_cascade = AsyncMock(
         side_effect=lambda *a, **k: order.append("delete") or {"success": True, "successfully_deleted": 1, "total_requested": 1}
@@ -158,10 +162,10 @@ async def test_the_files_under_what_is_deleted_are_scheduled_first(service, kind
     result = await DELETES[kind](service)
 
     assert result["success"] is True
-    assert order == ["publish", "delete"]
+    assert order == ["save", "publish", "delete"]
     service.graph_provider.get_uploaded_document_ids.assert_awaited_once_with("kb1", under_record_ids=ROOTS[kind])
     event = service.kafka_service.publish_event.await_args.args[1]
-    assert {k: v for k, v in event["payload"].items() if k != "scheduledAt"} == {
+    assert {k: v for k, v in event["payload"].items() if k not in ("scheduledAt", "owedId")} == {
         "orgId": "org1", "connectorId": "kb1", "documentIds": DOC_IDS,
     }
 
@@ -178,6 +182,20 @@ async def test_a_removal_that_cannot_be_published_deletes_nothing(service, kind)
     assert result["success"] is False
     assert result["code"] == 503
     assert "nothing was deleted" in result["reason"]
+    service.processor_for_kb.return_value.on_records_deleted_cascade.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(DELETES))
+async def test_files_that_cannot_be_saved_as_owed_are_not_deleted(service, kind) -> None:
+    _writer(service)
+    service.config_service.create_config_if_absent = AsyncMock(side_effect=ConnectionError("store down"))
+
+    result = await DELETES[kind](service)
+
+    assert (result["success"], result["code"]) == (False, 503)
+    assert "nothing was deleted" in result["reason"]
+    service.kafka_service.publish_event.assert_not_awaited()
     service.processor_for_kb.return_value.on_records_deleted_cascade.assert_not_awaited()
 
 
@@ -274,6 +292,6 @@ async def test_a_whole_collection_delete_removes_the_files(service) -> None:
     assert order[:3] == ["list", EventTypes.DELETE_STORED_DOCUMENTS.value, "delete"]
     service.graph_provider.get_uploaded_document_ids.assert_awaited_once_with("kb1", under_record_ids=None)
     storage_events = [e for e in _published(service) if e["eventType"] == EventTypes.DELETE_STORED_DOCUMENTS.value]
-    assert [{k: v for k, v in e["payload"].items() if k != "scheduledAt"} for e in storage_events] == [
+    assert [{k: v for k, v in e["payload"].items() if k not in ("scheduledAt", "owedId")} for e in storage_events] == [
         {"orgId": "org1", "connectorId": "kb1", "documentIds": DOC_IDS}
     ]

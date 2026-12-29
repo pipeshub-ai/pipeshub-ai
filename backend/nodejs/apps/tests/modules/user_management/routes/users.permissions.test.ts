@@ -1,6 +1,8 @@
 import 'reflect-metadata';
+import { stubHoldStore } from '../../../helpers/hold-store-stubs';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { setOAuthAppRepository } from '../../../../src/libs/repositories/oauth-app';
 import express from 'express';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
@@ -51,9 +53,12 @@ interface FakeQuery<T> {
 
 function matches(row: Row, filter: Row): boolean {
   return Object.entries(filter).every(([key, cond]) => {
+    // the one expression the user store filters on: the graph was closed for the life the account left
+    if (key === '$expr') return row.pushClosedLife === row.pushLife;
     const value = row[key];
     if (cond && typeof cond === 'object' && !(cond instanceof mongoose.Types.ObjectId)) {
-      const op = cond as { $ne?: unknown; $in?: unknown[] };
+      const op = cond as { $ne?: unknown; $in?: unknown[]; $type?: string };
+      if (op.$type) return typeof value === op.$type;
       if ('$ne' in op) return String(value) !== String(op.$ne);
       if (Array.isArray(op.$in)) return op.$in.some((c) => String(c) === String(value));
       return false;
@@ -214,7 +219,7 @@ describe('User routes: who may do what', () => {
       users.query(() => {
         const row = users.rows.find((r) => matches(r, f));
         if (row) Object.assign(row, u.$set ?? {});
-        return { modifiedCount: row ? 1 : 0 };
+        return { matchedCount: row ? 1 : 0, modifiedCount: row ? 1 : 0 };
       })) as unknown as typeof Users.updateOne);
     sinon.stub(Org, 'findOne').callsFake(((f: Row) =>
       users.query(() =>
@@ -554,6 +559,7 @@ describe('User routes: who may do what', () => {
     let activities: Row[];
     let families: InMemorySessionFamilies;
     beforeEach(() => {
+      stubHoldStore();
       activities = [];
       families = new InMemorySessionFamilies();
       setSessionFamilyRepository(families);
@@ -566,8 +572,12 @@ describe('User routes: who may do what', () => {
       }) as unknown as typeof UserActivities.create);
       // A person who is back has their projects' files checked: these people have no project.
       setProjectRepository({ list: async () => ({ rows: [], total: 0 }) } as never);
+      setOAuthAppRepository({ listClientCredentialsAppsCreatedBy: async () => [] } as never);
     });
-    afterEach(() => setProjectRepository());
+    afterEach(() => {
+      setProjectRepository();
+      setOAuthAppRepository();
+    });
 
     it('DEACT-7: only an admin of the same org may, never on themselves, another admin or a deleted account', async () => {
       const member = await call('PUT', `/${ids.otherMemberA}/deactivate`, sessionFor(ids.memberA));
@@ -634,6 +644,12 @@ describe('User routes: who may do what', () => {
       await call('PUT', `/${ids.memberA}/deactivate`, sessionFor(ids.adminA));
       deactivation.deactivate.resetHistory();
       tokenRevoker.revokeEveryTokenForUser.resetHistory();
+
+      const early = await call('PUT', `/${ids.memberA}/reactivate`, sessionFor(ids.adminA));
+      expect(early.status, 'the graph is not closed for the account yet').to.equal(503);
+      expect(users.get(ids.memberA)!.isDisabled).to.equal(true);
+      users.get(ids.memberA)!.pushClosedLife = users.get(ids.memberA)!.pushLife;
+      activities.length = 1;
 
       const res = await call('PUT', `/${ids.memberA}/reactivate`, sessionFor(ids.adminA));
 

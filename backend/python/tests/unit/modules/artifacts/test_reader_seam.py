@@ -19,6 +19,7 @@ APP = Path(__file__).resolve().parents[4] / "app"
 # the artifact writer together with the write path.
 ALLOWED = frozenset({
     "app/modules/artifacts/reader.py",
+    "app/modules/indexing/copy_checksum.py",
     "app/modules/indexing/named_entity_completion.py",
     "app/modules/indexing/named_entity_persist_retry.py",
     "app/modules/indexing/record_label_repair.py",
