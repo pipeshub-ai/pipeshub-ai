@@ -446,7 +446,7 @@ from app.agent_loop_lib.sandbox.host_reading import resolve_sidecar_mode
 from app.agent_loop_lib.sandbox.live_settings import LiveSettings
 from app.sandbox.manager import get_executor
 settings = SimpleNamespace(host_memory_bytes=size, host_cpu_millis=int(os.environ["SANDBOX_HOST_CPU_MILLIS"]))
-mode = resolve_sidecar_mode(SimpleNamespace(settings=settings), LiveSettings())
+mode = resolve_sidecar_mode(SimpleNamespace(settings=settings), LiveSettings.from_env())
 if mode.mode != "on:sidecar-containers":
     raise SystemExit(f"the live limit is {mode.mode}: {mode.reason}")
 async def most_counted():
