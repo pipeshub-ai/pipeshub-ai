@@ -4155,6 +4155,64 @@ async def test_a_removal_that_fails_does_not_keep_the_next_refused_person(
     assert not ws.sync_points.value("drive_holder_recheck")["items"]
 
 
+@pytest.mark.parametrize("again", ["fails again", "works"])
+async def test_a_list_read_in_the_run_settles_only_what_was_owed_before_it(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, again: str,
+) -> None:
+    """Bob's grant can't be removed. In the next full sync Carol reads the files' sharing, which still names Bob, while
+    Google refuses him the files."""
+    items = ("f1", "f2")
+    _team_files(ws, None)
+    ws.records.active_users.append(User(id="u-carol", email=CAROL, is_active=True))
+    for item in items:
+        ws.world.files[item].perms[:] = [reader(BOB), reader(CAROL)]
+    await ws.sync()
+    ws.world.drives["sd-1"]["members"][ALICE] = "reader"
+    ws.http.fail("GET", "/drive/v3/files/f[12]", 403, "insufficientFilePermissions", when=lambda r: r.identity == BOB)
+    remove, ask, removals, asked = ws.records.delete_permission_from_record, ws.connector._ask_holders_again, ["fail"], []
+
+    async def removing(record_id: str, user_email: str, connector_id: str) -> object:
+        if user_email == BOB and removals == ["fail"]:
+            raise RuntimeError("the store went away")
+        return await remove(record_id, user_email, connector_id)
+
+    async def asking(record: FileRecord) -> None:
+        asked.append(record.external_record_id)
+        await ask(record)
+
+    async def full_sync() -> None:
+        ws.sync_points.prepare_full_sync()
+        ws.records.begin_full_sync_run(CONNECTOR_ID)
+        await ws.sync()
+        ws.records.full_sync_seen = None
+
+    def owed() -> list[str]:
+        return ws.sync_points.value("drive_holder_recheck")["items"]
+
+    monkeypatch.setattr(ws.records, "delete_permission_from_record", removing)
+    monkeypatch.setattr(ws.connector, "_ask_holders_again", asking)
+    await full_sync()
+    assert owed() == ["f1::round", "f2::round"]
+
+    for item in items:
+        ws.world.files[item].perms[:] = [reader(BOB), {**reader(CAROL), "role": "writer"}]
+    asked.clear()
+    if again == "works":
+        removals.clear()
+    await full_sync()
+    assert {*items} <= ws.connector._sync_notes.sharing_read, "their sharing was read"
+    if again == "works":
+        assert not owed() and not asked, "nothing is owed that the list does not answer"
+        return
+    assert owed() == ["f1::round", "f2::round"] and all(BOB in ws.records.perm_emails(item) for item in items)
+
+    removals.clear()
+    await ws.sync()
+    assert not owed()
+    for item in items:
+        assert {BOB, CAROL} & ws.records.perm_emails(item) == {CAROL}
+
+
 async def test_a_later_check_of_an_item_replaces_the_one_the_questions_left(ws: Workspace) -> None:
     """The check a re-index beside a sync leaves asks by itself: there a refusal is enough. The other item keeps its own."""
     await _nobody_synced_in_a_restricted_drive(ws)

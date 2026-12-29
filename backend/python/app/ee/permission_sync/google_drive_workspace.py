@@ -1361,6 +1361,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                 if done or asked >= HOLDER_QUESTIONS_A_RUN:
                     break
             if unanswered:
+                # They came to be owed in this run, also where the run began with the same entry (see `_recheck_parked_holders`).
+                self._owed_at_start -= unanswered
                 await self._change_owed_checks(owed=unanswered)
             if not done and not limited and len(page) < FILTER_CLEANUP_PAGE_SIZE and (not page or after == page[-1].id):
                 # The last item. The round is whole when it began at the first one, or came by here before.
