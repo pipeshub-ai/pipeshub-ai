@@ -401,12 +401,22 @@ function UsersPageContent() {
     router.push('/workspace/users/?panel=invite');
   }, [router]);
 
+  // The address as it is now, for a check that answers after the person chose something else.
+  const addressNow = useRef(searchParams.toString());
+  useEffect(() => {
+    addressNow.current = searchParams.toString();
+  }, [searchParams]);
   // Still unknown (not answered yet, or the check failed): ask again rather than leave the button dead.
   const onInviteClick = async () => {
+    const pressedAt = addressNow.current;
     const configured = isSmtpConfigured || (await checkSmtp());
     if (!onPage.current) return;
-    if (configured) navigateToInvitePanel();
-    else if (configured === false) askForEmailSetup();
+    if (configured) {
+      // Email is set. An invitation also needs an embedding model: a member cannot add one, and would be stuck.
+      const ready = await UsersApi.isInviteReady();
+      // A profile opened meanwhile changed the address: its panel stays.
+      if (ready && onPage.current && addressNow.current === pressedAt) navigateToInvitePanel();
+    } else if (configured === false) askForEmailSetup();
     else addToast({ variant: 'error', title: t('common.errorOccurred') });
   };
 
@@ -601,8 +611,11 @@ function UsersPageContent() {
   }, [selectedUsersList, reportBulkResult, refreshCurrentView]);
 
   const handleBulkResendInvite = useCallback(async () => {
+    // The batch and the list it came from are fixed now: the readiness answer may come after the page changed.
     const batch = selectedUsersList;
     const startedOn = currentBulkListView();
+    // Asked once for the whole batch, so each person is not refused with the same card.
+    if (!(await UsersApi.isInviteReady())) return;
     const result = await UsersApi.bulkResendInvites(batch.map((u) => u.userId));
     reportBulkResult(batch, startedOn, result, {
       success: 'workspace.users.bulk.resendSuccess',
