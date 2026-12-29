@@ -42,7 +42,10 @@ from app.config.configuration_service import (
     delete_config_or_raise,
 )
 from app.core.org_context import spawn_in_request
-from app.services.vector_db.collections import CollectionType, is_fixed_name_of_another_type
+from app.services.vector_db.collections import (
+    CollectionType,
+    is_fixed_name_of_another_type,
+)
 from app.utils.logging_fields import log_event
 
 # The whole-map value of earlier releases: read, never written.
