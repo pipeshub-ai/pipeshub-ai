@@ -231,9 +231,17 @@ def _fit_neighbours(out: dict[str, Any], rows: list[Any], max_chars: int) -> dic
     # The cap notes the tool appends after its page note stay.
     rest = (out.get("next") or "").removeprefix(page_note(offset, offset + len(rows), total)).strip()
 
+    def entry(row: object) -> tuple[Any, ...]:
+        return tuple(row.get(k) for k in ("file_path", "qualified_name", "relation")) if isinstance(row, dict) else ()
+
     def take(n: int) -> dict[str, Any]:
-        return {**out, "neighbors": rows[:n], "truncated": True, "omitted_for_size": {"neighbors": len(rows) - n},
+        page = {**out, "neighbors": rows[:n], "truncated": True, "omitted_for_size": {"neighbors": len(rows) - n},
                 "next": f"{page_note(offset, offset + n, total)} {rest}".strip()}
+        if isinstance(out.get("chain"), list):
+            # `chain` lists this page's rows to walk next: the rows cut here bring theirs on the next page.
+            shown = {entry(r) for r in rows[:n]}
+            page["chain"] = [c for c in out["chain"] if entry(c) in shown]
+        return page
 
     if n := _largest(take, 1, len(rows), max_chars):
         return take(n)

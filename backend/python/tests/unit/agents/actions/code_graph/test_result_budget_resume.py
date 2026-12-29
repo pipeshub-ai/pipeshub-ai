@@ -357,3 +357,24 @@ def test_a_cut_never_stops_on_a_blank_line() -> None:
     out = routes.fit_to_budget({"qualified_name": "class:Big", "start_line": 100, "end_line": 1299, "code": code})
     assert out["code"].split("\n")[-1] != ""
     assert f"lines='{out['end_line'] + 1}-1299'" in out["next"]
+
+
+def test_a_chain_over_the_cap_is_cut_with_its_rows_not_instead_of_them() -> None:  # review round 2
+    def page(offset: int) -> dict:
+        rows = [{"line": i, "file_path": "a.py", "qualified_name": f"method:{'q' * 150}{i}", "relation": "METHOD"}
+                for i in range(offset, 200)]
+        return {"neighbors": rows, **({"offset": offset} if offset else {}), "total": 200, "truncated": False,
+                "chain": [{k: r[k] for k in ("file_path", "qualified_name", "relation")} for r in rows]}
+
+    assert _size({"chain": page(0)["chain"]}) > CAP  # the chain alone is over the cap
+    offset, seen = 0, []
+    for _ in range(20):
+        out = routes.fit_to_budget(page(offset))
+        assert _size(out) <= CAP and out["neighbors"]
+        assert [c["qualified_name"] for c in out["chain"]] == [r["qualified_name"] for r in out["neighbors"]]
+        seen += [r["line"] for r in out["neighbors"]]
+        hint = re.search(r"offset=(\d+)", out.get("next") or "")
+        if hint is None:
+            break
+        offset = int(hint.group(1))
+    assert seen == list(range(200))
