@@ -2281,6 +2281,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         ]
         if ordered:
             self.logger.warning(f"{len(ordered)} item(s) wait to be read again by id, {MAX_FAILED_ITEMS} a run, in turn")
+        if not relisted and set(ordered) - failed:  # these were not asked for in this run
+            self._sync_ledger.note_incomplete("ItemsLeftForTheNextRun")
         if not waiting and len(ordered) <= MAX_FAILED_ITEMS:
             return ordered, None
         if ordered != waiting:
@@ -5852,6 +5854,14 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             # Read again by id, they are carried by their ids: holding the feed for them would re-read it every run.
             retry_failures = self._sync_ledger.item_failures - failures_before_retry
 
+            async def keep_failed() -> None:
+                """A feed read again lists the contents of a folder that is stored only where it checks their sharing, so
+                an item of it that failed could be lost if this feed is held or stops."""
+                if feed_failed - kept_failed:
+                    kept_failed.update(feed_failed)
+                    carried, _ = await self._failed_ids_to_carry(user, feed_failed | set(feed_retry), relisted=False)
+                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, {FEED_FAILED_ITEMS: carried})
+
             while True:
                 # Prepare changes_list parameters
                 changes_params = {
@@ -5930,41 +5940,39 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                             ))
 
                 # Process files using common helper method (only if there are files)
-                if files:
-                    batch_records, batch_count, total_changes = await self._process_drive_files_batch(
-                        files=files,
-                        user_id=user_permission_id,
-                        user_email=user.email,
-                        drive_id=drive_id,
-                        is_shared_drive=False,
-                        context_name=f"user {user.source_user_id}",
-                        batch_records=batch_records,
-                        batch_count=batch_count,
-                        total_counter=total_changes,
-                        drive_data_source=user_drive_data_source,
-                        tracked_folder_ids=tracked_folder_ids
-                    )
+                try:
+                    if files:
+                        batch_records, batch_count, total_changes = await self._process_drive_files_batch(
+                            files=files,
+                            user_id=user_permission_id,
+                            user_email=user.email,
+                            drive_id=drive_id,
+                            is_shared_drive=False,
+                            context_name=f"user {user.source_user_id}",
+                            batch_records=batch_records,
+                            batch_count=batch_count,
+                            total_counter=total_changes,
+                            drive_data_source=user_drive_data_source,
+                            tracked_folder_ids=tracked_folder_ids
+                        )
 
-                if shared_with_me_files:
-                    batch_records, batch_count, total_changes = await self._process_shared_with_me_items(
-                        items=shared_with_me_files,
-                        user=user,
-                        user_permission_id=user_permission_id,
-                        personal_drive_id=drive_id,
-                        context_name=f"shared with me for user {user.source_user_id}",
-                        batch_records=batch_records,
-                        batch_count=batch_count,
-                        total_counter=total_changes,
-                        drive_data_source=user_drive_data_source,
-                        tracked_folder_ids=tracked_folder_ids,
-                    )
-
-                if feed_failed - kept_failed:
-                    # Kept now: a feed read again lists the contents of a folder that is stored only where it checks
-                    # their sharing, so an item of it that failed could be lost if this feed is held or stops.
-                    kept_failed = set(feed_failed)
-                    carried, _ = await self._failed_ids_to_carry(user, feed_failed | set(feed_retry), relisted=False)
-                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, {FEED_FAILED_ITEMS: carried})
+                    if shared_with_me_files:
+                        batch_records, batch_count, total_changes = await self._process_shared_with_me_items(
+                            items=shared_with_me_files,
+                            user=user,
+                            user_permission_id=user_permission_id,
+                            personal_drive_id=drive_id,
+                            context_name=f"shared with me for user {user.source_user_id}",
+                            batch_records=batch_records,
+                            batch_count=batch_count,
+                            total_counter=total_changes,
+                            drive_data_source=user_drive_data_source,
+                            tracked_folder_ids=tracked_folder_ids,
+                        )
+                except Exception:
+                    await keep_failed()
+                    raise
+                await keep_failed()
 
                 # Get next page token
                 next_page_token = changes_response.get("nextPageToken")

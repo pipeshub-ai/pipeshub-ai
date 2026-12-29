@@ -992,6 +992,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 self.logger.warning(f"The count of refused items could not be saved: {error_text(e)}")
             raise
         await count_refusals()
+        if len(waiting) > MAX_CHILDREN_READ_AGAIN:
+            self._sync_ledger.note_incomplete("ItemsLeftForTheNextRun")
         # Those still unread wait behind the ones no run has asked for yet.
         await self._write_unread_children(key, [*waiting[MAX_CHILDREN_READ_AGAIN:], *sorted(self._unread_children)])
 

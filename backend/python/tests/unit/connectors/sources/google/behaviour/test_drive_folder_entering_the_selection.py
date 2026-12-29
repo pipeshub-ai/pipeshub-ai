@@ -157,6 +157,8 @@ async def test_more_unread_files_than_a_run_reads_again_are_read_in_turn(
         counts.append(sum(drive.stored(*files)))
         queries = [r.query.get("q", "") for r in drive.http.calls("GET", "/drive/v3/files")[before:]]
         listed_again.append(any("'box' in parents" in q and "mimeType" not in q for q in queries))
+        # f6 is gone, which its read by id tells.
+        assert drive.harness.incomplete or all(drive.stored(*files[:6])), "a run that leaves some for the next one is not complete"
     assert counts[-1] == 6 and not drive.stored("f6")[0], f"all but the deleted one, in turn: {counts}"
     if drive.owner == ALICE:
         # The held feed of a Workspace user's My Drive is read again, and the changed folder's contents with it, each by its id.
@@ -376,24 +378,26 @@ async def test_a_sign_in_that_fails_still_ends_the_run(selection: Callable[..., 
     assert all(drive.stored("new", "f0", "f1")) and not drive.harness.incomplete
 
 
-@pytest.mark.parametrize("selection", [h for h in HOMES if h != "Workspace, My Drive"], indirect=True)
+@pytest.mark.parametrize("meanwhile", ["nothing", "the folder is renamed"])
 async def test_a_file_that_could_not_be_read_is_read_again_after_a_later_write_failed(
-    selection: Callable[..., Selection],
+    selection: Callable[..., Selection], meanwhile: str,
 ) -> None:
-    """The folder is stored by then, so its contents are not listed again."""
+    """The folder is stored by then, so its contents are not listed again: in a Workspace My Drive not once it is renamed."""
     drive = selection("f", "g", "h")
     await drive.harness.sync()
     drive.world.move("box", "picked")
     drive.http.fail("GET", "/drive/v3/files/f", 503, "backendError")
-    workspace = isinstance(drive.harness, Workspace)      # there the last batch fails, here one within the page
-    drive.harness.connector.batch_size = 2 if workspace else 1
-    drive.harness.records.fail_writes_for.add("h" if workspace else "g")
+    last = isinstance(drive.harness, Workspace) and drive.owner is None      # there the last batch fails, else one within the page
+    drive.harness.connector.batch_size = 2 if last else 1
+    drive.harness.records.fail_writes_for.add("h" if last else "g")
     with contextlib.suppress(Exception):
         await drive.harness.sync()
     assert drive.stored("box", "f", "h") == [True, False, False]
     drive.harness.connector = None      # as after a restart: only what was saved counts
     drive.harness.records.fail_writes_for.clear()
     drive.http.clear_faults()
+    if meanwhile != "nothing":
+        drive.world.rename("box", "Box")
     await drive.harness.sync()
     await drive.harness.sync()
     assert drive.stored("f") == [True]
