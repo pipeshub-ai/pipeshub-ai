@@ -89,7 +89,6 @@ export const QUERY_MODES: QueryModeConfig[] = [
       bg: 'var(--mode-agent-bg)',
       fg: 'var(--mode-agent-fg)',
       icon: 'var(--mode-agent-icon)',
-      toggle: 'var(--mode-agent-toggle)',
     },
     enabled: true,
   },
@@ -104,7 +103,6 @@ export const QUERY_MODES: QueryModeConfig[] = [
       bg: 'var(--mode-chat-bg)',
       fg: 'var(--mode-chat-fg)',
       icon: 'var(--mode-chat-icon)',
-      toggle: 'var(--mode-chat-active-toggle)',
     },
     enabled: true,
   },
@@ -119,18 +117,10 @@ export const QUERY_MODES: QueryModeConfig[] = [
       bg: 'var(--mode-web-search-bg)',
       fg: 'var(--mode-web-search-fg)',
       icon: 'var(--mode-web-search-icon)',
-      toggle: 'var(--mode-web-search-toggle)',
     },
     enabled: true,
   },
 ];
-
-/** Search mode colors (separate from query modes) */
-export const SEARCH_MODE_COLORS = {
-  bg: 'var(--mode-search-bg)',
-  fg: 'var(--mode-search-fg)',
-  icon: 'var(--mode-search-icon)',
-} as const;
 
 /**
  * Returns the QueryModeConfig for a given query mode ID.

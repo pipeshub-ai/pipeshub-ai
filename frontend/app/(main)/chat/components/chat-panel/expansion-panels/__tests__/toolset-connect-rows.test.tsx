@@ -92,7 +92,7 @@ describe('ToolsetConnectRows', () => {
   function renderRows(toolsets: BuilderSidebarToolset[]) {
     const onConnected = vi.fn();
     const view = renderInTheme(
-      <ToolsetConnectRows toolsets={toolsets} rowStyle={{}} renderIcon={() => null} onConnected={onConnected} />,
+      <ToolsetConnectRows toolsets={toolsets} renderIcon={() => null} onConnected={onConnected} />,
     );
     const row = (name: string) =>
       screen.getAllByTestId('toolset-connect-row').find((r) => r.textContent?.includes(name)) as HTMLElement;

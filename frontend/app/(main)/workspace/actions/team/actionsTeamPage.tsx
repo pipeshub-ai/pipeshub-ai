@@ -5,8 +5,10 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
 import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { Button, Dialog, Flex, IconButton } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { EnterpriseFeatureNotice } from '@/config';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -418,16 +420,12 @@ function TeamActionsPageContent() {
                 <Flex align="center" gap="1">
                   <IconButton
                     type="button"
-                    variant="ghost"
-                    color="gray"
-                    size="1"
                     aria-label={t('workspace.actions.documentation')}
-                    style={{ cursor: 'pointer' }}
                     onClick={() =>
                       window.open(configurePanelDocUrl, '_blank', 'noopener,noreferrer')
                     }
                   >
-                    <MaterialIcon name="open_in_new" size={16} color="var(--gray-11)" />
+                    <MaterialIcon name="open_in_new" size={16} color="var(--text-secondary)" />
                   </IconButton>
                 </Flex>
               ) : undefined
@@ -462,16 +460,12 @@ function TeamActionsPageContent() {
                 <Flex align="center" gap="1">
                   <IconButton
                     type="button"
-                    variant="ghost"
-                    color="gray"
-                    size="1"
                     aria-label={t('workspace.actions.documentation')}
-                    style={{ cursor: 'pointer' }}
                     onClick={() =>
                       window.open(managePanelDocUrl, '_blank', 'noopener,noreferrer')
                     }
                   >
-                    <MaterialIcon name="open_in_new" size={16} color="var(--gray-11)" />
+                    <MaterialIcon name="open_in_new" size={16} color="var(--text-secondary)" />
                   </IconButton>
                 </Flex>
               ) : undefined
@@ -504,7 +498,9 @@ function TeamActionsPageContent() {
         preFilteredCatalog
         tabCountsOverride={tabCountsOverride}
         trailingAction={
-          <NavigateButton label={t('workspace.actions.trailingYourActions')} onClick={() => router.push('/workspace/actions/personal/')} />
+          <Button intent="secondary" iconEnd="arrow_forward" onClick={() => router.push('/workspace/actions/personal/')}>
+            {t('workspace.actions.trailingYourActions')}
+          </Button>
         }
         leadingSection={
           <>
@@ -578,38 +574,17 @@ function TeamActionSetupPanelRoot({
         onNotify={onNotify}
         replaceUnreadable={replaceUnreadable}
       />
-      <Dialog.Root open={postCreateNoticeOpen} onOpenChange={setPostCreateNoticeOpen}>
-        <Dialog.Content style={{ maxWidth: 440 }}>
-          <Dialog.Title>{t('workspace.actions.postCreateAuth.title')}</Dialog.Title>
-          <Dialog.Description size="2" mb="3">
-            {t('workspace.actions.postCreateAuth.body')}
-          </Dialog.Description>
-          <Flex justify="end">
-            <Button color="jade" onClick={() => setPostCreateNoticeOpen(false)}>
-              {t('workspace.actions.postCreateAuth.gotIt')}
-            </Button>
-          </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
+      <AppDialog
+        open={postCreateNoticeOpen}
+        onOpenChange={setPostCreateNoticeOpen}
+        width="sm"
+        title={t('workspace.actions.postCreateAuth.title')}
+        description={t('workspace.actions.postCreateAuth.body')}
+        footer={
+          <Button onClick={() => setPostCreateNoticeOpen(false)}>{t('workspace.actions.postCreateAuth.gotIt')}</Button>
+        }
+      />
     </>
-  );
-}
-
-function NavigateButton({ label, onClick }: { label: string; onClick: () => void }) {
-  const isMobile = useIsMobile();
-  // Phones get a light text link; wider screens keep the soft button.
-  return (
-    <Button
-      size="2"
-      variant={isMobile ? 'ghost' : 'soft'}
-      color="gray"
-      className="touch-hit"
-      onClick={onClick}
-      style={{ cursor: 'pointer' }}
-    >
-      {label}
-      <MaterialIcon name="arrow_forward" size={16} color="var(--gray-11)" />
-    </Button>
   );
 }
 

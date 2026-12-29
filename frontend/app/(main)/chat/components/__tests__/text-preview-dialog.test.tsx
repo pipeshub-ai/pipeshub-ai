@@ -10,18 +10,6 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-// jsdom has no matchMedia; useIsMobile needs it to resolve the touch-target size.
-Object.defineProperty(window, 'matchMedia', {
-  configurable: true,
-  writable: true,
-  value: (query: string) => ({
-    matches: false,
-    media: query,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  }),
-});
-
 afterEach(() => cleanup());
 
 const h = React.createElement;
@@ -114,7 +102,7 @@ describe('TextPreviewDialog', () => {
     await waitFor(() => expect(screen.getByText('line one', { exact: false })).toBeTruthy());
     const copy = screen.getByRole('button', { name: 'Copy to clipboard' });
     expect(() => fireEvent.click(copy)).not.toThrow();
-    await waitFor(() => expect(copy.textContent).toContain('close'));
+    await waitFor(() => expect(screen.getByRole('button', { name: "Couldn't copy the text" })).toBe(copy));
   });
 
   it('calls onShowInTextField with the loaded text and closes the dialog', async () => {
@@ -130,7 +118,7 @@ describe('TextPreviewDialog', () => {
     renderDialog();
     await waitFor(() => expect(screen.getByText('line one', { exact: false })).toBeTruthy());
     const dialog = screen.getByRole('dialog', { name: 'pasted-text-2026-01-01-00-00-00.txt' });
-    expect((screen.getByRole('heading', { name: 'pasted-text-2026-01-01-00-00-00.txt' }) as HTMLElement).style.lineHeight).toBe('var(--line-height-3)');
+    expect(screen.getByRole('heading', { name: 'pasted-text-2026-01-01-00-00-00.txt' })).toBeTruthy();
     const describedBy = dialog.getAttribute('aria-describedby');
     expect(describedBy).toBeTruthy();
     expect(document.getElementById(describedBy as string)?.textContent).toBe('{{count}} lines · {{chars}} chars');

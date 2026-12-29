@@ -7,8 +7,8 @@ import { Dialog } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 
-// The real icon renders its ligature name as text; that text must stay out of the accessible name.
-vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: ({ name }: { name: string }) => <span>{name}</span> }));
+// The real icon renders its ligature name as text and hides it from assistive tech.
+vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: ({ name }: { name: string }) => <span aria-hidden="true">{name}</span> }));
 
 import { RoleDropdownMenu } from '../role-dropdown-menu';
 

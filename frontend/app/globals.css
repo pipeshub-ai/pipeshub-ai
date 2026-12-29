@@ -1,5 +1,6 @@
 @import '@radix-ui/themes/styles.css';
 @import './fonts.css';
+@import './design-system.css';
 
 @font-face {
   font-family: 'ClashGrotesk';
@@ -67,8 +68,8 @@
      bars, which sit over text and need more tint. --frost-filter-subtle: sticky list headers. */
   --frost-filter: blur(24px) saturate(160%);
   --frost-filter-subtle: blur(8px);
-  --frost-bg: rgba(255, 255, 255, 0.62);
-  --frost-bg-strong: rgba(255, 255, 255, 0.7);
+  --frost-bg: rgba(255, 255, 255, 0.92);
+  --frost-bg-strong: rgba(255, 255, 255, 0.9);
   /* Dim behind a frosted side panel: light, so the page still shows through the frost */
   --frost-scrim: rgba(8, 10, 12, 0.3);
   /* Glass behind floating chrome (Cmd+K, menus, drawers): the theme gray, not a fixed white. */
@@ -146,8 +147,8 @@
 .dark, .dark-theme,
 [data-is-root-theme="true"].dark,
 :root[class~="dark"] {
-  --frost-bg: rgba(29, 30, 28, 0.58);
-  --frost-bg-strong: rgba(29, 30, 28, 0.6);
+  --frost-bg: rgba(29, 30, 28, 0.92);
+  --frost-bg-strong: rgba(29, 30, 28, 0.9);
   --effects-translucent: color-mix(in oklab, var(--gray-2) 70%, transparent);
   --tokens-colors-surface: rgba(0, 0, 0, 0.25);
   --accent-surface: rgba(18, 249, 157, 0.04);
@@ -325,6 +326,7 @@
 
   /* Surfaces */
   --surface-raised: var(--gray-1);
+  --row-selected: var(--accent-2); /* a picked row or card; opaque, so a sticky cell covers what scrolls under it */
   --surface-subtle: var(--gray-2);
   /* The chat's canvas: its gradient from the top colour to the foot's. */
   --surface-canvas: linear-gradient(to bottom, var(--surface-subtle), var(--surface-raised));
@@ -381,6 +383,7 @@
   --motion-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
   /* Settle: fast start, long soft landing, for a block that opens to its height */
   --motion-ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-ease-exit: cubic-bezier(0.4, 0, 1, 1);
   /* Spring: a critically damped spring (no overshoot) for a surface opening from where it came from */
   --motion-ease-spring: linear(0.0, 0.0384, 0.1263, 0.2348, 0.347, 0.4533, 0.549, 0.6322, 0.703, 0.762, 0.8106, 0.8501, 0.882, 0.9074, 0.9277, 0.9437, 0.9563, 0.9662, 0.9739, 0.9799, 0.9845, 0.9881, 0.9909, 0.993, 0.9947, 0.9959, 0.9969, 0.9976, 0.9982, 0.9986, 1);
 }
@@ -404,29 +407,15 @@
   --mode-chat-bg: var(--iris-a3);
   --mode-chat-fg: var(--iris-11);
   --mode-chat-icon: var(--iris-11);
-  --mode-chat-active-bg: var(--iris-3);
-  --mode-chat-active-toggle: var(--iris-9);
 
   /* Search Mode (emerald/accent — same palette, visually distinct layout) */
-  --mode-search-bg: var(--accent-a3);
-  --mode-search-fg: var(--accent-a11);
-  --mode-search-icon: var(--accent-a11);
-  --mode-search-active-bg: var(--accent-3);
-  --mode-search-toggle: var(--accent-9);
 
   /* Web Search Mode (orange) */
   --mode-web-search-bg: var(--orange-a4);
   --mode-web-search-fg: var(--orange-11);
   --mode-web-search-icon: var(--orange-11);
-  --mode-web-search-active-bg: var(--orange-3);
-  --mode-web-search-toggle: var(--orange-9);
 
   /* Image Creation Mode (blue) */
-  --mode-image-bg: var(--blue-3);
-  --mode-image-fg: var(--blue-11);
-  --mode-image-icon: var(--blue-11);
-  --mode-image-active-bg: var(--blue-3);
-  --mode-image-toggle: var(--blue-9);
 
   /* Agent Mode (green) */
   --mode-agent-bg: var(--green-a3);
@@ -447,10 +436,8 @@
   --agent-flow-handle-border: var(--gray-10);
   --agent-flow-selection-bg: color-mix(in srgb, var(--accent-9) 12%, transparent);
   --agent-flow-selection-border: 1px dashed var(--accent-9);
-  --agent-flow-hover-surface: var(--gray-a4);
   --agent-flow-section-header-bg: var(--gray-3);
   /* Solid stripes so tool lists do not show the canvas through alternating rows */
-  --agent-flow-zebra-row: var(--gray-3);
   /* Readable copy + wells (Radix soft badges use accent-a11 on accent-a3 — needs strong fg) */
   --agent-flow-text: var(--gray-12);
   --agent-flow-text-muted: var(--gray-11);
@@ -470,8 +457,6 @@
   --agent-flow-handle-border: var(--gray-8);
   --agent-flow-selection-bg: color-mix(in srgb, var(--accent-9) 16%, transparent);
   --agent-flow-selection-border: 1px dashed var(--accent-10);
-  --agent-flow-hover-surface: var(--gray-a5);
-  --agent-flow-zebra-row: var(--gray-4);
   /* Slightly lifted from panel (often also gray-2) so copy reads clearly */
   --agent-flow-well-bg: var(--gray-3);
   --agent-flow-well-border: var(--gray-7);
@@ -558,28 +543,12 @@ button {
 .row-action-menu.row-action-menu {
   box-shadow: none;
 }
-/* Sidebar workspace menu rows: hover is inline; keyboard focus gets a visible ring */
-.workspace-menu-item {
-  outline: none;
-}
-.workspace-menu-item:focus-visible {
-  outline: 2px solid var(--focus-8);
-  outline-offset: -2px;
-}
-
-/* MCP catalog card titles reset every style inline (all: unset), outline included, so the
-   keyboard ring has to win over the inline style */
-.mcp-card-title:focus-visible {
-  outline: 2px solid var(--focus-8) !important;
-  outline-offset: 2px !important;
-  border-radius: var(--radius-1) !important;
-}
 
 /* Chat chips that open a file in the preview sidebar: a tint on top of any chip colour, and a focus ring */
 .chat-file-chip {
   cursor: pointer;
   outline: none;
-  transition: box-shadow 120ms ease;
+  transition: box-shadow var(--motion-micro) var(--motion-ease);
 }
 .chat-file-chip:hover {
   box-shadow: inset 0 0 0 999px var(--gray-a3);
@@ -598,7 +567,7 @@ button {
   left: 3.5px;
   width: 1px;
   background: transparent;
-  transition: background-color 120ms ease;
+  transition: background-color var(--motion-micro) var(--motion-ease);
 }
 .kb-col-resize:hover::after,
 .kb-col-resize:active::after,
@@ -619,15 +588,6 @@ button {
 
 /* Settings entity tables (users, groups, teams): keyboard focus on a row, hover on the page-size pill */
 .entity-table-row:focus-visible {
-  outline: 2px solid var(--focus-8);
-  outline-offset: -2px;
-}
-/* Records rows: the same ring, only for keyboard focus (a click does not draw it) */
-.kb-table-row {
-  outline: none;
-  transition: background-color var(--motion-micro) var(--motion-ease);
-}
-.kb-table-row:focus-visible {
   outline: 2px solid var(--focus-8);
   outline-offset: -2px;
 }
@@ -865,14 +825,6 @@ button {
   box-shadow: 0 4px 8px -6px rgba(0, 0, 0, 0.18);
 }
 
-.entity-pager-select {
-  transition: background-color 120ms ease, border-color 120ms ease;
-}
-.entity-pager-select:hover {
-  background-color: var(--fill-muted) !important;
-  border-color: var(--border-strong) !important;
-}
-
 /* DetailList (app/components/data-display/detail-list.tsx) */
 .detail-list {
   border: 1px solid var(--gray-a4);
@@ -893,7 +845,7 @@ button {
   border-radius: var(--radius-2);
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color var(--motion-micro) var(--motion-ease), border-color var(--motion-micro) var(--motion-ease);
 }
 .filter-chip:hover {
   background: var(--gray-a3);
@@ -907,7 +859,7 @@ button {
 .segmented-tab {
   background: transparent;
   color: var(--gray-11);
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color var(--motion-micro) var(--motion-ease), color var(--motion-micro) var(--motion-ease);
 }
 .segmented-tab[data-state="off"]:not(:disabled):hover {
   background: var(--gray-a3);
@@ -921,7 +873,7 @@ button {
 }
 /* The selected pill slides and resizes between segments */
 .segmented-tab-indicator.is-animated {
-  transition: transform 180ms ease, width 180ms ease;
+  transition: transform var(--motion-control) var(--motion-ease-settle), width var(--motion-control) var(--motion-ease-settle);
 }
 @media (prefers-reduced-motion: reduce) {
   .segmented-tab-indicator.is-animated {
@@ -983,23 +935,23 @@ button {
    screens lay it over the canvas, so there it slides in from the edge instead. */
 .graph-details:not(.is-compact) {
   overflow: hidden;
-  animation: graph-details-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: graph-details-in var(--motion-surface) var(--motion-ease-settle) both;
 }
 .graph-details:not(.is-compact) > * {
   min-width: 340px;
-  animation: graph-details-fade 220ms ease-out both;
+  animation: graph-details-fade var(--motion-surface) var(--motion-ease-settle) both;
 }
 .graph-details.is-compact {
-  animation: graph-details-slide 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: graph-details-slide var(--motion-surface) var(--motion-ease-settle) both;
 }
 .graph-details.is-closing:not(.is-compact) {
-  animation: graph-details-out 180ms ease-in both;
+  animation: graph-details-out var(--motion-control) var(--motion-ease-exit) both;
 }
 .graph-details.is-closing:not(.is-compact) > * {
-  animation: graph-details-fade-out 140ms ease-in both;
+  animation: graph-details-fade-out var(--motion-micro) var(--motion-ease-exit) both;
 }
 .graph-details.is-compact.is-closing {
-  animation: graph-details-slide-out 180ms ease-in both;
+  animation: graph-details-slide-out var(--motion-control) var(--motion-ease-exit) both;
 }
 @keyframes graph-details-in { from { width: 40px; } }
 @keyframes graph-details-out { to { width: 40px; } }
@@ -1018,23 +970,23 @@ button {
   background: var(--frost-bg);
   -webkit-backdrop-filter: var(--frost-filter);
   backdrop-filter: var(--frost-filter);
-  animation: side-panel-in 220ms ease-out both;
+  animation: side-panel-in var(--motion-surface) var(--motion-ease-settle) both;
 }
 .workspace-drawer-frost.is-closing {
-  animation: side-panel-out 180ms ease-in both;
+  animation: side-panel-out var(--motion-control) var(--motion-ease-exit) both;
 }
 .workspace-drawer-backdrop {
-  animation: side-panel-fade-in 240ms ease both;
+  animation: side-panel-fade-in var(--motion-surface) var(--motion-ease-settle) both;
 }
 .workspace-drawer-backdrop.is-closing {
-  animation: side-panel-fade-out 180ms ease both;
+  animation: side-panel-fade-out var(--motion-control) var(--motion-ease-exit) both;
 }
 /* Radix side panels (Dialog.Content): Radix waits for the exit animation before it unmounts. */
 .side-panel-slide[data-state='open'] {
-  animation: side-panel-in 220ms ease-out both !important;
+  animation: side-panel-in var(--motion-surface) var(--motion-ease-settle) both !important;
 }
 .side-panel-slide[data-state='closed'] {
-  animation: side-panel-out 180ms ease-in both !important;
+  animation: side-panel-out var(--motion-control) var(--motion-ease-exit) both !important;
 }
 @keyframes side-panel-in {
   from { transform: translateX(calc(100% + 10px)); }
@@ -1072,29 +1024,6 @@ button {
 }
 @media (prefers-reduced-motion: reduce) {
   .fullscreen-view {
-    animation: none;
-  }
-}
-
-/* Workspace menu card: rises out of the footer button on open, sinks back on close */
-.workspace-menu-card {
-  transform-origin: bottom left;
-  animation: workspace-menu-in 180ms ease both;
-}
-.workspace-menu-card.is-closing {
-  animation: workspace-menu-out 120ms ease both;
-}
-@keyframes workspace-menu-in {
-  from { opacity: 0; transform: translateY(4px) scale(0.98); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes workspace-menu-out {
-  from { opacity: 1; transform: none; }
-  to { opacity: 0; transform: translateY(4px) scale(0.98); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .workspace-menu-card,
-  .workspace-menu-card.is-closing {
     animation: none;
   }
 }
@@ -1166,25 +1095,20 @@ button {
    indicator slides between items instead of the item repainting.
    Height is left to the Radix size prop (24, 32 or 40px). */
 .radix-themes .rt-SegmentedControlRoot {
-  background-color: var(--fill-ghost-hover);
-  --segmented-control-transition-duration: 220ms;
+  background: var(--fill-ghost-hover);
+  --segmented-control-transition-duration: var(--motion-control);
 }
 /* The other segments step back, so the selected one is plain at a glance. */
 .radix-themes .rt-SegmentedControlItem[data-state='off']:not(:disabled, :hover) {
   color: var(--gray-11);
 }
 .radix-themes .rt-SegmentedControlIndicator {
-  transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+  transition-timing-function: var(--motion-ease-settle);
 }
 .radix-themes .rt-SegmentedControlIndicator::before {
   background-color: var(--color-background);
   border: 1px solid var(--gray-a4);
   box-shadow: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .radix-themes .rt-SegmentedControlRoot {
-    --segmented-control-transition-duration: 0ms;
-  }
 }
 
 /* ========================
@@ -1357,14 +1281,6 @@ input.secret-field-masked::placeholder {
   --preview-zoom: 1;
 }
 
-.kb-search-input::placeholder {
-  color: var(--gray-11);
-}
-
-.collections-search-input::placeholder {
-  color: var(--gray-a11);
-}
-
 /* ========================
    Markdown Content Fixes
    ======================== */
@@ -1500,7 +1416,7 @@ li > blockquote {
 .thinking-fold {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 220ms cubic-bezier(0.2, 0, 0, 1);
+  transition: grid-template-rows var(--motion-surface) var(--motion-ease-settle);
 }
 .thinking-fold[data-open] {
   grid-template-rows: 1fr;
@@ -1511,7 +1427,7 @@ li > blockquote {
 }
 .disclosure-chevron {
   flex-shrink: 0;
-  transition: transform 220ms cubic-bezier(0.2, 0, 0, 1);
+  transition: transform var(--motion-surface) var(--motion-ease-settle);
 }
 [aria-expanded='true'] > .disclosure-chevron {
   transform: rotate(90deg);
@@ -1536,7 +1452,7 @@ li > blockquote {
   margin: 0 calc(-1 * var(--space-2));
   padding: 1px var(--space-2);
   border-radius: var(--radius-2);
-  transition: background-color 120ms;
+  transition: background-color var(--motion-micro) var(--motion-ease);
 }
 .trail-row-head:hover {
   background-color: var(--gray-a3);
@@ -1563,7 +1479,7 @@ li > blockquote {
   font-size: 12px;
   text-decoration: none;
   cursor: pointer;
-  transition: background-color 120ms, color 120ms;
+  transition: background-color var(--motion-micro) var(--motion-ease), color var(--motion-micro) var(--motion-ease);
   animation: activity-fade-in 200ms ease-out both;
 }
 button.trail-site {
@@ -1616,7 +1532,7 @@ button.trail-site {
 }
 .trail-icon-swap {
   display: inline-flex;
-  animation: trail-icon-swap 240ms cubic-bezier(0.2, 0, 0, 1) both;
+  animation: trail-icon-swap var(--motion-surface) var(--motion-ease-settle) both;
 }
 @keyframes trail-icon-swap {
   from {
@@ -1824,11 +1740,6 @@ button.trail-site {
   }
 }
 
-@keyframes msgActionsIn {
-  from { opacity: 0; }
-  to   { opacity: 1; }
-}
-
 /* ========================
    Agent activity timeline — entry animation
    Used by timeline entries (agent-activity.tsx) for fade-in on appearance.
@@ -1871,10 +1782,6 @@ button.trail-site {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .typing-cursor {
-    animation: none;
-    opacity: 1;
-  }
 
   .agent-activity-enter,
   .trail-row-opens {
@@ -1920,10 +1827,10 @@ button.trail-site {
 }
 
 /* MobileBottomSheet: up on open, back down on close (Radix waits for the closing animation before it unmounts). */
-.mobile-sheet[data-state='open'] { animation: mobileSheetSlideUp 0.25s ease-out; }
-.mobile-sheet[data-state='closed'] { animation: mobileSheetSlideDown 0.2s ease-in both; }
-.mobile-sheet-backdrop[data-state='open'] { animation: mobileSheetBackdropIn 0.2s ease-out; }
-.mobile-sheet-backdrop[data-state='closed'] { animation: side-panel-fade-out 0.2s ease-in both; }
+.mobile-sheet[data-state='open'] { animation: mobileSheetSlideUp var(--motion-surface) var(--motion-ease-settle); }
+.mobile-sheet[data-state='closed'] { animation: mobileSheetSlideDown var(--motion-control) var(--motion-ease-exit) both; }
+.mobile-sheet-backdrop[data-state='open'] { animation: mobileSheetBackdropIn var(--motion-control) var(--motion-ease-settle); }
+.mobile-sheet-backdrop[data-state='closed'] { animation: side-panel-fade-out var(--motion-control) var(--motion-ease-exit) both; }
 @keyframes mobileSheetSlideDown {
   from { transform: translateY(0); }
   to   { transform: translateY(100%); }
@@ -1933,22 +1840,6 @@ button.trail-site {
   .mobile-sheet-backdrop[data-state] {
     animation: none;
   }
-}
-
-@keyframes chatWidgetExpandIn {
-  from {
-    opacity: 0;
-    transform: scale(0.96) translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
-}
-
-@keyframes kb-row-in {
-  from { opacity: 0; transform: translateY(-6px); }
-  to { opacity: 1; transform: none; }
 }
 
 /* Until its font has loaded (icon-font-script.tsx), an icon is an empty box of its size, never its ligature's letters. */
@@ -2140,7 +2031,7 @@ html:not(.icons-filled-ready) .material-icons {
 /* Delete control on generic flow nodes: hidden until hover/focus within the card */
 .agent-builder-flow .flow-node-card .flow-node-delete {
   opacity: 0;
-  transition: opacity 0.15s ease;
+  transition: opacity var(--motion-micro) var(--motion-ease);
   display: inline-flex;
   flex-shrink: 0;
 }
@@ -2158,8 +2049,7 @@ html:not(.icons-filled-ready) .material-icons {
 
 .agent-builder-flow .flow-node-surface {
   transition:
-    box-shadow 0.18s ease,
-    border-color 0.18s ease;
+    box-shadow var(--motion-control) var(--motion-ease), border-color var(--motion-control) var(--motion-ease);
   /* Opaque stacking context — avoids translucent Radix panel tokens bleeding the graph through */
   isolation: isolate;
   background-color: var(--color-panel-solid);
@@ -2170,48 +2060,6 @@ html:not(.icons-filled-ready) .material-icons {
   z-index: 50 !important;
 }
 
-/* Toolset “add tools” control: visible on any row / well (soft ghost buttons were nearly invisible) */
-.agent-builder-flow .toolset-flow-add-tools.rt-IconButton {
-  background-color: var(--gray-3);
-  color: var(--agent-flow-text);
-  box-shadow: inset 0 0 0 1px var(--gray-7);
-}
-
-.agent-builder-flow .toolset-flow-add-tools.rt-IconButton:hover {
-  background-color: var(--gray-4);
-}
-
-.radix-themes.dark .agent-builder-flow .toolset-flow-add-tools.rt-IconButton {
-  background-color: var(--gray-4);
-  box-shadow: inset 0 0 0 1px var(--gray-8);
-}
-
-.radix-themes.dark .agent-builder-flow .toolset-flow-add-tools.rt-IconButton:hover {
-  background-color: var(--gray-5);
-}
-
-/* Per-row remove: soft red on translucent rows was hard to see */
-.agent-builder-flow .toolset-flow-remove-tool.rt-IconButton {
-  background-color: var(--gray-3);
-  box-shadow: inset 0 0 0 1px var(--gray-7);
-  color: var(--red-11);
-}
-
-.agent-builder-flow .toolset-flow-remove-tool.rt-IconButton:hover {
-  background-color: var(--red-3);
-  box-shadow: inset 0 0 0 1px var(--red-7);
-  color: var(--red-12);
-}
-
-.radix-themes.dark .agent-builder-flow .toolset-flow-remove-tool.rt-IconButton {
-  background-color: var(--gray-4);
-  color: var(--red-11);
-}
-
-.radix-themes.dark .agent-builder-flow .toolset-flow-remove-tool.rt-IconButton:hover {
-  background-color: var(--red-4);
-}
-
 .agent-builder-flow .react-flow__controls {
   border-radius: var(--radius-3);
   border: 1px solid var(--agent-flow-node-border);
@@ -2220,39 +2068,12 @@ html:not(.icons-filled-ready) .material-icons {
   overflow: hidden;
 }
 
-.agent-builder-flow .react-flow__controls-button {
-  width: 34px;
-  height: 34px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-bottom: 1px solid var(--agent-flow-node-border);
-  background: var(--color-panel-solid);
-  color: var(--gray-11);
-  transition: background-color 0.12s ease, color 0.12s ease;
-}
-
-.agent-builder-flow .react-flow__controls-button:last-child {
-  border-bottom: none;
-}
-
-.agent-builder-flow .react-flow__controls-button:hover {
-  background: var(--gray-3);
-  color: var(--gray-12);
-}
-
-.radix-themes.dark .agent-builder-flow .react-flow__controls-button:hover {
-  background: var(--gray-4);
-}
-
 .agent-builder-draggable-row {
   min-height: 36px;
   border: 1px solid transparent;
   border-radius: var(--radius-1);
   transition:
-    background-color 0.12s ease,
-    border-color 0.12s ease,
-    box-shadow 0.12s ease;
+    background-color var(--motion-micro) var(--motion-ease), border-color var(--motion-micro) var(--motion-ease), box-shadow var(--motion-micro) var(--motion-ease);
 }
 
 /* Same hover/active treatment as chat `SidebarItem` */
@@ -2303,7 +2124,7 @@ html:not(.icons-filled-ready) .material-icons {
   border-radius: var(--radius-2);
   cursor: pointer;
   border: 1px solid transparent;
-  transition: background-color 0.12s ease;
+  transition: background-color var(--motion-micro) var(--motion-ease);
 }
 
 .agent-builder-section-header:hover {
@@ -2318,7 +2139,7 @@ html:not(.icons-filled-ready) .material-icons {
 /* A palette row's "+" (add to canvas): with a mouse it waits for the row's hover or for keyboard focus. */
 .palette-add-hover {
   opacity: 0;
-  transition: opacity 0.12s ease;
+  transition: opacity var(--motion-micro) var(--motion-ease);
 }
 
 :is([draggable], .agent-builder-sidebar-category-row):hover .palette-add-hover,
@@ -2351,7 +2172,7 @@ html:not(.icons-filled-ready) .material-icons {
   flex-shrink: 0;
   min-height: 0;
   overflow: hidden;
-  transition: width 260ms cubic-bezier(0.32, 0.72, 0, 1);
+  transition: width var(--motion-surface) var(--motion-ease-settle);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2370,7 +2191,7 @@ html:not(.icons-filled-ready) .material-icons {
 }
 
 .agent-builder-canvas-controls {
-  transition: left 260ms cubic-bezier(0.32, 0.72, 0, 1);
+  transition: left var(--motion-surface) var(--motion-ease-settle);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2408,7 +2229,7 @@ html:not(.icons-filled-ready) .material-icons {
   border-radius: 1px;
   background-color: var(--gray-8);
   opacity: 0;
-  transition: opacity 0.15s;
+  transition: opacity var(--motion-micro) var(--motion-ease);
 }
 
 .agent-builder-palette-resize:hover::after,
@@ -2436,7 +2257,7 @@ html:not(.icons-filled-ready) .material-icons {
 }
 
 .agent-builder-section-chevron {
-  transition: transform 200ms cubic-bezier(0.32, 0.72, 0, 1);
+  transition: transform var(--motion-control) var(--motion-ease-settle);
 }
 
 .agent-builder-section-header[aria-expanded='false'] .agent-builder-section-chevron,
@@ -2454,23 +2275,12 @@ html:not(.icons-filled-ready) .material-icons {
   border: 1px solid transparent;
   background: transparent;
   transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease;
+    background-color var(--motion-micro) var(--motion-ease), border-color var(--motion-micro) var(--motion-ease);
 }
 
 .agent-builder-sidebar-category-row:hover {
   background-color: var(--fill-muted);
   border-color: var(--border-default);
-}
-
-.service-account-confirm-dialog__body {
-  flex: 1;
-  min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
-  padding: var(--space-2) 2px var(--space-1) 0;
-  margin-top: var(--space-2);
-  -webkit-overflow-scrolling: touch;
 }
 
 /*
@@ -2632,32 +2442,6 @@ th code {
   margin: 1em 0;
 }
 
-@keyframes kbRowIn {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-    filter: blur(2px);
-  }
-  60% {
-    filter: blur(0);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-    filter: none;
-  }
-}
-
-/* Duration is ROW_REVEAL_DURATION_MS in knowledge-base/utils/row-reveal.ts. */
-.kb-row-in {
-  animation: kbRowIn 280ms cubic-bezier(0.25, 0.1, 0.25, 1) both;
-}
-
-@keyframes kbSkeletonOut {
-  from { opacity: 1; }
-  to { opacity: 0; }
-}
-
 .kb-mention-token {
   background: var(--accent-a3);
   color: var(--accent-a11);
@@ -2765,9 +2549,6 @@ th code {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .kb-row-in {
-    animation: none;
-  }
   .chat-placeholder-shimmer,
   .chat-placeholder-shimmer.chat-placeholder-rise {
     animation: none;
@@ -2838,6 +2619,8 @@ th code {
   .rt-BaseCheckboxRoot {
     position: relative;
   }
+  /* The grown areas of the end segments must not widen the page. */
+  .rt-SegmentedControlRoot { overflow-x: clip; }
   .touch-hit::after,
   .segmented-tab::after,
   .rt-SegmentedControlItem::after,
@@ -2995,6 +2778,7 @@ th code {
 }
 
 /* A way back in the Collections breadcrumb: text that underlines, with a ring for the keyboard. */
+.crumb-link { text-decoration: none; }
 .crumb-link:hover {
   text-decoration: underline;
 }
@@ -3244,20 +3028,6 @@ th code {
   min-height: 0;
   overflow: hidden;
 }
-.trail-title-bar {
-  border-bottom: 1px solid transparent;
-  user-select: none;
-  -webkit-user-select: none;
-  transition:
-    border-color var(--motion-control) var(--motion-ease),
-    background-color var(--motion-micro) var(--motion-ease);
-}
-.trail-title-bar[data-open='true'] {
-  border-bottom-color: var(--border-subtle);
-}
-.trail-title-bar:hover {
-  background-color: var(--surface-subtle);
-}
 @media (prefers-reduced-motion: reduce) {
   .trail-body {
     transition: none;
@@ -3303,8 +3073,7 @@ th code {
 /* Inset focus ring for custom rows: drawn inside the row so a parent that
    clips its overflow cannot cut it off. Keyboard focus only. */
 .focus-ring-inset:focus-visible,
-.sidebar-row-hoverable:focus-visible,
-.trail-title-bar:focus-visible {
+.sidebar-row-hoverable:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
@@ -3374,28 +3143,6 @@ th code {
 }
 
 /* Records row entrance: a row rises 8px out of a light blur. */
-@keyframes recordsRowArrive {
-  from {
-    opacity: 0;
-    transform: translateY(var(--space-2));
-    filter: blur(3px);
-  }
-  60% {
-    filter: blur(0);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.records-row-in {
-  animation: recordsRowArrive calc(var(--motion-surface) * 1.75) var(--motion-ease) both;
-}
-@media (prefers-reduced-motion: reduce) {
-  .records-row-in {
-    animation: none;
-  }
-}
 
 /* Card grid: three columns that drop to two and then one as the pane, not
    the window, narrows. `.card-grid` must sit inside a `.card-grid-pane`.
@@ -3422,50 +3169,10 @@ th code {
   }
 }
 
-/* Status ellipsis: three dots pulse in turn after an in-progress label.
-   With reduced motion the dots stay solid. */
-.status-ellipsis span {
-  opacity: 0.25;
-  animation: status-ellipsis-pulse 1.4s ease-in-out infinite;
-}
-.status-ellipsis span:nth-child(2) {
-  animation-delay: 0.18s;
-}
-.status-ellipsis span:nth-child(3) {
-  animation-delay: 0.36s;
-}
-@keyframes status-ellipsis-pulse {
-  0%,
-  70%,
-  100% {
-    opacity: 0.25;
-  }
-  35% {
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .status-ellipsis span {
-    animation: none;
-    opacity: 1;
-  }
-}
-
 /* ========================
    Chat answer column
    ======================== */
-
-/* Reasoning trail window: a size container, so its width (the answer column's, capped) decides what its title bar shows. */
-.trail-window {
-  container-type: inline-size;
-  container-name: trail-window;
-}
 /* On a very narrow column the title bar keeps the title and drops the elapsed time or step count. */
-@container trail-window (max-width: 260px) {
-  .trail-window-detail {
-    display: none;
-  }
-}
 /* Constant gutter so the column never touches the pane edge, whatever sits beside it. */
 .chat-column-gutter {
   padding-inline: var(--space-4);
@@ -3480,10 +3187,10 @@ th code {
    little faster. Reduced motion keeps a 1ms run so the closed fold still ends and is removed. */
 .fold {
   display: grid;
-  animation: fold-open 220ms cubic-bezier(0.2, 0, 0, 1) both;
+  animation: fold-open var(--motion-surface) var(--motion-ease-settle) both;
 }
 .fold[data-state='closed'] {
-  animation: fold-close 160ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation: fold-close var(--motion-control) var(--motion-ease-exit) both;
 }
 .fold[data-settled] {
   animation: none;
@@ -3529,7 +3236,7 @@ th code {
   display: block;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-2);
-  transition: background-color 150ms, box-shadow 150ms;
+  transition: background-color var(--motion-micro) var(--motion-ease), box-shadow var(--motion-micro) var(--motion-ease);
 }
 .ask-option:hover {
   background-color: var(--gray-a3);
@@ -3539,7 +3246,7 @@ th code {
   box-shadow: inset 0 0 0 1px var(--accent-a6);
 }
 .question-step-enter {
-  animation: question-step-enter 240ms cubic-bezier(0.2, 0, 0, 1) both;
+  animation: question-step-enter var(--motion-surface) var(--motion-ease-settle) both;
 }
 @keyframes question-step-enter {
   from {
@@ -3608,7 +3315,6 @@ th code {
 }
 
 .answer-panel-tabs {
-  --tab-padding-x: var(--space-1);
 }
 .answer-panel-tabs .rt-BaseTabListTrigger {
   flex: 0 1 auto;
@@ -3626,9 +3332,6 @@ th code {
   white-space: nowrap;
 }
 
-/* Header inside the floating (frosted) secondary sidebar panel: let the frost show through */
-.secondary-panel-header > * { background-color: transparent !important; }
-
 /* AnimatedTabsList (app/components/ui/animated-tabs-list.tsx): one underline that slides between tabs */
 .tabs-slide { position: relative; --tab-left: 0px; --tab-top: 0px; --tab-width: 0px; }
 .tabs-slide .rt-TabsTrigger[data-state="active"]::before,
@@ -3645,7 +3348,7 @@ th code {
   pointer-events: none;
 }
 .tabs-slide[data-ready]::after {
-  transition: transform 260ms cubic-bezier(0.32, 0.72, 0, 1), width 260ms cubic-bezier(0.32, 0.72, 0, 1);
+  transition: transform var(--motion-surface) var(--motion-ease-settle), width var(--motion-surface) var(--motion-ease-settle);
 }
 @media (prefers-reduced-motion: reduce) {
   .tabs-slide[data-ready]::after { transition: none; }
@@ -3664,10 +3367,10 @@ th code {
 }
 
 /* Connector filters: hover feedback on collapsible headers and clickable cards */
-.filter-header-hover { border-radius: var(--radius-2); transition: background-color 150ms ease; }
+.filter-header-hover { border-radius: var(--radius-2); transition: background-color var(--motion-micro) var(--motion-ease); }
 .filter-header-hover:hover { background-color: var(--gray-a3); }
 .filter-header-hover:focus-visible { outline: 2px solid var(--accent-8); outline-offset: 2px; }
-.filter-card-hover { transition: background-color 150ms ease, border-color 150ms ease; }
+.filter-card-hover { transition: background-color var(--motion-micro) var(--motion-ease), border-color var(--motion-micro) var(--motion-ease); }
 .filter-card-hover:hover { background-color: var(--gray-a3) !important; border-color: var(--gray-a7) !important; }
 
 /* "View activity" on an answer's steps header: the accent green (step 11, AA on the page in both themes), and step 12
@@ -3679,29 +3382,25 @@ th code {
   color: var(--accent-12);
 }
 
-/* Setup list: the highlight follows the pointer (and keyboard focus). */
-.setup-list-row { background: transparent; }
-.setup-list-row:hover, .setup-list-row:focus-visible { background: var(--gray-4); }
-
 /* The setup steps fold open and shut; the chevron turns with them. */
 .setup-list-fold {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 220ms cubic-bezier(0.2, 0, 0, 1);
+  transition: grid-template-rows var(--motion-surface) var(--motion-ease-settle);
 }
 .setup-list-fold[data-open] { grid-template-rows: 1fr; }
 .setup-list-fold > * { min-height: 0; overflow: hidden; }
-.setup-list-chevron { transition: transform 220ms cubic-bezier(0.2, 0, 0, 1); }
+.setup-list-chevron { transition: transform var(--motion-surface) var(--motion-ease-settle); }
 
 /* First-visit spotlight: the dim fades in, then the note grows out of the list; both fade out on the way. */
 @keyframes setup-dim-in { from { opacity: 0; } }
 @keyframes setup-dim-out { to { opacity: 0; } }
 @keyframes setup-coach-in { from { opacity: 0; transform: var(--coach-from) scale(0.97); } }
 @keyframes setup-coach-out { to { opacity: 0; transform: var(--coach-from) scale(0.98); } }
-.setup-spotlight-dim { animation: setup-dim-in 240ms ease-out both; }
+.setup-spotlight-dim { animation: setup-dim-in var(--motion-surface) var(--motion-ease-settle) both; }
 .setup-spotlight-coach { animation: setup-coach-in 280ms var(--motion-ease-settle) 60ms both; }
-.setup-spotlight[data-closing] .setup-spotlight-dim { animation: setup-dim-out 180ms ease-in both; }
-.setup-spotlight[data-closing] .setup-spotlight-coach { animation: setup-coach-out 160ms ease-in both; pointer-events: none; }
+.setup-spotlight[data-closing] .setup-spotlight-dim { animation: setup-dim-out var(--motion-control) var(--motion-ease-exit) both; }
+.setup-spotlight[data-closing] .setup-spotlight-coach { animation: setup-coach-out var(--motion-control) var(--motion-ease-exit) both; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
   .setup-list-fold, .setup-list-chevron { transition: none; }
   .setup-spotlight-dim, .setup-spotlight-coach { animation: none; }
@@ -3842,7 +3541,7 @@ th code {
 @media (hover: hover) and (pointer: fine) {
   .attachment-tile-corners:not([data-pinned]) {
     opacity: 0;
-    transition: opacity 0.12s ease;
+    transition: opacity var(--motion-micro) var(--motion-ease);
   }
   .attachment-tile:hover .attachment-tile-corners,
   .attachment-tile:focus-within .attachment-tile-corners {
@@ -3868,7 +3567,7 @@ th code {
   width: auto;
   min-width: 100%;
   max-width: 112px;
-  transition: filter 0.15s ease;
+  transition: filter var(--motion-micro) var(--motion-ease);
 }
 
 .attachment-sent-image:not(:has(img)) {
@@ -3885,7 +3584,7 @@ th code {
   max-width: 240px;
   padding-right: 12px;
   cursor: pointer;
-  transition: background-color 0.15s ease;
+  transition: background-color var(--motion-micro) var(--motion-ease);
 }
 
 .attachment-sent-file:hover {

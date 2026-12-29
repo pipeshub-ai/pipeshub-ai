@@ -1,6 +1,7 @@
 'use client';
 
-import { Flex, IconButton, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -61,15 +62,12 @@ export function RunGateChips({ agentScoped }: { agentScoped: boolean }) {
             </Text>
             {locked ? null : (
               <IconButton
-                size="1"
-                variant="ghost"
-                color="gray"
                 aria-label={t('chat.runGates.turnOff', { gate: name })}
                 onClick={() => setGate(key, false)}
-                style={isMobile ? { minWidth: 44, minHeight: 44 } : undefined}
-              >
-                <MaterialIcon name="close" size={14} color="var(--slate-11)" />
-              </IconButton>
+                size="sm"
+                icon="close"
+                className="touch-size"
+              />
             )}
           </Flex>
         );

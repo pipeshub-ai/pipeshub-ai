@@ -123,7 +123,7 @@ describe('Download in the preview of a file shown as a PDF', () => {
     for (const Preview of [FilePreviewInlinePanel, FilePreviewFullscreen, FilePreviewMobile]) {
       cleanup();
       renderInTheme(<Preview {...chatPreviewProps(file)} open />);
-      fireEvent.click(screen.getByTitle('Download'));
+      fireEvent.click(screen.getByRole('button', { name: 'Download' }));
     }
     expect(savedPreview).not.toHaveBeenCalled();
     savedPreview.mockRestore();

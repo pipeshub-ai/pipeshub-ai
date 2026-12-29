@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useMemo } from 'react';
-import { Box, Flex, Text, Badge, Button } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
@@ -142,8 +143,8 @@ export function TeamDetailSidebar({
       {/* Main card containing form + sections */}
       <Box
         style={{
-          backgroundColor: 'var(--olive-2)',
-          border: '1px solid var(--olive-3)',
+          backgroundColor: 'var(--surface-subtle)',
+          border: '1px solid var(--border-subtle)',
           borderRadius: 'var(--radius-2)',
           padding: 'var(--space-4)',
           display: 'flex',
@@ -206,8 +207,8 @@ export function TeamDetailSidebar({
         {/* Created By section box */}
         <Box
           style={{
-            backgroundColor: 'var(--olive-2)',
-            border: '1px solid var(--olive-3)',
+            backgroundColor: 'var(--surface-subtle)',
+            border: '1px solid var(--border-subtle)',
             borderRadius: 'var(--radius-2)',
             padding: 'var(--space-4)',
             display: 'flex',
@@ -218,7 +219,7 @@ export function TeamDetailSidebar({
           <Text
             size="2"
             weight="medium"
-            style={{ color: 'var(--slate-12)' }}
+            style={{ color: 'var(--text-primary)' }}
           >
             {t('workspace.teams.detail.createdBy')}
           </Text>
@@ -231,7 +232,7 @@ export function TeamDetailSidebar({
               profilePicture={creatorUser.profilePicture ?? undefined}
             />
           ) : (
-            <Text size="2" style={{ color: 'var(--slate-11)' }}>
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
               —
             </Text>
           )}
@@ -240,8 +241,8 @@ export function TeamDetailSidebar({
         {/* Members section box */}
         <Box
           style={{
-            backgroundColor: 'var(--olive-2)',
-            border: '1px solid var(--olive-3)',
+            backgroundColor: 'var(--surface-subtle)',
+            border: '1px solid var(--border-subtle)',
             borderRadius: 'var(--radius-2)',
             padding: 'var(--space-4)',
             display: 'flex',
@@ -252,7 +253,7 @@ export function TeamDetailSidebar({
           <Text
             size="2"
             weight="medium"
-            style={{ color: 'var(--slate-12)' }}
+            style={{ color: 'var(--text-primary)' }}
           >
             {t('workspace.teams.detail.members', 'Members')}
           </Text>
@@ -284,7 +285,7 @@ export function TeamDetailSidebar({
                   gap="2"
                   style={{
                     opacity: isPendingRemove ? 0.5 : 1,
-                    transition: 'opacity 0.15s ease',
+                    transition: 'opacity var(--motion-micro) var(--motion-ease)',
                   }}
                 >
                   <Box style={{ flex: 1, minWidth: 0 }}>
@@ -310,15 +311,14 @@ export function TeamDetailSidebar({
                         labels={TEAM_ROLE_LABELS}
                       />
                     ) : (
-                      <Badge variant="soft" color="gray" size="1">
+                      <Badge>
                         {TEAM_ROLE_LABELS[effectiveRole as TeamMemberRole]?.label ?? effectiveRole}
                       </Badge>
                     )}
                     {isEditMode && !isCurrentMemberUser && (
                       <Button
-                        variant="ghost"
-                        size="1"
-                        color={isPendingRemove ? undefined : 'red'}
+                        intent={isPendingRemove ? 'link' : 'dangerGhost'}
+                        size="sm"
                         onClick={() => handleRemoveUser(member.userId)}
                         aria-label={
                           isPendingRemove
@@ -331,7 +331,6 @@ export function TeamDetailSidebar({
                                 defaultValue: 'Remove {{name}}',
                               })
                         }
-                        style={{ fontWeight: 500, cursor: 'pointer' }}
                       >
                         {isPendingRemove
                           ? t('workspace.teams.edit.undo', 'Undo')
@@ -349,8 +348,8 @@ export function TeamDetailSidebar({
         {isEditMode && (
           <Box
             style={{
-              backgroundColor: 'var(--olive-2)',
-              border: '1px solid var(--olive-3)',
+              backgroundColor: 'var(--surface-subtle)',
+              border: '1px solid var(--border-subtle)',
               borderRadius: 'var(--radius-2)',
               padding: 'var(--space-4)',
               display: 'flex',
@@ -362,11 +361,11 @@ export function TeamDetailSidebar({
               <Text
                 size="2"
                 weight="medium"
-                style={{ color: 'var(--slate-12)' }}
+                style={{ color: 'var(--text-primary)' }}
               >
                 {t('workspace.teams.edit.addUsersLabel', 'Add Members')}
               </Text>
-              <Badge variant="soft" color="gray" size="1">
+              <Badge>
                 {t('workspace.common.selected', { count: editAddUserIds.length, defaultValue: '{{count}} Selected' })}
               </Badge>
             </Flex>
@@ -375,7 +374,7 @@ export function TeamDetailSidebar({
                 search so the dropdown expansion doesn't push these controls
                 out of view. */}
             <Flex align="center" justify="between" gap="2" wrap="wrap">
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+              <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {t('workspace.teams.detail.roleLabel', 'Default Role')}
               </Text>
               <Flex align="center" gap="2">
@@ -385,9 +384,8 @@ export function TeamDetailSidebar({
                   labels={TEAM_ROLE_LABELS}
                 />
                 <Button
-                  variant="outline"
-                  color="gray"
-                  size="1"
+                  intent="secondary"
+                  size="sm"
                   onClick={handleApplyRoleToAll}
                   disabled={editAddUserIds.length === 0}
                 >
@@ -415,7 +413,7 @@ export function TeamDetailSidebar({
             {/* Per-row role for pending-add users */}
             {selectedAddsOrdered.length > 0 && (
               <Flex direction="column" gap="2" style={{ marginTop: 'var(--space-2)' }}>
-                <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+                <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.teams.edit.newMemberRoles', 'New Member Roles')}
                 </Text>
                 <Flex
@@ -466,37 +464,35 @@ export function TeamDetailSidebar({
           style={{
             marginTop: 'var(--space-4)',
             padding: 'var(--space-4)',
-            backgroundColor: 'var(--olive-2)',
-            border: '1px solid var(--olive-3)',
+            backgroundColor: 'var(--surface-subtle)',
+            border: '1px solid var(--border-subtle)',
             borderRadius: 'var(--radius-2)',
           }}
         >
           <Flex align="center" justify="between">
             <Flex direction="column" gap="1">
-              <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+              <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {t('workspace.teams.edit.deleteTitle', {
                   name: detailTeam?.name,
                   defaultValue: `Delete '${detailTeam?.name}' Team`,
                 })}
               </Text>
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t(
                   'workspace.teams.edit.deleteDescription',
                   'Permanently remove this team from the workspace'
                 )}
               </Text>
             </Flex>
-            <LoadingButton
-              variant="outline"
-              color="red"
-              size="1"
+            <Button
+              intent="dangerQuiet"
+              size="sm"
               onClick={() => setIsDeleteConfirmOpen(true)}
               loading={isDeleting}
               loadingLabel={t('workspace.teams.edit.deleting', 'Deleting...')}
-              style={{ flexShrink: 0 }}
             >
               {t('workspace.teams.edit.deleteButton', 'Delete Team')}
-            </LoadingButton>
+            </Button>
           </Flex>
         </Box>
       )}

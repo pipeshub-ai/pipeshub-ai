@@ -2,8 +2,10 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex, IconButton, Popover, SegmentedControl, Text, TextField, Tooltip } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Popover, SegmentedControl, Text, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
+import { SearchField } from '@/app/components/ui/search-field';
 import { DateRangePicker, type DateFilterType } from '@/app/components/ui';
 import { PersonMark } from '@/app/components/ui/person-mark';
 import { useComposerFilterGroups, type ComposerFilterGroup } from '@/config';
@@ -538,10 +540,10 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
       {onHome ? (
         !hideTitle && (
           <Flex direction="column" gap="1">
-            <Text as="p" size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            <Text as="p" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('chat.composerFilters.title')}
             </Text>
-            <Text as="p" size="1" style={{ color: 'var(--gray-11)' }}>
+            <Text as="p" size="1" style={{ color: 'var(--text-secondary)' }}>
               {t('chat.composerFilters.helper')}
             </Text>
           </Flex>
@@ -549,53 +551,41 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
       ) : (
         <Flex align="center" gap="2">
           <IconButton
+            icon="arrow_back"
             type="button"
-            size="1"
-            variant="ghost"
-            color="gray"
-            className="touch-hit"
             aria-label={t('chat.composerFilters.backToFilters')}
             onClick={goHome}
-            style={{ cursor: 'pointer', margin: 0 }}
-          >
-            <MaterialIcon name="arrow_back" size={16} color="currentColor" />
-          </IconButton>
-          <Text id="composer-filter-view-title" as="p" size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+           />
+          <Text id="composer-filter-view-title" as="p" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {viewLabel}
           </Text>
         </Flex>
       )}
       {onHome && toolsOutside && (
-        <Text as="p" size="1" data-testid="composer-filters-tools-note" style={{ color: 'var(--gray-11)' }}>
+        <Text as="p" size="1" data-testid="composer-filters-tools-note" style={{ color: 'var(--text-secondary)' }}>
           {t('chat.composerFilterToolsNote')}
         </Text>
       )}
       {view !== 'date' && (
-        <TextField.Root
+        <SearchField
           // A new view starts with a new, focused field.
           key={view}
-          size="2"
           value={query}
           maxLength={60}
           autoFocus
           placeholder={searchLabel}
-          aria-label={searchLabel}
           role="combobox"
           aria-expanded
           aria-controls="composer-filter-list"
           aria-activedescendant={active?.id}
-          onChange={(e) => {
-            setQuery(e.target.value);
+          onChange={(next) => {
+            setQuery(next);
             // The highlight starts again at the first row of the new results.
             setActiveId(null);
           }}
           onKeyDown={onKeyDown}
           data-testid="composer-filters-search"
-        >
-          <TextField.Slot>
-            <MaterialIcon name="search" size={16} color="var(--gray-11)" />
-          </TextField.Slot>
-        </TextField.Root>
+        />
       )}
       <Flex
         direction="column"
@@ -606,19 +596,19 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
         {body}
       </Flex>
       {peopleView && atPeopleLimit && (
-        <Text as="p" size="1" role="status" style={{ color: 'var(--gray-11)' }}>
+        <Text as="p" size="1" role="status" style={{ color: 'var(--text-secondary)' }}>
           {t('chat.composerFilters.peopleLimit', { count: MAX_PEOPLE_PER_CLAUSE })}
         </Text>
       )}
       {peopleView && chosen.length > 0 && (
-        <Text as="p" size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text as="p" size="1" style={{ color: 'var(--text-secondary)' }}>
           {t(view === 'author' ? 'chat.composerFilters.noAuthorNote' : 'chat.composerFilters.noEditorNote')}
         </Text>
       )}
       {view === 'date' ? (
         <Flex align="center" justify="between" gap="2" data-testid="composer-filters-footer">
           {filters.date ? (
-            <Button type="button" size="1" variant="ghost" color="gray" onClick={() => store().setDate(key, undefined)} style={{ cursor: 'pointer' }}>
+            <Button intent="quiet" size="sm" type="button" onClick={() => store().setDate(key, undefined)}>
               {t('chat.composerFilters.clearDate')}
             </Button>
           ) : (
@@ -636,7 +626,7 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
             <Text size="1" color="gray">
               {t('chat.composerFilters.selectedCount', { count: total })}
             </Text>
-            <Button type="button" size="1" variant="ghost" color="gray" onClick={clearAll} style={{ cursor: 'pointer' }}>
+            <Button intent="quiet" size="sm" type="button" onClick={clearAll}>
               {t('common.clearAll')}
             </Button>
           </Flex>

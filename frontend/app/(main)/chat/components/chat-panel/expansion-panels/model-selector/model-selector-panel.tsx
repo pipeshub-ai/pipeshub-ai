@@ -1,14 +1,9 @@
 'use client';
 
 import React, { useEffect, useState, useCallback } from 'react';
-import {
-  Flex,
-  Text,
-  Badge,
-  RadioGroup,
-  Button,
-  Checkbox,
-} from '@radix-ui/themes';
+import { Flex, Text, RadioGroup, Checkbox } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { Link } from '@/lib/navigation';
@@ -290,7 +285,7 @@ export function ModelSelectorPanel({
             {groupLabel}
           </Text>
           {isAdmin && !error && (
-            <Button asChild size="1" variant="outline" color="gray" radius="small">
+            <Button intent="secondary" size="sm" asChild>
               <Link href={AI_MODELS_HREF}>{t('chat.seeMoreModels', 'See more models')}</Link>
             </Button>
           )}
@@ -331,7 +326,7 @@ export function ModelSelectorPanel({
             {error}
           </Text>
           {isAdmin && (
-            <Button asChild variant="soft" size="2">
+            <Button intent="accent" asChild>
               <Link href={AI_MODELS_HREF}>
                 <MaterialIcon name="settings" size={16} />
                 {t('chat.openModels', 'Manage models')}
@@ -618,17 +613,17 @@ function ModelItem({ model, isSelected, onSelect, multi = false, disabled = fals
             <Flex align="center" gap="2" wrap="wrap">
               {model.isDefault && (
                 // The accent colour: the workspace's own choice.
-                <Badge size="1" variant="soft" radius="small">
+                <Badge tone="accent">
                   {t('chat.modelTags.default', 'Default')}
                 </Badge>
               )}
               {model.isReasoning && (
-                <Badge size="1" variant="soft" radius="small" color="gray">
+                <Badge>
                   {t('chat.modelTags.reasoning', 'Reasoning')}
                 </Badge>
               )}
               {model.isMultimodal && (
-                <Badge size="1" variant="soft" radius="small" color="gray">
+                <Badge>
                   {t('chat.modelTags.multimodal', 'Multimodal')}
                 </Badge>
               )}

@@ -2,20 +2,12 @@
 
 import React, { startTransition, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  Badge,
-  Box,
-  Button,
-  Callout,
-  Dialog,
-  Flex,
-  IconButton,
-  Separator,
-  Text,
-} from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Notice } from '@/app/components/ui/notice';
+import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { ToolsetCredentialsSkeleton } from '@/app/(main)/workspace/connectors/components/setup-form-skeletons';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { SchemaFormField } from '@/app/(main)/workspace/connectors/components/schema-form-field';
 import type { AuthSchemaField } from '@/app/(main)/workspace/connectors/types';
 import { isNoneAuthType, isOAuthType, isCredentialAuthType } from '@/app/(main)/workspace/connectors/utils/auth-helpers';
@@ -27,13 +19,7 @@ import {
   getToolsetAuthConfigFromSchema,
   isOrgOAuthAppCredentialFieldName,
 } from './toolset-agent-auth-helpers';
-import {
-  toolsetDialogBackdropStyle,
-  toolsetDialogFooterPrimaryClusterStyle,
-  toolsetDialogFooterToolbarStyle,
-  toolsetDialogPanelStyle,
-  toolsetDialogPrimaryActionsStyle,
-} from './toolset-config-dialog-styles';
+import { CredentialsActions, CredentialsSubject, CredentialsTools } from './credentials-dialog-parts';
 import { useToolsetOauthPopupFlow } from '../hooks/use-toolset-oauth-popup-flow';
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
 
@@ -67,7 +53,6 @@ export function AgentToolsetCredentialsDialog({
   const iconPath = toolset.iconPath || '';
   const tools = toolset.tools || [];
   const [iconBroken, setIconBroken] = useState(false);
-  const [toolsExpanded, setToolsExpanded] = useState(false);
 
   const [schemaRaw, setSchemaRaw] = useState<unknown>(null);
   const [schemaLoading, setSchemaLoading] = useState(true);
@@ -284,289 +269,120 @@ export function AgentToolsetCredentialsDialog({
 
   return (
     <>
-      <Dialog.Root open onOpenChange={handleMainOpenChange}>
-        <Box
-          style={{
-            ...toolsetDialogBackdropStyle,
-            cursor: dismissLocked ? 'not-allowed' : 'pointer',
-          }}
-          onClick={() => requestDismiss()}
-        />
-        <Dialog.Content style={{ ...toolsetDialogPanelStyle, maxHeight: 'min(90vh, 44rem)', overflow: 'auto' }}>
-          <Box style={{ width: '100%', minWidth: 0 }}>
-          <Flex align="start" justify="between" gap="3" mb="3">
-            <Flex align="center" gap="3" style={{ minWidth: 0, flex: 1 }}>
-              <Box
-                style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 'var(--radius-3)',
-                  border: '1px solid var(--gray-a4)',
-                  background: 'var(--gray-2)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                {iconPath && !iconBroken ? (
+      <AppDialog
+        open
+        onOpenChange={handleMainOpenChange}
+        busy={dismissLocked}
+        closeButton
+        title={t('agentBuilder.toolsetCredentialsTitle')}
+        description={t('agentBuilder.toolsetCredentialsDesc')}
+        footer={
+          <CredentialsActions
+            authenticated={isAuthenticated}
+            oauth={oauthDisconnectFlow}
+            hasPrimary={showFooterPrimaryCluster}
+            saving={saving}
+            authenticating={authenticating}
+            busy={busy}
+            closeDisabled={dismissLocked}
+            onSave={() => void handleSaveCredentials()}
+            onConnect={() => void handleOAuthAuthenticate()}
+            onRemove={() => setRemoveConfirmOpen(true)}
+            onClose={requestDismiss}
+          />
+        }
+      >
+        <Flex direction="column" gap="4">
+          <CredentialsSubject
+            mark={
+              iconPath && !iconBroken ? (
+                <IconTile size="lg">
                   <img
                     src={iconPath}
                     alt=""
-                    width={32}
-                    height={32}
+                    width={28}
+                    height={28}
                     style={{ objectFit: 'contain' }}
                     onError={() => setIconBroken(true)}
                   />
-                ) : (
-                  <MaterialIcon name="extension" size={28} color="var(--slate-11)" />
-                )}
-              </Box>
-              <Box style={{ minWidth: 0 }}>
-                <Dialog.Title style={{ marginBottom: 4 }}>{t('agentBuilder.toolsetCredentialsTitle')}</Dialog.Title>
-                <Text size="3" weight="bold" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                  {displayName}
-                </Text>
-                {subtitle ? (
-                  <Text size="2" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2 }}>
-                    {subtitle}
-                  </Text>
-                ) : null}
-                <Flex gap="2" wrap="wrap" mt="2">
-                  <Badge size="1" color="gray">
-                    {formatAuthTypeName(authType)}
-                  </Badge>
-                  <Badge size="1" color="gray" variant="surface">
-                    {t('agentBuilder.toolsetCredentialsBadge')}
-                  </Badge>
-                </Flex>
-              </Box>
-            </Flex>
-            <IconButton variant="ghost" color="gray" onClick={() => requestDismiss()} disabled={dismissLocked} aria-label={t('common.close')}>
-              <MaterialIcon name="close" size={20} />
-            </IconButton>
-          </Flex>
+                </IconTile>
+              ) : (
+                <IconTile size="lg" icon="extension" />
+              )
+            }
+            name={displayName}
+            subtitle={subtitle}
+            badges={[formatAuthTypeName(authType), t('agentBuilder.toolsetCredentialsBadge')]}
+          />
 
-          <Dialog.Description size="2" mb="3" style={{ color: 'var(--slate-11)' }}>
-            {t('agentBuilder.toolsetCredentialsDesc')}
-          </Dialog.Description>
-
-          <Callout.Root color="jade" variant="surface" size="1" mb="3">
-            <Callout.Icon>
-              <MaterialIcon name="smart_toy" size={18} />
-            </Callout.Icon>
-            <Callout.Text size="1" style={{ color: 'var(--slate-11)' }}>
-              {t('agentBuilder.agentCredentialScopeCallout')}
-            </Callout.Text>
-          </Callout.Root>
-
-          <Callout.Root color="amber" variant="surface" size="1" mb="3">
-            <Callout.Icon>
-              <MaterialIcon name="warning" size={18} />
-            </Callout.Icon>
-            <Callout.Text size="1">{t('agentBuilder.agentCredentialPersonalSignInWarning')}</Callout.Text>
-          </Callout.Root>
+          <Notice icon="smart_toy">{t('agentBuilder.agentCredentialScopeCallout')}</Notice>
+          <Notice tone="warning">{t('agentBuilder.agentCredentialPersonalSignInWarning')}</Notice>
 
           {schemaLoading ? (
             <ToolsetCredentialsSkeleton label={t('agentBuilder.loadingSchema')} authType={authType} />
-          ) : null}
-
-          {!schemaLoading && toolset.description ? (
-            <Text size="2" mb="3" style={{ color: 'var(--slate-11)', lineHeight: 1.55 }}>
-              {toolset.description}
-            </Text>
-          ) : null}
-
-          {!schemaLoading && error ? (
-            <Callout.Root color="red" variant="surface" size="1" mb="3">
-              <Callout.Text style={{ flex: 1, minWidth: 0 }}>{error}</Callout.Text>
-            </Callout.Root>
-          ) : null}
-
-          {!schemaLoading && isNoneAuthType(authType) ? (
-            <Text size="2">{t('agentBuilder.noCredentialsRequired')}</Text>
-          ) : null}
-
-          {!schemaLoading && isOAuthType(authType) ? (
-            <Flex direction="column" gap="3" width="100%">
-              <Callout.Root color="blue" variant="surface" size="1">
-                <Callout.Icon>
-                  <MaterialIcon name={isAuthenticated ? 'verified_user' : 'link'} size={18} />
-                </Callout.Icon>
-                <Callout.Text size="1" style={{ color: 'var(--slate-11)' }}>
-                  {isAuthenticated ? t('agentBuilder.oauthConnectedDesc') : t('agentBuilder.oauthPendingDesc')}
-                </Callout.Text>
-              </Callout.Root>
-            </Flex>
-          ) : null}
-
-          {!schemaLoading && isCredentialAuthType(authType) && userCredentialFields.length > 0 ? (
-            <Flex direction="column" gap="4">
-              <Separator size="4" />
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                {t('agentBuilder.agentCredentialsFieldsHeading')}
-              </Text>
-              {userCredentialFields.map((field) => (
-                <SchemaFormField
-                  key={field.name}
-                  field={field}
-                  value={formData[field.name]}
-                  onChange={setField}
-                  error={saveAttempted ? formErrors[field.name] : undefined}
-                  disabled={busy}
-                />
-              ))}
-              {isAuthenticated ? (
-                <Callout.Root color="green" variant="surface" size="1">
-                  <Callout.Text size="1">{t('agentBuilder.credentialUpdateHint')}</Callout.Text>
-                </Callout.Root>
+          ) : (
+            <>
+              {toolset.description ? (
+                <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+                  {toolset.description}
+                </Text>
               ) : null}
-            </Flex>
-          ) : null}
-
-          {!schemaLoading && isCredentialAuthType(authType) && userCredentialFields.length === 0 ? (
-            <Callout.Root color="amber" variant="surface" size="1" mt="2">
-              <Callout.Text size="1">{t('agentBuilder.noCredentialFields')}</Callout.Text>
-            </Callout.Root>
-          ) : null}
-
-          {!schemaLoading && tools.length > 0 ? (
-            <Box mt="4">
-              <Text size="2" weight="medium" mb="2" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                {t('agentBuilder.availableToolsHeading', { count: tools.length })}
-              </Text>
-              <Flex gap="2" wrap="wrap" align="center">
-                {(toolsExpanded ? tools : tools.slice(0, 12)).map((tool) => (
-                  <Badge key={tool.fullName || tool.name} size="1" color="gray" variant="surface">
-                    {tool.name}
-                  </Badge>
-                ))}
-                {tools.length > 12 ? (
-                  <Button type="button" size="1" variant="soft" color="gray" onClick={() => setToolsExpanded((v) => !v)}>
-                    {toolsExpanded ? t('agentBuilder.showFewerTools') : t('agentBuilder.moreItems', { count: tools.length - 12 })}
-                  </Button>
-                ) : null}
-              </Flex>
-            </Box>
-          ) : null}
-
-          <Separator size="4" my="4" />
-
-          {showFooterPrimaryCluster ? (
-            <Box style={toolsetDialogFooterToolbarStyle}>
+              {error ? (
+                <Notice tone="danger" role="alert">
+                  {error}
+                </Notice>
+              ) : null}
+              {isNoneAuthType(authType) ? <Text size="2">{t('agentBuilder.noCredentialsRequired')}</Text> : null}
               {isOAuthType(authType) ? (
-                <Flex
-                  wrap="wrap"
-                  gap="2"
-                  style={{
-                    ...toolsetDialogPrimaryActionsStyle,
-                    ...toolsetDialogFooterPrimaryClusterStyle,
-                  }}
-                >
-                  <Button size="2" variant="soft" color="green" onClick={() => void handleOAuthAuthenticate()} disabled={busy}>
-                    {authenticating
-                      ? t('agentBuilder.waitingOAuth')
-                      : isAuthenticated
-                        ? t('agentBuilder.reconnectOAuth')
-                        : t('agentBuilder.authenticateOAuth')}
-                  </Button>
-                  {isAuthenticated ? (
-                    <Button size="2" variant="soft" color="red" onClick={() => setRemoveConfirmOpen(true)} disabled={busy}>
-                      {t('agentBuilder.disconnectOAuth')}
-                    </Button>
-                  ) : null}
-                </Flex>
+                <Notice tone={isAuthenticated ? 'success' : 'info'} icon={isAuthenticated ? 'verified_user' : 'link'}>
+                  {isAuthenticated ? t('agentBuilder.oauthConnectedDesc') : t('agentBuilder.oauthPendingDesc')}
+                </Notice>
               ) : null}
               {isCredentialAuthType(authType) && userCredentialFields.length > 0 ? (
-                <Flex
-                  wrap="wrap"
-                  gap="2"
-                  style={{
-                    ...toolsetDialogPrimaryActionsStyle,
-                    ...toolsetDialogFooterPrimaryClusterStyle,
-                  }}
-                >
-                  <LoadingButton
-                    size="2"
-                    variant="soft"
-                    color="green"
-                    onClick={() => void handleSaveCredentials()}
-                    disabled={busy && !saving}
-                    loading={saving}
-                    loadingLabel={t('agentBuilder.savingCredentials')}
-                  >
-                    {isAuthenticated
-                      ? t('agentBuilder.updateCredentials')
-                      : t('agentBuilder.saveCredentials')}
-                  </LoadingButton>
-                  {isAuthenticated ? (
-                    <Button size="2" variant="soft" color="red" onClick={() => setRemoveConfirmOpen(true)} disabled={busy}>
-                      {t('agentBuilder.removeCredentials')}
-                    </Button>
-                  ) : null}
-                </Flex>
+                <>
+                  <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+                    {t('agentBuilder.agentCredentialsFieldsHeading')}
+                  </Text>
+                  {userCredentialFields.map((field) => (
+                    <SchemaFormField
+                      key={field.name}
+                      field={field}
+                      value={formData[field.name]}
+                      onChange={setField}
+                      error={saveAttempted ? formErrors[field.name] : undefined}
+                      disabled={busy}
+                    />
+                  ))}
+                  {isAuthenticated ? <Notice tone="success">{t('agentBuilder.credentialUpdateHint')}</Notice> : null}
+                </>
               ) : null}
-              <Box style={{ flexShrink: 0, marginInlineStart: 'auto' }}>
-                <Button size="2" variant="outline" color="gray" onClick={() => requestDismiss()} disabled={dismissLocked}>
-                  {isAuthenticated ? t('common.close') : t('action.cancel')}
-                </Button>
-              </Box>
-            </Box>
-          ) : (
-            <Flex justify="end" width="100%">
-              <Button size="2" variant="outline" color="gray" onClick={() => requestDismiss()} disabled={dismissLocked}>
-                {isAuthenticated ? t('common.close') : t('action.cancel')}
-              </Button>
-            </Flex>
+              {isCredentialAuthType(authType) && userCredentialFields.length === 0 ? (
+                <Notice tone="warning">{t('agentBuilder.noCredentialFields')}</Notice>
+              ) : null}
+              <CredentialsTools names={tools.map((tool) => tool.name)} />
+            </>
           )}
-          </Box>
-        </Dialog.Content>
-      </Dialog.Root>
+        </Flex>
+      </AppDialog>
 
-      <Dialog.Root open={removeConfirmOpen} onOpenChange={setRemoveConfirmOpen}>
-        <Box
-          style={{
-            ...toolsetDialogBackdropStyle,
-            zIndex: 1001,
-            cursor: deleting ? 'not-allowed' : 'pointer',
-          }}
-          onClick={() => !deleting && setRemoveConfirmOpen(false)}
-        />
-        <Dialog.Content
-          style={{
-            ...toolsetDialogPanelStyle,
-            maxWidth: 'min(28rem, calc(100vw - 2rem))',
-            zIndex: 1002,
-          }}
-        >
-          <Dialog.Title>
-            {oauthDisconnectFlow
-              ? t('agentBuilder.disconnectOAuthTitle', { name: displayName })
-              : t('agentBuilder.removeCredentialsTitle')}
-          </Dialog.Title>
-          <Text size="2" mb="3" style={{ color: 'var(--slate-11)' }}>
-            {oauthDisconnectFlow
-              ? t('agentBuilder.disconnectOAuthDesc', { name: displayName })
-              : t('agentBuilder.removeCredentialsDesc', { name: displayName })}
-          </Text>
-          <Flex gap="2" justify="end">
-            <Dialog.Close>
-              <Button variant="outline" color="gray" disabled={deleting}>
-                {t('action.cancel')}
-              </Button>
-            </Dialog.Close>
-            <Button color="red" onClick={() => void handleRemoveConfirmed()} disabled={deleting}>
-              {deleting
-                ? oauthDisconnectFlow
-                  ? t('agentBuilder.disconnectOAuthProgress')
-                  : t('agentBuilder.removing')
-                : oauthDisconnectFlow
-                  ? t('agentBuilder.disconnectOAuth')
-                  : t('agentBuilder.remove')}
-            </Button>
-          </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
+      <ConfirmationDialog
+        open={removeConfirmOpen}
+        onOpenChange={setRemoveConfirmOpen}
+        title={
+          oauthDisconnectFlow
+            ? t('agentBuilder.disconnectOAuthTitle', { name: displayName })
+            : t('agentBuilder.removeCredentialsTitle')
+        }
+        message={
+          oauthDisconnectFlow
+            ? t('agentBuilder.disconnectOAuthDesc', { name: displayName })
+            : t('agentBuilder.removeCredentialsDesc', { name: displayName })
+        }
+        confirmLabel={oauthDisconnectFlow ? t('agentBuilder.disconnectOAuth') : t('agentBuilder.remove')}
+        confirmLoadingLabel={oauthDisconnectFlow ? t('agentBuilder.disconnectOAuthProgress') : t('agentBuilder.removing')}
+        isLoading={deleting}
+        onConfirm={() => void handleRemoveConfirmed()}
+      />
     </>
   );
 }

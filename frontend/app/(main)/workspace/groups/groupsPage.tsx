@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useEffect, useMemo, useCallback, useRef, useState, Suspense } from 'react';
-import { pagePaddingX } from '@/app/components/ui/responsive';
+import { PAGE_INSET } from '@/app/components/ui/responsive';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { Flex, Text, Badge } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
@@ -13,11 +14,11 @@ import { useNewestRequest } from '@/lib/hooks/use-newest-request';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { formatDate } from '@/lib/utils/formatters';
 import { DateRangePicker } from '@/app/components/ui';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import {
   EntityPageHeader,
   EntityFilterBar,
   EntityDataTable,
+  EntityTableFrame,
   EntityPagination,
   EntityEmptyState,
   EntityRowActionMenu,
@@ -25,6 +26,7 @@ import {
   ConfirmationDialog,
 } from '../components';
 import { LoadFailed } from '../components/load-failed';
+import { NoResults } from '@/app/components/ui/empty-state';
 import type { ColumnConfig } from '../components';
 import type { FilterChipConfig } from '../components/entity-filter-bar';
 import type { RowAction } from '../components/entity-row-action-menu';
@@ -360,7 +362,7 @@ function GroupsPageContent() {
         label: t('workspace.groups.columns.users'),
         width: '80px',
         render: (group) => (
-          <Badge variant="soft" color="gray" size="1">
+          <Badge>
             {group.userCount ?? 0}
           </Badge>
         ),
@@ -370,7 +372,7 @@ function GroupsPageContent() {
         label: t('workspace.groups.columns.createdOn'),
         width: '140px',
         render: (group) => (
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {group.createdAt ? formatDate(group.createdAt) : '—'}
           </Text>
         ),
@@ -453,7 +455,7 @@ function GroupsPageContent() {
       style={{
         height: '100%',
         width: '100%',
-        paddingInline: pagePaddingX(40),
+        paddingInline: PAGE_INSET,
         // Same gap below the table frame as above the page title
         paddingBottom: PAGE_PADDING_TOP,
         boxSizing: 'border-box',
@@ -489,37 +491,17 @@ function GroupsPageContent() {
             onCtaClick={navigateToCreatePanel}
           />
         ) : (
-          <Flex
-            direction="column"
-            style={{
-              flex: 1,
-              overflow: 'hidden',
-              border: '1px solid var(--olive-3)',
-              borderRadius: 'var(--radius-1)',
-              backgroundColor: 'var(--olive-1)',
-            }}
-          >
+          <EntityTableFrame>
             {/* Filter bar */}
             <EntityFilterBar filters={filterChips} renderFilter={renderFilter} />
 
             {loadFailed ? (
               <LoadFailed onRetry={() => void fetchGroups()} />
             ) : isEmptyFiltered ? (
-              <Flex
-                direction="column"
-                align="center"
-                justify="center"
-                gap="2"
-                style={{ flex: 1, padding: 'var(--space-6)' }}
-              >
-                <MaterialIcon name="filter_list_off" size={32} color="var(--slate-11)" />
-                <Text size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
-                  {t('workspace.groups.noFilterResults', 'No groups match the applied filters')}
-                </Text>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                  {t('workspace.groups.noFilterResultsHint', 'Try adjusting or clearing the filters above')}
-                </Text>
-              </Flex>
+              <NoResults
+                title={t('workspace.groups.noFilterResults')}
+                description={t('workspace.groups.noFilterResultsHint')}
+              />
             ) : (
               <>
                 {/* Data table */}
@@ -545,7 +527,7 @@ function GroupsPageContent() {
                 />
               </>
             )}
-          </Flex>
+          </EntityTableFrame>
         )}
       </Flex>
 

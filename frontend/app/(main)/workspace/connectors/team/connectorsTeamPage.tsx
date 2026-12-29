@@ -3,9 +3,8 @@
 import { useEffect, useLayoutEffect, useCallback, useMemo, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Button } from '@radix-ui/themes';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+
+import { Button } from '@/app/components/ui/button';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { useFeatureFlagsStore, selectVectorStoreRebuildEnabled } from '@/lib/store/feature-flags-store';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -613,10 +612,9 @@ function TeamConnectorsPageContent() {
         activeTab={teamFilterTab}
         onTabChange={handleTabChange}
         trailingAction={
-          <NavigateButton
-            label={t('workspace.sidebar.nav.yourConnectors')}
-            onClick={handleNavigateToPersonal}
-          />
+          <Button intent="secondary" iconEnd="arrow_forward" onClick={handleNavigateToPersonal}>
+            {t('workspace.sidebar.nav.yourConnectors')}
+          </Button>
         }
         banner={<DemoDataRemovalNotice isAdmin={isAdmin} />}
         registryConnectors={activeListMissing ? [] : registryConnectors}
@@ -653,28 +651,6 @@ function TeamConnectorsPageContent() {
       />
       {visibilityWarningDialog}
     </>
-  );
-}
-
-// ========================================
-// Sub-component: trailing nav button
-// ========================================
-
-function NavigateButton({ label, onClick }: { label: string; onClick: () => void }) {
-  const isMobile = useIsMobile();
-  // Phones get a light text link; wider screens keep the soft button.
-  return (
-    <Button
-      size="2"
-      variant={isMobile ? 'ghost' : 'soft'}
-      color="gray"
-      className="touch-hit"
-      onClick={onClick}
-      style={{ cursor: 'pointer' }}
-    >
-      {label}
-      <MaterialIcon name="arrow_forward" size={16} color="var(--gray-11)" />
-    </Button>
   );
 }
 

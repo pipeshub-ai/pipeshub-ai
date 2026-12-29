@@ -35,62 +35,24 @@ function renderDialog(props: Partial<ConfirmationDialogProps> = {}) {
 
 const dialog = () => screen.getByRole('alertdialog');
 
-describe('ConfirmationDialog default size', () => {
-  it('renders as before: 37.5rem wide, plain title, string message as the description', () => {
+describe('ConfirmationDialog', () => {
+  it('is named by its title and takes the width of a question', () => {
     renderDialog();
-    const content = dialog();
-    expect(content.style.maxWidth).toBe('37.5rem');
-    expect(content.style.padding).toBe('var(--space-5)');
-    expect(content.style.borderRadius).toBe('var(--radius-5)');
-    const title = screen.getByRole('heading', { name: 'Remove Priya?' });
-    expect(title.querySelector('span')).toBeNull();
-    expect(title.style.color).toBe('var(--text-primary)');
-    const description = screen.getByText('She loses access to this workspace.');
-    expect(description.style.marginTop).toBe('var(--space-2)');
-    expect(content.getAttribute('aria-describedby')).toBe(description.id);
+    expect(screen.getByRole('alertdialog', { name: 'Remove Priya?' }).style.getPropertyValue('--max-width')).toBe('var(--dialog-sm)');
   });
 
-  it('keeps a node message in a plain box', () => {
-    renderDialog({ message: <span>Markup message</span> });
-    const box = screen.getByText('Markup message').parentElement!;
-    expect(box.tagName).toBe('DIV');
-    expect(box.style.marginTop).toBe('var(--space-2)');
-  });
-});
-
-describe('ConfirmationDialog compact size', () => {
-  it('is 380px wide with a 16px medium title', () => {
-    renderDialog({ size: 'compact' });
-    const content = dialog();
-    expect(content.style.maxWidth).toBe('calc(var(--space-9) * 6 - var(--space-1))');
-    expect(content.style.padding).toBe('var(--space-5)');
-    const titleText = screen.getByText('Remove Priya?');
-    expect(titleText.tagName).toBe('SPAN');
-    expect(titleText.className).toContain('rt-r-size-3');
-    expect(titleText.className).toContain('rt-r-weight-medium');
-    expect(titleText.style.color).toBe('var(--text-primary)');
-  });
-
-  it('describes the dialog with a string message, right under the title', () => {
-    renderDialog({ size: 'compact' });
-    const description = screen.getByText('She loses access to this workspace.');
-    expect(description.className).toContain('rt-r-size-2');
-    expect(description.style.marginTop).toBe('0px');
-    expect(description.style.color).toBe('var(--text-secondary)');
-    expect(dialog().getAttribute('aria-describedby')).toBe(description.id);
-  });
-
-  it('describes the dialog with a node message too', () => {
-    renderDialog({ size: 'compact', message: <span>Markup message</span> });
-    const description = screen.getByText('Markup message').parentElement!;
-    expect(description.tagName).toBe('DIV');
-    expect(description.className).toContain('rt-r-size-2');
-    expect(description.id).toBeTruthy();
-    expect(dialog().getAttribute('aria-describedby')).toBe(description.id);
+  it.each([
+    ['a string', 'She loses access to this workspace.', 'P'],
+    ['markup', <span key="m">She loses access to this workspace.</span>, 'DIV'],
+  ])('describes the dialog with %s message', (_kind, message, tag) => {
+    renderDialog({ message });
+    const description = document.getElementById(dialog().getAttribute('aria-describedby') ?? '')!;
+    expect(description.tagName).toBe(tag);
+    expect(description.textContent).toBe('She loses access to this workspace.');
   });
 
   it('puts the outline gray Cancel first and focuses it on open', () => {
-    renderDialog({ size: 'compact' });
+    renderDialog();
     const buttons = screen.getAllByRole('button');
     expect(buttons[0].textContent).toBe('Cancel');
     expect(buttons[0].className).toContain('rt-variant-outline');

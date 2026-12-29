@@ -172,7 +172,7 @@ function Field({ id, label, hint, children }: { id: string; label: string; hint?
       </Text>
       {children}
       {hint && (
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {hint}
         </Text>
       )}
@@ -235,7 +235,7 @@ function Choice<T extends string>({
             <Flex direction="column">
               <Text size="2">{t(option.label)}</Text>
               {option.hint && (
-                <Text id={`${id}-${option.value}-hint`} size="1" style={{ color: 'var(--slate-11)' }}>
+                <Text id={`${id}-${option.value}-hint`} size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t(option.hint)}
                 </Text>
               )}
@@ -541,7 +541,7 @@ export function ScheduleDrawer({
                   <RadioGroup.Item value="pinned">{t('schedules.version.createPinned')}</RadioGroup.Item>
                   <RadioGroup.Item value="latest">{t('schedules.version.createLatest')}</RadioGroup.Item>
                 </RadioGroup.Root>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t(form.version === 'latest' ? 'schedules.version.latestHint' : 'schedules.version.pinnedHint')}
                 </Text>
               </Flex>
@@ -580,7 +580,7 @@ export function ScheduleDrawer({
                     onChange={(e) => set('cron', e.target.value)}
                   />
                   {cronSaid !== null && (
-                    <Text id={`${id}-cron-said`} size="1" data-testid="schedule-cron-said" style={{ color: 'var(--slate-12)' }}>
+                    <Text id={`${id}-cron-said`} size="1" data-testid="schedule-cron-said" style={{ color: 'var(--text-primary)' }}>
                       {cronSaid}
                     </Text>
                   )}
@@ -621,7 +621,7 @@ export function ScheduleDrawer({
               </Field>
             ) : editing ? null : (
               <Flex direction="column" gap="2">
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                   {t('schedules.create.webhookHint')}
                 </Text>
                 <Flex gap="2" align="start">
@@ -636,7 +636,7 @@ export function ScheduleDrawer({
                     <Text as="label" htmlFor={`${id}-token`} size="2">
                       {t('schedules.create.webhookCantSign')}
                     </Text>
-                    <Text id={`${id}-token-hint`} size="1" style={{ color: 'var(--slate-11)' }}>
+                    <Text id={`${id}-token-hint`} size="1" style={{ color: 'var(--text-secondary)' }}>
                       {t('schedules.create.webhookCantSignHint')}
                     </Text>
                   </Flex>
@@ -678,14 +678,14 @@ export function ScheduleDrawer({
                         as="label"
                         htmlFor={`${id}-notify-${channel}`}
                         size="2"
-                        style={blocked === null ? undefined : { color: 'var(--slate-10)' }}
+                        style={blocked === null ? undefined : { color: 'var(--text-tertiary)' }}
                       >
                         {t(copy.label)}
                       </Text>
                       <Text
                         id={`${id}-notify-${channel}-hint`}
                         size="1"
-                        style={{ color: blocked === null ? 'var(--slate-11)' : 'var(--amber-11)' }}
+                        style={{ color: blocked === null ? 'var(--text-secondary)' : 'var(--amber-11)' }}
                       >
                         {t(blocked ?? copy.hint)}
                       </Text>
@@ -694,14 +694,14 @@ export function ScheduleDrawer({
                 );
               })}
               {failed && (
-                <Text size="1" role="note" style={{ color: 'var(--slate-11)' }}>
+                <Text size="1" role="note" style={{ color: 'var(--text-secondary)' }}>
                   {t('schedules.create.notifyCheckFailed')}
                 </Text>
               )}
             </Flex>
 
             {editing ? (
-              <Text size="1" role="note" data-testid="schedule-edit-fixed" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" role="note" data-testid="schedule-edit-fixed" style={{ color: 'var(--text-secondary)' }}>
                 {t('schedules.edit.fixedHint')}
               </Text>
             ) : (

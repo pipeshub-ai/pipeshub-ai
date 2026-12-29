@@ -1,6 +1,7 @@
 'use client';
 
-import { Button, Tooltip } from '@radix-ui/themes';
+import { Tooltip } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { touchTarget } from '@/app/components/ui/responsive';
@@ -51,18 +52,16 @@ export function BackgroundAgentsButton({ isMobile, onClosePreview }: { isMobile:
   return (
     <Tooltip content={t('backgroundAgents.title')}>
       <Button
+        intent={expanded ? 'secondary' : 'quiet'}
         id={BACKGROUND_AGENTS_BUTTON_ID}
         data-testid="background-agents-button"
-        size="2"
-        variant={expanded ? 'soft' : 'ghost'}
-        color="gray"
         aria-label={name}
         aria-expanded={expanded}
         aria-controls={BACKGROUND_AGENTS_PANEL_ID}
         onClick={toggle}
-        style={{ margin: 0, gap: 'var(--space-1)', paddingInline: 'var(--space-2)', ...touchTarget(isMobile) }}
+        style={{ gap: 'var(--space-1)', paddingInline: 'var(--space-2)', ...touchTarget(isMobile) }}
       >
-        <MaterialIcon name="deployed_code" size={18} color="var(--gray-11)" />
+        <MaterialIcon name="deployed_code" size={18} color="var(--text-secondary)" />
         {count > 0 ? (
           <span
             data-testid="background-agents-count"

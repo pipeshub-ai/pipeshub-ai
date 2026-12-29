@@ -1,7 +1,10 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Flex, Heading, Text } from '@radix-ui/themes';
+import { Box } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
+import { SettingsItem, SettingsSection } from '../../../components/settings-section';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
@@ -46,69 +49,49 @@ export function AgentSignIns() {
 
   if (loadFailure) {
     return (
-      <Flex align="center" gap="3" style={{ paddingBottom: 'var(--space-5)' }}>
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
-          {loadFailureText(t('workspace.agentSignIns.loadError'), loadFailure.error)}
-        </Text>
-        <Button
-          type="button"
-          variant="soft" color="gray"
-          size="2"
-          disabled={loading}
-          onClick={() => void load()}
-          style={{ cursor: 'pointer', minHeight: 44, minWidth: 44 }}
-        >
-          {t('action.tryAgain')}
-        </Button>
-      </Flex>
+      <Notice
+        tone="danger"
+        role="alert"
+        mt="5"
+        action={
+          <Button intent="secondary" size="sm" type="button" loading={loading} onClick={() => void load()}>
+            {t('action.tryAgain')}
+          </Button>
+        }
+      >
+        {loadFailureText(t('workspace.agentSignIns.loadError'), loadFailure.error)}
+      </Notice>
     );
   }
   if (items.length === 0) return null;
 
   return (
-    <Flex direction="column" gap="2" style={{ paddingBottom: 'var(--space-5)' }}>
-      <Heading size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
-        {t('workspace.agentSignIns.title')}
-      </Heading>
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
-        {t('workspace.agentSignIns.subtitle')}
-      </Text>
-      <Flex direction="column" style={{ border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-3)' }}>
+    <Box mt="5" flexShrink="0">
+      <SettingsSection
+        title={t('workspace.agentSignIns.title')}
+        description={t('workspace.agentSignIns.subtitle')}
+        gap="2"
+      >
         {items.map((item) => (
-          <Flex
+          <SettingsItem
             key={item.id}
-            align="center"
-            justify="between"
-            gap="3"
-            style={{ padding: 'var(--space-3) var(--space-4)', borderBottom: '1px solid var(--olive-3)' }}
+            title={<span style={{ overflowWrap: 'anywhere' }}>{item.id}</span>}
+            description={`${t('workspace.agentSignIns.columnApproved')} ${new Date(item.created_at).toLocaleDateString(
+              i18n.language,
+              { year: 'numeric', month: 'short', day: 'numeric' },
+            )}`}
           >
-            <Flex direction="column" style={{ minWidth: 0 }}>
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', overflowWrap: 'anywhere' }}>
-                {item.id}
-              </Text>
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                {t('workspace.agentSignIns.columnApproved')}{' '}
-                {new Date(item.created_at).toLocaleDateString(i18n.language, {
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                })}
-              </Text>
-            </Flex>
             <Button
+              intent="dangerQuiet"
               type="button"
-              variant="soft"
-              color="red"
-              size="2"
               aria-label={t('workspace.agentSignIns.revokeAria', { id: item.id })}
               onClick={() => void revoke(item.id)}
-              style={{ cursor: 'pointer', flexShrink: 0, minHeight: 44, minWidth: 44 }}
             >
               {t('workspace.agentSignIns.revoke')}
             </Button>
-          </Flex>
+          </SettingsItem>
         ))}
-      </Flex>
-    </Flex>
+      </SettingsSection>
+    </Box>
   );
 }

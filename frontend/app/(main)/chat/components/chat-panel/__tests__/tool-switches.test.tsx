@@ -83,7 +83,6 @@ describe('the desktop "+" menu', () => {
           open
           onOpenChange={vi.fn()}
           onAttachFiles={vi.fn()}
-          activeIconColor="var(--gray-11)"
           internalSearch
           webSearch
           onToggleInternalSearch={vi.fn()}

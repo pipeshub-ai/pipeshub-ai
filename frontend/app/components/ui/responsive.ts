@@ -1,13 +1,7 @@
 import type React from 'react';
 
-export const PAGE_PADDING_X = 'clamp(var(--space-4), 4vw, 100px)';
-
-/**
- * Page side padding: fluid below desktop, exactly `desktopPx` from 1024px up, so desktop
- * pages keep their fixed gutters. The min() term is negative below 1024px and `desktopPx` above.
- */
-export const pagePaddingX = (desktopPx: number): string =>
-  `max(clamp(var(--space-4), 4vw, ${desktopPx}px), min(${desktopPx}px, calc((100vw - 1023px) * 1000)))`;
+/** Side padding of every workspace page: one gutter and one content width (`--page-inset`, app/design-system.css). */
+export const PAGE_INSET = 'var(--page-inset)';
 export const TOUCH_TARGET_PX = 44;
 
 /** Overlay width that never exceeds the viewport minus 16px gutters. */

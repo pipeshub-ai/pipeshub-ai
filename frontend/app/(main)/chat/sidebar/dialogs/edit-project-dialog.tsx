@@ -1,9 +1,11 @@
 'use client';
 
-import React, { useCallback, useEffect, useId, useState } from 'react';
-import { Button, Dialog, Flex, TextArea, TextField } from '@radix-ui/themes';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Flex, TextArea, TextField } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { useShake } from '@/app/components/ui/use-shake';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ProjectApi } from '@/chat/project-api';
 import type { ProjectDetail } from '@/chat/project-types';
 import { toast } from '@/lib/store/toast-store';
@@ -20,6 +22,8 @@ export interface EditProjectDialogProps {
 /** Renames a project and edits its description (editor or owner). */
 export function EditProjectDialog({ open, onOpenChange, project, onSaved }: EditProjectDialogProps) {
   const { t } = useTranslation();
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const { ref: nameFieldRef, shake: shakeName } = useShake();
   const fieldId = useId();
   const nameId = `${fieldId}-name`;
   const nameErrorId = `${fieldId}-name-error`;
@@ -44,6 +48,8 @@ export function EditProjectDialog({ open, onOpenChange, project, onSaved }: Edit
     const trimmedName = name.trim();
     if (!trimmedName) {
       setNameError(true);
+      nameInputRef.current?.focus();
+      shakeName();
       return;
     }
     const trimmedDescription = description.trim();
@@ -65,13 +71,27 @@ export function EditProjectDialog({ open, onOpenChange, project, onSaved }: Edit
     } finally {
       setSaving(false);
     }
-  }, [saving, name, description, project, onSaved, onOpenChange, t]);
+  }, [saving, name, description, project, onSaved, onOpenChange, shakeName, t]);
 
   return (
-    <Dialog.Root open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
-      <Dialog.Content style={{ maxWidth: '28rem', width: '100%', padding: 'var(--space-5)' }}>
-        <Dialog.Title>{t('chat.projects.editDialog.title')}</Dialog.Title>
-        <Flex direction="column" gap="3">
+    <AppDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('chat.projects.editDialog.title')}
+      busy={saving}
+      footer={
+        <>
+          <Button intent="secondary" type="button" onClick={() => onOpenChange(false)} disabled={saving}>
+            {t('action.cancel')}
+          </Button>
+          <Button type="button" onClick={() => void handleSave()} loading={saving} loadingLabel={t('chat.projects.workspace.saving')}>
+            {t('chat.projects.workspace.save')}
+          </Button>
+        </>
+      }
+    >
+      <Flex direction="column" gap="4">
+        <div ref={nameFieldRef}>
           <LabeledField
             id={nameId}
             label={t('chat.projects.createDialog.nameLabel')}
@@ -86,6 +106,8 @@ export function EditProjectDialog({ open, onOpenChange, project, onSaved }: Edit
               maxLength={PROJECT_NAME_MAX}
               disabled={saving}
               autoFocus
+              ref={nameInputRef}
+              color={nameError ? 'red' : undefined}
               aria-invalid={nameError || undefined}
               aria-describedby={`${nameErrorId} ${nameCountId}`}
               onChange={(e) => {
@@ -97,39 +119,25 @@ export function EditProjectDialog({ open, onOpenChange, project, onSaved }: Edit
               }}
             />
           </LabeledField>
-          <LabeledField
+        </div>
+        <LabeledField
+          id={descriptionId}
+          label={t('chat.projects.createDialog.descriptionLabel')}
+          counter={<CharCount id={descriptionCountId} length={description.length} max={PROJECT_DESCRIPTION_MAX} />}
+        >
+          <TextArea
             id={descriptionId}
-            label={t('chat.projects.createDialog.descriptionLabel')}
-            counter={<CharCount id={descriptionCountId} length={description.length} max={PROJECT_DESCRIPTION_MAX} />}
-          >
-            <TextArea
-              id={descriptionId}
-              value={description}
-              placeholder={t('chat.projects.workspace.descriptionPlaceholder')}
-              rows={4}
-              maxLength={PROJECT_DESCRIPTION_MAX}
-              disabled={saving}
-              aria-describedby={descriptionCountId}
-              onChange={(e) => setDescription(e.target.value)}
-              style={{ resize: 'vertical' }}
-            />
-          </LabeledField>
-          <Flex gap="2" justify="end" mt="2">
-            <Button type="button" variant="outline" color="gray" onClick={() => onOpenChange(false)} disabled={saving}>
-              {t('action.cancel')}
-            </Button>
-            <LoadingButton
-              type="button"
-              color="jade"
-              onClick={() => void handleSave()}
-              loading={saving}
-              loadingLabel={t('chat.projects.workspace.saving')}
-            >
-              {t('chat.projects.workspace.save')}
-            </LoadingButton>
-          </Flex>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+            value={description}
+            placeholder={t('chat.projects.workspace.descriptionPlaceholder')}
+            rows={4}
+            maxLength={PROJECT_DESCRIPTION_MAX}
+            disabled={saving}
+            aria-describedby={descriptionCountId}
+            onChange={(e) => setDescription(e.target.value)}
+            style={{ resize: 'vertical' }}
+          />
+        </LabeledField>
+      </Flex>
+    </AppDialog>
   );
 }

@@ -1,9 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Button, Flex } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useChatStore } from '../store';
 import { groupApprovals, isOpenGroup, questionWaits, slotWaitingCount } from '../interactions';
 import { floatsGroup, useFloatedAsks } from './job-ask/job-asks';
@@ -106,16 +106,14 @@ export function InteractionWaitingBar() {
         <Flex justify="center" style={{ marginBottom: 'var(--space-2)' }}>
           {/* A small chip; on a touch screen it grows to a 44 px target (`touch-size`). */}
           <Button
-            size="1"
-            color="amber"
-            variant="solid"
-            radius="full"
-            className="touch-size"
+            intent="caution"
+            size="sm"
+            iconEnd={above ? 'arrow_upward' : 'arrow_downward'}
+            className="touch-size enter"
             onClick={goToFirst}
             data-testid="interaction-pill"
           >
             {t('interaction.pill', { count })}
-            <MaterialIcon name={above ? 'arrow_upward' : 'arrow_downward'} size={14} />
           </Button>
         </Flex>
       ) : null}

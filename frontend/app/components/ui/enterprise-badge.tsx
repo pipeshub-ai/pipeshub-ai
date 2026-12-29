@@ -1,10 +1,11 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { Badge, Flex, Link as RadixLink, Text, Tooltip } from '@radix-ui/themes';
+import { Flex, Link as RadixLink, Text, Tooltip } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 import { Link } from '@/lib/navigation';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { useEnterprisePrompt } from '@/lib/hooks/use-enterprise-prompt';
 import { ENTERPRISE_OVERVIEW_ROUTE } from '@/lib/constants/enterprise';
 
@@ -32,8 +33,7 @@ export function EnterpriseBadge({ availableIn, tooltip }: EnterpriseBadgeProps) 
 
   return (
     <Tooltip content={tooltip ?? t(availableIn === 'business' ? 'common.enterprise.tooltipBusiness' : 'common.enterprise.tooltip')}>
-      <Badge size="1" variant="soft" color="gray" style={{ gap: 4, flexShrink: 0 }}>
-        <MaterialIcon name="workspace_premium" size={12} color="currentColor" />
+      <Badge icon="workspace_premium">
         {t(availableIn === 'business' ? 'common.enterprise.labelBusiness' : 'common.enterprise.label')}
       </Badge>
     </Tooltip>
@@ -76,31 +76,19 @@ export function EnterpriseFeatureNotice({ availableIn, title, description, actio
       style={{
         padding: 'var(--space-3)',
         border: '1px dashed var(--gray-a6)',
-        borderRadius: 'var(--radius-3)',
+        borderRadius: 'var(--radius-4)',
         backgroundColor: 'var(--gray-a2)',
       }}
     >
-      <Flex
-        align="center"
-        justify="center"
-        style={{
-          width: 32,
-          height: 32,
-          flexShrink: 0,
-          borderRadius: 'var(--radius-2)',
-          backgroundColor: 'var(--gray-a3)',
-        }}
-      >
-        <MaterialIcon name="workspace_premium" size={18} color="var(--gray-11)" />
-      </Flex>
+      <IconTile icon="workspace_premium" />
       <Flex direction="column" gap="1" style={{ minWidth: 0, flex: 1 }}>
         <Flex align="center" gap="2" wrap="wrap">
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {title}
           </Text>
           {availableIn && <EnterpriseBadge availableIn={availableIn} />}
         </Flex>
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {description}
         </Text>
         {nextStep}

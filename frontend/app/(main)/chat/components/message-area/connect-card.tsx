@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Card, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -17,7 +19,7 @@ import { isOAuthType } from '@/app/(main)/workspace/connectors/utils/auth-helper
 import { interactionAction } from '../../interaction-wording';
 import { rejectedTime } from '../../connect-cards';
 import type { ApprovalDecision, ConnectTarget, PendingApproval } from '../../types';
-import { activeCardStyle, PausedLine, refusalText, TARGET } from './approval-card';
+import { activeCardStyle, PausedLine, refusalText } from './approval-card';
 
 /** Where the person's sign-in for the item stands: what the Connect button does. */
 type Signin =
@@ -224,7 +226,7 @@ export function ConnectCard({ card, onDecide, isOwner, active = false, paused = 
         {paused ? <PausedLine /> : null}
         <Flex align="center" gap="2">
           <MaterialIcon name="link" size={18} color="var(--amber-11)" />
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {title}
           </Text>
         </Flex>
@@ -247,11 +249,11 @@ export function ConnectCard({ card, onDecide, isOwner, active = false, paused = 
           </Text>
         ) : null}
         <Flex gap="2" justify="end" wrap="wrap" direction={isMobile ? 'column-reverse' : 'row'}>
-          <Button variant="soft" color="gray" disabled={sending} onClick={skip} style={TARGET}>
+          <Button intent="secondary" disabled={sending} onClick={skip}>
             {t('connectCard.skip')}
           </Button>
           {offerCarryOn ? (
-            <Button variant="soft" disabled={sending} onClick={() => void alreadyConnected()} style={TARGET}>
+            <Button intent="accent" disabled={sending} onClick={() => void alreadyConnected()}>
               {t('connectCard.alreadyConnected')}
             </Button>
           ) : null}
@@ -260,7 +262,6 @@ export function ConnectCard({ card, onDecide, isOwner, active = false, paused = 
               disabled={sending || phase === 'connecting' || signin === null}
               loading={phase === 'connecting'}
               onClick={connect}
-              style={TARGET}
             >
               {phase === 'connecting'
                 ? t('connectCard.connecting')

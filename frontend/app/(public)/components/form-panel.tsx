@@ -1,48 +1,29 @@
 'use client';
 
 import React from 'react';
-import { Box } from '@radix-ui/themes';
-
-// ─── Props ────────────────────────────────────────────────────────────────────
+import { Box, Flex } from '@radix-ui/themes';
 
 export interface FormPanelProps {
   children: React.ReactNode;
-  /** When true, form sits in the right column beside AuthHero (viewport ≥ md). */
+  /** The form sits in the right column beside AuthHero. */
   splitLayout: boolean;
 }
 
-// ─── Component ────────────────────────────────────────────────────────────────
-
-/**
- * FormPanel — the right-side panel wrapper that centres any auth form vertically.
- *
- * Used by login/page.tsx and reset-password/page.tsx.
- */
+/** The scrolling side of AuthShell: centres the form, and lets a tall one scroll from its top. */
 export default function FormPanel({ children, splitLayout }: FormPanelProps) {
   return (
     <Box
       style={{
         flex: splitLayout ? '0 0 43%' : 1,
-        position: 'relative',
         backgroundColor: 'var(--color-background)',
         height: '100dvh',
-        maxHeight: '100dvh',
         overflowY: 'auto',
         width: splitLayout ? undefined : '100%',
       }}
     >
-      <Box
-        style={{
-          minHeight: '100%',
-          width: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: splitLayout ? '40px' : '24px 20px',
-        }}
-      >
+      <Flex align="center" justify="center" p={splitLayout ? '7' : '5'} style={{ minHeight: '100%' }}>
         {children}
-      </Box>
+      </Flex>
     </Box>
   );
 }

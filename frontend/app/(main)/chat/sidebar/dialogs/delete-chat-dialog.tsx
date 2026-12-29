@@ -30,14 +30,14 @@ export function DeleteChatDialog({
       description={
         <>
           {t('chat.deleteChatDescription')}{' '}
-          <Text size="2" weight="bold" style={{ color: 'var(--slate-12)' }}>
+          <Text weight="medium" style={{ color: 'var(--text-primary)' }}>
             &apos;{chatTitle}&apos;
           </Text>{' '}
           {t('chat.deleteChatWarning')}
         </>
       }
       note={
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {t('chat.deleteChatArtifactsNote')} {t('chat.deleteChatSkillsNote')}
         </Text>
       }

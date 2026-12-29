@@ -11,8 +11,8 @@ export default function Loading() {
       style={{
         position: 'fixed',
         inset: 0,
-        backgroundColor: 'var(--olive-1)',
-        zIndex: 9999,
+        backgroundColor: 'var(--surface-raised)',
+        zIndex: 'var(--z-toast)',
       }}
     >
       <LottieLoader variant="loader" size={96} showLabel />

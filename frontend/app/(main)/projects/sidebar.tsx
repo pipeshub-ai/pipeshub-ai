@@ -2,7 +2,9 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { Flex, Text, TextField } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { SearchField } from '@/app/components/ui/search-field';
 import type { ProjectSummary } from '@/chat/project-types';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -172,7 +174,7 @@ export function ProjectsSidebar() {
   const renderRow = (project: (typeof filtered)[number]) => (
     <SidebarItem
       key={project._id}
-      icon={<MaterialIcon name="folder" size={ICON_SIZE_DEFAULT} color={project.color || 'var(--slate-11)'} />}
+      icon={<MaterialIcon name="folder" size={ICON_SIZE_DEFAULT} color={project.color || 'var(--text-secondary)'} />}
       label={project.name}
       isActive={currentProjectId === project._id}
       href={`/chat/?projectId=${encodeURIComponent(project._id)}`}
@@ -202,16 +204,13 @@ export function ProjectsSidebar() {
         />
 
         <Flex direction="column" gap="2" style={{ padding: '0 var(--space-3)' }}>
-          <TextField.Root
-            size="1"
+          <SearchField
+            size="sm"
             placeholder={t('projects.searchPlaceholder')}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          >
-            <TextField.Slot>
-              <MaterialIcon name="search" size={14} color="var(--slate-11)" />
-            </TextField.Slot>
-          </TextField.Root>
+            onChange={setSearch}
+            loading={isSearchActive && isSearching}
+          />
         </Flex>
 
         <Flex
@@ -230,9 +229,14 @@ export function ProjectsSidebar() {
               {t('chat.projects.failedToLoad')}
             </Text>
           ) : !isSearchActive && projectsError ? (
-            <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: 'var(--red-11)' }}>
-              {projectsError}
-            </Text>
+            <Flex align="center" justify="between" gap="2" px="3" py="1">
+              <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
+                {projectsError}
+              </Text>
+              <Button intent="quiet" size="sm" onClick={() => void load()}>
+                {t('common.retry')}
+              </Button>
+            </Flex>
           ) : showSkeleton ? (
             <ListSkeleton
               variant="sidebar-row"
@@ -242,7 +246,7 @@ export function ProjectsSidebar() {
               exiting={listSkeleton.exiting}
             />
           ) : filtered.length === 0 ? (
-            <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: 'var(--slate-11)' }}>
+            <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: 'var(--text-secondary)' }}>
               {t('projects.emptyState')}
             </Text>
           ) : (
@@ -250,7 +254,7 @@ export function ProjectsSidebar() {
               {pinned.length > 0 && (
                 <Flex direction="column">
                   <Flex align="center" style={{ height: 28, padding: '0 var(--space-3)' }}>
-                    <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                    <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                       {t('projects.pinnedSection')}
                     </Text>
                   </Flex>
@@ -263,7 +267,7 @@ export function ProjectsSidebar() {
                 <Flex direction="column">
                   {pinned.length > 0 && (
                     <Flex align="center" style={{ height: 28, padding: '0 var(--space-3)' }}>
-                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                         {t('projects.allSection')}
                       </Text>
                     </Flex>

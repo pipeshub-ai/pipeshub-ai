@@ -43,7 +43,7 @@ export function ContextCompactedNote({ compacted, run }: { compacted: ContextCom
       style={{ borderLeft: '2px solid var(--gray-a5)', padding: 'var(--space-1) 0 var(--space-1) var(--space-3)', marginBottom: 'var(--space-3)' }}
     >
       <Flex align="center" gap="2" wrap="wrap">
-        <MaterialIcon name="compress" size={16} color="var(--olive-11)" />
+        <MaterialIcon name="compress" size={16} color="var(--text-secondary)" />
         <Text size="1">{parts.join(' · ')}</Text>
         {run ? <ViewActivityButton run={run} isMobile={isMobile} /> : null}
       </Flex>

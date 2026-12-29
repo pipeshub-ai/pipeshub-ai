@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
@@ -46,15 +46,14 @@ describe('sidebar header actions', () => {
     useNotificationStore.setState({ unreadCount: 12 });
     render(ui());
     const inbox = screen.getByRole('button', { name: 'Inbox, 12 unread' });
-    const badge = inbox.querySelector('.rt-Badge');
-    expect(badge?.textContent).toBe('9+');
-    expect(badge?.classList.contains('rt-variant-solid')).toBe(true);
-    expect(badge?.getAttribute('aria-hidden')).toBe('true');
+    const badge = within(inbox).getByText('9+');
+    expect(badge.style.backgroundColor).toBe('var(--danger-fill)');
+    expect(badge.getAttribute('aria-hidden')).toBe('true');
   });
 
   it('names Inbox plainly with nothing unread', () => {
     render(ui());
-    expect(screen.getByRole('button', { name: 'Inbox' }).querySelector('.rt-Badge')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Inbox' }).querySelector('.pop-in')).toBeNull();
   });
 
   it('names the collapse control Hide sidebar, and collapses the rail', () => {

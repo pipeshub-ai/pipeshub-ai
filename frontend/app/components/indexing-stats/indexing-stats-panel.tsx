@@ -2,7 +2,9 @@
 
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, Badge, Grid } from '@radix-ui/themes';
+import { Flex, Text, Grid } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Card } from '@/app/components/ui/card';
 import {
   deriveClassificationStatus,
   deriveEntitiesStatus,
@@ -19,7 +21,9 @@ import {
 import type { ConnectorStatsResponse } from '@/app/(main)/workspace/connectors/types';
 import type { IndexingStatus } from '@/app/(main)/knowledge-base/types';
 import { formatSnakeCaseTitle } from '@/lib/utils/formatters';
-import { PermissionLockIcon, useUserPermission } from '@/config';
+import { useUserPermission } from '@/config';
+
+export { IndexActionButton as StatusActionButton } from './index-action-button';
 
 export interface IndexingStatsPanelProps {
   stats?: ConnectorStatsResponse['data'] | null;
@@ -100,211 +104,202 @@ export function IndexingStatsPanel({
   const [enrichmentOpen, setEnrichmentOpen] = useState(false);
 
   return (
-    <Flex direction="column" gap="5" style={{ padding: '0' }}>
+    <Flex direction="column" gap="5">
       {/* Records Status section */}
-      <Flex
-        direction="column"
-        gap="3"
-        style={{
-          backgroundColor: 'var(--olive-2)',
-          border: '1px solid var(--olive-3)',
-          borderRadius: 'var(--radius-2)',
-          padding: 16,
-        }}
-      >
-        {/* Wraps: when the actions do not fit beside the title (phones, long retry labels),
-            they move to their own row instead of squeezing the title to one letter per line. */}
-        <Flex align="start" gap="2" wrap="wrap">
-          <Text size="3" weight="medium" style={{ color: 'var(--gray-12)', flex: '1 1 160px', minWidth: 0 }}>
-            {t('workspace.connectors.overview.recordsStatus')}
-          </Text>
-          {showSyncActions && onRefresh && (
-            <Flex
-              direction="column"
-              align="end"
-              gap="1"
-              style={{ marginLeft: 'auto', maxWidth: '100%', minWidth: 0 }}
-            >
-              <Flex align="center" gap="1" wrap="wrap" justify="end">
-                {onStop ? (
-                  <StatusActionButton
-                    label={
-                      isStopBusy
-                        ? t('workspace.connectors.stopSync.stopping', {
-                            defaultValue: 'Stopping…',
-                          })
-                        : (stopLabel ??
-                          t('workspace.connectors.stopSync.label', {
-                            defaultValue: 'Stop sync',
-                          }))
-                    }
-                    icon="stop_circle"
-                    onClick={() => void onStop()}
-                    disabled={isStopBusy}
-                    loading={isStopBusy}
-                    locked={syncLocked}
+      <Card surface="subtle">
+        <Flex direction="column" gap="3">
+          {/* Wraps: when the actions do not fit beside the title (phones, long retry labels),
+              they move to their own row instead of squeezing the title to one letter per line. */}
+          <Flex align="start" gap="2" wrap="wrap">
+            <Text size="3" weight="medium" style={{ color: 'var(--text-primary)', flex: '1 1 160px', minWidth: 0 }}>
+              {t('workspace.connectors.overview.recordsStatus')}
+            </Text>
+            {showSyncActions && onRefresh && (
+              <Flex
+                direction="column"
+                align="end"
+                gap="2"
+                style={{ marginLeft: 'auto', maxWidth: '100%', minWidth: 0 }}
+              >
+                <Flex align="center" gap="2" wrap="wrap" justify="end">
+                  {onStop ? (
+                    <IndexActionButton
+                      label={
+                        isStopBusy
+                          ? t('workspace.connectors.stopSync.stopping', {
+                              defaultValue: 'Stopping…',
+                            })
+                          : (stopLabel ??
+                            t('workspace.connectors.stopSync.label', {
+                              defaultValue: 'Stop sync',
+                            }))
+                      }
+                      icon="stop_circle"
+                      onClick={() => void onStop()}
+                      disabled={isStopBusy}
+                      loading={isStopBusy}
+                      locked={syncLocked}
+                    />
+                  ) : (
+                    onSync && (
+                      <IndexActionButton
+                        label="Sync now"
+                        icon="sync"
+                        onClick={() => void onSync()}
+                        disabled={isSyncBusy || reindexActionsBusy}
+                        loading={isSyncBusy}
+                        locked={syncLocked}
+                      />
+                    )
+                  )}
+                  <IndexActionButton
+                    label={t('action.refresh')}
+                    icon="refresh"
+                    onClick={() => void onRefresh()}
+                    disabled={isRefreshBusy || reindexActionsBusy}
+                    loading={isRefreshBusy}
                   />
-                ) : (
-                  onSync && (
-                    <StatusActionButton
-                      label="Sync now"
-                      icon="sync"
-                      onClick={() => void onSync()}
-                      disabled={isSyncBusy || reindexActionsBusy}
-                      loading={isSyncBusy}
-                      locked={syncLocked}
-                    />
-                  )
-                )}
-                <StatusActionButton
-                  label={t('action.refresh')}
-                  icon="refresh"
-                  onClick={() => void onRefresh()}
-                  disabled={isRefreshBusy || reindexActionsBusy}
-                  loading={isRefreshBusy}
-                />
-              </Flex>
-              {(showReindexFailedAction || showManualIndexAction) && recordsStatus && (
-                <Flex align="center" gap="1" wrap="wrap" justify="end">
-                  {showReindexFailedAction && onReindexFailed && (
-                    <IndexActionButton
-                      label={`Reindex failed (${recordsStatus.failed})`}
-                      icon="error_outline"
-                      color="orange"
-                      iconColor="var(--orange-11)"
-                      onClick={() => void onReindexFailed()}
-                      disabled={reindexActionsBusy || isSyncBusy}
-                      loading={isReindexFailedBusy}
-                      locked={syncLocked}
-                    />
-                  )}
-                  {showManualIndexAction && onManualIndex && (
-                    <IndexActionButton
-                      label={`Manual index (${recordsStatus.autoIndexOff})`}
-                      icon="touch_app"
-                      color="gray"
-                      iconColor="var(--gray-11)"
-                      onClick={() => void onManualIndex()}
-                      disabled={reindexActionsBusy || isSyncBusy}
-                      loading={isManualIndexBusy}
-                      locked={syncLocked}
-                    />
-                  )}
                 </Flex>
-              )}
-            </Flex>
-          )}
-        </Flex>
-
-        {showStatsShimmer ? (
-          <OverviewStatsGridShimmer />
-        ) : recordsStatus ? (
-          <Flex direction="column" gap="2">
-            {/* Row 1: Total + Completed */}
-            <Grid columns="2" gap="2" width="100%">
-              <StatCard
-                label={t('workspace.connectors.overview.statTotal')}
-                value={recordsStatus.total}
-                subtitle={t('workspace.connectors.overview.statTotalSub')}
-                onClick={onNavigateToRecords ? () => onNavigateToRecords() : undefined}
-              />
-              <StatCard
-                label={t('workspace.connectors.overview.statCompleted')}
-                value={recordsStatus.completed}
-                subtitle={t('workspace.connectors.overview.statCompletedSub')}
-                onClick={onNavigateToRecords ? () => onNavigateToRecords(['COMPLETED']) : undefined}
-              />
-            </Grid>
-            {/* Row 2: Failed, Processing, Queued, Manual indexing — two per row on phones */}
-            <Grid columns={{ initial: '2', sm: '4' }} gap="2" width="100%">
-              <StatCard
-                label={t('status.failed')}
-                value={recordsStatus.failed}
-                subtitle={t('workspace.connectors.overview.statFailedSub')}
-                valueColor={recordsStatus.failed > 0 ? 'var(--red-11)' : undefined}
-                onClick={onNavigateToRecords ? () => onNavigateToRecords(['FAILED']) : undefined}
-              />
-              <StatCard
-                label={t('status.processing')}
-                value={recordsStatus.inProgress}
-                subtitle={t('workspace.connectors.overview.statInProgressSub')}
-                onClick={onNavigateToRecords ? () => onNavigateToRecords(['IN_PROGRESS']) : undefined}
-              />
-              <StatCard
-                label={t('workspace.connectors.overview.statQueued')}
-                value={recordsStatus.queued}
-                subtitle={t('workspace.connectors.overview.statQueuedSub')}
-                onClick={onNavigateToRecords ? () => onNavigateToRecords(['QUEUED']) : undefined}
-              />
-              <StatCard
-                label={t('workspace.connectors.overview.statManualIndexing')}
-                value={recordsStatus.autoIndexOff}
-                subtitle={t('workspace.connectors.overview.statManualIndexingSub')}
-                onClick={onNavigateToRecords ? () => onNavigateToRecords(['AUTO_INDEX_OFF']) : undefined}
-              />
-            </Grid>
-            {/* Row 3: Empty, Unsupported, Password protected, Not started */}
-            <Grid columns={{ initial: '2', sm: '4' }} gap="2" width="100%">
-              <StatCard
-                label={t('workspace.connectors.overview.statEmpty')}
-                value={recordsStatus.empty}
-                subtitle={t('workspace.connectors.overview.statEmptySub')}
-                onClick={onNavigateToRecords ? () => onNavigateToRecords(['EMPTY']) : undefined}
-              />
-              <StatCard
-                label={t('workspace.connectors.overview.statUnsupported')}
-                value={recordsStatus.unsupported}
-                subtitle={t('workspace.connectors.overview.statUnsupportedSub')}
-                onClick={onNavigateToRecords ? () => onNavigateToRecords(['FILE_TYPE_NOT_SUPPORTED']) : undefined}
-              />
-              <StatCard
-                label={t('workspace.connectors.overview.statPasswordProtected')}
-                value={recordsStatus.passwordProtected}
-                subtitle={t('workspace.connectors.overview.statPasswordProtectedSub')}
-                onClick={onNavigateToRecords ? () => onNavigateToRecords(['PASSWORD_PROTECTED']) : undefined}
-              />
-              <StatCard
-                label={t('workspace.connectors.overview.statNotStarted')}
-                value={recordsStatus.notStarted}
-                subtitle={t('workspace.connectors.overview.statNotStartedSub')}
-                onClick={onNavigateToRecords ? () => onNavigateToRecords(['NOT_STARTED']) : undefined}
-              />
-            </Grid>
+                {(showReindexFailedAction || showManualIndexAction) && recordsStatus && (
+                  <Flex align="center" gap="2" wrap="wrap" justify="end">
+                    {showReindexFailedAction && onReindexFailed && (
+                      <IndexActionButton
+                        label={`Reindex failed (${recordsStatus.failed})`}
+                        icon="error_outline"
+                        color="orange"
+                        onClick={() => void onReindexFailed()}
+                        disabled={reindexActionsBusy || isSyncBusy}
+                        loading={isReindexFailedBusy}
+                        locked={syncLocked}
+                      />
+                    )}
+                    {showManualIndexAction && onManualIndex && (
+                      <IndexActionButton
+                        label={`Manual index (${recordsStatus.autoIndexOff})`}
+                        icon="touch_app"
+                        color="gray"
+                        onClick={() => void onManualIndex()}
+                        disabled={reindexActionsBusy || isSyncBusy}
+                        loading={isManualIndexBusy}
+                        locked={syncLocked}
+                      />
+                    )}
+                  </Flex>
+                )}
+              </Flex>
+            )}
           </Flex>
-        ) : null}
 
-        {classificationStatus ? (
-          <AiEnrichmentSection
-            classification={classificationStatus}
-            entities={entitiesStatus}
-            open={enrichmentOpen}
-            onOpenChange={setEnrichmentOpen}
-            onRetryFailedClassification={
-              showSyncActions && onRetryFailedClassification
-                ? () => void onRetryFailedClassification()
-                : undefined
-            }
-            onRetryFailedEntities={
-              showSyncActions && onRetryFailedEntities ? () => void onRetryFailedEntities() : undefined
-            }
-            isRetryClassificationBusy={isRetryClassificationBusy}
-            isRetryEntitiesBusy={isRetryEntitiesBusy}
-            retryDisabled={reindexActionsBusy || isSyncBusy}
-            retryLocked={syncLocked}
-          />
-        ) : null}
-      </Flex>
+          {showStatsShimmer ? (
+            <OverviewStatsGridShimmer />
+          ) : recordsStatus ? (
+            <Flex direction="column" gap="2">
+              {/* Row 1: Total + Completed */}
+              <Grid columns="2" gap="2" width="100%">
+                <StatCard
+                  label={t('workspace.connectors.overview.statTotal')}
+                  value={recordsStatus.total}
+                  subtitle={t('workspace.connectors.overview.statTotalSub')}
+                  onClick={onNavigateToRecords ? () => onNavigateToRecords() : undefined}
+                />
+                <StatCard
+                  label={t('workspace.connectors.overview.statCompleted')}
+                  value={recordsStatus.completed}
+                  subtitle={t('workspace.connectors.overview.statCompletedSub')}
+                  onClick={onNavigateToRecords ? () => onNavigateToRecords(['COMPLETED']) : undefined}
+                />
+              </Grid>
+              {/* Row 2: Failed, Processing, Queued, Manual indexing — two per row on phones */}
+              <Grid columns={{ initial: '2', sm: '4' }} gap="2" width="100%">
+                <StatCard
+                  label={t('status.failed')}
+                  value={recordsStatus.failed}
+                  subtitle={t('workspace.connectors.overview.statFailedSub')}
+                  valueColor={recordsStatus.failed > 0 ? 'var(--red-11)' : undefined}
+                  onClick={onNavigateToRecords ? () => onNavigateToRecords(['FAILED']) : undefined}
+                />
+                <StatCard
+                  label={t('status.processing')}
+                  value={recordsStatus.inProgress}
+                  subtitle={t('workspace.connectors.overview.statInProgressSub')}
+                  onClick={onNavigateToRecords ? () => onNavigateToRecords(['IN_PROGRESS']) : undefined}
+                />
+                <StatCard
+                  label={t('workspace.connectors.overview.statQueued')}
+                  value={recordsStatus.queued}
+                  subtitle={t('workspace.connectors.overview.statQueuedSub')}
+                  onClick={onNavigateToRecords ? () => onNavigateToRecords(['QUEUED']) : undefined}
+                />
+                <StatCard
+                  label={t('workspace.connectors.overview.statManualIndexing')}
+                  value={recordsStatus.autoIndexOff}
+                  subtitle={t('workspace.connectors.overview.statManualIndexingSub')}
+                  onClick={onNavigateToRecords ? () => onNavigateToRecords(['AUTO_INDEX_OFF']) : undefined}
+                />
+              </Grid>
+              {/* Row 3: Empty, Unsupported, Password protected, Not started */}
+              <Grid columns={{ initial: '2', sm: '4' }} gap="2" width="100%">
+                <StatCard
+                  label={t('workspace.connectors.overview.statEmpty')}
+                  value={recordsStatus.empty}
+                  subtitle={t('workspace.connectors.overview.statEmptySub')}
+                  onClick={onNavigateToRecords ? () => onNavigateToRecords(['EMPTY']) : undefined}
+                />
+                <StatCard
+                  label={t('workspace.connectors.overview.statUnsupported')}
+                  value={recordsStatus.unsupported}
+                  subtitle={t('workspace.connectors.overview.statUnsupportedSub')}
+                  onClick={onNavigateToRecords ? () => onNavigateToRecords(['FILE_TYPE_NOT_SUPPORTED']) : undefined}
+                />
+                <StatCard
+                  label={t('workspace.connectors.overview.statPasswordProtected')}
+                  value={recordsStatus.passwordProtected}
+                  subtitle={t('workspace.connectors.overview.statPasswordProtectedSub')}
+                  onClick={onNavigateToRecords ? () => onNavigateToRecords(['PASSWORD_PROTECTED']) : undefined}
+                />
+                <StatCard
+                  label={t('workspace.connectors.overview.statNotStarted')}
+                  value={recordsStatus.notStarted}
+                  subtitle={t('workspace.connectors.overview.statNotStartedSub')}
+                  onClick={onNavigateToRecords ? () => onNavigateToRecords(['NOT_STARTED']) : undefined}
+                />
+              </Grid>
+            </Flex>
+          ) : null}
+
+          {classificationStatus ? (
+            <AiEnrichmentSection
+              classification={classificationStatus}
+              entities={entitiesStatus}
+              open={enrichmentOpen}
+              onOpenChange={setEnrichmentOpen}
+              onRetryFailedClassification={
+                showSyncActions && onRetryFailedClassification
+                  ? () => void onRetryFailedClassification()
+                  : undefined
+              }
+              onRetryFailedEntities={
+                showSyncActions && onRetryFailedEntities ? () => void onRetryFailedEntities() : undefined
+              }
+              isRetryClassificationBusy={isRetryClassificationBusy}
+              isRetryEntitiesBusy={isRetryEntitiesBusy}
+              retryDisabled={reindexActionsBusy || isSyncBusy}
+              retryLocked={syncLocked}
+            />
+          ) : null}
+        </Flex>
+      </Card>
 
       {/* Indexed Records by Type section */}
       <Flex direction="column" gap="3">
         <Flex align="center" justify="between">
-          <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('workspace.connectors.overview.recordsByType')}
           </Text>
           {showStatsShimmer ? (
             <OverviewTypesBadgeShimmer />
           ) : (
-            <Badge variant="soft" color="gray" size="1">
+            <Badge>
               {byRecordType.length} {byRecordType.length === 1 ? 'Type' : 'Types'}
             </Badge>
           )}
@@ -313,25 +308,23 @@ export function IndexingStatsPanel({
         {showStatsShimmer ? (
           <OverviewRecordTypesShimmer />
         ) : byRecordType.length === 0 ? (
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {t('workspace.connectors.overview.noRecordTypes')}
           </Text>
         ) : (
-          <Flex direction="column" gap="1">
+          <Flex direction="column" gap="1" className="enter-fade">
             {byRecordType.map((rt) => (
               <Flex
                 key={rt.recordType}
                 align="center"
                 justify="between"
-                style={{
-                  padding: 'var(--space-2) 0',
-                  borderBottom: '1px solid var(--gray-a3)',
-                }}
+                py="2"
+                style={{ borderBottom: '1px solid var(--border-subtle)' }}
               >
-                <Text size="2" style={{ color: 'var(--gray-12)' }}>
+                <Text size="2" style={{ color: 'var(--text-primary)' }}>
                   {formatSnakeCaseTitle(rt.recordType)}
                 </Text>
-                <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }}>
+                <Text size="2" weight="medium" className="figures" style={{ color: 'var(--text-secondary)' }}>
                   {rt.total}
                 </Text>
               </Flex>
@@ -342,61 +335,3 @@ export function IndexingStatsPanel({
     </Flex>
   );
 }
-
-// Helper components
-export function StatusActionButton({
-  label,
-  icon,
-  onClick,
-  disabled,
-  loading,
-  locked = false,
-}: {
-  label: string;
-  icon: string;
-  onClick?: () => void;
-  disabled?: boolean;
-  loading?: boolean;
-  /** The caller's group permissions do not allow this action: disabled, with a lock. */
-  locked?: boolean;
-}) {
-  const [isHovered, setIsHovered] = React.useState(false);
-  const isDisabled = disabled || loading || locked;
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={isDisabled}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        appearance: 'none',
-        margin: 0,
-        font: 'inherit',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 4,
-        height: 24,
-        padding: '0 8px',
-        borderRadius: 'var(--radius-2)',
-        border: '1px solid var(--gray-a4)',
-        backgroundColor: isHovered && !isDisabled ? 'var(--gray-a3)' : 'transparent',
-        color: 'var(--gray-11)',
-        fontSize: 12,
-        fontWeight: 500,
-        cursor: loading ? 'wait' : isDisabled ? 'not-allowed' : 'pointer',
-        opacity: isDisabled ? 0.6 : 1,
-        transition: 'background-color 150ms ease',
-        whiteSpace: 'nowrap',
-      }}
-    >
-      <MaterialIcon name={icon} size={12} color="var(--gray-11)" />
-      {label}
-      {locked && <PermissionLockIcon />}
-    </button>
-  );
-}
-
-// Import MaterialIcon
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';

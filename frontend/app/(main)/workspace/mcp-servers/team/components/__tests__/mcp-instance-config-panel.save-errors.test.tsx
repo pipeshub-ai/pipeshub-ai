@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { render, cleanup, fireEvent, screen, waitFor, act } from '@testing-library/react';
+import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 const api = vi.hoisted(() => ({
@@ -18,7 +18,7 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
-vi.mock('@/lib/store/toast-store', () => ({ toast: toasts }));
+vi.mock('@/lib/store/toast-store', () => ({ useToastStore: () => vi.fn(), toast: toasts }));
 vi.mock('@/lib/api', () => ({ apiClient: { get: vi.fn(), post: vi.fn() }, isProcessedError: (e: { type?: string }) => Boolean(e?.type),
   fieldErrorsOf: (e: { fieldErrors?: Record<string, string> }) => e?.fieldErrors ?? {},
 }));

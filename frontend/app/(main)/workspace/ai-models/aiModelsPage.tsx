@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect } from 'react';
-import { Button, Flex, Heading } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { ServiceGate } from '@/app/components/ui/service-gate';
@@ -11,6 +11,7 @@ import {
   StoredSettingsReplacingNote,
   useStoredSettingsShownInline,
 } from '@/app/components/stored-settings-banner';
+import { SettingsPageHeader } from '@/app/(main)/workspace/components/settings-page-header';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { ProviderGrid, ModelRolesSection } from './components';
 import { Fold } from '@/app/components/ui/fold';
@@ -48,12 +49,8 @@ export default function AIModelsPage() {
     return (
       <ServiceGate services={['query']}>
         <SettingsPageContainer>
-          <Flex direction="column" gap="5">
-            <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
-              {t('workspace.aiModels.title')}
-            </Heading>
-            <StoredSettingsBanner kind={manager.settingsError} onReplace={manager.startReplace} />
-          </Flex>
+          <SettingsPageHeader title={t('workspace.aiModels.title')} subtitle={t('workspace.aiModels.subtitle')} />
+          <StoredSettingsBanner kind={manager.settingsError} onReplace={manager.startReplace} />
         </SettingsPageContainer>
       </ServiceGate>
     );
@@ -64,7 +61,7 @@ export default function AIModelsPage() {
       <ProviderGrid
         headerActions={
           manager.capabilitySection === 'text_generation' && !manager.replacing ? (
-            <Button type="button" variant="outline" color="gray" size="2" onClick={manager.openIdentityPolicy}>
+            <Button intent="secondary" type="button" onClick={manager.openIdentityPolicy}>
               {t('workspace.aiModels.identityPolicy.open')}
             </Button>
           ) : null

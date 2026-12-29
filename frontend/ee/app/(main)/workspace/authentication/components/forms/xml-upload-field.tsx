@@ -7,7 +7,8 @@
 
 import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FieldLabel } from '@/app/(main)/workspace/authentication/components/forms/field-label';
 import type { XmlUploadFieldDef } from '@/app/(main)/workspace/authentication/constants';
@@ -68,20 +69,18 @@ export function XmlUploadField({ field, onPopulate }: XmlUploadFieldProps) {
 
       <Flex align="center" gap="2">
         <Button
-          variant="outline"
-          size="2"
+          intent="secondary"
           type="button"
           onClick={() => inputRef.current?.click()}
-          style={{ cursor: 'pointer' }}
         >
-          <MaterialIcon name="upload_file" size={16} color="var(--slate-11)" />
+          <MaterialIcon name="upload_file" size={16} color="var(--text-secondary)" />
           Choose XML File
         </Button>
 
         {fileName && (
           <Flex align="center" gap="1">
-            <MaterialIcon name="description" size={14} color="var(--slate-10)" />
-            <Text size="1" style={{ color: 'var(--slate-10)' }}>
+            <MaterialIcon name="description" size={14} color="var(--text-secondary)" />
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {fileName}
             </Text>
             <Box
@@ -91,7 +90,7 @@ export function XmlUploadField({ field, onPopulate }: XmlUploadFieldProps) {
                 setError(null);
               }}
             >
-              <MaterialIcon name="close" size={14} color="var(--slate-9)" />
+              <MaterialIcon name="close" size={14} color="var(--text-secondary)" />
             </Box>
           </Flex>
         )}
@@ -111,7 +110,7 @@ export function XmlUploadField({ field, onPopulate }: XmlUploadFieldProps) {
         </Text>
       ) : (
         field.helperText && (
-          <Text size="1" style={{ color: 'var(--slate-10)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {field.helperText}
           </Text>
         )

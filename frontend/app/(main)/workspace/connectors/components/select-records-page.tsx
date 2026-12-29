@@ -3,7 +3,11 @@
 import { ListRowsSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, Box, Button, Checkbox, TextField, IconButton } from '@radix-ui/themes';
+import { Flex, Text, Box, Checkbox } from '@radix-ui/themes';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { SearchField } from '@/app/components/ui/search-field';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useConnectorsStore } from '../store';
 
@@ -89,22 +93,13 @@ export function SelectRecordsPage() {
           flexShrink: 0,
         }}
       >
-        <IconButton
-          aria-label={t('common.back')}
-          variant="ghost"
-          color="gray"
-          size="2"
-          onClick={handleBack}
-          style={{ cursor: 'pointer' }}
-        >
-          <MaterialIcon name="arrow_back" size={18} color="var(--gray-11)" />
-        </IconButton>
+        <IconButton size="md" icon="arrow_back" aria-label={t('common.back')} onClick={handleBack} />
         <Flex align="center" gap="1">
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {connectorName}
           </Text>
-          <MaterialIcon name="chevron_right" size={16} color="var(--gray-11)" />
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <MaterialIcon name="chevron_right" size={16} color="var(--text-secondary)" />
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('workspace.connectors.selectRecords.title')}
           </Text>
         </Flex>
@@ -112,17 +107,7 @@ export function SelectRecordsPage() {
 
       {/* ── Search ── */}
       <Box style={{ flexShrink: 0, paddingBottom: 12 }}>
-        <TextField.Root
-          size="2"
-          placeholder={t('form.search')}
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          style={{ width: '100%' }}
-        >
-          <TextField.Slot>
-            <MaterialIcon name="search" size={16} color="var(--gray-11)" />
-          </TextField.Slot>
-        </TextField.Root>
+        <SearchField placeholder={t('form.search')} value={searchQuery} onChange={setSearchQuery} />
       </Box>
 
       {/* ── Records list ── */}
@@ -136,13 +121,11 @@ export function SelectRecordsPage() {
         {isLoadingRecords ? (
           <ListRowsSkeleton label={t('workspace.connectors.selectRecords.loading')} />
         ) : filteredRecords.length === 0 ? (
-          <Flex align="center" justify="center" style={{ padding: 32 }}>
-            <Text size="2" style={{ color: 'var(--gray-11)' }}>
-              {searchQuery ? t('message.noResults') : t('workspace.connectors.selectRecords.emptyState')}
-            </Text>
-          </Flex>
+          <EmptyState
+            title={searchQuery ? t('message.noResults') : t('workspace.connectors.selectRecords.emptyState')}
+          />
         ) : (
-          <Flex direction="column">
+          <Flex direction="column" className="enter-fade">
             {filteredRecords.map((record) => (
               <RecordRow
                 key={record.id}
@@ -161,7 +144,7 @@ export function SelectRecordsPage() {
         justify="between"
         style={{
           flexShrink: 0,
-          borderTop: '1px solid var(--gray-6)',
+          borderTop: '1px solid var(--border-subtle)',
           padding: '12px 0',
           marginTop: 'auto',
         }}
@@ -171,30 +154,18 @@ export function SelectRecordsPage() {
             checked={allFilteredSelected && filteredRecords.length > 0}
             onCheckedChange={toggleSelectAll}
           />
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {t('table.selected', { count: selectedRecords.length })}
           </Text>
         </Flex>
 
         <Flex align="center" gap="2">
-          <Button
-            variant="outline"
-            color="gray"
-            size="2"
-            onClick={handleBack}
-            style={{ cursor: 'pointer' }}
-          >
-            <MaterialIcon name="arrow_back" size={14} color="var(--gray-11)" />
+          <Button intent="secondary" onClick={handleBack}>
             {t('common.back')}
           </Button>
           <Button
-            variant="solid"
-            size="2"
             disabled={selectedRecords.length === 0}
             onClick={handleAdd}
-            style={{
-              cursor: selectedRecords.length === 0 ? 'not-allowed' : 'pointer',
-            }}
           >
             {t('workspace.connectors.selectRecords.addRecords')}
           </Button>
@@ -217,30 +188,20 @@ function RecordRow({
   checked: boolean;
   onToggle: () => void;
 }) {
-  const [isHovered, setIsHovered] = useState(false);
-
   return (
     <Flex
       align="center"
       gap="2"
       onClick={onToggle}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        height: 36,
-        padding: '0 12px',
-        backgroundColor: isHovered ? 'var(--olive-3)' : 'transparent',
-        cursor: 'pointer',
-        transition: 'background-color 100ms ease',
-        borderRadius: 'var(--radius-1)',
-      }}
+      className="hover-row"
+      style={{ minHeight: 36, padding: '0 12px', borderRadius: 'var(--radius-2)' }}
     >
       <Checkbox
         checked={checked}
         onCheckedChange={onToggle}
         onClick={(e: React.MouseEvent) => e.stopPropagation()}
       />
-      <Text size="2" style={{ color: 'var(--gray-12)' }}>
+      <Text size="2" style={{ color: 'var(--text-primary)' }}>
         {name}
       </Text>
     </Flex>

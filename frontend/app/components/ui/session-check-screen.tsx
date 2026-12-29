@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex, Heading, Text } from '@radix-ui/themes';
+import { Flex, Heading, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { logoutFromWorkspaceMenu, useAuthStore } from '@/config';
@@ -26,7 +27,7 @@ export function SessionCheckScreen({ checking }: { checking: boolean }) {
       justify="center"
       px="5"
       className="viewport-height"
-      style={{ width: '100%', backgroundColor: 'var(--olive-1)' }}
+      style={{ width: '100%', backgroundColor: 'var(--surface-raised)' }}
     >
       <Flex direction="column" align="center" gap="4" maxWidth="420px">
         <MaterialIcon name="cloud_off" size={32} color="var(--amber-11)" />
@@ -44,11 +45,8 @@ export function SessionCheckScreen({ checking }: { checking: boolean }) {
         </Flex>
         <Flex gap="2" wrap="wrap" justify="center">
           <Button
+            intent="secondary"
             type="button"
-            size="2"
-            variant="outline"
-            color="gray"
-            className="touch-size"
             onClick={logoutFromWorkspaceMenu}
           >
             {isElectron() ? t('electron.serverUrlSetup.changeServer') : t('workspaceMenu.logOut')}
@@ -56,8 +54,6 @@ export function SessionCheckScreen({ checking }: { checking: boolean }) {
           {/* Not `disabled` while it asks: that would drop the keyboard focus. A press then does nothing. */}
           <Button
             type="button"
-            size="2"
-            className="touch-size"
             aria-disabled={checking || undefined}
             onClick={retrySessionCheck}
           >

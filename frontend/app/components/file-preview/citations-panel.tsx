@@ -2,7 +2,10 @@
 
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, Badge, Blockquote } from '@radix-ui/themes';
+import { Blockquote, Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Card } from '@/app/components/ui/card';
+import { pressable } from '@/app/components/ui/pressable';
 import { renderInlineMarkdown } from '@/app/components/ui/inline-markdown';
 import type { PreviewCitation } from './types';
 
@@ -64,18 +67,18 @@ export function CitationsPanel({
         height: '100%',
         overflow: 'hidden',
         background:
-          'linear-gradient(180deg, var(--olive-2) 0%, var(--olive-1) 100%)',
+          'linear-gradient(180deg, var(--surface-subtle) 0%, var(--surface-raised) 100%)',
       }}
     >
       {/* Header */}
       <Flex
         align="center"
         style={{
-          height: '40px',
-          padding: '0 var(--space-2)',
+          minHeight: 40,
+          padding: '0 var(--space-3)',
           backdropFilter: 'var(--frost-filter-subtle)',
           backgroundColor: 'var(--color-panel-translucent)',
-          borderBottom: '1px solid var(--olive-3)',
+          borderBottom: '1px solid var(--border-subtle)',
           flexShrink: 0,
         }}
       >
@@ -133,12 +136,9 @@ export interface CitationCardProps {
 export const CitationCard = React.forwardRef<HTMLDivElement, CitationCardProps>(
   function CitationCard({ citation, index, isActive, onClick }, ref) {
     const { t } = useTranslation();
-    const [isHovered, setIsHovered] = useState(false);
     const [expanded, setExpanded] = useState(false);
     const [isTruncated, setIsTruncated] = useState(false);
     const blockquoteRef = useRef<HTMLQuoteElement>(null);
-
-    const highlighted = isActive || isHovered;
 
     const hasLocationBadges =
       (citation.pageNumbers && citation.pageNumbers.length > 0) ||
@@ -162,111 +162,89 @@ export const CitationCard = React.forwardRef<HTMLDivElement, CitationCardProps>(
     }, [citation.content, expanded]);
 
     return (
-      <Flex
-        ref={ref}
-        direction="column"
-        gap="4"
-        onClick={onClick}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
-        style={{
-          backgroundColor: highlighted ? 'var(--olive-3)' : 'var(--olive-2)',
-          border: `1px solid ${highlighted ? 'var(--olive-4)' : 'var(--olive-3)'}`,
-          borderRadius: 'var(--radius-1)',
-          padding: 'var(--space-4)',
-          cursor: onClick ? 'pointer' : 'default',
-          transition: 'background-color 0.15s ease, border-color 0.15s ease',
-        }}
-      >
-        {/* Label */}
-        <Text
-          size="1"
-          style={{
-            color: 'var(--slate-a11)',
-            lineHeight: 'var(--line-height-1)',
-          }}
-        >
-          {t('filePreview.citationLabel', { index })}
-        </Text>
-
-        {/* Blockquote — clamped to CITATION_CLAMP_LINES when not expanded */}
-        {citation.content && (
-          <Flex direction="column" gap="1">
-            <Blockquote
-              ref={blockquoteRef as React.Ref<HTMLQuoteElement>}
-              size="1"
-              style={{
-                borderLeftColor: isActive ? 'var(--accent-9)' : 'var(--accent-a6)',
-                borderLeftWidth: '4px',
-                color: 'var(--slate-12)',
-                lineHeight: 'var(--line-height-1)',
-                paddingLeft: 'var(--space-3)',
-                margin: 0,
-                ...(!expanded && {
-                  overflow: 'hidden',
-                  display: '-webkit-box',
-                  WebkitBoxOrient: 'vertical',
-                  WebkitLineClamp: CITATION_CLAMP_LINES,
-                }),
-              }}
-            >
-              {renderInlineMarkdown(citation.content)}
-            </Blockquote>
-
-            {(isTruncated || expanded) && (
-              <Text
-                as="span"
-                size="1"
-                role="button"
-                tabIndex={0}
-                aria-expanded={expanded}
-                style={{
-                  color: 'var(--accent-11)',
-                  cursor: 'pointer',
-                  userSelect: 'none',
-                  alignSelf: 'flex-start',
-                  paddingLeft: 'var(--space-3)',
-                  marginTop: 'var(--space-1)',
-                }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setExpanded((prev) => !prev);
-                }}
-              >
-                {expanded ? t('filePreview.showLess') : t('filePreview.showMore')}
-              </Text>
+      <Card ref={ref} padding="none" interactive={!!onClick} selected={isActive}>
+        <Flex direction="column" gap="3" p="4" onClick={onClick}>
+          {/* Label */}
+          <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
+            {/* The whole card takes the click; the keyboard gets there through its label. */}
+            {onClick ? (
+              <button type="button" className="title-link">
+                {t('filePreview.citationLabel', { index })}
+              </button>
+            ) : (
+              t('filePreview.citationLabel', { index })
             )}
-          </Flex>
-        )}
+          </Text>
 
-        {/* Location badges */}
-        {hasLocationBadges && (
-          <Flex gap="2" wrap="wrap">
-            {citation.pageNumbers?.map((p) => (
-              <Badge
-                key={`page-${p}`}
+          {/* Blockquote — clamped to CITATION_CLAMP_LINES when not expanded */}
+          {citation.content && (
+            <Flex direction="column" gap="1">
+              <Blockquote
+                ref={blockquoteRef as React.Ref<HTMLQuoteElement>}
                 size="1"
-                variant="soft"
-                color="gray"
-                style={{ fontWeight: 500 }}
+                style={{
+                  borderLeftColor: isActive ? 'var(--accent-9)' : 'var(--accent-a6)',
+                  borderLeftWidth: '4px',
+                  color: 'var(--text-primary)',
+                  lineHeight: 'var(--line-height-1)',
+                  paddingLeft: 'var(--space-3)',
+                  margin: 0,
+                  ...(!expanded && {
+                    overflow: 'hidden',
+                    display: '-webkit-box',
+                    WebkitBoxOrient: 'vertical',
+                    WebkitLineClamp: CITATION_CLAMP_LINES,
+                  }),
+                }}
               >
-                {t(citation.slideNumber ? 'filePreview.slide' : 'filePreview.page', { number: p })}
-              </Badge>
-            ))}
-            {citation.paragraphNumbers?.map((b) => (
-              <Badge
-                key={`para-${b}`}
-                size="1"
-                variant="soft"
-                color="gray"
-                style={{ fontWeight: 500 }}
-              >
-                {t('filePreview.paragraph', { number: b })}
-              </Badge>
-            ))}
-          </Flex>
-        )}
-      </Flex>
+                {renderInlineMarkdown(citation.content)}
+              </Blockquote>
+
+              {(isTruncated || expanded) && (
+                <Text
+                  as="span"
+                  size="1"
+                  {...pressable((e) => {
+                    e.stopPropagation();
+                    setExpanded((prev) => !prev);
+                  })}
+                  aria-expanded={expanded}
+                  style={{
+                    color: 'var(--accent-11)',
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                    alignSelf: 'flex-start',
+                    paddingLeft: 'var(--space-3)',
+                    marginTop: 'var(--space-1)',
+                  }}
+                >
+                  {expanded ? t('filePreview.showLess') : t('filePreview.showMore')}
+                </Text>
+              )}
+            </Flex>
+          )}
+
+          {/* Location badges */}
+          {hasLocationBadges && (
+            <Flex gap="2" wrap="wrap">
+              {citation.pageNumbers?.map((p) => (
+                <Badge
+                  key={`page-${p}`}
+                >
+                  {t(citation.slideNumber ? 'filePreview.slide' : 'filePreview.page', { number: p })}
+                </Badge>
+              ))}
+              {citation.paragraphNumbers?.map((b) => (
+                <Badge
+                  key={`para-${b}`}
+                >
+                  {t('filePreview.paragraph', { number: b })}
+                </Badge>
+              ))}
+            </Flex>
+          )}
+        </Flex>
+      </Card>
     );
   },
 );

@@ -2,7 +2,9 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { Button, Flex, IconButton, Spinner, Text, Tooltip } from '@radix-ui/themes';
+import { Flex, Spinner, Text, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { AgentTile } from '@/app/components/harness-jobs';
@@ -41,7 +43,7 @@ function Breadcrumb({ title, headingId }: { title: string; headingId: string }) 
             alignItems: 'center',
             flexShrink: 0,
             minHeight: 28,
-            color: 'var(--gray-11)',
+            color: 'var(--text-secondary)',
             fontSize: 'var(--font-size-2)',
             textDecoration: 'none',
             whiteSpace: 'nowrap',
@@ -49,14 +51,14 @@ function Breadcrumb({ title, headingId }: { title: string; headingId: string }) 
         >
           {t('jobPanel.backgroundAgents')}
         </Link>
-        <Icon name="chevron_right" size={14} color="var(--gray-11)" />
+        <Icon name="chevron_right" size={14} color="var(--text-secondary)" />
         <Text
           id={headingId}
           size="2"
           aria-current="page"
           data-testid="job-panel-title"
           title={title}
-          style={{ flex: 1, minWidth: 0, color: 'var(--gray-12)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          style={{ flex: 1, minWidth: 0, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
         >
           {title}
         </Text>
@@ -110,23 +112,20 @@ export function JobHeader({
           {job.title}
         </Text>
       ) : (
-        <Flex align="center" gap="2" style={{ minHeight: 40, padding: '0 var(--space-3) 0 var(--space-4)', borderBottom: '1px solid var(--olive-3)' }}>
+        <Flex align="center" gap="2" style={{ minHeight: 40, padding: '0 var(--space-3) 0 var(--space-4)', borderBottom: '1px solid var(--border-subtle)' }}>
           <Breadcrumb title={job.title} headingId={headingId} />
           <Tooltip content={wide ? t('jobPanel.narrow') : t('jobPanel.widen')}>
             <IconButton
-              variant="ghost"
-              color="gray"
-              size="1"
               aria-label={wide ? t('jobPanel.narrow') : t('jobPanel.widen')}
               aria-pressed={wide}
               data-testid="job-panel-widen"
               onClick={() => setWide(!wide)}
             >
-              <Icon name={wide ? 'close_fullscreen' : 'open_in_full'} size={16} color="var(--gray-11)" />
+              <Icon name={wide ? 'close_fullscreen' : 'open_in_full'} size={16} color="var(--text-secondary)" />
             </IconButton>
           </Tooltip>
-          <IconButton variant="ghost" color="gray" size="1" onClick={onClose} aria-label={t('jobPanel.close')}>
-            <Icon name="close" size={18} color="var(--gray-11)" />
+          <IconButton onClick={onClose} aria-label={t('jobPanel.close')}>
+            <Icon name="close" size={18} color="var(--text-secondary)" />
           </IconButton>
         </Flex>
       )}
@@ -148,16 +147,14 @@ export function JobHeader({
         {owner && job.live && stop.kind !== 'gone' ? (
           <Tooltip content={stopLabel}>
             <IconButton
-              variant="ghost"
-              color="gray"
-              size={phone ? '3' : '2'}
+              size={phone ? 'lg' : 'md'}
               disabled={stop.kind === 'stopping'}
               onClick={() => void stopJob(run, run.runId)}
               aria-label={stopLabel}
               data-testid="job-panel-stop"
               style={phone ? TOUCH : undefined}
             >
-              {stop.kind === 'stopping' ? <Spinner size="1" /> : <Icon name="stop" size={18} color="var(--gray-12)" filled />}
+              {stop.kind === 'stopping' ? <Spinner size="1" /> : <Icon name="stop" size={18} color="var(--text-primary)" filled />}
             </IconButton>
           </Tooltip>
         ) : null}
@@ -196,11 +193,8 @@ export function JobAskNotice({ job, phone, onClose }: { job: PanelJob; phone: bo
         {t('jobPanel.askWaiting', { count: job.asks.length })}
       </Text>
       <Button
-        size="1"
-        variant="soft"
-        color="amber"
-        // The soft amber text on the amber row reads under 4.5:1 in the light look (F5).
-        highContrast
+        intent="caution"
+        size="sm"
         style={phone ? TOUCH : undefined}
         onClick={() => {
           // On the phone the sheet covers the chat; the card the ask is answered on is behind it (D3).

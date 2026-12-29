@@ -2,7 +2,8 @@
 
 import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
 import { McpAuthDialog } from '@/app/(main)/workspace/mcp-servers/components';
@@ -232,8 +233,8 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
               </Flex>
             ) : connectableHere(item, serviceAccount) ? (
               <Button
-                size="1"
-                variant="soft"
+                intent="accent"
+                size="sm"
                 className="touch-size"
                 onClick={() => connect(item)}
                 disabled={busyKey !== null}
@@ -322,10 +323,9 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
 
         {items.length > FOLD_AFTER && (
           <Button
+            intent="quiet"
+            size="sm"
             type="button"
-            size="1"
-            variant="ghost"
-            color="gray"
             className="touch-size"
             aria-expanded={showAll}
             onClick={() => setShowAll((v) => !v)}
@@ -366,7 +366,7 @@ export function ConnectToolsCard({ items, agentId, serviceAccount, question, blo
           <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {blocked ? t('chat.mcpConnect.allConnected') : t('chat.connectTools.connectedAskAgain')}
           </Text>
-          <Button size="1" className="touch-size" onClick={tryAgain} style={{ height: BUTTON_HEIGHT, flexShrink: 0 }}>
+          <Button size="sm" className="touch-size" onClick={tryAgain} style={{ height: BUTTON_HEIGHT }}>
             {t('chat.mcpConnect.tryAgain')}
           </Button>
         </Flex>

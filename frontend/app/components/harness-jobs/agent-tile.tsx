@@ -42,7 +42,7 @@ export function AgentTile({
         boxSizing: 'border-box',
         borderRadius: 'var(--radius-2)',
         border: `1px solid ${raised ? 'var(--gray-a7)' : 'var(--gray-a5)'}`,
-        background: raised ? 'var(--gray-a4)' : 'var(--gray-a3)',
+        background: raised ? 'var(--gray-a4)' : 'var(--fill-ghost-hover)',
       }}
     >
       <AgentMark agent={agent} size={MARK[size]} />

@@ -1,10 +1,12 @@
 'use client';
 
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Callout, Flex, IconButton, Text, Tooltip } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { Notice } from '@/app/components/ui/notice';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { Spinner } from '@/app/components/ui/spinner';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { formatRelativeTime } from '@/lib/utils/formatters';
 import { McpDisabledCallout } from '../../components';
 import { EnterpriseFeatureNotice } from '@/config';
@@ -75,65 +77,48 @@ export function McpToolsApprovalsTab({
         <Flex direction="column" gap="3">
           <Flex align="center" justify="between" gap="2">
             <Flex align="baseline" gap="2">
-              <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+              <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {t('workspace.mcpServers.details.tools')}
               </Text>
               {load.status === 'ready' && load.syncedAt && (
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.mcpServers.configPanel.synced', { time: formatRelativeTime(load.syncedAt) })}
                 </Text>
               )}
             </Flex>
             {canListTools && (
-              <Tooltip content={t('workspace.mcpServers.configPanel.refreshTools')}>
-                <IconButton
-                  variant="ghost"
-                  color="gray"
-                  size="1"
-                  aria-label={t('workspace.mcpServers.configPanel.refreshTools')}
-                  disabled={load.status === 'loading' || Boolean(editor?.saving)}
-                  onClick={onRefresh}
-                  // A ghost button's negative margin would push past the scroll area's edge and add a sideways scrollbar.
-                  style={{ margin: 0 }}
-                >
-                  <MaterialIcon name="refresh" size={16} color="var(--gray-11)" />
-                </IconButton>
-              </Tooltip>
+              <IconButton
+                icon="refresh"
+                tooltip
+                aria-label={t('workspace.mcpServers.configPanel.refreshTools')}
+                disabled={load.status === 'loading' || Boolean(editor?.saving)}
+                onClick={onRefresh}
+              />
             )}
           </Flex>
 
           {!canListTools ? (
-            <Text size="2" style={{ color: 'var(--gray-11)' }}>
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.mcpServers.configPanel.signInForTools')}
             </Text>
           ) : listing ? (
             <FindingTools />
           ) : load.status === 'error' && !(load.code === 'reauth' && SIGN_IN_STATES.has(state)) ? (
-            <Flex
-              direction="column"
-              gap="2"
+            <Notice
+              tone="danger"
               role="alert"
-              style={{
-                padding: 'var(--space-3)',
-                border: '1px solid var(--red-a6)',
-                borderRadius: 'var(--radius-2)',
-                backgroundColor: 'var(--red-a2)',
-              }}
-            >
-              <Text size="2" weight="medium" style={{ color: 'var(--red-11)' }}>
-                {t('workspace.mcpServers.configPanel.toolsError')}
-              </Text>
-              <Text size="1" style={{ color: 'var(--gray-11)' }}>
-                {load.code === 'reauth' ? t('workspace.mcpServers.configPanel.toolsErrorSignIn') : load.message}{' '}
-                {t('workspace.mcpServers.configPanel.rulesKept')}
-              </Text>
-              <Box>
-                <Button size="1" variant="soft" color="gray" onClick={onRefresh}>
-                  <MaterialIcon name="refresh" size={14} color="currentColor" />
+              title={t('workspace.mcpServers.configPanel.toolsError')}
+              action={
+                <Button intent="secondary" size="sm" icon="refresh" onClick={onRefresh}>
                   {t('workspace.mcpServers.configPanel.tryAgain')}
                 </Button>
-              </Box>
-            </Flex>
+              }
+            >
+              <span style={{ overflowWrap: 'anywhere' }}>
+                {load.code === 'reauth' ? t('workspace.mcpServers.configPanel.toolsErrorSignIn') : load.message}{' '}
+                {t('workspace.mcpServers.configPanel.rulesKept')}
+              </span>
+            </Notice>
           ) : null}
 
           {editor === null ? (
@@ -147,7 +132,7 @@ export function McpToolsApprovalsTab({
           ) : (
             showRules && (
               <Flex direction="column" gap="3">
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.mcpServers.toolRules.description.personal')}
                 </Text>
                 <McpToolRulesList editor={editor} toolsUnknown={load.status !== 'ready'} />
@@ -166,32 +151,31 @@ export function McpToolsApprovalsTab({
           gap="3"
           data-testid="mcp-rules-footer"
           style={{
-            borderTop: '1px solid var(--olive-3)',
+            borderTop: '1px solid var(--border-subtle)',
             paddingBlock: 'var(--space-3)',
             // Stays in view while the page scrolls, so unsaved rules are never out of sight.
             position: 'sticky',
             bottom: 0,
-            backgroundColor: 'var(--olive-1)',
+            backgroundColor: 'var(--surface-raised)',
           }}
         >
-          <Text size="1" style={{ color: editor.changes > 0 ? 'var(--amber-11)' : 'var(--gray-11)' }}>
+          <Text size="1" style={{ color: editor.changes > 0 ? 'var(--amber-11)' : 'var(--text-secondary)' }}>
             {editor.changes > 0
               ? t('workspace.mcpServers.configPanel.unsaved', { count: editor.changes })
               : t('workspace.mcpServers.configPanel.allSaved')}
           </Text>
           {editor.changes > 0 && (
             <Flex gap="2">
-              <Button size="2" variant="soft" color="gray" disabled={editor.saving} onClick={editor.discard}>
+              <Button intent="secondary" disabled={editor.saving} onClick={editor.discard}>
                 {t('workspace.mcpServers.configPanel.discard')}
               </Button>
-              <LoadingButton
-                size="2"
+              <Button
                 loading={editor.saving}
                 loadingLabel={t('common.saving')}
                 onClick={() => void editor.save()}
               >
                 {t('workspace.mcpServers.configPanel.saveRules')}
-              </LoadingButton>
+              </Button>
             </Flex>
           )}
         </Flex>
@@ -206,18 +190,18 @@ function FindingTools() {
     <Flex direction="column" gap="3" data-testid="mcp-finding-tools">
       <Flex align="center" gap="2">
         <Spinner size={14} />
-        <Text size="2" style={{ color: 'var(--gray-11)' }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {t('workspace.mcpServers.configPanel.findingTools')}
         </Text>
       </Flex>
-      <Text size="1" style={{ color: 'var(--gray-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {t('workspace.mcpServers.configPanel.rulesUnlock')}
       </Text>
       {[0, 1, 2].map((row) => (
         <Box
           key={row}
           aria-hidden
-          style={{ height: 52, borderRadius: 'var(--radius-2)', backgroundColor: 'var(--gray-a3)', opacity: 1 - row * 0.25 }}
+          style={{ height: 52, borderRadius: 'var(--radius-2)', backgroundColor: 'var(--fill-ghost-hover)', opacity: 1 - row * 0.25 }}
         />
       ))}
     </Flex>
@@ -244,30 +228,25 @@ function SignInCard({
 
   if (state === 'needs_auth_mode') {
     return (
-      <Callout.Root color="amber" size="1">
-        <Callout.Icon>
-          <MaterialIcon name="warning" size={16} color="var(--amber-11)" />
-        </Callout.Icon>
-        <Flex direction="column" gap="2">
-          <Text size="2" weight="medium">
-            {t('workspace.mcpServers.configPanel.asksForSignIn')}
-          </Text>
-          <Text size="1">{t('workspace.mcpServers.configPanel.asksForSignInBody')}</Text>
-          {onEditServer && (
-            <Box>
-              <Button size="1" color="amber" onClick={onEditServer}>
-                {t('workspace.mcpServers.configPanel.editServer')}
-              </Button>
-            </Box>
-          )}
-        </Flex>
-      </Callout.Root>
+      <Notice
+        tone="warning"
+        title={t('workspace.mcpServers.configPanel.asksForSignIn')}
+        action={
+          onEditServer && (
+            <Button intent="caution" size="sm" onClick={onEditServer}>
+              {t('workspace.mcpServers.configPanel.editServer')}
+            </Button>
+          )
+        }
+      >
+        {t('workspace.mcpServers.configPanel.asksForSignInBody')}
+      </Notice>
     );
   }
 
   if (instance.authMode === 'none') {
     return (
-      <Text size="2" style={{ color: 'var(--gray-11)' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)' }}>
         {t('workspace.mcpServers.configPanel.noSignIn', { transport })}
       </Text>
     );
@@ -275,26 +254,26 @@ function SignInCard({
 
   if (state === 'needs_reconnect' || state === 'shared_credential_missing') {
     return (
-      <Callout.Root color="amber" size="1">
-        <Callout.Icon>
-          <MaterialIcon name="warning" size={16} color="var(--amber-11)" />
-        </Callout.Icon>
-        <Flex direction="column" gap="2">
-          <Text size="2" weight="medium">
-            {t(
-              state === 'needs_reconnect'
-                ? 'workspace.mcpServers.configPanel.signInExpired'
-                : 'workspace.mcpServers.configPanel.sharedMissing'
-            )}
-          </Text>
-          <Text size="1">{t('workspace.mcpServers.configPanel.signInExpiredBody')}</Text>
-          <Box>
-            <Button size="1" color="amber" disabled={isBusy} onClick={state === 'needs_reconnect' ? onReauthenticate : onAuthenticate}>
-              {t(state === 'needs_reconnect' ? 'workspace.mcpServers.cta.reauthenticate' : 'workspace.mcpServers.cta.connect')}
-            </Button>
-          </Box>
-        </Flex>
-      </Callout.Root>
+      <Notice
+        tone="warning"
+        title={t(
+          state === 'needs_reconnect'
+            ? 'workspace.mcpServers.configPanel.signInExpired'
+            : 'workspace.mcpServers.configPanel.sharedMissing'
+        )}
+        action={
+          <Button
+            intent="caution"
+            size="sm"
+            disabled={isBusy}
+            onClick={state === 'needs_reconnect' ? onReauthenticate : onAuthenticate}
+          >
+            {t(state === 'needs_reconnect' ? 'workspace.mcpServers.cta.reauthenticate' : 'workspace.mcpServers.cta.connect')}
+          </Button>
+        }
+      >
+        {t('workspace.mcpServers.configPanel.signInExpiredBody')}
+      </Notice>
     );
   }
 
@@ -303,47 +282,37 @@ function SignInCard({
   const when = instance.connectedAt ? formatRelativeTime(instance.connectedAt) : null;
   const signIn = signedIn ? onReauthenticate : onAuthenticate;
   return (
-    <Flex
-      align="center"
-      justify="between"
-      gap="3"
-      data-testid="mcp-sign-in-card"
-      style={{
-        padding: 'var(--space-3)',
-        borderRadius: 'var(--radius-2)',
-        border: '1px solid var(--olive-4)',
-        backgroundColor: 'var(--olive-2)',
-      }}
-    >
-      <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-          {t(
-            !signedIn
-              ? 'workspace.mcpServers.configPanel.notSignedIn'
-              : shared
-                ? 'workspace.mcpServers.configPanel.sharedSignIn'
-                : 'workspace.mcpServers.configPanel.signedIn'
-          )}
-        </Text>
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
-          {signedIn && when
-            ? t('workspace.mcpServers.configPanel.signedInDetail', { transport, time: when })
-            : signedIn
-              ? transport
-              : t('workspace.mcpServers.configPanel.notSignedInDetail')}
-        </Text>
+    <Card surface="subtle" padding="sm" data-testid="mcp-sign-in-card">
+      <Flex align="center" justify="between" gap="3" wrap="wrap">
+        <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+            {t(
+              !signedIn
+                ? 'workspace.mcpServers.configPanel.notSignedIn'
+                : shared
+                  ? 'workspace.mcpServers.configPanel.sharedSignIn'
+                  : 'workspace.mcpServers.configPanel.signedIn'
+            )}
+          </Text>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+            {signedIn && when
+              ? t('workspace.mcpServers.configPanel.signedInDetail', { transport, time: when })
+              : signedIn
+                ? transport
+                : t('workspace.mcpServers.configPanel.notSignedInDetail')}
+          </Text>
+        </Flex>
+        {state !== 'waiting_for_admin' && signIn && (
+          <Button
+            intent="secondary"
+            size="sm"
+            disabled={isBusy}
+            onClick={signIn}
+          >
+            {t(signedIn ? 'workspace.mcpServers.cta.reauthenticate' : 'workspace.mcpServers.cta.connect')}
+          </Button>
+        )}
       </Flex>
-      {state !== 'waiting_for_admin' && signIn && (
-        <Button
-          size="1"
-          variant="soft"
-          disabled={isBusy}
-          onClick={signIn}
-          style={{ flexShrink: 0 }}
-        >
-          {t(signedIn ? 'workspace.mcpServers.cta.reauthenticate' : 'workspace.mcpServers.cta.connect')}
-        </Button>
-      )}
-    </Flex>
+    </Card>
   );
 }

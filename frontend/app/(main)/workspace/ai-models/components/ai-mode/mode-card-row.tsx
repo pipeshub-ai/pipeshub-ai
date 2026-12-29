@@ -1,9 +1,12 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Badge, Box, Button, Callout, Flex, Grid, Heading, Link, Text } from '@radix-ui/themes';
+import { Box, Flex, Grid, Heading, Link, Text } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { Badge, type BadgeProps } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SrLabel, TextLine } from '@/app/components/data-display/page-skeletons';
 import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
@@ -34,14 +37,14 @@ const REASON_DOCS: Readonly<Record<string, string>> = {
   BELOW_DEPLOYMENT_FLOOR: 'https://docs.pipeshub.com/ai-models/ai-modes#holding-a-deployment-to-a-private-mode',
 };
 
-const STATE_COLOR: Record<AiModeCardState, 'jade' | 'gray' | 'amber' | 'red'> = {
-  current: 'jade',
-  available: 'gray',
-  blocked: 'amber',
-  locked: 'gray',
-  unknown: 'gray',
-  hidden: 'gray',
-  unavailable: 'gray',
+const STATE_TONE: Record<AiModeCardState, BadgeProps['tone']> = {
+  current: 'accent',
+  available: 'neutral',
+  blocked: 'warning',
+  locked: 'neutral',
+  unknown: 'neutral',
+  hidden: 'neutral',
+  unavailable: 'neutral',
 };
 
 /** Only these can be picked; every other state, known or not, is shown but not offered. */
@@ -82,7 +85,7 @@ export function ModeCardRow({
         // The lines every deployment shows; the mode cards depend on the answer, so none are promised here.
         <Box mb="4" role="status" aria-busy="true" style={{ position: 'relative' }}>
           <SrLabel label={t('workspace.aiModels.aiMode.loading')} />
-          <Heading as="h3" size="3" mb="2">{t('workspace.aiModels.aiMode.title')}</Heading>
+          <Heading as="h3" size="3" weight="medium" mb="2">{t('workspace.aiModels.aiMode.title')}</Heading>
           <TextLine width={220} lh={20} />
           <Box mt="2"><TextLine width="45%" lh={16} delay={70} /></Box>
         </Box>
@@ -90,15 +93,18 @@ export function ModeCardRow({
     }
     if (!error) return null;
     return (
-      <Callout.Root color="red" size="1" role="alert">
-        <Callout.Icon><MaterialIcon name="error_outline" size={16} /></Callout.Icon>
-        <Callout.Text>
-          {loadFailureText(t('workspace.aiModels.aiMode.loadFailed'), error)}{' '}
-          <Button type="button" size="1" variant="ghost" onClick={onReload}>
+      <Notice
+        tone="danger"
+        role="alert"
+        mb="4"
+        action={
+          <Button intent="secondary" size="sm" type="button" onClick={onReload}>
             {t('workspace.aiModels.aiMode.retry')}
           </Button>
-        </Callout.Text>
-      </Callout.Root>
+        }
+      >
+        {loadFailureText(t('workspace.aiModels.aiMode.loadFailed'), error)}
+      </Notice>
     );
   }
 
@@ -120,24 +126,23 @@ export function ModeCardRow({
       <Text size="2">{t('workspace.aiModels.aiMode.effective', { mode: aiModeName(t, effective.mode) })}</Text>
       {effective.source !== 'stored' ? (
         <>
-          <Badge size="1" color="gray" variant="soft">{sourceTerm.text}</Badge>
+          <Badge>{sourceTerm.text}</Badge>
           <AiModeRawId term={sourceTerm} />
         </>
       ) : null}
       {effective.degraded ? (
-        <Badge size="1" color="amber" variant="soft">{t('workspace.aiModels.aiMode.degradedBadge')}</Badge>
+        <Badge tone="warning">{t('workspace.aiModels.aiMode.degradedBadge')}</Badge>
       ) : null}
-      {status.custom ? <Badge size="1" color="amber" variant="soft">{t('workspace.aiModels.aiMode.custom')}</Badge> : null}
+      {status.custom ? <Badge tone="warning">{t('workspace.aiModels.aiMode.custom')}</Badge> : null}
     </Flex>
   );
 
   return (
     <Box mb="4" data-testid="ai-mode-section">
       <Flex align="center" justify="between" gap="2" wrap="wrap" mb="2">
-        <Heading as="h3" size="3">{t('workspace.aiModels.aiMode.title')}</Heading>
+        <Heading as="h3" size="3" weight="medium">{t('workspace.aiModels.aiMode.title')}</Heading>
         {showAdvanced ? (
-          <Button type="button" size="1" variant="soft" color="gray" onClick={() => setDrawerOpen(true)}>
-            <MaterialIcon name="tune" size={14} />
+          <Button intent="secondary" size="sm" icon="tune" type="button" onClick={() => setDrawerOpen(true)}>
             {t('workspace.aiModels.aiMode.advanced')}
           </Button>
         ) : null}
@@ -155,22 +160,17 @@ export function ModeCardRow({
             const stateTerm = aiModeStateTerm(t, card.state, card.rawState);
             const isPrivate = isPrivateAiMode(card.mode);
             return (
-              <Flex
+              <Card
                 key={card.mode}
-                direction="column"
-                gap="2"
-                p="3"
+                padding="sm"
+                selected={card.state === 'current'}
                 data-testid={`ai-mode-card-${card.mode}`}
-                style={{
-                  border: `1px solid ${card.state === 'current' ? 'var(--accent-8)' : 'var(--gray-5)'}`,
-                  borderRadius: 'var(--radius-3)',
-                  backgroundColor: 'var(--gray-1)',
-                }}
+                style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}
               >
                 <Flex align="center" justify="between" gap="2" wrap="wrap">
-                  <Text size="2" weight="bold">{aiModeName(t, card.mode)}</Text>
+                  <Text size="2" weight="medium">{aiModeName(t, card.mode)}</Text>
                   <Flex align="center" gap="1">
-                    <Badge size="1" color={STATE_COLOR[card.state]} variant="soft">{stateTerm.text}</Badge>
+                    <Badge tone={STATE_TONE[card.state]}>{stateTerm.text}</Badge>
                     <AiModeRawId term={stateTerm} />
                   </Flex>
                 </Flex>
@@ -202,10 +202,9 @@ export function ModeCardRow({
                 {choosable ? (
                   <Box mt="auto">
                     <Button
+                      intent="secondary"
+                      size="sm"
                       type="button"
-                      size="2"
-                      variant="soft"
-                      style={{ minHeight: 44 }}
                       onClick={() =>
                         setTarget({ mode: card.mode, overrides: overridesForMode(overrideSpecs, card.mode, storedOverrides) })
                       }
@@ -214,7 +213,7 @@ export function ModeCardRow({
                     </Button>
                   </Box>
                 ) : null}
-              </Flex>
+              </Card>
             );
           })}
         </Grid>

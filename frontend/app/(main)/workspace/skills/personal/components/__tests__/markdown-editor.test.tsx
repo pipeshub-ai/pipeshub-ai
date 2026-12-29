@@ -101,12 +101,12 @@ describe('MarkdownEditor', () => {
     fireEvent.click(bold());
 
     await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('**alpha** beta'));
-    await waitFor(() => expect(bold().className).toContain('rt-variant-solid'));
+    await waitFor(() => expect(bold().getAttribute('aria-pressed')).toBe('true'));
 
     act(() => {
       editor.commands.setTextSelection(9);
     });
-    await waitFor(() => expect(bold().className).toContain('rt-variant-ghost'));
+    await waitFor(() => expect(bold().getAttribute('aria-pressed')).toBe('false'));
   });
 
   it('configures a single link extension that does not open on click and autolinks', async () => {

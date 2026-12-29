@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useCallback, useRef } from 'react';
-import { Flex, Text, TextField } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Text } from '@radix-ui/themes';
+import { SearchField } from '@/app/components/ui/search-field';
 import { usePaginatedList, type PaginatedFetchResult } from '../hooks/use-paginated-list';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
@@ -78,25 +78,18 @@ export const PaginatedMembersList = React.forwardRef(function PaginatedMembersLi
 
   return (
     <Flex direction="column" gap="3">
-      <TextField.Root
-        placeholder={searchPlaceholder}
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        size="2"
-      >
-        <TextField.Slot>
-          <MaterialIcon name="search" size={14} color="var(--slate-11)" />
-        </TextField.Slot>
-      </TextField.Root>
+      <SearchField placeholder={searchPlaceholder} value={search} onChange={setSearch} loading={isLoading && items.length > 0} />
 
-      {items.length === 0 && !isLoading ? (
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+      {items.length === 0 && isLoading ? (
+        <ListSkeleton variant="menu-row" count={4} glyphShape="circle" />
+      ) : items.length === 0 ? (
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {emptyText}
         </Text>
       ) : (
         <Flex
           ref={listRef}
-          className={listClassName}
+          className={listClassName ? `enter-fade ${listClassName}` : 'enter-fade'}
           direction="column"
           gap="3"
           onScroll={handleScroll}

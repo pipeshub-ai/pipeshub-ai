@@ -27,6 +27,7 @@ export function MessageSources({ sources }: MessageSourcesProps) {
 
   return (
     <Flex direction="column" gap="2" style={{ marginTop: 'var(--space-3)' }}>
+      {/* eslint-disable-next-line design-system/no-scale-text -- sources keep the look they have always had */}
       <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
         Sources ({sources.length}):
       </Text>
@@ -44,10 +45,12 @@ export function MessageSources({ sources }: MessageSourcesProps) {
             <Flex direction="column" gap="1">
               <Flex gap="2" align="center">
                 <Text size="1">{getSourceIcon(source.type)}</Text>
+                {/* eslint-disable-next-line design-system/no-scale-text -- sources keep the look they have always had */}
                 <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
                   {source.title}
                 </Text>
                 {source.category && (
+                  // eslint-disable-next-line design-system/no-scale-text -- sources keep the look they have always had
                   <Text size="1" style={{ color: 'var(--slate-11)' }}>
                     • {source.category}
                   </Text>
@@ -58,6 +61,7 @@ export function MessageSources({ sources }: MessageSourcesProps) {
                 <Text
                   size="1"
                   style={{
+                    // eslint-disable-next-line design-system/no-scale-text -- sources keep the look they have always had
                     color: 'var(--slate-11)',
                     lineHeight: '1.4',
                   }}

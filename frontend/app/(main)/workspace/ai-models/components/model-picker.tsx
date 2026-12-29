@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useMemo } from 'react';
-import { Box, Button, Flex, RadioGroup, Switch, Text, TextField } from '@radix-ui/themes';
+import { Box, Flex, RadioGroup, Switch, Text, TextField } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { PickedModelExtraFields } from '@/config';
 import type { DiscoveredModel, PickedModel } from '../types';
@@ -87,10 +88,10 @@ export function PickedModelsList({
   return (
     <Flex direction="column" gap="2" data-testid="ai-picked-models">
       <Flex direction="column" gap="1">
-        <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('workspace.aiModels.modelPickerSelected', { count: picked.length })}
         </Text>
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('workspace.aiModels.modelPickerSelectedHint')}
         </Text>
       </Flex>
@@ -170,10 +171,9 @@ function PickedModelRow({
               </Text>
             ) : null}
             <Button
+              intent="quiet"
+              size="sm"
               type="button"
-              size="1"
-              variant="ghost"
-              color="gray"
               disabled={disabled}
               aria-label={t('workspace.aiModels.modelPickerRemoveFor', { model: item.id })}
               onClick={onRemove}

@@ -1,15 +1,18 @@
 'use client';
 
-import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useContext, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useReactFlow } from '@xyflow/react';
-import { Box, Flex, Text, IconButton, Separator, Badge, Popover, Switch } from '@radix-ui/themes';
+import { Box, Flex, Text, Switch } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { FlowNodeData } from '../types';
 import { mcpNodeServer, normalizeDisplayName } from '../display-utils';
 import type { McpFlowTool } from '../sidebar-mcp-utils';
+import { AddToolsPopover, FlowNodeNoTools, FlowNodeToolList } from './flow-node-tools';
 import { NodeHandles } from './node-handles';
-import { FLOW_NODE_CARD, FLOW_NODE_PANEL_BG, FLOW_NODE_WELL, getFlowNodeChrome } from '../flow-theme';
+import { FLOW_NODE_CARD, FLOW_NODE_PANEL_BG, getFlowNodeChrome } from '../flow-theme';
 import { McpLiveServersContext, mcpLiveView, toolsMissingFromServer } from '../mcp-live-servers';
 import { McpStatusBadge } from '../../../workspace/mcp-servers/connection-state';
 import { McpServerIcon } from '../../../workspace/mcp-servers/components';
@@ -64,11 +67,6 @@ export function McpFlowNode({
     () => (allTools ? [] : availableTools.filter((a) => !tools.some((tool) => tool.name === a.name))),
     [allTools, availableTools, tools]
   );
-
-  const [addToolsOpen, setAddToolsOpen] = useState(false);
-  useEffect(() => {
-    if (toolsToAdd.length === 0) setAddToolsOpen(false);
-  }, [toolsToAdd.length]);
 
   const updateConfig = useCallback(
     (update: (config: Record<string, unknown>) => Record<string, unknown>) => {
@@ -152,7 +150,7 @@ export function McpFlowNode({
                 <McpServerIcon {...mcpNodeServer(data)} size={22} color={chrome.iconColor} />
               </Flex>
               <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-                <Text weight="medium" style={{ color: 'var(--agent-flow-text)', lineHeight: '20px', fontSize: 14 }}>
+                <Text weight="medium" style={{ color: 'var(--agent-flow-text)', lineHeight: '20px', fontSize: 'var(--font-size-2)' }}>
                   {primaryTitle}
                 </Text>
                 <Flex align="center" gap="2" wrap="wrap">
@@ -160,7 +158,7 @@ export function McpFlowNode({
                     {t('agentBuilder.mcpServerNodeSubtitle')}
                   </Text>
                   {live.kind === 'unavailable' ? (
-                    <Badge size="1" color="red">
+                    <Badge tone="danger">
                       {t('agentBuilder.mcpServerUnavailable')}
                     </Badge>
                   ) : live.kind === 'live' && live.state !== 'ready' ? (
@@ -172,17 +170,13 @@ export function McpFlowNode({
             {!readOnly && onDelete ? (
               <span className="flow-node-delete" style={{ flexShrink: 0 }}>
                 <IconButton
-                  size="1"
-                  variant="ghost"
-                  color="gray"
+                  icon="close"
                   onClick={(e) => {
                     e.stopPropagation();
                     onDelete(id);
                   }}
                   aria-label={t('agentBuilder.removeNodeAriaLabel')}
-                >
-                  <MaterialIcon name="close" size={18} color="var(--agent-flow-text)" />
-                </IconButton>
+                />
               </span>
             ) : null}
           </Flex>
@@ -200,9 +194,7 @@ export function McpFlowNode({
               <Text size="1" weight="medium" style={{ color: 'var(--agent-flow-text)' }}>
                 {t('agentBuilder.toolsLabel')}
               </Text>
-              <Badge size="1" variant="soft" color="gray" highContrast>
-                {tools.length}
-              </Badge>
+              <Badge>{tools.length}</Badge>
             </Flex>
             <Flex align="center" gap="2">
               <Text as="label" size="1" style={{ color: 'var(--agent-flow-text-muted)' }}>
@@ -217,73 +209,14 @@ export function McpFlowNode({
                   {t('agentBuilder.mcpAllTools')}
                 </Flex>
               </Text>
-              {!readOnly && toolsToAdd.length > 0 ? (
-                <Popover.Root open={addToolsOpen} onOpenChange={setAddToolsOpen}>
-                  <Popover.Trigger>
-                    <IconButton
-                      type="button"
-                      size="1"
-                      variant="soft"
-                      color="gray"
-                      aria-label={t('agentBuilder.addToolsAriaLabel')}
-                      aria-expanded={addToolsOpen}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <MaterialIcon name="add" size={18} color="var(--agent-flow-text)" />
-                    </IconButton>
-                  </Popover.Trigger>
-                  <Popover.Content
-                    side="bottom"
-                    align="end"
-                    sideOffset={4}
-                    collisionPadding={12}
-                    onClick={(e) => e.stopPropagation()}
-                    className="keep-scrollbar"
-                    style={{
-                      padding: 4,
-                      width: 248,
-                      maxWidth: 'min(248px, calc(100vw - 20px))',
-                      maxHeight: 240,
-                      overflowY: 'auto',
-                      borderRadius: 'var(--radius-2)',
-                      border: '1px solid var(--agent-flow-node-border)',
-                      backgroundColor: FLOW_NODE_PANEL_BG,
-                      boxShadow: FLOW_NODE_CARD.shadow,
-                      color: 'var(--agent-flow-text)',
-                    }}
-                  >
-                    <Text as="div" size="1" weight="medium" style={{ padding: '4px 8px' }}>
-                      {t('agentBuilder.addToolsPopoverTitle')}
-                    </Text>
-                    {toolsToAdd.map((tool) => (
-                      <button
-                        key={tool.name}
-                        type="button"
-                        title={tool.description || tool.name}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleAddTool(tool);
-                        }}
-                        onMouseDown={(e) => e.stopPropagation()}
-                        style={{
-                          display: 'block',
-                          width: '100%',
-                          textAlign: 'left',
-                          border: 'none',
-                          borderRadius: 'var(--radius-1)',
-                          background: 'transparent',
-                          cursor: 'pointer',
-                          padding: '5px 8px',
-                          color: 'inherit',
-                          font: 'inherit',
-                          fontSize: 12,
-                        }}
-                      >
-                        {tool.name.replace(/_/g, ' ')}
-                      </button>
-                    ))}
-                  </Popover.Content>
-                </Popover.Root>
+              {!readOnly ? (
+                <AddToolsPopover
+                  tools={toolsToAdd.map((tool) => ({ key: tool.name, name: tool.name, description: tool.description }))}
+                  onAdd={(key) => {
+                    const tool = toolsToAdd.find((candidate) => candidate.name === key);
+                    if (tool) handleAddTool(tool);
+                  }}
+                />
               ) : null}
             </Flex>
           </Flex>
@@ -295,104 +228,25 @@ export function McpFlowNode({
           ) : null}
 
           {tools.length === 0 ? (
-            <Box
-              py="4"
-              px="2"
-              style={{
-                textAlign: 'center',
-                borderRadius: FLOW_NODE_WELL.radius,
-                border: allTools ? '1px dashed var(--gray-7)' : '1px dashed var(--red-8)',
-                background: FLOW_NODE_WELL.background,
-              }}
-            >
-              <MaterialIcon name="handyman" size={28} color="var(--agent-flow-text-muted)" />
-              <Text size="1" style={{ display: 'block', marginTop: 8, color: 'var(--agent-flow-text)' }}>
-                {allTools ? t('agentBuilder.mcpAllToolsNoneYet') : t('agentBuilder.mcpNoToolsSelected')}
-              </Text>
-            </Box>
+            <FlowNodeNoTools
+              title={allTools ? t('agentBuilder.mcpAllToolsNoneYet') : t('agentBuilder.mcpNoToolsSelected')}
+              problem={!allTools}
+            />
           ) : (
-            <Box
-              style={{
-                maxHeight: 280,
-                overflowY: 'auto',
-                borderRadius: FLOW_NODE_WELL.radius,
-                border: FLOW_NODE_WELL.border,
-                background: FLOW_NODE_WELL.background,
-              }}
-              className="nowheel nodrag keep-scrollbar"
-              onWheel={(e) => e.stopPropagation()}
-              onPointerDown={(e) => e.stopPropagation()}
-            >
-              {tools.map((tool, index) => (
-                <Box key={tool.name}>
-                  {index > 0 ? <Separator size="4" /> : null}
-                  <Flex
-                    align="center"
-                    justify="between"
-                    gap="2"
-                    px="2"
-                    py="2"
-                    style={{
-                      background: index % 2 === 1 ? 'var(--agent-flow-zebra-row)' : 'var(--agent-flow-well-bg)',
-                    }}
-                  >
-                    <Box
-                      style={{
-                        width: 3,
-                        alignSelf: 'stretch',
-                        minHeight: 36,
-                        borderRadius: 2,
-                        background: 'var(--gray-8)',
-                        flexShrink: 0,
-                        opacity: 0.9,
-                      }}
-                    />
-                    <Box style={{ minWidth: 0, flex: 1 }}>
-                      <Flex align="center" gap="2" wrap="wrap">
-                        <Text size="2" weight="medium" style={{ color: 'var(--agent-flow-text)' }}>
-                          {tool.name.replace(/_/g, ' ')}
-                        </Text>
-                        {missingTools.has(tool.name) ? (
-                          <Badge size="1" color="amber" title={t('agentBuilder.mcpToolNotOnServerHint')}>
-                            {t('agentBuilder.mcpToolNotOnServer')}
-                          </Badge>
-                        ) : null}
-                      </Flex>
-                      {tool.description ? (
-                        <Text
-                          size="1"
-                          style={{
-                            color: 'var(--agent-flow-text-muted)',
-                            marginTop: 4,
-                            display: '-webkit-box',
-                            WebkitLineClamp: 2,
-                            WebkitBoxOrient: 'vertical',
-                            overflow: 'hidden',
-                          }}
-                        >
-                          {tool.description}
-                        </Text>
-                      ) : null}
-                    </Box>
-                    {!readOnly ? (
-                      <IconButton
-                        type="button"
-                        size="1"
-                        variant="soft"
-                        color="red"
-                        aria-label={t('agentBuilder.removeToolAriaLabel', { name: tool.name })}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRemoveTool(tool.name);
-                        }}
-                      >
-                        <MaterialIcon name="remove" size={18} />
-                      </IconButton>
-                    ) : null}
-                  </Flex>
-                </Box>
-              ))}
-            </Box>
+            <FlowNodeToolList
+              tools={tools.map((tool) => ({
+                key: tool.name,
+                name: tool.name,
+                description: tool.description,
+                mark: missingTools.has(tool.name) ? (
+                  <Badge tone="warning" title={t('agentBuilder.mcpToolNotOnServerHint')}>
+                    {t('agentBuilder.mcpToolNotOnServer')}
+                  </Badge>
+                ) : null,
+              }))}
+              readOnly={readOnly}
+              onRemove={handleRemoveTool}
+            />
           )}
           <McpAgentApprovalsNotice />
         </Box>

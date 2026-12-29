@@ -2,94 +2,68 @@
 
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  Box,
-  Button,
-  Callout,
-  Checkbox,
-  Dialog,
-  Flex,
-  IconButton,
-  Text,
-} from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Checkbox, Flex, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import type { Tone } from '@/app/components/ui/design-config';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Notice } from '@/app/components/ui/notice';
 
 const LIST: React.CSSProperties = {
+  display: 'grid',
+  gap: 'var(--space-1)',
   margin: 0,
-  marginTop: 4,
   paddingLeft: '1rem',
   listStyleType: 'disc',
-  color: 'var(--olive-12)',
+  color: 'var(--text-primary)',
 };
 
-const LI: React.CSSProperties = {
-  marginBottom: 6,
-  paddingLeft: 2,
-  lineHeight: 1.45,
-};
-
-const LI_LAST: React.CSSProperties = {
-  ...LI,
-  marginBottom: 0,
-};
-
-const BODY: React.CSSProperties = {
-  color: 'var(--olive-12)',
-  lineHeight: 1.45,
-};
-
-/** Stacked info card — same visual language as original dialog, single column for readability. */
+/** One thing the choice changes: an icon, a title and what it means. */
 function InfoCard({
   icon,
-  iconColor,
-  iconBg,
-  iconBorder,
+  tone,
   title,
   children,
 }: {
   icon: string;
-  iconColor: string;
-  iconBg: string;
-  iconBorder: string;
+  tone: Tone;
   title: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <Box
-      style={{
-        background: 'var(--olive-2)',
-        border: '1px solid var(--olive-4)',
-        borderRadius: 'var(--radius-2)',
-        padding: 'var(--space-2) var(--space-3)',
-        boxSizing: 'border-box',
-        marginBottom: 'var(--space-2)',
-      }}
-    >
-      <Flex align="start" gap="2">
-        <Box
-          style={{
-            width: 28,
-            height: 28,
-            minWidth: 28,
-            borderRadius: 'var(--radius-1)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            background: iconBg,
-            border: `1px solid ${iconBorder}`,
-          }}
-        >
-          <MaterialIcon name={icon} size={16} style={{ color: iconColor }} />
-        </Box>
+    <Card padding="sm" surface="subtle">
+      <Flex align="start" gap="3">
+        <IconTile icon={icon} tone={tone} />
         <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
-          <Text size="2" weight="bold" style={{ color: 'var(--olive-12)', lineHeight: 1.35 }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {title}
           </Text>
           {children}
         </Flex>
       </Flex>
-    </Box>
+    </Card>
+  );
+}
+
+function Acknowledgement({
+  checked,
+  onChange,
+  disabled,
+  children,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <label style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--space-2)', cursor: disabled ? 'default' : 'pointer' }}>
+      <Checkbox checked={checked} onCheckedChange={(v) => onChange(v === true)} disabled={disabled} style={{ marginTop: 2 }} />
+      <Text size="2" style={{ color: 'var(--text-primary)' }}>
+        {children}
+      </Text>
+    </label>
   );
 }
 
@@ -149,259 +123,94 @@ export function ServiceAccountConfirmDialog({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={handleOpenChange}>
-      {open ? (
-        <Box
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.12)',
-            zIndex: 999,
-            cursor: creating ? 'not-allowed' : 'pointer',
-          }}
-          onClick={() => !creating && onClose()}
-        />
-      ) : null}
-      <Dialog.Content
-        className="service-account-confirm-dialog"
-        style={{
-          maxWidth: 'min(71rem, calc(100vw - 1.5rem))',
-          width: '100%',
-          maxHeight: 'min(88dvh, calc(100svh - 2.5rem), calc(100vh - 2.5rem))',
-          padding: 'var(--space-3)',
-          paddingBottom: 'max(var(--space-3), env(safe-area-inset-bottom, 0px))',
-          zIndex: 1000,
-          borderRadius: 'var(--radius-3)',
-          border: '1px solid var(--olive-4)',
-          boxShadow:
-            '0 4px 24px -8px rgba(0, 6, 46, 0.1), 0 16px 40px -20px rgba(0, 0, 0, 0.12)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 0,
-          overflow: 'hidden',
-          boxSizing: 'border-box',
-        }}
-      >
-        <Flex
-          align="start"
-          justify="between"
-          gap="2"
-          pb="2"
-          mb="2"
-          style={{ flexShrink: 0, borderBottom: '1px solid var(--olive-4)' }}
-        >
-          <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-            <Box
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 'var(--radius-2)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                background: 'var(--accent-3)',
-                border: '1px solid var(--accent-6)',
-                flexShrink: 0,
-              }}
-            >
-              <MaterialIcon name="admin_panel_settings" size={20} style={{ color: 'var(--accent-11)' }} />
-            </Box>
-            <Box style={{ minWidth: 0 }}>
-              <Dialog.Title
-                style={{
-                  marginBottom: 2,
-                  fontSize: '1rem',
-                  fontWeight: 600,
-                  lineHeight: 1.35,
-                  color: 'var(--olive-12)',
-                }}
-              >
-                {title}
-              </Dialog.Title>
-              <Text size="2" style={{ color: 'var(--olive-11)', lineHeight: 1.4 }}>
-                {t('agentBuilder.svcAcctAgentLabel')}{' '}
-                <Text weight="medium" size="2" style={{ color: 'var(--olive-12)' }}>
-                  {agentName.trim() || t('agentBuilder.svcAcctUnnamed')}
-                </Text>
-              </Text>
-            </Box>
-          </Flex>
-          <IconButton
+    <AppDialog
+      open={open}
+      onOpenChange={handleOpenChange}
+      width="lg"
+      busy={creating}
+      title={title}
+      description={description}
+      footer={
+        <>
+          <Button intent="secondary" type="button" onClick={onClose} disabled={creating}>
+            {t('action.cancel')}
+          </Button>
+          <Button
             type="button"
-            variant="ghost"
-            color="gray"
-            size="2"
-            onClick={() => !creating && onClose()}
-            aria-label={t('common.close')}
-            style={{ flexShrink: 0 }}
+            onClick={() => void onConfirm()}
+            disabled={confirmDisabled && !creating}
+            loading={creating}
+            loadingLabel={busyLabel}
           >
-            <MaterialIcon name="close" size={20} />
-          </IconButton>
-        </Flex>
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <Flex direction="column" gap="3">
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+          {t('agentBuilder.svcAcctAgentLabel')}{' '}
+          <Text weight="medium" style={{ color: 'var(--text-primary)' }}>
+            {agentName.trim() || t('agentBuilder.svcAcctUnnamed')}
+          </Text>
+        </Text>
 
-        <Box className="service-account-confirm-dialog__body">
+        <InfoCard icon="shield" tone="danger" title={t('agentBuilder.svcAcctKnowledgeTitle')}>
+          <Text as="div" size="2">
+            <ul style={LIST}>
+              <li>{t('agentBuilder.svcAcctKnowledgeNote1')}</li>
+              <li>{t('agentBuilder.svcAcctKnowledgeNote2')}</li>
+            </ul>
+          </Text>
+        </InfoCard>
+
+        <InfoCard icon="vpn_key" tone="accent" title={t('agentBuilder.svcAcctToolsetsTitle')}>
+          <Text as="div" size="2">
+            <ul style={LIST}>
+              <li>{t('agentBuilder.svcAcctToolsetsNote1')}</li>
+              {isConverting ? <li>{t('agentBuilder.svcAcctToolsetsNote2Convert')}</li> : null}
+            </ul>
+          </Text>
+        </InfoCard>
+
+        {!hideOrgAccess && (
+          <InfoCard icon="groups" tone="danger" title={t('agentBuilder.svcAcctOrgTitle')}>
+            <Text size="2">{t('agentBuilder.svcAcctOrgDesc')}</Text>
+          </InfoCard>
+        )}
+
+        <Card padding="sm">
           <Flex direction="column" gap="2">
-            <Dialog.Description size="2" style={{ color: 'var(--olive-11)', margin: 0, lineHeight: 1.5 }}>
-              {description}
-            </Dialog.Description>
-
-            <InfoCard
-              icon="shield"
-              iconColor="var(--red-11)"
-              iconBg="var(--red-3)"
-              iconBorder="var(--red-6)"
-              title={t('agentBuilder.svcAcctKnowledgeTitle')}
-            >
-              <ul style={LIST}>
-                <li style={LI}>
-                  <Text size="2" style={BODY}>
-                    {t('agentBuilder.svcAcctKnowledgeNote1')}
-                  </Text>
-                </li>
-                <li style={LI_LAST}>
-                  <Text size="2" style={BODY}>
-                    {t('agentBuilder.svcAcctKnowledgeNote2')}
-                  </Text>
-                </li>
-              </ul>
-            </InfoCard>
-
-            <InfoCard
-              icon="vpn_key"
-              iconColor="var(--accent-11)"
-              iconBg="var(--accent-3)"
-              iconBorder="var(--accent-6)"
-              title={t('agentBuilder.svcAcctToolsetsTitle')}
-            >
-              <ul style={LIST}>
-                <li style={isConverting ? LI : LI_LAST}>
-                  <Text size="2" style={BODY}>
-                    {t('agentBuilder.svcAcctToolsetsNote1')}
-                  </Text>
-                </li>
-                {isConverting ? (
-                  <li style={LI_LAST}>
-                    <Text size="2" style={BODY}>
-                      {t('agentBuilder.svcAcctToolsetsNote2Convert')}
-                    </Text>
-                  </li>
-                ) : null}
-              </ul>
-            </InfoCard>
-
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+              {t('agentBuilder.svcAcctConfirmTitle')}
+            </Text>
+            <Acknowledgement checked={ackKnowledge} onChange={setAckKnowledge} disabled={creating}>
+              {t('agentBuilder.svcAcctAckKnowledge')}
+            </Acknowledgement>
+            <Acknowledgement checked={ackToolsets} onChange={setAckToolsets} disabled={creating}>
+              {t('agentBuilder.svcAcctAckToolsets')}
+            </Acknowledgement>
             {!hideOrgAccess && (
-              <InfoCard
-                icon="groups"
-                iconColor="var(--red-11)"
-                iconBg="var(--red-3)"
-                iconBorder="var(--red-6)"
-                title={t('agentBuilder.svcAcctOrgTitle')}
-              >
-                <Text size="2" style={{ color: 'var(--olive-12)', lineHeight: 1.45 }}>
-                  {t('agentBuilder.svcAcctOrgDesc')}
-                </Text>
-              </InfoCard>
+              <Acknowledgement checked={ackOrg} onChange={setAckOrg} disabled={creating}>
+                {t('agentBuilder.svcAcctAckOrg')}
+              </Acknowledgement>
             )}
-
-            {error ? (
-              <Callout.Root color="red" variant="soft" size="2">
-                <Callout.Icon>
-                  <MaterialIcon name="error" size={16} />
-                </Callout.Icon>
-                <Callout.Text size="2" style={{ flex: 1, minWidth: 0, lineHeight: 1.45 }}>
-                  {error}
-                </Callout.Text>
-              </Callout.Root>
-            ) : null}
-
-            <Box
-              p="3"
-              style={{
-                borderRadius: 'var(--radius-2)',
-                border: '1px solid var(--olive-4)',
-                background: 'var(--olive-2)',
-              }}
-            >
-              <Text size="2" weight="bold" mb="2" style={{ color: 'var(--olive-12)', lineHeight: 1.35 }}>
-                {t('agentBuilder.svcAcctConfirmTitle')}
+            {!allAcknowledged ? (
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+                {isConverting
+                  ? t('agentBuilder.svcAcctCheckboxHintConvert')
+                  : t('agentBuilder.svcAcctCheckboxHintCreate')}
               </Text>
-              <Flex direction="column" gap="2">
-                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, cursor: 'pointer' }}>
-                  <Checkbox
-                    size="2"
-                    checked={ackKnowledge}
-                    onCheckedChange={(v) => setAckKnowledge(v === true)}
-                    disabled={creating}
-                    style={{ marginTop: 2 }}
-                  />
-                  <Text size="2" style={{ color: 'var(--olive-12)', lineHeight: 1.45 }}>
-                    {t('agentBuilder.svcAcctAckKnowledge')}
-                  </Text>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, cursor: 'pointer' }}>
-                  <Checkbox
-                    size="2"
-                    checked={ackToolsets}
-                    onCheckedChange={(v) => setAckToolsets(v === true)}
-                    disabled={creating}
-                    style={{ marginTop: 2 }}
-                  />
-                  <Text size="2" style={{ color: 'var(--olive-12)', lineHeight: 1.45 }}>
-                    {t('agentBuilder.svcAcctAckToolsets')}
-                  </Text>
-                </label>
-                {!hideOrgAccess && (
-                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, cursor: 'pointer' }}>
-                    <Checkbox
-                      size="2"
-                      checked={ackOrg}
-                      onCheckedChange={(v) => setAckOrg(v === true)}
-                      disabled={creating}
-                      style={{ marginTop: 2 }}
-                    />
-                    <Text size="2" style={{ color: 'var(--olive-12)', lineHeight: 1.45 }}>
-                      {t('agentBuilder.svcAcctAckOrg')}
-                    </Text>
-                  </label>
-                )}
-              </Flex>
-              {!allAcknowledged ? (
-                <Text size="1" mt="2" style={{ color: 'var(--olive-11)', lineHeight: 1.4 }}>
-                  {isConverting
-                    ? t('agentBuilder.svcAcctCheckboxHintConvert')
-                    : t('agentBuilder.svcAcctCheckboxHintCreate')}
-                </Text>
-              ) : null}
-            </Box>
+            ) : null}
           </Flex>
-        </Box>
+        </Card>
 
-        <Box
-          style={{
-            flexShrink: 0,
-            paddingTop: 'var(--space-2)',
-            marginTop: 'var(--space-2)',
-            borderTop: '1px solid var(--olive-4)',
-          }}
-        >
-          <Flex gap="2" justify="end" wrap="wrap">
-            <Button type="button" variant="outline" color="gray" size="2" onClick={onClose} disabled={creating}>
-              {t('action.cancel')}
-            </Button>
-            <LoadingButton
-              type="button"
-              size="2"
-              color="jade"
-              onClick={() => void onConfirm()}
-              disabled={confirmDisabled && !creating}
-              loading={creating}
-              loadingLabel={busyLabel}
-            >
-              {confirmLabel}
-            </LoadingButton>
-          </Flex>
-        </Box>
-      </Dialog.Content>
-    </Dialog.Root>
+        {error ? (
+          <Notice tone="danger" role="alert">
+            {error}
+          </Notice>
+        ) : null}
+      </Flex>
+    </AppDialog>
   );
 }

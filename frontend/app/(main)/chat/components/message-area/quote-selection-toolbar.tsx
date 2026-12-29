@@ -155,7 +155,7 @@ export function QuoteSelectionLayer({ enabled, canQuote, children }: QuoteSelect
             top: at?.top ?? 0,
             left: at?.left ?? 0,
             transform: 'translateX(-50%)',
-            zIndex: 50,
+            zIndex: 'var(--z-panel)',
           }}
         />
       )}

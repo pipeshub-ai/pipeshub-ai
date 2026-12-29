@@ -48,8 +48,8 @@ describe('AnswerContent — wide tables scroll inside the message', () => {
   });
 
   it('puts the fullscreen view\'s scroll box in the scroll area too', async () => {
-    const { container } = renderAnswer(GFM_TABLE);
-    fireEvent.click(container.querySelector('button[title]')!);
+    renderAnswer(GFM_TABLE);
+    fireEvent.click(screen.getByRole('button', { name: 'Expand table' }));
     const dialog = await screen.findByRole('dialog');
     // In fullscreen the outer box owns the overflow; the table's own box grows to fit.
     const scroller = Array.from(dialog.querySelectorAll<HTMLElement>('div')).find(

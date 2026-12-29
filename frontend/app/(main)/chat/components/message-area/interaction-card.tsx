@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useMemo, useRef, useState } from 'react';
-import { Box, Button, Card, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -23,7 +25,6 @@ import {
   offersConversation,
   PausedLine,
   refusalKey,
-  TARGET,
   VISUALLY_HIDDEN,
   WhatWillBeSent,
 } from './approval-card';
@@ -34,6 +35,9 @@ import { DenyReasonForm, EffectCost } from './approval-effect';
 import { EditedReceipt } from './approval-edit';
 import { editedDestination } from '../../approval-edits';
 
+/** Buttons a person taps: 44 px (frontend guide), the primary one full width on a phone. */
+const TARGET: React.CSSProperties = { minHeight: 44 };
+
 /** Where a card stands in the reply (UXINT-2): the one call to action, waiting its turn, or decided. */
 export type InteractionState = 'active' | 'queued' | 'done';
 
@@ -41,7 +45,7 @@ type Tone = 'ok' | 'denied' | 'muted';
 const TONE: Record<Tone, { icon: string; color: string }> = {
   ok: { icon: 'check', color: 'var(--accent-11)' },
   denied: { icon: 'close', color: 'var(--red-11)' },
-  muted: { icon: 'remove', color: 'var(--slate-11)' },
+  muted: { icon: 'remove', color: 'var(--text-secondary)' },
 };
 
 /** One line where the card was: "✓ Allowed once by you", "✕ Denied by you · nothing was sent" (UXINT-2). */
@@ -49,7 +53,7 @@ export function InteractionReceipt({ tone, text, status }: { tone: Tone; text: s
   return (
     <Flex align="center" gap="1" data-testid="interaction-receipt" data-status={status} style={{ marginTop: 'var(--space-1)' }}>
       <MaterialIcon name={TONE[tone].icon} size={14} color={TONE[tone].color} />
-      <Text size="1" style={{ color: tone === 'denied' ? 'var(--red-11)' : 'var(--slate-11)' }}>
+      <Text size="1" style={{ color: tone === 'denied' ? 'var(--red-11)' : 'var(--text-secondary)' }}>
         {text}
       </Text>
     </Flex>
@@ -69,7 +73,7 @@ export function QueuedInteraction({ title }: { title: string }) {
         padding: 'var(--space-1) var(--space-2)',
       }}
     >
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {t('interaction.queued', { title })}
       </Text>
     </Box>
@@ -249,7 +253,7 @@ function ApprovalGroupCard({ group, active, onDecide, onDecideAll, authority, co
           </Text>
         ) : null}
         <Box
-          style={{ padding: 'var(--space-2)', borderRadius: 'var(--radius-2)', backgroundColor: 'var(--olive-3)', maxHeight: 360, overflow: 'auto' }}
+          style={{ padding: 'var(--space-2)', borderRadius: 'var(--radius-2)', backgroundColor: 'var(--fill-muted)', maxHeight: 360, overflow: 'auto' }}
         >
           <Text as="div" size="1" weight="bold" style={{ marginBottom: 'var(--space-1)' }}>
             {t('approvalCard.flow.willSend')}
@@ -265,16 +269,16 @@ function ApprovalGroupCard({ group, active, onDecide, onDecideAll, authority, co
                     isOpenApproval(item) ? (
                       <Flex gap="2">
                         {canDeny ? (
-                          <Button size="1" variant="soft" color="gray" disabled={item.status === 'sending'} style={TARGET} onClick={() => onDecide(item, 'denied')} aria-label={t('interaction.denyItem', { item: itemLine(item) })}>
+                          <Button intent="secondary" size="sm" disabled={item.status === 'sending'} style={TARGET} onClick={() => onDecide(item, 'denied')} aria-label={t('interaction.denyItem', { item: itemLine(item) })}>
                             {t('approvalCard.flow.deny')}
                           </Button>
                         ) : null}
                         {mayApprove(authority, item.reason) && notApprovableOf(authority, item) === undefined ? (
-                          <Button size="1" variant="soft" disabled={item.status === 'sending'} style={TARGET} onClick={() => onDecide(item, 'approved')} aria-label={t('interaction.allowItem', { item: itemLine(item) })}>
+                          <Button intent="accent" size="sm" disabled={item.status === 'sending'} style={TARGET} onClick={() => onDecide(item, 'approved')} aria-label={t('interaction.allowItem', { item: itemLine(item) })}>
                             {t('approvalCard.flow.allowOnce')}
                           </Button>
                         ) : notApprovableOf(authority, item) !== undefined ? (
-                          <Button size="1" variant="soft" disabled style={TARGET} aria-describedby={blockedId} data-testid="approval-allow-disabled" aria-label={t('interaction.allowItem', { item: itemLine(item) })}>
+                          <Button intent="accent" size="sm" disabled style={TARGET} aria-describedby={blockedId} data-testid="approval-allow-disabled" aria-label={t('interaction.allowItem', { item: itemLine(item) })}>
                             {t('approvalCard.flow.allowOnce')}
                           </Button>
                         ) : null}
@@ -288,7 +292,7 @@ function ApprovalGroupCard({ group, active, onDecide, onDecideAll, authority, co
             ))}
           </ol>
           {shown.length < listed.length ? (
-            <Button variant="ghost" size="1" onClick={() => setShowAll(true)} style={{ ...TARGET, marginTop: 'var(--space-1)' }}>
+            <Button intent="link" size="sm" onClick={() => setShowAll(true)} style={{ ...TARGET, marginTop: 'var(--space-1)' }}>
               {t('interaction.moreItems', { count: listed.length - shown.length })}
             </Button>
           ) : null}
@@ -322,16 +326,16 @@ function ApprovalGroupCard({ group, active, onDecide, onDecideAll, authority, co
           />
         ) : (
           <Flex gap="2" justify="end" wrap="wrap" direction={isMobile ? 'column-reverse' : 'row'}>
-            <Button variant="ghost" onClick={() => setReviewing((v) => !v)} aria-expanded={reviewing} style={TARGET} data-testid="review-each">
+            <Button intent="link" onClick={() => setReviewing((v) => !v)} aria-expanded={reviewing} style={TARGET} data-testid="review-each">
               {reviewing ? t('interaction.hideEach') : t('interaction.reviewEach')}
             </Button>
             {canDeny && !reviewing ? (
-              <Button variant="soft" color="gray" disabled={sending} onClick={() => setDenying(true)} style={TARGET}>
+              <Button intent="secondary" disabled={sending} onClick={() => setDenying(true)} style={TARGET}>
                 {t('interaction.denyAll', { count: open.length })}
               </Button>
             ) : null}
             {offerConversation && !reviewing ? (
-              <Button variant="soft" disabled={sending} onClick={() => decideAll('approved', 'conversation')} style={TARGET} data-testid="allow-conversation">
+              <Button intent="accent" disabled={sending} onClick={() => decideAll('approved', 'conversation')} style={TARGET} data-testid="allow-conversation">
                 {allowConversationText(t, grantDestination(items))}
               </Button>
             ) : null}

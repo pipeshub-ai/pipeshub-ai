@@ -3,12 +3,15 @@
 import { useId } from 'react';
 import { Link } from '@/lib/navigation';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex, Heading, Text } from '@radix-ui/themes';
-import { pagePaddingX } from '@/app/components/ui/responsive';
+import { Flex, Heading, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { ENTERPRISE_OVERVIEW_ROUTE, enterpriseContactUrl } from '@/lib/constants/enterprise';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SettingsPageContainer } from './settings-page-container';
+import { SettingsPageHeader } from './settings-page-header';
 import { EnterpriseGlimpse, type Glimpse } from './enterprise-glimpse';
 import { useEnterpriseAdminGate } from './use-enterprise-admin-gate';
 
@@ -55,28 +58,8 @@ export function EnterprisePlaceholderPage({
   }
 
   return (
-    <Flex
-      direction="column"
-      style={{
-        height: '100%',
-        width: '100%',
-        paddingInline: pagePaddingX(40),
-      }}
-    >
-      <Flex
-        direction="column"
-        gap="1"
-        style={{ paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP, paddingBottom: 24 }}
-      >
-        <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-          {title}
-        </Heading>
-        {subtitle && (
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {subtitle}
-          </Text>
-        )}
-      </Flex>
+    <SettingsPageContainer>
+      <SettingsPageHeader title={title} subtitle={subtitle} />
 
       <EnterpriseGlimpse glimpse={glimpse} height={isMobile ? 180 : 220} />
 
@@ -88,48 +71,23 @@ export function EnterprisePlaceholderPage({
         style={{
           position: 'relative',
           marginTop: isMobile ? -48 : -72,
-          padding: 'var(--space-6)',
-          paddingBottom: 'var(--space-9)',
+          paddingTop: 'var(--space-6)',
         }}
       >
-        {/* Decorative; the icon is a text ligature that screen readers would otherwise read out. */}
-        <Flex
-          aria-hidden="true"
-          align="center"
-          justify="center"
-          style={{
-            width: '64px',
-            height: '64px',
-            borderRadius: '9999px',
-            backgroundColor: 'var(--slate-3)',
-          }}
-        >
-          <MaterialIcon name="workspace_premium" size={28} color="var(--slate-11)" />
-        </Flex>
+        <IconTile icon="workspace_premium" tone="accent" size="lg" />
 
         <Flex direction="column" align="center" gap="2" style={{ maxWidth: '420px', textAlign: 'center' }}>
-          <Heading size="3" weight="medium" style={{ color: 'var(--slate-12)', textWrap: 'balance' }}>
+          <Heading size="3" weight="medium" style={{ color: 'var(--text-primary)', textWrap: 'balance' }}>
             {heading}
           </Heading>
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {message}
           </Text>
         </Flex>
 
         {benefits.length > 0 && (
-          <Flex
-            direction="column"
-            gap="3"
-            style={{
-              width: '100%',
-              maxWidth: '440px',
-              boxSizing: 'border-box',
-              padding: 'var(--space-4)',
-              border: '1px solid var(--gray-a5)',
-              borderRadius: 'var(--radius-3)',
-            }}
-          >
-            <Text id={benefitsTitleId} size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+          <Card style={{ width: '100%', maxWidth: 440 }}>
+            <Text id={benefitsTitleId} as="div" size="1" weight="medium" mb="3" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.enterprise.benefitsTitle')}
             </Text>
             <Flex asChild direction="column" gap="2">
@@ -140,7 +98,7 @@ export function EnterprisePlaceholderPage({
                       <span aria-hidden="true" style={{ display: 'inline-flex', flexShrink: 0, marginTop: 2 }}>
                         <MaterialIcon name="check" size={16} color="var(--accent-11)" />
                       </span>
-                      <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                      <Text size="2" style={{ color: 'var(--text-primary)' }}>
                         {benefit}
                       </Text>
                     </li>
@@ -148,11 +106,11 @@ export function EnterprisePlaceholderPage({
                 ))}
               </ul>
             </Flex>
-          </Flex>
+          </Card>
         )}
 
         <Flex align="center" justify="center" gap="3" wrap="wrap" style={{ marginTop: 'var(--space-2)' }}>
-          <Button asChild size="2" className="touch-hit">
+          <Button asChild>
             <a href={enterpriseContactUrl(feature)} target="_blank" rel="noopener noreferrer">
               {/* The icon is a text ligature; hide it so the link is named by its label alone. */}
               <span aria-hidden="true" style={{ display: 'inline-flex' }}>
@@ -161,7 +119,7 @@ export function EnterprisePlaceholderPage({
               {t('workspace.enterprise.contact')}
             </a>
           </Button>
-          <Button asChild size="2" variant="outline" color="gray" className="touch-hit">
+          <Button intent="secondary" asChild>
             <Link href={`${ENTERPRISE_OVERVIEW_ROUTE}/`}>{t('workspace.enterprise.seeWhatsInEnterprise')}</Link>
           </Button>
         </Flex>
@@ -169,11 +127,11 @@ export function EnterprisePlaceholderPage({
         {related.length > 0 && (
           <Flex asChild align="center" justify="center" gap="2" wrap="wrap" style={{ marginTop: 'var(--space-2)' }}>
             <nav aria-label={t('workspace.enterprise.relatedTitle')}>
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('workspace.enterprise.relatedTitle')}
               </Text>
               {related.map(({ label, href }) => (
-                <Button key={href} asChild size="1" variant="soft" color="gray" radius="full" className="touch-hit">
+                <Button intent="secondary" size="sm" key={href} asChild>
                   <Link href={href}>{label}</Link>
                 </Button>
               ))}
@@ -181,6 +139,6 @@ export function EnterprisePlaceholderPage({
           </Flex>
         )}
       </Flex>
-    </Flex>
+    </SettingsPageContainer>
   );
 }

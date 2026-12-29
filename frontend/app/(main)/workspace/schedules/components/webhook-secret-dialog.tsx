@@ -1,8 +1,14 @@
 'use client';
 
-import React, { useId, useState } from 'react';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Code, Dialog, Flex, Text, TextField } from '@radix-ui/themes';
+import { Box, Code, Dialog, Flex, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { CopyButton } from '@/app/components/ui/copy-button';
+import { Notice } from '@/app/components/ui/notice';
+import { CopyField, FormField, useCopyFailedToast } from '../../components';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 
 export const TRIGGER_TOKEN_HEADER = 'X-PipesHub-Trigger-Token';
@@ -44,109 +50,65 @@ export function WebhookSecretDialog({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const id = useId();
-  const [copied, setCopied] = useState<'url' | 'token' | 'example' | null>(null);
-
-  const copy = async (what: 'url' | 'token' | 'example', value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(what);
-    } catch {
-      setCopied(null);
-    }
-  };
+  const onCopied = useCopyFailedToast();
 
   const url = secret ? webhookUrl(secret.scheduleId) : '';
   const signed = secret?.kind === 'signature';
   const example = signed ? signingExample(url) : '';
 
   return (
-    <Dialog.Root
+    <AppDialog
       open={secret !== null}
       onOpenChange={(open) => {
-        if (!open) {
-          setCopied(null);
-          onClose();
-        }
+        if (!open) onClose();
       }}
+      title={t('schedules.webhook.title')}
+      width="lg"
+      aria-describedby="webhook-secret-once"
+      data-webhook-auth={secret?.kind}
+      footer={
+        <Dialog.Close>
+          <Button type="button">{t('schedules.webhook.done')}</Button>
+        </Dialog.Close>
+      }
     >
-      <Dialog.Content style={{ maxWidth: '40rem', minWidth: 0 }} aria-describedby={`${id}-once`} data-webhook-auth={secret?.kind}>
-        <Dialog.Title>{t('schedules.webhook.title')}</Dialog.Title>
-        {secret && (
-          <Flex direction="column" gap="3" style={{ minWidth: 0 }}>
-            <Text id={`${id}-once`} size="2" role="note" style={{ color: 'var(--amber-11)' }}>
-              {t(signed ? 'schedules.webhook.signedShownOnce' : 'schedules.webhook.shownOnce')}
-            </Text>
-            <Flex direction="column" gap="1">
-              <Text as="label" htmlFor={`${id}-url`} size="2" weight="medium">
-                {t('schedules.webhook.url')}
+      {secret && (
+        <Flex direction="column" gap="4" style={{ minWidth: 0 }}>
+          <Notice id="webhook-secret-once" tone="warning" role="note">
+            {t(signed ? 'schedules.webhook.signedShownOnce' : 'schedules.webhook.shownOnce')}
+          </Notice>
+          <FormField label={t('schedules.webhook.url')}>
+            <CopyField value={url} copyLabel={t('schedules.webhook.copyUrl')} />
+          </FormField>
+          <FormField label={t('schedules.webhook.secret')}>
+            <CopyField value={secret.value} copyLabel={t('schedules.webhook.copySecret')} />
+          </FormField>
+          {signed ? (
+            <Flex direction="column" gap="2" style={{ minWidth: 0 }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+                {t('schedules.webhook.signHowTo')}
               </Text>
-              <Flex gap="2">
-                <TextField.Root id={`${id}-url`} readOnly value={url} style={{ flex: 1, minWidth: 0 }} />
-                <Button type="button" variant="soft" onClick={() => void copy('url', url)}>
-                  {copied === 'url' ? t('schedules.webhook.copied') : t('schedules.webhook.copyUrl')}
-                </Button>
-              </Flex>
-            </Flex>
-            <Flex direction="column" gap="1">
-              <Text as="label" htmlFor={`${id}-token`} size="2" weight="medium">
-                {t('schedules.webhook.secret')}
-              </Text>
-              <Flex gap="2">
-                <TextField.Root
-                  id={`${id}-token`}
-                  readOnly
-                  value={secret.value}
-                  autoComplete="off"
-                  style={{ flex: 1, fontFamily: 'monospace' }}
-                />
-                <Button type="button" variant="soft" onClick={() => void copy('token', secret.value)}>
-                  {copied === 'token' ? t('schedules.webhook.copied') : t('schedules.webhook.copySecret')}
-                </Button>
-              </Flex>
-            </Flex>
-            {signed ? (
-              <Flex direction="column" gap="2" style={{ minWidth: 0 }}>
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                  {t('schedules.webhook.signHowTo')}
-                </Text>
+              <Card padding="sm" surface="subtle" style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--space-2)' }}>
                 <Box
                   role="region"
+                  tabIndex={0}
                   aria-label={t('schedules.webhook.example')}
-                  style={{
-                    background: 'var(--olive-2)',
-                    border: '1px solid var(--olive-5)',
-                    borderRadius: 'var(--radius-2)',
-                    padding: 'var(--space-2) var(--space-3)',
-                    overflowX: 'auto',
-                    // Zero width with a full minimum: the example scrolls instead of widening the dialog past a phone.
-                    width: 0,
-                    minWidth: '100%',
-                  }}
+                  style={{ flex: 1, minWidth: 0, overflowX: 'auto' }}
                 >
-                  <pre style={{ margin: 0, fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre', fontFamily: 'var(--code-font-family, monospace)' }}>
+                  <pre style={{ margin: 0, fontSize: 'var(--font-size-1)', lineHeight: 1.5, whiteSpace: 'pre', fontFamily: 'var(--code-font-family)' }}>
                     {example}
                   </pre>
                 </Box>
-                <Flex>
-                  <Button type="button" variant="soft" onClick={() => void copy('example', example)}>
-                    {copied === 'example' ? t('schedules.webhook.copied') : t('schedules.webhook.copyExample')}
-                  </Button>
-                </Flex>
-              </Flex>
-            ) : (
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                {t('schedules.webhook.howTo')} <Code>{TRIGGER_TOKEN_HEADER}</Code>
-              </Text>
-            )}
-            <Flex justify="end">
-              <Dialog.Close>
-                <Button type="button">{t('schedules.webhook.done')}</Button>
-              </Dialog.Close>
+                <CopyButton type="button" text={example} label={t('schedules.webhook.copyExample')} onCopied={onCopied} />
+              </Card>
             </Flex>
-          </Flex>
-        )}
-      </Dialog.Content>
-    </Dialog.Root>
+          ) : (
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+              {t('schedules.webhook.howTo')} <Code>{TRIGGER_TOKEN_HEADER}</Code>
+            </Text>
+          )}
+        </Flex>
+      )}
+    </AppDialog>
   );
 }

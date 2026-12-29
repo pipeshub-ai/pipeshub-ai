@@ -3,7 +3,9 @@
 import React from 'react';
 import { Box, Flex } from '@radix-ui/themes';
 import { ShimmerBar, SrLabel } from '@/app/components/data-display/page-skeletons';
+import { Card } from '@/app/components/ui/card';
 import { SettingsPageContainer } from './settings-page-container';
+import { SettingsItem, SettingsSection } from './settings-section';
 
 /**
  * Loading placeholders for the settings pages. Each one repeats the page's own layout (the same
@@ -65,112 +67,51 @@ export function PageHeaderSkeleton({
   );
 }
 
-type SectionTone = 'slate' | 'olive';
-
-const TONES: Record<SectionTone, { border: string; bg: string; rowBorder: string; rowBg: string; radius: string }> = {
-  slate: {
-    border: 'var(--slate-5)',
-    bg: 'var(--slate-2)',
-    rowBorder: 'var(--slate-4)',
-    rowBg: 'var(--slate-1)',
-    radius: 'var(--radius-2)',
-  },
-  olive: {
-    border: 'var(--olive-3)',
-    bg: 'var(--olive-2)',
-    rowBorder: 'var(--olive-3)',
-    rowBg: 'transparent',
-    radius: 'var(--radius-1)',
-  },
-};
-
-/** A framed list: header (title 16/24 + description 12/16) over a column of rows. */
+/** A `SettingsSection` that lists things. */
 function ListSection({
-  tone,
   titleW,
   descW,
-  divider,
-  listPaddingTop = 12,
-  mb = 20,
+  mb = 24,
   rows,
   children,
 }: {
-  tone: SectionTone;
   titleW: string | number;
   descW: string | number;
-  /** `slate` sections draw a rule under the header; `olive` ones inset it. */
-  divider?: 'full' | 'inset';
-  listPaddingTop?: number;
   mb?: number;
-  rows?: number;
+  rows: number;
   children: (index: number) => React.ReactNode;
 }) {
-  const t = TONES[tone];
   return (
-    <Flex
-      direction="column"
-      style={{
-        border: `1px solid ${t.border}`,
-        borderRadius: t.radius,
-        background: t.bg,
-        marginBottom: mb,
-      }}
-    >
-      <Box style={{ padding: '14px 16px', borderBottom: divider === 'full' ? `1px solid ${t.border}` : undefined }}>
-        <Line w={titleW} lh={24} />
-        <Line w={descW} lh={16} mt={2} delay={50} />
-      </Box>
-      {divider === 'inset' ? (
-        <Box px="4">
-          <Box style={{ height: 1, background: t.border }} />
-        </Box>
-      ) : null}
-      <Flex direction="column" gap="2" style={{ padding: `${listPaddingTop}px 14px 12px` }}>
-        {Array.from({ length: rows ?? 0 }).map((_, i) => (
+    <Box style={{ marginBottom: mb }}>
+      <SettingsSection gap="2" title={<Line w={titleW} lh={24} />} description={<Line w={descW} lh={16} delay={50} />}>
+        {Array.from({ length: rows }).map((_, i) => (
           <React.Fragment key={i}>{children(i)}</React.Fragment>
         ))}
-      </Flex>
-    </Flex>
+      </SettingsSection>
+    </Box>
   );
 }
 
-/** A row of a service/provider list: icon tile, name + description, and a trailing control. */
+/** A `SettingsItem`: icon tile, name and description, and a trailing control. */
 function ProviderRow({
-  tone,
-  tile,
-  padding = '12px 14px',
   index,
   trailing,
   nameW,
   descW,
 }: {
-  tone: SectionTone;
-  tile: number;
-  padding?: string;
   index: number;
   trailing: React.ReactNode;
   nameW: string;
   descW: string;
 }) {
-  const t = TONES[tone];
   return (
-    <Flex
-      align="center"
-      gap="3"
-      style={{
-        padding,
-        border: `1px solid ${t.rowBorder}`,
-        borderRadius: t.radius,
-        backgroundColor: t.rowBg,
-      }}
+    <SettingsItem
+      icon={<ShimmerBar width={32} height={32} radius="var(--radius-2)" delay={index * 60} />}
+      title={<Line w={nameW} lh={20} delay={index * 60 + 30} />}
+      description={<Line w={descW} lh={16} delay={index * 60 + 60} />}
     >
-      <ShimmerBar width={tile} height={tile} radius="var(--radius-2)" delay={index * 60} />
-      <Box style={{ flex: 1, minWidth: 0 }}>
-        <Line w={nameW} lh={20} delay={index * 60 + 30} />
-        <Line w={descW} lh={16} mt={2} delay={index * 60 + 60} />
-      </Box>
       {trailing}
-    </Flex>
+    </SettingsItem>
   );
 }
 
@@ -187,16 +128,12 @@ export function ServicesSkeleton({ label }: { label?: string }) {
         {[5, 4].map((rows, s) => (
           <ListSection
             key={s}
-            tone="slate"
-            divider="full"
             titleW={s === 0 ? 180 : 168}
             descW={s === 0 ? 300 : 360}
             rows={rows}
           >
             {(i) => (
               <ProviderRow
-                tone="slate"
-                tile={36}
                 index={i}
                 nameW={NAME_W[i % NAME_W.length]}
                 descW={DESC_W[i % DESC_W.length]}
@@ -218,17 +155,12 @@ export function WebSearchSkeleton({ label }: { label?: string }) {
       <SettingsPageContainer>
         <PageHeaderSkeleton titleW={120} descW="52%" />
         <ListSection
-          tone="olive"
-          divider="inset"
           titleW={190}
           descW={340}
           rows={9}
-          mb={24}
         >
           {(i) => (
             <ProviderRow
-              tone="olive"
-              tile={64}
               index={i}
               nameW={NAME_W[i % NAME_W.length]}
               descW={DESC_W[i % DESC_W.length]}
@@ -241,11 +173,9 @@ export function WebSearchSkeleton({ label }: { label?: string }) {
             />
           )}
         </ListSection>
-        <ListSection tone="olive" divider="inset" titleW={80} descW={380} rows={1} mb={0}>
+        <ListSection titleW={80} descW={380} rows={1} mb={0}>
           {(i) => (
             <ProviderRow
-              tone="olive"
-              tile={44}
               index={i}
               nameW="20%"
               descW="52%"
@@ -264,22 +194,20 @@ export function AuthenticationSkeleton({ label }: { label?: string }) {
   return (
     <Status label={label}>
       <SettingsPageContainer>
-        <PageHeaderSkeleton titleW={150} descW="42%" mb={32} />
-        <ListSection tone="olive" divider="inset" titleW={200} descW={420} rows={5} listPaddingTop={44} mb={16}>
+        <PageHeaderSkeleton titleW={150} descW="42%" />
+        <ListSection titleW={200} descW={420} rows={5}>
           {(i) =>
             i === 4 ? (
               <ShimmerBar width="100%" height={66} radius="var(--radius-3)" delay={280} />
             ) : (
-            <ProviderRow
-              tone="olive"
-              tile={36}
-              padding="12px 16px"
-              index={i}
-              nameW={NAME_W[(i + 2) % NAME_W.length]}
-              descW={DESC_W[(i + 1) % DESC_W.length]}
-              trailing={<ShimmerBar width={35} height={20} radius="var(--radius-4)" delay={i * 60 + 90} />}
-            />
-            )}
+              <ProviderRow
+                index={i}
+                nameW={NAME_W[(i + 2) % NAME_W.length]}
+                descW={DESC_W[(i + 1) % DESC_W.length]}
+                trailing={<ShimmerBar width={35} height={20} radius="var(--radius-4)" delay={i * 60 + 90} />}
+              />
+            )
+          }
         </ListSection>
       </SettingsPageContainer>
     </Status>
@@ -292,12 +220,10 @@ export function MailSkeleton({ label }: { label?: string }) {
   return (
     <Status label={label}>
       <SettingsPageContainer>
-        <PageHeaderSkeleton titleW={64} descW="40%" mb={32} />
-        <ListSection tone="olive" divider="inset" titleW={160} descW={330} rows={1} mb={0}>
+        <PageHeaderSkeleton titleW={64} descW="40%" />
+        <ListSection titleW={160} descW={330} rows={1} mb={0}>
           {(i) => (
             <ProviderRow
-              tone="olive"
-              tile={36}
               index={i}
               nameW="12%"
               descW="44%"
@@ -317,9 +243,9 @@ export function MailSkeleton({ label }: { label?: string }) {
 
 // ── Form pages (General, Profile, Labs, MCP access, Prompts) ────────────────
 
-/** The shared `SettingsSection` frame (olive card, 16px padding, 24/16 header, divider). */
+/** The shared `SettingsSection` frame. */
 export function FormSection({
-  titleW,
+  titleW = 140,
   descW,
   children,
   mb = 24,
@@ -333,29 +259,12 @@ export function FormSection({
 }) {
   return (
     <Box style={{ marginBottom: mb }}>
-      <Flex
-        direction="column"
-        gap="4"
-        style={{
-          border: '1px solid var(--olive-3)',
-          borderRadius: 'var(--radius-1)',
-          padding: 'var(--space-4)',
-          background: 'var(--olive-2)',
-        }}
+      <SettingsSection
+        title={header && <Line w={titleW} lh={24} />}
+        description={descW && <Line w={descW} lh={16} delay={50} />}
       >
-        {header ? (
-          <>
-            <Flex direction="column" gap="1">
-              <Line w={titleW ?? 140} lh={24} />
-              {descW ? <Line w={descW} lh={16} delay={50} /> : null}
-            </Flex>
-            <Box style={{ height: 1, backgroundColor: 'var(--gray-5)', width: '100%' }} />
-          </>
-        ) : null}
-        <Flex direction="column" gap="5">
-          {children}
-        </Flex>
-      </Flex>
+        {children}
+      </SettingsSection>
     </Box>
   );
 }
@@ -412,7 +321,7 @@ export function GeneralSkeleton({ label }: { label?: string }) {
   return (
     <Status label={label}>
       <SettingsPageContainer>
-        <PageHeaderSkeleton titleW={92} descW="30%" mb={32} />
+        <PageHeaderSkeleton titleW={92} descW="30%" />
         <FormSection titleW={130}>
           <FormRow nameW="12%" descW="40%" control={<Avatar />} />
           {[0, 1, 2].map((i) => (
@@ -438,7 +347,7 @@ export function ProfileSkeleton({ label }: { label?: string }) {
   return (
     <Status label={label}>
       <SettingsPageContainer>
-        <PageHeaderSkeleton titleW={72} descW="32%" mb={32} />
+        <PageHeaderSkeleton titleW={72} descW="32%" />
         <FormSection titleW={72}>
           <FormRow nameW="26%" descW="46%" control={<Avatar />} />
           {[0, 1, 2].map((i) => (
@@ -468,7 +377,7 @@ export function LabsSkeleton({ label }: { label?: string }) {
   return (
     <Status label={label}>
       <SettingsPageContainer>
-        <PageHeaderSkeleton titleW={64} descW="30%" mb={32} />
+        <PageHeaderSkeleton titleW={64} descW="30%" />
         <FormSection header={false}>
           <FormRow
             nameW="30%"
@@ -488,9 +397,9 @@ export function LabsSkeleton({ label }: { label?: string }) {
               control={<SwitchBar delay={i * 60} />}
             />
           ))}
-          <ShimmerBar width="100%" height={66} radius="var(--radius-1)" delay={500} />
+          <ShimmerBar width="100%" height={66} radius="var(--radius-4)" delay={500} />
         </FormSection>
-        <ShimmerBar width="100%" height={74} radius="var(--radius-1)" delay={560} />
+        <ShimmerBar width="100%" height={74} radius="var(--radius-4)" delay={560} />
       </SettingsPageContainer>
     </Status>
   );
@@ -500,7 +409,7 @@ export function McpAccessSkeleton({ label }: { label?: string }) {
   return (
     <Status label={label}>
       <SettingsPageContainer>
-        <PageHeaderSkeleton titleW={118} descW="50%" mb={32} />
+        <PageHeaderSkeleton titleW={118} descW="50%" />
         <FormSection titleW={170} descW={430}>
           <Box>
             <Line w={90} lh={16} />
@@ -536,25 +445,16 @@ export function McpAccessSkeleton({ label }: { label?: string }) {
         </Flex>
         <Flex direction="column" gap="3" style={{ marginTop: 24 }}>
           {Array.from({ length: 7 }).map((_, i) => (
-            <Flex
-              key={i}
-              align="center"
-              gap="3"
-              style={{
-                height: 74,
-                padding: '0 16px',
-                border: '1px solid var(--olive-3)',
-                borderRadius: 'var(--radius-1)',
-                background: 'var(--olive-2)',
-              }}
-            >
-              <ShimmerBar width={20} height={20} radius="var(--radius-1)" delay={i * 50} />
-              <Box style={{ flex: 1 }}>
-                <Line w={['20%', '24%', '22%', '18%', '26%', '21%', '19%'][i]} lh={20} delay={i * 50 + 30} />
-                <Line w={['46%', '52%', '40%', '58%', '44%', '50%', '38%'][i]} lh={16} mt={2} delay={i * 50 + 60} />
-              </Box>
-              <ShimmerBar width={28} height={16} radius="999px" delay={i * 50 + 90} />
-            </Flex>
+            <Card key={i} padding="sm">
+              <Flex align="center" gap="3">
+                <ShimmerBar width={20} height={20} radius="var(--radius-2)" delay={i * 50} />
+                <Box style={{ flex: 1 }}>
+                  <Line w={['20%', '24%', '22%', '18%', '26%', '21%', '19%'][i]} lh={20} delay={i * 50 + 30} />
+                  <Line w={['46%', '52%', '40%', '58%', '44%', '50%', '38%'][i]} lh={16} mt={2} delay={i * 50 + 60} />
+                </Box>
+                <ShimmerBar width={28} height={16} radius="999px" delay={i * 50 + 90} />
+              </Flex>
+            </Card>
           ))}
         </Flex>
       </SettingsPageContainer>
@@ -566,8 +466,8 @@ export function PromptsSkeleton({ label }: { label?: string }) {
   return (
     <Status label={label}>
       <SettingsPageContainer>
-        <PageHeaderSkeleton titleW={90} descW="40%" descLines={2} mb={32} />
-        <ShimmerBar width="100%" height={56} radius="var(--radius-1)" style={{ marginBottom: 20 }} />
+        <PageHeaderSkeleton titleW={90} descW="40%" descLines={2} />
+        <ShimmerBar width="100%" height={56} radius="var(--radius-4)" style={{ marginBottom: 20 }} />
         <FormSection titleW={90} descW={520}>
           <Flex align="center" justify="between" style={{ height: 36 }}>
             <Line w={160} lh={20} />
@@ -575,7 +475,7 @@ export function PromptsSkeleton({ label }: { label?: string }) {
           </Flex>
           <ShimmerBar width="100%" height={132} radius="var(--radius-2)" delay={100} />
         </FormSection>
-        <ShimmerBar width="100%" height={70} radius="var(--radius-1)" delay={160} />
+        <ShimmerBar width="100%" height={70} radius="var(--radius-4)" delay={160} />
       </SettingsPageContainer>
     </Status>
   );
@@ -585,7 +485,7 @@ export function StorageSkeleton({ label }: { label?: string }) {
   return (
     <Status label={label}>
       <SettingsPageContainer>
-        <PageHeaderSkeleton titleW={80} descW="36%" mb={32} />
+        <PageHeaderSkeleton titleW={80} descW="36%" />
         <FormSection titleW={130}>
           {[0, 1, 2].map((i) => (
             <FormRow key={i} index={i} nameW={['14%', '18%', '16%'][i]} descW={['30%', '26%', '34%'][i]} />

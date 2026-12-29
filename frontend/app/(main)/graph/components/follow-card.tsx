@@ -1,24 +1,21 @@
 'use client';
 
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
-import { Card } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { Card } from '@/app/components/ui/card';
 import type { GraphEngine } from '../engine/types';
 import type { NodeId } from '../types';
 
-type Where = 'right' | 'below';
-
 /**
- * A card tied to a node: it is placed beside (or under) the node's disc and moved on every frame the engine draws, so it
+ * A card tied to a node: it is placed beside the node's disc and moved on every frame the engine draws, so it
  * follows a drag, the zoom, a pan and a layout settling. `from` (the pointer) is only where it starts. Near the edge of
  * the picture it switches side; when the node is out of view it hides.
  */
-export function FollowCard({ id, getEngine, from, where = 'right', interactive = false, role, children }: {
+export function FollowCard({ id, getEngine, from, role, children }: {
   id: NodeId;
-  getEngine: () => GraphEngine | null;
+  getEngine: () => Pick<GraphEngine, 'screenPosition' | 'onFrame'> | null;
   from?: { x: number; y: number };
-  where?: Where;
-  interactive?: boolean;
   role?: string;
   children: ReactNode;
 }) {
@@ -42,33 +39,26 @@ export function FollowCard({ id, getEngine, from, where = 'right', interactive =
       const sized = width > 0 && height > 0;
       el.style.visibility = sized && (at.x < -at.r || at.y < -at.r || at.x > width + at.r || at.y > height + at.r) ? 'hidden' : 'visible';
       const gap = at.r + 10;
-      let left: number;
-      let top: number;
-      if (where === 'below') {
-        left = Math.max(8, Math.min(at.x - w / 2, width - w - 8));
-        top = Math.min(at.y + gap, height - h - 8);
-      } else {
-        left = at.x + gap;
-        if (left + w > width - 8) left = Math.max(8, at.x - gap - w);
-        top = Math.max(8, Math.min(at.y - h / 2, height - h - 8));
-      }
-      el.style.transform = `translate(${Math.round(left)}px, ${Math.round(Math.max(8, top))}px)`;
+      let left = at.x + gap;
+      if (left + w > width - 8) left = Math.max(8, at.x - gap - w);
+      const top = Math.max(8, Math.min(at.y - h / 2, height - h - 8));
+      el.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
     };
     place();
     return engine?.onFrame?.(place);
-  }, [getEngine, id, from?.x, from?.y, where]);
+  }, [getEngine, id, from?.x, from?.y]);
   return (
     <Card
       ref={ref}
-      size="1"
+      padding="none"
       role={role}
       style={{
         // No transform here: the layout effect owns it, and a re-render must not put the card back at the pointer.
-        position: 'absolute', left: 0, top: 0, zIndex: interactive ? 5 : 4, visibility: 'hidden',
-        pointerEvents: interactive ? 'auto' : 'none', maxWidth: 280, boxShadow: 'var(--shadow-3)', padding: '8px 10px',
+        position: 'absolute', left: 0, top: 0, zIndex: 4, visibility: 'hidden',
+        pointerEvents: 'none', maxWidth: 280, boxShadow: 'var(--shadow-3)',
       }}
     >
-      {children}
+      <Flex direction="column" gap="1" px="3" py="2">{children}</Flex>
     </Card>
   );
 }

@@ -1,16 +1,13 @@
 'use client';
 
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, Button } from '@radix-ui/themes';
-import { ConnectorIcon, MaterialIcon } from '@/app/components/ui';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { ConnectorIcon } from '@/app/components/ui';
+import { CatalogCard } from '@/app/(main)/workspace/components/catalog-card';
 import { PermissionLockIcon } from '@/config';
 import type { Connector } from '../types';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-
-// ========================================
-// Props
-// ========================================
 
 interface ConnectorCardProps {
   connector: Connector;
@@ -33,10 +30,6 @@ interface ConnectorCardProps {
   setupPermissionDenied?: boolean;
 }
 
-// ========================================
-// ConnectorCard
-// ========================================
-
 export function ConnectorCard({
   connector,
   variant,
@@ -47,234 +40,67 @@ export function ConnectorCard({
   onCardClick,
   setupPermissionDenied = false,
 }: ConnectorCardProps) {
-  const [isHovered, setIsHovered] = useState(false);
+  const { t } = useTranslation();
+  const isActive = variant === 'active';
 
   return (
-    <Flex
-      direction="column"
+    <CatalogCard
       data-testid={`connector-card-${connector.type}`}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      onClick={() => {
-        // For active connectors, clicking the card body navigates to type page
-        if (variant === 'active' && onCardClick) {
-          onCardClick(connector);
-        }
-      }}
-      style={{
-        width: '100%',
-        backgroundColor: isHovered ? 'var(--olive-3)' : 'var(--olive-2)',
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-1)',
-        padding: 12,
-        gap: 24,
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
-      }}
-    >
-      {/* ── Top section: icon + text ── */}
-      <Flex direction="column" gap="3" style={{ width: '100%', flex: 1 }}>
-        {/* Icon container */}
-        <Flex
-          align="center"
-          justify="center"
-          style={{
-            width: 32,
-            height: 32,
-            padding: 8,
-            backgroundColor: 'var(--gray-a2)',
-            borderRadius: 'var(--radius-1)',
-            flexShrink: 0,
-          }}
-        >
-          <ConnectorIcon type={connector.type} size={16} />
-        </Flex>
-
-        {/* Title + description */}
-        <Flex direction="column" gap="1" style={{ width: '100%' }}>
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-            {connector.name}
-          </Text>
-          <Text
-            size="2"
-            style={{
-              color: 'var(--gray-11)',
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
+      logo={<ConnectorIcon type={connector.type} size={18} />}
+      title={connector.name}
+      description={connector.appDescription}
+      onOpen={isActive && onCardClick ? () => onCardClick(connector) : undefined}
+      status={
+        isActive && (
+          <>
+            {activeInstanceCount > 0 && (
+              <Badge tone="success" dot>
+                {activeInstanceCount === 1
+                  ? t('workspace.actions.card.activeOne')
+                  : t('workspace.actions.card.activeMany', { count: activeInstanceCount })}
+              </Badge>
+            )}
+            {inactiveInstanceCount > 0 && (
+              <Badge tone="warning" dot>
+                {inactiveInstanceCount === 1
+                  ? t('workspace.actions.card.inactiveOne')
+                  : t('workspace.actions.card.inactiveMany', { count: inactiveInstanceCount })}
+              </Badge>
+            )}
+          </>
+        )
+      }
+      action={
+        isActive ? (
+          <IconButton
+            type="button"
+            intent="secondary"
+            icon="add"
+            tooltip
+            data-testid="connector-add-instance"
+            aria-label={t('workspace.connectors.addInstance')}
+            onClick={(e) => {
+              e.stopPropagation();
+              (onAddInstance ?? onSetup)?.(connector);
+            }}
+          />
+        ) : (
+          <Button
+            type="button"
+            intent="secondary"
+            size="sm"
+            icon="add"
+            data-testid="connector-setup"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!setupPermissionDenied) onSetup?.(connector);
             }}
           >
-            {connector.appDescription}
-          </Text>
-        </Flex>
-      </Flex>
-
-      {/* ── Bottom action ── */}
-      {variant === 'registry' ? (
-        <SetupButton
-          permissionDenied={setupPermissionDenied}
-          onClick={() => onSetup?.(connector)}
-        />
-      ) : (
-        <ActiveInstanceBar
-          activeCount={activeInstanceCount}
-          inactiveCount={inactiveInstanceCount}
-          onAdd={() => {
-            if (onAddInstance) {
-              onAddInstance(connector);
-            } else {
-              onSetup?.(connector);
-            }
-          }}
-          onBadgeClick={() => onCardClick?.(connector)}
-        />
-      )}
-    </Flex>
-  );
-}
-
-// ========================================
-// Sub-components
-// ========================================
-
-/** "+ Setup" button for registry / unconfigured connectors. */
-function SetupButton({
-  onClick,
-  permissionDenied = false,
-}: {
-  onClick?: () => void;
-  permissionDenied?: boolean;
-}) {
-  const isMobile = useIsMobile();
-  const { t } = useTranslation();
-
-  return (
-    <Button
-      type="button"
-      size="2"
-      variant="soft"
-      color="gray"
-      data-testid="connector-setup"
-      onClick={(e) => {
-        e.stopPropagation();
-        if (permissionDenied) return;
-        onClick?.();
-      }}
-      style={{ width: '100%', height: isMobile ? 44 : undefined, cursor: permissionDenied ? 'not-allowed' : undefined }}
-    >
-      <MaterialIcon name="add" size={16} color="currentColor" />
-      {t('workspace.actions.cta.setup')}
-      {permissionDenied && <PermissionLockIcon />}
-    </Button>
-  );
-}
-
-/** Instance badge bar: shows active (green) and/or inactive (amber) pills + "+" add button. */
-function ActiveInstanceBar({
-  activeCount,
-  inactiveCount,
-  onAdd,
-  onBadgeClick,
-}: {
-  activeCount: number;
-  inactiveCount: number;
-  onAdd?: () => void;
-  onBadgeClick?: () => void;
-}) {
-  const isMobile = useIsMobile();
-  const [isAddHovered, setIsAddHovered] = useState(false);
-  const { t } = useTranslation();
-
-  const handleBadgeClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    onBadgeClick?.();
-  };
-
-  return (
-    <Flex align="center" gap="2" style={{ width: '100%', overflow: 'hidden' }}>
-      {/* Scrollable pills container */}
-      <Flex
-        align="center"
-        gap="2"
-        className="no-scrollbar"
-        style={{ flex: 1, overflowX: 'auto', minWidth: 0 }}
-      >
-        {/* Active pill */}
-        {activeCount > 0 && (
-          <Flex
-            align="center"
-            justify="center"
-            onClick={handleBadgeClick}
-            style={{
-              // Pills share the row equally and never shrink below their label (the row scrolls instead)
-              flex: '1 0 0', minWidth: 'max-content',
-              height: isMobile ? 44 : 32, // same as the Set up and + buttons beside it
-              borderRadius: 'var(--radius-2)',
-              backgroundColor: 'var(--green-a3)',
-              padding: '0 8px',
-              cursor: 'pointer',
-            }}
-          >
-            <Text size="1" weight="medium" style={{ color: 'var(--green-a11)', whiteSpace: 'nowrap' }}>
-              {activeCount === 1 ? t('workspace.actions.card.activeOne') : t('workspace.actions.card.activeMany', { count: activeCount })}
-            </Text>
-          </Flex>
-        )}
-
-        {/* Inactive pill */}
-        {inactiveCount > 0 && (
-          <Flex
-            align="center"
-            justify="center"
-            onClick={handleBadgeClick}
-            style={{
-              // Pills share the row equally and never shrink below their label (the row scrolls instead)
-              flex: '1 0 0', minWidth: 'max-content',
-              height: isMobile ? 44 : 32, // same as the Set up and + buttons beside it
-              borderRadius: 'var(--radius-2)',
-              backgroundColor: 'var(--amber-a3)',
-              padding: '0 8px',
-              cursor: 'pointer',
-            }}
-          >
-            <Text size="1" weight="medium" style={{ color: 'var(--amber-a11)', whiteSpace: 'nowrap' }}>
-              {inactiveCount === 1 ? t('workspace.actions.card.inactiveOne') : t('workspace.actions.card.inactiveMany', { count: inactiveCount })}
-            </Text>
-          </Flex>
-        )}
-      </Flex>
-
-      {/* Add button */}
-      <button
-        type="button"
-        data-testid="connector-add-instance"
-        aria-label={t('workspace.connectors.addInstance')}
-        onClick={(e) => {
-          e.stopPropagation();
-          onAdd?.();
-        }}
-        onMouseEnter={() => setIsAddHovered(true)}
-        onMouseLeave={() => setIsAddHovered(false)}
-        style={{
-          appearance: 'none',
-          margin: 0,
-          padding: 0,
-          border: 'none',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: isMobile ? 44 : 32,
-          height: isMobile ? 44 : 32,
-          borderRadius: 'var(--radius-2)',
-          backgroundColor: isAddHovered ? 'var(--gray-a4)' : 'var(--gray-a3)',
-          cursor: 'pointer',
-          flexShrink: 0,
-          transition: 'background-color 150ms ease',
-        }}
-      >
-        <MaterialIcon name="add" size={16} color="var(--gray-11)" />
-      </button>
-    </Flex>
+            {t('workspace.actions.cta.setup')}
+            {setupPermissionDenied && <PermissionLockIcon />}
+          </Button>
+        )
+      }
+    />
   );
 }

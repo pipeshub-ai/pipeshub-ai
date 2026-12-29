@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useId, useMemo } from 'react';
-import { Button, Flex, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Flex, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -21,10 +22,7 @@ function fillComposer(text: string): void {
 function Chip({ icon, label, describedBy, onClick }: { icon: string; label: string; describedBy?: string; onClick: () => void }) {
   return (
     <Button
-      variant="outline"
-      color="gray"
-      size="2"
-      radius="full"
+      intent="secondary"
       onClick={onClick}
       aria-describedby={describedBy}
       data-testid="followup-chip"
@@ -38,11 +36,10 @@ function Chip({ icon, label, describedBy, onClick }: { icon: string; label: stri
         whiteSpace: 'normal',
         overflowWrap: 'anywhere',
         textAlign: 'left',
-        cursor: 'pointer',
       }}
     >
       <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-        <MaterialIcon name={icon} size={16} color="var(--gray-11)" />
+        <MaterialIcon name={icon} size={16} color="var(--text-secondary)" />
       </span>
       {label}
     </Button>

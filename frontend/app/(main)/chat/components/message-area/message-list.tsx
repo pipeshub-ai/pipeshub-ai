@@ -2,7 +2,8 @@
 
 import React, { useEffect, useLayoutEffect, useRef, useMemo, useCallback, useState } from 'react';
 import { useAui, useAuiState } from '@assistant-ui/react';
-import { Flex, Box, Button, VisuallyHidden } from '@radix-ui/themes';
+import { Flex, Box, VisuallyHidden } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { ChatResponse } from './chat-response';
 import { FollowupChips } from './followup-chips';
@@ -1873,19 +1874,17 @@ export function MessageList({
               <Flex
                 align="center"
                 justify="center"
+                aria-busy={isLoadingOlder}
                 style={{ height: 'var(--space-9)', flexShrink: 0, overflowAnchor: 'none' }}
               >
                 <VisuallyHidden aria-live="polite">
                   {olderPageFailed ? t('chat.loadOlderMessagesFailed') : ''}
                 </VisuallyHidden>
                 <Button
+                  intent="quiet"
                   type="button"
-                  variant="ghost"
-                  color="gray"
-                  size="2"
                   className="touch-size"
                   aria-label={t('chat.loadOlderMessages')}
-                  aria-busy={isLoadingOlder}
                   aria-disabled={isLoadingOlder || isStreaming || undefined}
                   onFocus={() => { olderButtonFocusedRef.current = true; }}
                   onBlur={() => { olderButtonFocusedRef.current = false; }}

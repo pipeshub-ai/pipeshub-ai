@@ -4,6 +4,7 @@ import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useLayo
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { ChatApi, type KnowledgeBaseForChat, type ListCollectionsForChatResult } from '@/chat/api';
 import { useChatStore } from '@/chat/store';
 import { useAuthStore } from '@/config';
@@ -798,8 +799,8 @@ function ItemRow({
             border: 'none',
             padding: 0,
             borderRadius: 'var(--radius-1)',
-            background: active ? 'var(--olive-5)' : 'transparent',
-            color: active ? 'var(--slate-12)' : 'var(--slate-11)',
+            background: active ? 'var(--fill-active)' : 'transparent',
+            color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
             cursor: 'pointer',
           }}
         >
@@ -859,7 +860,7 @@ function MoreRow({
 function Note({ children, tone = 'muted', action }: { children: React.ReactNode; tone?: 'muted' | 'error'; action?: React.ReactNode }) {
   return (
     <Flex align="center" gap="2" role={tone === 'error' ? 'alert' : 'status'} style={{ minHeight: ROW_HEIGHT, padding: '0 10px' }}>
-      <Text size="2" style={{ color: tone === 'error' ? 'var(--red-11)' : 'var(--slate-11)' }}>
+      <Text size="2" style={{ color: tone === 'error' ? 'var(--red-11)' : 'var(--text-secondary)' }}>
         {children}
       </Text>
       {action}
@@ -907,7 +908,7 @@ function RetryButton({
         padding: minSize ? '0 var(--space-2)' : '0 2px',
         // A button does not take the page's font by itself.
         fontFamily: 'inherit',
-        fontSize: 14,
+        fontSize: 'var(--font-size-2)',
         cursor: 'pointer',
         color: 'var(--accent-11)',
         flexShrink: 0,
@@ -1653,28 +1654,13 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
     >
       {drilled ? (
         <Flex align="center" gap="2" style={{ padding: '6px 6px 8px', flexShrink: 0, minWidth: 0 }}>
-          <button
-            type="button"
+          <IconButton
+            size="sm"
+            icon="arrow_back"
             aria-label={backLabel}
             onMouseDown={(event) => event.preventDefault()}
             onClick={back}
-            style={{
-              width: 24,
-              height: 24,
-              flexShrink: 0,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              border: 'none',
-              padding: 0,
-              borderRadius: 'var(--radius-1)',
-              background: 'transparent',
-              color: 'var(--text-secondary)',
-              cursor: 'pointer',
-            }}
-          >
-            <MaterialIcon name="arrow_back" size={18} />
-          </button>
+          />
           {opened ? (
             <span style={{ display: 'inline-flex', flexShrink: 0, alignItems: 'center', lineHeight: 0 }} aria-hidden>
               <NodeIcon row={{ node: { ...levels[0], ancestorIds: [] } }} size={16} />

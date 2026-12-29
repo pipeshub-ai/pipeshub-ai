@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Flex, IconButton } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
@@ -466,16 +467,12 @@ function PersonalActionsPageContent() {
                 <Flex align="center" gap="1">
                   <IconButton
                     type="button"
-                    variant="ghost"
-                    color="gray"
-                    size="1"
                     aria-label={t('workspace.actions.documentation')}
-                    style={{ cursor: 'pointer' }}
                     onClick={() =>
                       window.open(configurePanelDocUrl, '_blank', 'noopener,noreferrer')
                     }
                   >
-                    <MaterialIcon name="open_in_new" size={16} color="var(--gray-11)" />
+                    <MaterialIcon name="open_in_new" size={16} color="var(--text-secondary)" />
                   </IconButton>
                 </Flex>
               ) : undefined
@@ -558,16 +555,12 @@ function PersonalActionsPageContent() {
               <Flex align="center" gap="1">
                 <IconButton
                   type="button"
-                  variant="ghost"
-                  color="gray"
-                  size="1"
                   aria-label={t('workspace.actions.documentation')}
-                  style={{ cursor: 'pointer' }}
                   onClick={() =>
                     window.open(configurePanelDocUrl, '_blank', 'noopener,noreferrer')
                   }
                 >
-                  <MaterialIcon name="open_in_new" size={16} color="var(--gray-11)" />
+                  <MaterialIcon name="open_in_new" size={16} color="var(--text-secondary)" />
                 </IconButton>
               </Flex>
             ) : undefined

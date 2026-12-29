@@ -1,7 +1,8 @@
 'use client';
 
 import useSWR from 'swr';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { ToolsetsApi } from '@/app/(main)/toolsets/api';
@@ -41,10 +42,9 @@ export function AgentsAwaitingConfirmation() {
       </Text>
       {data.map((agent) => (
         <Button
+          intent="quiet"
+          size="sm"
           key={agent.agentKey}
-          size="1"
-          variant="ghost"
-          color="amber"
           onClick={() => router.push(`/agents/edit?agentKey=${encodeURIComponent(agent.agentKey)}`)}
         >
           {agent.name || agent.agentKey}

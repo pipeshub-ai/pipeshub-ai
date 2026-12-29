@@ -1,9 +1,11 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Box, Flex, ScrollArea, Text, TextField } from '@radix-ui/themes';
+import { Box, Flex, ScrollArea, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SearchField } from '@/app/components/ui/search-field';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { FoldButton } from './fold-button';
 import { colourFor } from '../engine/palette';
@@ -39,27 +41,11 @@ export function CollectionsSidebar({ schema, loading, active, onOpen, onRefresh,
         </Text>
         <Flex align="center" gap="1">
         {onFold ? <FoldButton side="left" open label={t('dataExplorer.panels.hideCollections')} onClick={onFold} /> : null}
-        <button
-          type="button"
-          onClick={onRefresh}
-          aria-label={t('dataExplorer.sidebar.refresh')}
-          title={t('dataExplorer.sidebar.refresh')}
-          style={{ all: 'unset', cursor: 'pointer', display: 'flex', padding: 4, borderRadius: 'var(--radius-2)' }}
-        >
-          <MaterialIcon name="refresh" size={16} color="var(--gray-11)" />
-        </button>
+        <IconButton icon="refresh" tooltip aria-label={t('dataExplorer.sidebar.refresh')} loading={loading} onClick={onRefresh} />
         </Flex>
       </Flex>
       <Box px="3" pb="2">
-        <TextField.Root
-          size="1"
-          placeholder={t('dataExplorer.sidebar.filter')}
-          aria-label={t('dataExplorer.sidebar.filter')}
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        >
-          <TextField.Slot><MaterialIcon name="filter_list" size={14} /></TextField.Slot>
-        </TextField.Root>
+        <SearchField size="sm" placeholder={t('dataExplorer.sidebar.filter')} value={filter} onChange={setFilter} />
       </Box>
       <ScrollArea type="auto" scrollbars="vertical" style={{ flex: 1, minHeight: 0 }}>
         <Box px="2" pb="3">
@@ -86,7 +72,7 @@ function Section({ title, icon, children }: { title: string; icon: string; child
   return (
     <Box mt="2">
       <Flex align="center" gap="1" px="2" py="1">
-        <MaterialIcon name={icon} size={12} color="var(--gray-11)" />
+        <MaterialIcon name={icon} size={12} color="var(--text-secondary)" />
         <Text size="1" weight="medium" color="gray">{title}</Text>
       </Flex>
       <Flex direction="column" gap="1">{children}</Flex>
@@ -97,7 +83,6 @@ function Section({ title, icon, children }: { title: string; icon: string; child
 function Row({ c, active, swatch, edge, onClick, hint }: {
   c: CollectionCount; active: boolean; swatch?: string; edge?: boolean; onClick?: () => void; hint?: string;
 }) {
-  const [hover, setHover] = useState(false);
   const content = (
     <Flex align="center" justify="between" gap="2" style={{ width: '100%' }}>
       <Flex align="center" gap="2" style={{ minWidth: 0 }}>
@@ -106,20 +91,17 @@ function Row({ c, active, swatch, edge, onClick, hint }: {
         ) : (
           <span aria-hidden style={{ width: 10, height: 10, borderRadius: '50%', background: swatch, flexShrink: 0, boxShadow: '0 0 0 2px var(--color-panel-solid)' }} />
         )}
-        <Text size="2" truncate style={{ color: active ? 'var(--accent-11)' : 'var(--gray-12)' }}>{c.name}</Text>
+        <Text size="2" truncate style={{ color: active ? 'var(--accent-11)' : 'var(--text-primary)' }}>{c.name}</Text>
       </Flex>
-      <Text size="1" color="gray" style={{ fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>{formatCount(c)}</Text>
+      <Text size="1" color="gray" className="figures" style={{ flexShrink: 0 }}>{formatCount(c)}</Text>
     </Flex>
   );
   const style: React.CSSProperties = {
-    all: 'unset', boxSizing: 'border-box', display: 'flex', width: '100%', minHeight: 32, padding: '4px 8px',
-    borderRadius: 'var(--radius-2)', transition: 'background 120ms ease',
-    background: active ? 'var(--accent-a3)' : hover && onClick ? 'var(--gray-a3)' : 'transparent',
-    cursor: onClick ? 'pointer' : 'default',
+    display: 'flex', width: '100%', minHeight: 32, margin: 0, padding: 'var(--space-1) var(--space-2)', font: 'inherit',
+    borderRadius: 'var(--radius-2)', ...(active ? { background: 'var(--accent-a3)' } : {}),
   };
   return onClick ? (
-    <button type="button" style={style} onClick={onClick} title={hint} aria-pressed={active}
-            onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+    <button type="button" className="hover-row" style={style} onClick={onClick} title={hint} aria-pressed={active}>
       {content}
     </button>
   ) : (

@@ -64,7 +64,9 @@ import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-but
 import { pressable } from '@/app/components/ui/pressable';
 import { useEscapeToClose } from '@/lib/hooks/use-escape-to-close';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
-import { Flex, Box, Text, Tooltip, IconButton, Button } from '@radix-ui/themes';
+import { Flex, Box, Text, Tooltip } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/lib/i18n';
 import { FilePreviewInlinePanel, FilePreviewFullscreen, FilePreviewSidebar } from '@/app/components/file-preview';
@@ -80,7 +82,6 @@ import { isCommandKey } from '@/lib/utils/platform';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ComposerSkeleton, ConversationSkeletonColumn } from './components/message-area/conversation-skeleton';
 import { EmptyState } from '@/app/components/ui/empty-state';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useGitHubStars } from '@/app/components/workspace-menu/hooks/use-github-stars';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SharedReadOnlyNote, sharerName } from './components/shared-read-only-note';
@@ -147,9 +148,7 @@ const footerLinkStyle: React.CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
   gap: 'var(--space-1)',
-  opacity: 0.7,
-  textDecoration: 'none',
-  color: 'inherit',
+  color: 'var(--text-secondary)',
 };
 
 function ChatFooterLinks() {
@@ -173,10 +172,8 @@ function ChatFooterLinks() {
         href={githubUrl}
         target="_blank"
         rel="noopener noreferrer"
-        className="touch-hit"
+        className="touch-hit crumb-link"
         style={footerLinkStyle}
-        onMouseEnter={(e) => { e.currentTarget.style.opacity = '1'; }}
-        onMouseLeave={(e) => { e.currentTarget.style.opacity = '0.7'; }}
       >
         <img
           src="/icons/logos/github-logo.svg"
@@ -185,18 +182,17 @@ function ChatFooterLinks() {
           alt=""
           style={{ flexShrink: 0 }}
         />
-        <span style={{ fontSize: 12, color: 'var(--olive-11)', whiteSpace: 'nowrap' }}>
+        <span style={{ fontSize: 'var(--font-size-1)', whiteSpace: 'nowrap' }}>
           GitHub
         </span>
         {stars && (
           <>
-            <Text style={{ color: 'var(--olive-11)', fontSize: 12 }}>·</Text>
-            <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--slate-11)', whiteSpace: 'nowrap' }}>
+            <Text style={{ fontSize: 'var(--font-size-1)' }}>·</Text>
+            <span style={{ fontSize: 'var(--font-size-1)', fontWeight: 500, whiteSpace: 'nowrap' }}>
               {stars}
               <MaterialIcon
                 name="star"
                 size={11}
-                color="var(--slate-11)"
                 style={{ marginLeft: 1, verticalAlign: 'middle' }}
               />
             </span>
@@ -206,7 +202,7 @@ function ChatFooterLinks() {
       ) : null}
 
       {githubUrl && docsUrl ? (
-      <Text style={{ color: 'var(--olive-11)', fontSize: 12 }}>·</Text>
+      <Text style={{ color: 'var(--text-secondary)', fontSize: 'var(--font-size-1)' }}>·</Text>
       ) : null}
 
       {docsUrl ? (
@@ -214,10 +210,8 @@ function ChatFooterLinks() {
         href={docsUrl}
         target="_blank"
         rel="noopener noreferrer"
-        className="touch-hit"
+        className="touch-hit crumb-link"
         style={footerLinkStyle}
-        onMouseEnter={(e) => { e.currentTarget.style.opacity = '1'; }}
-        onMouseLeave={(e) => { e.currentTarget.style.opacity = '0.7'; }}
       >
         <img
           src="/icons/common/reader.svg"
@@ -226,7 +220,7 @@ function ChatFooterLinks() {
           alt=""
           style={{ flexShrink: 0 }}
         />
-        <span style={{ fontSize: 12, color: 'var(--olive-11)', whiteSpace: 'nowrap' }}>
+        <span style={{ fontSize: 'var(--font-size-1)', whiteSpace: 'nowrap' }}>
           {t('common.docs')}
         </span>
       </a>
@@ -1842,27 +1836,22 @@ function ChatContent() {
             showsTemporaryChat ? (
               // On: a state chip in the temporary chat's orange, saying what this is; its × closes it.
               <Button
-                variant="soft"
-                color="orange"
-                size="1"
-                radius="full"
+                intent="secondary"
+                size="sm"
+                icon="history_toggle_off"
                 aria-label={t('chat.temporaryChatClose')}
                 onClick={closeTemporaryChat}
-                style={{ margin: 0, paddingInline: '8px 6px', gap: 4 }}
+                style={{ paddingInline: '8px 6px' }}
               >
-                <MaterialIcon name="history_toggle_off" size={14} color="currentColor" />
                 {t('chat.temporaryChat')}
                 <MaterialIcon name="close" size={14} color="currentColor" />
               </Button>
             ) : (
               <Tooltip content={t('chat.temporaryChatTooltip')}>
                 <IconButton
-                  variant="ghost"
-                  color="gray"
-                  size="1"
+                  icon="history_toggle_off"
                   aria-label={t('chat.temporaryChatToggleAria')}
                   aria-pressed={false}
-                  style={{ margin: 0 }}
                   onClick={() => {
                     const store = useChatStore.getState();
                     let slotId = store.activeSlotId;
@@ -1875,9 +1864,7 @@ function ChatContent() {
                     const slot = useChatStore.getState().slots[slotId];
                     if (slot?.isTemporaryChat) writeTemporaryChatSession(slot.convId ?? null);
                   }}
-                >
-                  <MaterialIcon name="history_toggle_off" size={16} color="var(--text-secondary)" />
-                </IconButton>
+                />
               </Tooltip>
             )
           ) : null
@@ -1904,7 +1891,7 @@ function ChatContent() {
           minHeight: 0,
           width: '100%',
           position: 'relative',
-          zIndex: 10,
+          zIndex: 'var(--z-sticky)',
           overflow: 'hidden',
           // A chat's own list runs under the top bar and starts below its fade (`listUnderBar`).
           paddingTop: frameTop,
@@ -1915,32 +1902,31 @@ function ChatContent() {
         ) : showLoadFailed ? (
           <Flex role="alert" style={{ flex: 1, minHeight: 0, width: '100%' }}>
             <EmptyState
-              icon={<MaterialIcon name="cloud_off" size={40} color="var(--slate-11)" />}
+              icon={<MaterialIcon name="cloud_off" size={40} color="var(--text-secondary)" />}
               title={t('chat.loadFailedTitle')}
               // A 429 is a busy server, not a lost connection; it is tried again by itself either way.
               description={activeSlotLoadBusy ? t('apiError.busy') : t('chat.loadFailedDescription')}
               action={
-                <LoadingButton
-                  variant="soft"
-                  color="gray"
+                <Button
+                  intent="secondary"
                   loading={activeSlotToLoad}
                   onClick={() => {
                     if (activeSlotId) loadAgain(activeSlotId);
                   }}
                 >
                   {t('action.tryAgain')}
-                </LoadingButton>
+                </Button>
               }
             />
           </Flex>
         ) : showLoadRefused ? (
           <Flex role="alert" style={{ flex: 1, minHeight: 0, width: '100%' }}>
             <EmptyState
-              icon={<MaterialIcon name="speaker_notes_off" size={40} color="var(--slate-11)" />}
+              icon={<MaterialIcon name="speaker_notes_off" size={40} color="var(--text-secondary)" />}
               title={t('chat.loadRefusedTitle')}
               description={t('chat.loadRefusedDescription')}
               action={
-                <Button variant="soft" color="gray" onClick={() => useCommandStore.getState().dispatch('newChat')}>
+                <Button intent="secondary" onClick={() => useCommandStore.getState().dispatch('newChat')}>
                   {t('chat.newChat')}
                 </Button>
               }
@@ -1980,7 +1966,7 @@ function ChatContent() {
             }}
           >
             <Box style={{ ...chatContentColumnStyle() }}>
-              <Flex direction="column" align="center" style={{ width: '100%' }}>
+              <Flex className="enter" direction="column" align="center" style={{ width: '100%' }}>
                 {projectId ? (
                   <>
                     <Flex
@@ -1997,7 +1983,7 @@ function ChatContent() {
                       <Text size="5" weight="bold" style={{ color: 'var(--text-primary)' }}>
                         {projectName ?? '…'}
                       </Text>
-                      <MaterialIcon name="settings" size={16} color="var(--slate-11)" />
+                      <MaterialIcon name="settings" size={16} color="var(--text-secondary)" />
                     </Flex>
                   </>
                 ) : activeSlotIsTemporaryChat ? (
@@ -2185,6 +2171,7 @@ function ChatContent() {
               aria-orientation="vertical"
               aria-label={t('chat.resizePanels')}
               onPointerDown={beginSplitResize}
+              className="hover-host"
               style={{
                 width: '16px',
                 margin: '0 -4px',
@@ -2195,17 +2182,16 @@ function ChatContent() {
                 alignSelf: 'stretch',
                 cursor: 'col-resize',
                 touchAction: 'none',
-                zIndex: 10,
+                zIndex: 'var(--z-sticky)',
                 position: 'relative',
                 backgroundColor: 'var(--border-subtle)',
               }}
-              onPointerEnter={(ev) => {
-                ev.currentTarget.style.backgroundColor = 'var(--border-strong)';
-              }}
-              onPointerLeave={(ev) => {
-                ev.currentTarget.style.backgroundColor = 'var(--border-subtle)';
-              }}
-            />
+            >
+              <Box
+                className="hover-show"
+                style={{ position: 'absolute', inset: '0 4px', backgroundColor: 'var(--border-strong)' }}
+              />
+            </Box>
 
             {/* Right panel — slides in from right on mount */}
             <Box
@@ -2217,7 +2203,7 @@ function ChatContent() {
                 position: 'relative',
                 animation: splitShown.open
                   ? 'slideInFromRight var(--motion-surface) var(--motion-ease)'
-                  : 'side-panel-out 180ms ease-in both',
+                  : 'side-panel-out var(--motion-control) var(--motion-ease) both',
               }}
             >
               {/* The file stays while the pane slides out, but not while fullscreen shows it: a hidden second viewer of a

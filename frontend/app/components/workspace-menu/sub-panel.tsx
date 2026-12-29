@@ -1,7 +1,8 @@
 'use client';
 
 import React, { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
-import { Box, Button, Text } from '@radix-ui/themes';
+import { Box, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -109,7 +110,7 @@ export function SubPanel({ isOpen, title, onBack, children, choiceGroupLabel }: 
         top: -shiftUp,
         maxHeight: `calc(100dvh - ${VIEWPORT_GAP * 2}px)`,
         overflowY: 'auto',
-        borderRadius: 'var(--radius-1)',
+        borderRadius: 'var(--radius-3)',
         border: '1px solid var(--border-subtle)',
         backgroundColor: 'var(--color-panel-solid)',
         boxShadow: 'var(--shadow-5)',
@@ -157,15 +158,13 @@ export function SubPanelItem({
   const inChoiceGroup = useContext(ChoiceGroupContext);
   return (
     <Button
+      intent="quiet"
       type="button"
-      variant="ghost"
-      color="gray"
-      size="2"
       onClick={onClick}
       role={inChoiceGroup ? 'radio' : undefined}
       aria-checked={inChoiceGroup ? isActive : undefined}
       style={{
-        margin: 0,
+        borderRadius: 'var(--radius-2)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'flex-start',
@@ -175,9 +174,7 @@ export function SubPanelItem({
         boxSizing: 'border-box',
         height: 'var(--space-6)',
         padding: '0 var(--space-2)',
-        flexShrink: 0,
         whiteSpace: 'nowrap',
-        borderRadius: 'var(--radius-1)',
       }}
     >
       {/* Icon slot — only rendered when an icon is provided */}

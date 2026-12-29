@@ -1,10 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { Button } from '@/app/components/ui/button';
+import { StatusPage } from '@/app/components/feedback/status-page';
 import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { failOnSessionEnd } from '@/lib/api/session-cache';
@@ -117,107 +116,32 @@ export function McpOAuthCallbackClient({
     return <DesktopHandoffNotice deepLink={handoffLink} titleKey="auth.desktopHandoff.integrationTitle" />;
   }
 
-  const shellStyle = {
-    minHeight: '100vh',
-    width: '100%',
-    padding: 'var(--space-5)',
-    background: 'linear-gradient(180deg, var(--olive-2) 0%, var(--olive-1) 100%)',
-  } as const;
-
-  const columnStyle = {
-    width: '100%',
-    maxWidth: 432,
-    textAlign: 'center' as const,
-  };
-
-  let statusPanel: ReactNode;
-  switch (status) {
-    case 'processing':
-      statusPanel = (
-        <Flex direction="column" align="center" gap="5">
-          <Box style={{ width: 48, height: 48, flexShrink: 0 }}>
-            <LottieLoader variant="still" size={48} />
-          </Box>
-          <Flex direction="column" align="center" gap="1">
-            <Text as="p" size="4" weight="medium" style={{ margin: 0, color: 'var(--gray-12)', letterSpacing: '-0.04px', lineHeight: '26px' }}>
-              {t('workspace.mcpServers.oauth.completingTitle')}
-            </Text>
-            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-11)', lineHeight: '24px', maxWidth: 432 }}>
-              {t('workspace.mcpServers.oauth.processingHint')}
-            </Text>
-          </Flex>
-        </Flex>
-      );
-      break;
-    case 'success':
-      statusPanel = (
-        <Flex direction="column" align="center" gap="5">
-          <Box
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '5.333px',
-              borderRadius: '5.333px',
-              backgroundColor: 'var(--accent-a2)',
-              flexShrink: 0,
-            }}
-          >
-            <MaterialIcon name="check" size={21} color="var(--accent-11)" />
-          </Box>
-          <Flex direction="column" align="center" gap="1">
-            <Text as="p" size="4" weight="medium" style={{ margin: 0, color: 'var(--accent-11)', letterSpacing: '-0.04px', lineHeight: '26px' }}>
-              {t('workspace.mcpServers.oauth.successTitle')}
-            </Text>
-            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-11)', lineHeight: '24px' }}>
-              {message}
-            </Text>
-          </Flex>
-        </Flex>
-      );
-      break;
-    case 'error':
-      statusPanel = (
-        <Flex direction="column" align="center" gap="5">
-          <Box
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '5.333px',
-              borderRadius: '5.333px',
-              backgroundColor: 'var(--red-a2)',
-              flexShrink: 0,
-            }}
-          >
-            <MaterialIcon name="error_outline" size={21} color="var(--red-11)" />
-          </Box>
-          <Flex direction="column" align="center" gap="1">
-            <Text as="p" size="4" weight="medium" style={{ margin: 0, color: 'var(--red-11)', letterSpacing: '-0.04px', lineHeight: '26px' }}>
-              {t('workspace.mcpServers.oauth.failedTitle')}
-            </Text>
-            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-11)', lineHeight: '24px', wordBreak: 'break-word' }}>
-              {error}
-            </Text>
-          </Flex>
-          <Button size="2" variant="outline" color="gray" onClick={closeWindow}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 'var(--space-2)' }}>
-              <MaterialIcon name="close" size={16} color="var(--gray-11)" />
-              {t('common.close')}
-            </span>
-          </Button>
-        </Flex>
-      );
-      break;
-    default:
-      statusPanel = null;
+  if (status === 'success') {
+    return (
+      <StatusPage icon="check" tone="success" title={t('workspace.mcpServers.oauth.successTitle')}>
+        {message}
+      </StatusPage>
+    );
   }
-
+  if (status === 'error') {
+    return (
+      <StatusPage
+        icon="error"
+        tone="danger"
+        title={t('workspace.mcpServers.oauth.failedTitle')}
+        action={
+          <Button intent="secondary" icon="close" onClick={closeWindow}>
+            {t('common.close')}
+          </Button>
+        }
+      >
+        {error}
+      </StatusPage>
+    );
+  }
   return (
-    <Flex align="center" justify="center" style={shellStyle}>
-      <Box key={status} style={columnStyle}>
-        {statusPanel}
-      </Box>
-    </Flex>
+    <StatusPage loading title={t('workspace.mcpServers.oauth.completingTitle')}>
+      {t('workspace.mcpServers.oauth.processingHint')}
+    </StatusPage>
   );
 }

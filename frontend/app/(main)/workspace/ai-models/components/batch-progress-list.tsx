@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
@@ -25,7 +26,7 @@ export function BatchProgressList({ rows, onRetry, onRemove, disabled = false }:
             <StatusIcon status={row.status} />
             <Flex direction="column" style={{ minWidth: 0 }}>
               <Text size="2" weight="medium">{row.model}</Text>
-              <Text size="1" style={{ color: row.status === 'failed' ? 'var(--red-11)' : 'var(--gray-11)' }}>
+              <Text size="1" style={{ color: row.status === 'failed' ? 'var(--red-11)' : 'var(--text-secondary)' }}>
                 {t(`workspace.aiModels.batchStatus.${row.status}`)}
                 {row.message ? ` — ${row.message}` : ''}
               </Text>
@@ -33,12 +34,12 @@ export function BatchProgressList({ rows, onRetry, onRemove, disabled = false }:
           </Flex>
           <Flex gap="2">
             {row.status === 'failed' ? (
-              <Button type="button" size="1" variant="soft" disabled={disabled} onClick={() => onRetry(row.model)}>
+              <Button intent="accent" size="sm" type="button" disabled={disabled} onClick={() => onRetry(row.model)}>
                 {t('workspace.aiModels.batchRetry')}
               </Button>
             ) : null}
             {row.status === 'healthy' ? null : (
-              <Button type="button" size="1" variant="ghost" color="gray" disabled={disabled} onClick={() => onRemove(row.model)}>
+              <Button intent="quiet" size="sm" type="button" disabled={disabled} onClick={() => onRemove(row.model)}>
                 {t('workspace.aiModels.batchRemove')}
               </Button>
             )}

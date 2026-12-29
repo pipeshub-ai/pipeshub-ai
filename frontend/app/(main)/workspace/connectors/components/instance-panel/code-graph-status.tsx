@@ -2,28 +2,27 @@
 
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Flex, Link, Text } from '@radix-ui/themes';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { Flex, Link, Text } from '@radix-ui/themes';
+import type { Tone } from '@/app/components/ui/design-config';
+import { Badge } from '@/app/components/ui/badge';
 import { ConnectorsApi } from '../../api';
 import type { CodeGraphRepo, CodeGraphStatus } from '../../types';
 import { GRAPH_EXPLORER_ACTIVE } from '@/app/(main)/graph/active';
 import { selectKnowledgeGraphEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 
-type BadgeColor = React.ComponentProps<typeof Badge>['color'];
-
-const STATUS_COLOR: Record<CodeGraphStatus, BadgeColor> = {
-  ready: 'green',
-  stale: 'amber',
-  building: 'blue',
-  waiting_on_indexing: 'blue',
-  never_built: 'gray',
-  retrying: 'amber',
-  failed: 'red',
-  too_large: 'red',
-  partial: 'amber',
-  waiting_on_memory: 'blue',
-  deferred_disk: 'blue',
-  unknown: 'gray',
+const STATUS_TONE: Record<CodeGraphStatus, Tone> = {
+  ready: 'success',
+  stale: 'warning',
+  building: 'info',
+  waiting_on_indexing: 'info',
+  never_built: 'neutral',
+  retrying: 'warning',
+  failed: 'danger',
+  too_large: 'danger',
+  partial: 'warning',
+  waiting_on_memory: 'info',
+  deferred_disk: 'info',
+  unknown: 'neutral',
 };
 
 /**
@@ -32,7 +31,6 @@ const STATUS_COLOR: Record<CodeGraphStatus, BadgeColor> = {
  */
 export function CodeGraphStatus({ connectorId }: { connectorId: string }) {
   const { t } = useTranslation();
-  const isMobile = useIsMobile();
   const graphEnabled = useFeatureFlagsStore(selectKnowledgeGraphEnabled);
   const [repos, setRepos] = useState<CodeGraphRepo[] | null>(null);
 
@@ -69,14 +67,13 @@ export function CodeGraphStatus({ connectorId }: { connectorId: string }) {
               size="2"
               href={`/graph/?repo=${encodeURIComponent(repo.repo)}`}
               aria-label={t('graph.ui.viewGraphOf', { repo: repo.repo })}
-              style={isMobile ? { display: 'inline-flex', alignItems: 'center', minHeight: 44 } : undefined}
             >
               {t('graph.ui.viewGraph')}
             </Link>
           ) : null}
           <Badge
-            color={STATUS_COLOR[repo.graph_status] ?? 'gray'}
-            variant="soft"
+            tone={STATUS_TONE[repo.graph_status] ?? 'neutral'}
+            dot={repo.graph_status === 'building'}
             title={repo.last_error}
           >
             {t(`workspace.connectors.overview.codeGraph.status.${repo.graph_status}`)}

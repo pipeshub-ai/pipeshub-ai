@@ -2,7 +2,8 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, Flex } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { KnowledgeTreeRoot } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { useChatStore } from '@/chat/store';
 import type { ChatKnowledgeFilters } from '@/chat/types';
@@ -98,37 +99,36 @@ export function KnowledgeSourceLimitDialog({
   };
 
   return (
-    <Dialog.Root open={source !== null} onOpenChange={(open) => !open && onClose()}>
-      <Dialog.Content style={{ maxWidth: 520 }}>
-        <Dialog.Title>{title}</Dialog.Title>
-        <Dialog.Description size="2" mb="3" style={{ color: 'var(--text-secondary)' }}>
-          {t('agentBuilder.limitSourceHint')}
-        </Dialog.Description>
-        {source && draft ? (
-          <Flex direction="column" style={{ maxHeight: '50vh', overflowY: 'auto' }}>
-            <KnowledgeTreeRoot
-              node={{
-                id: source.id,
-                name: source.name,
-                nodeType: 'app',
-                connector: source.connector,
-                hasChildren: true,
-                ancestorIds: [],
-              }}
-              filters={draft}
-              onSelectionChange={setDraft}
-            />
-          </Flex>
-        ) : null}
-        <Flex justify="end" gap="2" mt="4">
-          <Button variant="outline" color="gray" onClick={onClose}>
+    <AppDialog
+      open={source !== null}
+      onOpenChange={(open) => !open && onClose()}
+      title={title}
+      description={t('agentBuilder.limitSourceHint')}
+      footer={
+        <>
+          <Button intent="secondary" onClick={onClose}>
             {t('action.cancel')}
           </Button>
           <Button onClick={save} disabled={!draft || !hasAnyFilter(draft)}>
             {t('action.save')}
           </Button>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+        </>
+      }
+    >
+      {source && draft ? (
+        <KnowledgeTreeRoot
+          node={{
+            id: source.id,
+            name: source.name,
+            nodeType: 'app',
+            connector: source.connector,
+            hasChildren: true,
+            ancestorIds: [],
+          }}
+          filters={draft}
+          onSelectionChange={setDraft}
+        />
+      ) : null}
+    </AppDialog>
   );
 }

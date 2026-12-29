@@ -2,7 +2,9 @@
 
 import { useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Text } from '@radix-ui/themes';
+import { Checkbox, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
 import type { RecentError } from '@/lib/support/recent-errors';
@@ -12,7 +14,7 @@ const DETAILS_ID = 'support-sent-details';
 
 const cell: CSSProperties = {
   padding: '8px 12px',
-  fontSize: 14,
+  fontSize: 'var(--font-size-2)',
   textAlign: 'left',
   verticalAlign: 'top',
 };
@@ -37,57 +39,40 @@ export function DetailsTable({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const rowBorder = (index: number): CSSProperties =>
-    index > 0 ? { borderTop: '1px solid var(--olive-a4)' } : {};
+    index > 0 ? { borderTop: '1px solid var(--border-subtle)' } : {};
 
   return (
     <Flex direction="column" gap="3">
-      <Flex align="start" gap="2">
+      <Flex align="start" gap="2" wrap="wrap">
         <MaterialIcon name="verified_user" size={16} color="var(--accent-11)" style={{ marginTop: 2 }} />
-        <Text as="p" style={{ margin: 0, flex: 1, minWidth: 0, fontSize: 14, lineHeight: '20px', color: 'var(--slate-11)' }}>
+        <Text as="p" size="2" style={{ margin: 0, flex: 1, minWidth: 0, color: 'var(--text-secondary)' }}>
           {summary}
         </Text>
-        <button
+        <Button
+          intent="link"
+          size="sm"
           type="button"
           aria-expanded={expanded}
           aria-controls={DETAILS_ID}
           onClick={() => setExpanded((value) => !value)}
-          style={{
-            appearance: 'none',
-            flexShrink: 0,
-            padding: 0,
-            border: 'none',
-            background: 'transparent',
-            cursor: 'pointer',
-            font: 'inherit',
-            fontSize: 14,
-            lineHeight: '20px',
-            fontWeight: 600,
-            color: 'var(--accent-11)',
-          }}
+          style={{ marginTop: -4 }}
         >
           {expanded ? t('support.details.hideDetails') : t('support.details.viewDetails')}
-        </button>
+        </Button>
       </Flex>
       <Fold open={expanded}>
-        <Box
-          id={DETAILS_ID}
-          style={{
-            borderRadius: 'var(--radius-3)',
-            border: '1px solid var(--olive-a4)',
-            background: 'var(--gray-a2)',
-          }}
-        >
+        <Card id={DETAILS_ID} padding="none" surface="subtle">
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <tbody>
               {rows.map((row, index) => (
                 <tr key={row.label}>
                   <th
                     scope="row"
-                    style={{ ...cell, ...rowBorder(index), width: '34%', fontWeight: 500, color: 'var(--slate-11)' }}
+                    style={{ ...cell, ...rowBorder(index), width: '34%', fontWeight: 500, color: 'var(--text-secondary)' }}
                   >
                     {row.label}
                   </th>
-                  <td style={{ ...cell, ...rowBorder(index), color: 'var(--slate-12)', overflowWrap: 'anywhere' }}>
+                  <td style={{ ...cell, ...rowBorder(index), color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
                     {row.value}
                   </td>
                 </tr>
@@ -96,18 +81,17 @@ export function DetailsTable({
                 <tr>
                   <th
                     scope="row"
-                    style={{ ...cell, ...rowBorder(rows.length), width: '34%', fontWeight: 500, color: 'var(--slate-11)' }}
+                    style={{ ...cell, ...rowBorder(rows.length), width: '34%', fontWeight: 500, color: 'var(--text-secondary)' }}
                   >
                     {t('support.details.rows.recentErrors')}
                   </th>
-                  <td style={{ ...cell, ...rowBorder(rows.length), color: 'var(--slate-12)' }}>
+                  <td style={{ ...cell, ...rowBorder(rows.length), color: 'var(--text-primary)' }}>
                     <Flex asChild align="center" gap="2">
                       <label>
-                        <input
-                          type="checkbox"
+                        <Checkbox
+                          size="1"
                           checked={includeErrors}
-                          onChange={(event) => onIncludeErrorsChange(event.target.checked)}
-                          style={{ margin: 0, accentColor: 'var(--accent-9)' }}
+                          onCheckedChange={(next) => onIncludeErrorsChange(next === true)}
                         />
                         <Text size="1">{t('support.details.includeErrors', { count: recentErrors.length })}</Text>
                       </label>
@@ -115,10 +99,10 @@ export function DetailsTable({
                     {includeErrors && (
                       <ul style={{ margin: '6px 0 0', paddingLeft: 16, display: 'grid', gap: 2 }}>
                         {recentErrors.map((error) => (
-                          <li key={`${error.at}-${error.path}`} style={{ color: 'var(--slate-11)' }}>
+                          <li key={`${error.at}-${error.path}`} style={{ color: 'var(--text-secondary)' }}>
                             <Text size="1">{describeError(error)}</Text>{' '}
                             {error.requestId && (
-                              <Text size="1" style={{ fontFamily: 'var(--code-font-family)', color: 'var(--slate-11)' }}>
+                              <Text size="1" style={{ fontFamily: 'var(--code-font-family)', color: 'var(--text-secondary)' }}>
                                 {error.requestId}
                               </Text>
                             )}
@@ -131,7 +115,7 @@ export function DetailsTable({
               )}
             </tbody>
           </table>
-        </Box>
+        </Card>
       </Fold>
     </Flex>
   );

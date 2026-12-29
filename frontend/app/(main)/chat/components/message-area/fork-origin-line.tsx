@@ -28,9 +28,9 @@ export function ForkOriginHeader({
       wrap="wrap"
       data-testid="fork-origin-header"
       // Older messages land below it: the browser must not hold it in place of the row being read.
-      style={{ color: 'var(--slate-11)', minWidth: 0, overflowAnchor: 'none' }}
+      style={{ color: 'var(--text-secondary)', minWidth: 0, overflowAnchor: 'none' }}
     >
-      <MaterialIcon name="subdirectory_arrow_right" size={14} color="var(--slate-11)" />
+      <MaterialIcon name="subdirectory_arrow_right" size={14} color="var(--text-secondary)" />
       <Text size="2">{t('chat.forkedFrom')}</Text>
       {origin.title === null ? (
         <Text size="2">· {t('chat.forkOriginUnavailable')}</Text>
@@ -61,11 +61,11 @@ export function ForkOriginLine() {
       align="center"
       gap="3"
       data-testid="fork-origin-line"
-      style={{ color: 'var(--slate-11)', marginTop: 'var(--space-6)' }}
+      style={{ color: 'var(--text-secondary)', marginTop: 'var(--space-6)' }}
     >
       <Box aria-hidden="true" style={RULE_STYLE} />
       <Flex align="center" justify="center" gap="1" wrap="wrap" style={{ minWidth: 0 }}>
-        <MaterialIcon name="call_split" size={14} color="var(--slate-11)" />
+        <MaterialIcon name="call_split" size={14} color="var(--text-secondary)" />
         <Text size="1">{t('chat.copiedUpToHere')}</Text>
       </Flex>
       <Box aria-hidden="true" style={RULE_STYLE} />
@@ -89,11 +89,11 @@ export function ForkedIntoLine({
       align="center"
       gap="3"
       data-testid="forked-into-line"
-      style={{ color: 'var(--slate-11)', marginTop: 'var(--space-6)' }}
+      style={{ color: 'var(--text-secondary)', marginTop: 'var(--space-6)' }}
     >
       <Box aria-hidden="true" style={RULE_STYLE} />
       <Flex align="center" justify="center" gap="2" wrap="wrap" style={{ minWidth: 0 }}>
-        <MaterialIcon name="call_split" size={14} color="var(--slate-11)" />
+        <MaterialIcon name="call_split" size={14} color="var(--text-secondary)" />
         <Text size="1">{t('chat.forkedHere')} ·</Text>
         {forks.map((fork) => (
           <ThemeLink asChild size="1" key={fork.conversationId}>

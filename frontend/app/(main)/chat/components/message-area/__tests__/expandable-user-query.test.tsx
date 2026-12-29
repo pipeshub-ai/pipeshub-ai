@@ -172,7 +172,7 @@ describe('ExpandableUserQuery', () => {
     expect(holder.style.visibility).toBe('hidden');
     // The same box as the real Edit: the same button inside.
     const ghost = holder.querySelector('button') as HTMLButtonElement;
-    expect(ghost.className).toContain('touch-hit');
+    expect(ghost.className).toContain('rt-BaseButton');
     expect(ghost.className).toContain('rt-r-size-1');
     view.rerender(h(Theme, null, h(ExpandableUserQuery, { question: 'Edit me', messageId: 'msg-1', isStreaming: false, onEdit: vi.fn() })));
     expect(screen.queryByTestId('user-query-edit-placeholder')).toBeNull();

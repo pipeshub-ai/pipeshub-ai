@@ -1,6 +1,7 @@
 'use client';
 
 import { Box, Flex, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
 import { useTranslation } from 'react-i18next';
 import { ShimmerBar, SrLabel } from '@/app/components/data-display/page-skeletons';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
@@ -21,7 +22,7 @@ export function ArtifactsListSkeleton({ label }: { label: string }) {
 
   const headerCell = (text: string, style: React.CSSProperties) => (
     <Flex align="center" style={{ padding: '0 var(--space-2)', boxSizing: 'border-box', ...style }}>
-      <Text size="1" weight="medium" style={{ color: 'var(--slate-11)', whiteSpace: 'nowrap' }}>
+      <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
         {text}
       </Text>
     </Flex>
@@ -40,8 +41,8 @@ export function ArtifactsListSkeleton({ label }: { label: string }) {
         style={{
           height: 36,
           padding: '0 var(--space-4)',
-          borderBottom: '1px solid var(--olive-3)',
-          background: 'var(--olive-2)',
+          borderBottom: '1px solid var(--border-subtle)',
+          background: 'var(--surface-subtle)',
           flexShrink: 0,
         }}
       >
@@ -66,7 +67,7 @@ export function ArtifactsListSkeleton({ label }: { label: string }) {
               style={{
                 minHeight: isMobile ? 60 : 48,
                 padding: '0 var(--space-4)',
-                borderBottom: '1px solid var(--olive-3)',
+                borderBottom: '1px solid var(--border-subtle)',
               }}
             >
               <Flex align="center" gap="3" style={{ flex: '2 1 0', minWidth: 0, padding: '0 var(--space-2)' }}>
@@ -118,20 +119,11 @@ export function ArtifactsGridSkeleton({ label }: { label: string }) {
       {Array.from({ length: CARDS }, (_, i) => {
         const d = (i % 5) * 70;
         return (
-          <Flex
-            key={i}
-            direction="column"
-            style={{
-              border: '1px solid var(--olive-4)',
-              borderRadius: 'var(--radius-3)',
-              background: 'var(--color-panel-solid)',
-              overflow: 'hidden',
-            }}
-          >
+          <Card key={i} padding="none" style={{ overflow: 'hidden' }}>
             <Flex
               align="center"
               justify="center"
-              style={{ height: 132, background: 'var(--olive-2)', borderBottom: '1px solid var(--olive-3)' }}
+              style={{ height: 132, background: 'var(--surface-subtle)', borderBottom: '1px solid var(--border-subtle)' }}
             >
               <ShimmerBar width={40} height={40} radius="var(--radius-3)" delay={d} />
             </Flex>
@@ -146,7 +138,7 @@ export function ArtifactsGridSkeleton({ label }: { label: string }) {
                 <ShimmerBar width={CHAT_WIDTHS[i % CHAT_WIDTHS.length]} height={10} radius="999px" delay={d + 90} />
               </Flex>
             </Flex>
-          </Flex>
+          </Card>
         );
       })}
     </Box>

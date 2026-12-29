@@ -2,11 +2,15 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Callout, Checkbox, Flex, Switch, Text, TextArea } from '@radix-ui/themes';
+import { Checkbox, Flex, Switch, Text, TextArea } from '@radix-ui/themes';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { CopyField } from '@/app/(main)/workspace/components/copy-field';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 import { toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import {
   FormField,
@@ -38,7 +42,6 @@ import {
 } from '../toolset-form';
 import type { ApiCompiledSpec, ApiToolsetConfig } from '../types';
 import { ApiOperationsChecklist } from './api-operations-checklist';
-import { PanelSection } from './panel-section';
 
 const SPEC_FILE_TYPES = '.json,.yaml,.yml,application/json,application/yaml,text/yaml';
 const OAUTH_CALLBACK_PATH = '/api-toolsets/oauth/callback/';
@@ -177,19 +180,17 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
       onSecondaryClick={() => onOpenChange(false)}
     >
       <Flex direction="column" gap="6" style={{ minWidth: 0, padding: '4px 0' }}>
-        <PanelSection
+        <SettingsSection
           title={t('workspace.apiToolsets.editor.spec')}
           description={t(form ? 'workspace.apiToolsets.editor.specLoadedHint' : 'workspace.apiToolsets.editor.specHint')}
-          aside={
+          rightAction={
             form ? (
               <Button
-                size="1"
-                variant="soft"
-                color="gray"
+                intent="secondary"
+                size="sm"
+                icon={replacingSpec ? 'close' : 'upload_file'}
                 onClick={() => setReplacingSpec((v) => !v)}
-                style={{ cursor: 'pointer' }}
               >
-                <MaterialIcon name={replacingSpec ? 'close' : 'upload_file'} size={14} />
                 {t(replacingSpec ? 'common.cancel' : 'workspace.apiToolsets.editor.replaceSpec')}
               </Button>
             ) : null
@@ -197,18 +198,12 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
         >
           {specSummary ? (
             <Flex align="center" gap="3">
-              <Flex
-                align="center"
-                justify="center"
-                style={{ width: 36, height: 36, borderRadius: 'var(--radius-2)', background: 'var(--accent-a3)', flexShrink: 0 }}
-              >
-                <MaterialIcon name="description" size={18} color="var(--accent-11)" />
-              </Flex>
+              <IconTile icon="description" tone="accent" />
               <Flex direction="column" style={{ minWidth: 0 }}>
                 <Text size="2" weight="medium" style={{ overflowWrap: 'anywhere' }}>
                   {specSummary.title}
                 </Text>
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.apiToolsets.editor.specSummary', {
                     version: specSummary.version || '—',
                     openapi: specSummary.openapi,
@@ -244,16 +239,18 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
                   setDragOver(false);
                   void readFile(e.dataTransfer.files?.[0]);
                 }}
+                className="hover-fill"
                 style={{
                   appearance: 'none',
                   margin: 0,
                   font: 'inherit',
+                  color: 'inherit',
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
-                  gap: 4,
-                  padding: '20px 16px',
-                  border: `1px dashed ${dragOver ? 'var(--accent-8)' : 'var(--olive-6)'}`,
+                  gap: 'var(--space-1)',
+                  padding: 'var(--space-5) var(--space-4)',
+                  border: `1px dashed ${dragOver ? 'var(--accent-8)' : 'var(--border-strong, var(--border-default))'}`,
                   borderRadius: 'var(--radius-2)',
                   background: dragOver ? 'var(--accent-a2)' : 'var(--color-surface)',
                   cursor: 'pointer',
@@ -263,17 +260,17 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
                 <Text size="2" weight="medium">
                   {t('workspace.apiToolsets.editor.dropFile')}
                 </Text>
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.apiToolsets.editor.dropFileHint')}
                 </Text>
               </button>
               <Flex align="center" justify="between" gap="2" wrap="wrap">
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.apiToolsets.editor.sampleHint')}
                 </Text>
                 <Flex gap="2">
                   {SAMPLE_SPECS.map(({ format, href }) => (
-                    <Button key={format} asChild size="1" variant="soft" color="gray">
+                    <Button intent="secondary" size="sm" key={format} asChild>
                       <a href={href} download>
                         <MaterialIcon name="download" size={14} />
                         {t(`workspace.apiToolsets.editor.sample.${format}`)}
@@ -289,47 +286,42 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
                 value={specText}
                 onChange={(e) => setSpecText(e.target.value)}
                 placeholder={t('workspace.apiToolsets.editor.specPlaceholder')}
-                style={{ fontFamily: 'var(--code-font-family)', fontSize: 12 }}
+                style={{ fontFamily: 'var(--code-font-family)', fontSize: 'var(--font-size-1)' }}
               />
               <Flex justify="end">
-                <LoadingButton
-                  size="2"
+                <Button
+                  icon="auto_awesome"
                   disabled={!specText.trim()}
                   loading={validating}
                   loadingLabel={t('workspace.apiToolsets.editor.previewing')}
                   onClick={() => void handlePreview()}
                 >
-                  <MaterialIcon name="auto_awesome" size={16} />
                   {t('workspace.apiToolsets.editor.preview')}
-                </LoadingButton>
+                </Button>
               </Flex>
             </>
           ) : null}
 
           {compiled && compiled.warnings.length > 0 ? (
-            <Callout.Root color="amber" variant="surface" size="1">
+            <Notice tone="warning" title={t('workspace.apiToolsets.editor.warnings')}>
               <Flex direction="column" gap="1">
-                <Callout.Text weight="medium">{t('workspace.apiToolsets.editor.warnings')}</Callout.Text>
                 {compiled.warnings.map((w) => (
-                  <Callout.Text key={w}>{w}</Callout.Text>
+                  <span key={w}>{w}</span>
                 ))}
               </Flex>
-            </Callout.Root>
+            </Notice>
           ) : null}
-        </PanelSection>
+        </SettingsSection>
 
         {error ? (
-          <Callout.Root color="red" variant="surface" size="1">
-            <Callout.Icon>
-              <MaterialIcon name="error_outline" size={16} />
-            </Callout.Icon>
-            <Callout.Text>{error}</Callout.Text>
-          </Callout.Root>
+          <Notice tone="danger" role="alert">
+            {error}
+          </Notice>
         ) : null}
 
         {form ? (
           <>
-            <PanelSection title={t('workspace.apiToolsets.editor.detailsHeading')}>
+            <SettingsSection title={t('workspace.apiToolsets.editor.detailsHeading')}>
               <FormField label={t('workspace.apiToolsets.editor.name')} required>
                 <FormFieldTextField size="2" value={form.name} onChange={(e) => update({ name: e.target.value })} />
               </FormField>
@@ -354,33 +346,29 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
                 />
               </FormField>
               {isLoopbackUrl(form.baseUrl) ? (
-                <Callout.Root color="amber" variant="surface" size="1">
-                  <Callout.Icon>
-                    <MaterialIcon name="warning_amber" size={16} />
-                  </Callout.Icon>
-                  <Callout.Text>{t('workspace.apiToolsets.editor.loopbackHint')}</Callout.Text>
-                </Callout.Root>
+                <Notice tone="warning">
+                  {t('workspace.apiToolsets.editor.loopbackHint')}
+                </Notice>
               ) : null}
               {compiled && compiled.servers.length > 1 ? (
                 <Flex gap="2" wrap="wrap">
                   {compiled.servers.map((server) => (
                     <Button
+                      intent="secondary"
+                      size="sm"
                       key={server.url}
-                      size="1"
-                      variant={server.url === form.baseUrl ? 'solid' : 'soft'}
-                      color="gray"
                       title={server.description || undefined}
                       onClick={() => update({ baseUrl: server.url })}
-                      style={{ cursor: 'pointer', fontFamily: 'var(--code-font-family)' }}
+                      style={{ fontFamily: 'var(--code-font-family)' }}
                     >
                       {server.url}
                     </Button>
                   ))}
                 </Flex>
               ) : null}
-            </PanelSection>
+            </SettingsSection>
 
-            <PanelSection
+            <SettingsSection
               title={t('workspace.apiToolsets.editor.authScheme')}
               description={t(compiled ? 'workspace.apiToolsets.editor.authSchemeHint' : 'workspace.apiToolsets.editor.authSchemeLocked')}
             >
@@ -417,7 +405,7 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
                           />
                           <Text style={{ overflowWrap: 'anywhere' }}>
                             <Text style={{ fontFamily: 'var(--code-font-family)' }}>{scope}</Text>
-                            {description ? <Text style={{ color: 'var(--gray-11)' }}> — {description}</Text> : null}
+                            {description ? <Text style={{ color: 'var(--text-secondary)' }}> — {description}</Text> : null}
                           </Text>
                         </Flex>
                       </Text>
@@ -432,13 +420,7 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
                     label={t('workspace.apiToolsets.editor.redirectUrl')}
                     description={t('workspace.apiToolsets.editor.redirectUrlHint')}
                   >
-                    <FormFieldTextField
-                      size="2"
-                      readOnly
-                      value={callbackUrl}
-                      onFocus={(e) => e.target.select()}
-                      style={{ fontFamily: 'var(--code-font-family)', fontSize: 12 }}
-                    />
+                    {({ id }) => <CopyField id={id} value={callbackUrl} copyLabel={t('common.copy')} />}
                   </FormField>
                   <FormField label={t('workspace.apiToolsets.editor.oauthClientId')} required>
                     <FormFieldTextField size="2" value={form.oauthClientId} onChange={(e) => update({ oauthClientId: e.target.value })} />
@@ -464,7 +446,7 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
                     />
                     <Flex direction="column" gap="1">
                       <Text weight="medium">{t('workspace.apiToolsets.editor.sharedCredential')}</Text>
-                      <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                         {t(
                           forcesSharedCredential(authType)
                             ? 'workspace.apiToolsets.editor.sharedCredentialForced'
@@ -475,64 +457,56 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
                   </Flex>
                 </Text>
               ) : (
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.apiToolsets.editor.noAuthHint')}
                 </Text>
               )}
-            </PanelSection>
+            </SettingsSection>
 
-            <PanelSection
+            <SettingsSection
               title={t('workspace.apiToolsets.editor.operations', { selected: selected.size, total: operations.length })}
               description={t('workspace.apiToolsets.editor.operationsHint')}
-              aside={
+              rightAction={
                 <Flex gap="1">
                   <Button
-                    size="1"
-                    variant="ghost"
-                    color="gray"
+                    intent="quiet"
+                    size="sm"
                     onClick={() => update({ operations: defaultOperationSelection(operations, authType) })}
-                    style={{ cursor: 'pointer' }}
                   >
                     {t('workspace.apiToolsets.editor.selectReads')}
                   </Button>
                   <Button
-                    size="1"
-                    variant="ghost"
-                    color="gray"
+                    intent="quiet"
+                    size="sm"
                     onClick={() => update({ operations: operations.map((op) => op.toolName) })}
-                    style={{ cursor: 'pointer' }}
                   >
                     {t('workspace.apiToolsets.editor.selectAll')}
                   </Button>
-                  <Button size="1" variant="ghost" color="gray" onClick={() => update({ operations: [] })} style={{ cursor: 'pointer' }}>
+                  <Button intent="quiet" size="sm" onClick={() => update({ operations: [] })}>
                     {t('workspace.apiToolsets.editor.selectNone')}
                   </Button>
                 </Flex>
               }
             >
               {unreachable.length > 0 ? (
-                <Callout.Root color="amber" variant="surface" size="1">
-                  <Callout.Icon>
-                    <MaterialIcon name="lock" size={16} />
-                  </Callout.Icon>
-                  <Flex direction="column" gap="2" align="start">
-                    <Callout.Text>
-                      {t('workspace.apiToolsets.editor.unreachableWarning', { count: unreachable.length })}
-                    </Callout.Text>
+                <Notice
+                  tone="warning"
+                  icon="lock"
+                  action={
                     <Button
-                      size="1"
-                      variant="soft"
-                      color="amber"
+                      intent="secondary"
+                      size="sm"
                       onClick={() => {
                         const drop = new Set(unreachable.map((op) => op.toolName));
                         update({ operations: form.operations.filter((name) => !drop.has(name)) });
                       }}
-                      style={{ cursor: 'pointer' }}
                     >
                       {t('workspace.apiToolsets.editor.deselectUnreachable')}
                     </Button>
-                  </Flex>
-                </Callout.Root>
+                  }
+                >
+                  {t('workspace.apiToolsets.editor.unreachableWarning', { count: unreachable.length })}
+                </Notice>
               ) : null}
               <ApiOperationsChecklist
                 operations={operations}
@@ -544,8 +518,8 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
               />
               <Flex gap="4" wrap="wrap">
                 {(['read', 'write', 'destructive'] as const).map((kind) => (
-                  <Text key={kind} size="1" style={{ color: 'var(--gray-11)' }}>
-                    <Text weight="medium" style={{ color: 'var(--gray-11)' }}>
+                  <Text key={kind} size="1" style={{ color: 'var(--text-secondary)' }}>
+                    <Text weight="medium" style={{ color: 'var(--text-secondary)' }}>
                       {t(`workspace.apiToolsets.kind.${kind}`)}
                     </Text>
                     {' — '}
@@ -553,9 +527,9 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
                   </Text>
                 ))}
               </Flex>
-            </PanelSection>
+            </SettingsSection>
 
-            <PanelSection title={t('workspace.apiToolsets.editor.advancedHeading')}>
+            <SettingsSection title={t('workspace.apiToolsets.editor.advancedHeading')}>
               <FormField
                 label={t('workspace.apiToolsets.editor.timeout')}
                 description={t('workspace.apiToolsets.editor.timeoutHint', { max: MAX_TIMEOUT_SECONDS })}
@@ -570,7 +544,7 @@ export function ApiToolsetEditorPanel({ open, editingId, onOpenChange, onSaved }
                   style={{ maxWidth: 120 }}
                 />
               </FormField>
-            </PanelSection>
+            </SettingsSection>
           </>
         ) : null}
       </Flex>

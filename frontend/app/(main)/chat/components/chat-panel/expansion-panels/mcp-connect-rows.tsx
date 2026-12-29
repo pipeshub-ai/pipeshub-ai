@@ -2,7 +2,9 @@
 
 import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
 import { toast } from '@/lib/store/toast-store';
 import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
 import { McpAuthDialog, McpServerIcon, isMcpInstanceDisabled } from '@/app/(main)/workspace/mcp-servers/components';
@@ -57,13 +59,12 @@ export function mcpServersToConnect(
 
 interface McpConnectRowsProps {
   servers: McpServerToConnect[];
-  rowStyle: React.CSSProperties;
   /** After a sign-in succeeds: reload the list and turn the server's tools on. */
   onConnected: (instanceId: string) => void;
 }
 
 /** "Not connected" rows under the chat's MCP servers, each signing in where it is. */
-export function McpConnectRows({ servers, rowStyle, onConnected }: McpConnectRowsProps) {
+export function McpConnectRows({ servers, onConnected }: McpConnectRowsProps) {
   const { t } = useTranslation();
   const [busyId, setBusyId] = useState<string | null>(null);
   // The popup's checks run after later renders; they need the server being signed in to now.
@@ -114,7 +115,7 @@ export function McpConnectRows({ servers, rowStyle, onConnected }: McpConnectRow
 
   return (
     <Flex direction="column" gap="1" data-testid="mcp-connect-rows">
-      <Text size="1" style={{ color: 'var(--gray-11)', marginTop: 'var(--space-1)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)', marginTop: 'var(--space-1)' }}>
         {t('workspace.mcpServers.status.notConnected')}
       </Text>
       {servers.map(({ entry, state }) => {
@@ -123,24 +124,22 @@ export function McpConnectRows({ servers, rowStyle, onConnected }: McpConnectRow
           <ConnectRow
             key={entry._id}
             testId="mcp-connect-row"
-            rowStyle={rowStyle}
-            icon={<McpServerIcon instanceId={entry._id} typeId={entry.typeId} name={entry.name} size={18} color="var(--gray-11)" />}
+            icon={<McpServerIcon instanceId={entry._id} typeId={entry.typeId} name={entry.name} size={18} color="var(--text-secondary)" />}
             name={entry.name}
             action={
               canConnect ? (
                 <Button
+                  intent="accent"
+                  size="sm"
                   type="button"
-                  size="1"
-                  variant="soft"
                   loading={busyId === entry._id}
                   disabled={busyId !== null && busyId !== entry._id}
                   onClick={() => connect(entry)}
-                  style={{ flexShrink: 0 }}
                 >
                   {t(state === 'needs_reconnect' ? 'workspace.mcpServers.cta.reconnect' : 'workspace.mcpServers.cta.connect')}
                 </Button>
               ) : (
-                <Badge size="1" variant="soft" color="gray" style={{ flexShrink: 0 }}>
+                <Badge style={{ flexShrink: 0 }}>
                   {t(mcpStatusLook(state).key)}
                 </Badge>
               )

@@ -4,8 +4,12 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, IconButton, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Flex, Text, VisuallyHidden } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ProgressLine } from '@/app/components/ui/progress-line';
+import { StepTick } from '../step-tick';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
@@ -157,48 +161,39 @@ export function SetupList() {
           // It floats over the rail, so it may grow up over the navigation but never under the rail's header.
           maxHeight: `calc(100dvh - ${HEADER_HEIGHT + FOOTER_HEIGHT + 8}px)`,
           overflowY: 'auto',
-          border: '1px solid var(--olive-3)',
-          borderRadius: 'var(--radius-2)',
-          background: 'var(--olive-2)',
+          border: '1px solid var(--border-subtle)',
+          borderRadius: 'var(--radius-4)',
+          background: 'var(--surface-subtle)',
         }}
       >
         <Flex align={open || complete ? 'start' : 'center'} justify="between" gap="2">
           <Box style={{ minWidth: 0 }}>
-            <Text as="div" size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            <Text as="div" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {complete ? t('setupList.completeTitle') : t('setupList.title')}
               {/* Shut, it is one row: the count stands in for the sentence. */}
               {!open && !complete && (
-                <Text as="span" size="1" weight="regular" aria-hidden style={{ color: 'var(--slate-11)', marginLeft: 'var(--space-2)' }}>
+                <Text as="span" size="1" weight="regular" aria-hidden style={{ color: 'var(--text-secondary)', marginLeft: 'var(--space-2)' }}>
                   {doneCount}/{steps.length}
                 </Text>
               )}
             </Text>
             {(open || complete) && (
-              <Text as="div" size="1" style={{ color: 'var(--slate-11)', marginTop: 2 }}>
+              <Text as="div" size="1" style={{ color: 'var(--text-secondary)', marginTop: 2 }}>
                 {complete ? t('setupList.completeSubtitle') : t('setupList.subtitle', { done: doneCount, total: steps.length })}
               </Text>
             )}
           </Box>
           {complete ? (
             <IconButton
-              variant="ghost"
-              color="gray"
-              size="2"
-              className="touch-hit"
+              icon="close"
               aria-label={t('setupList.hide')}
               onClick={() => {
                 writeFlag(hiddenKey(userId));
                 setHidden(true);
               }}
-            >
-              <MaterialIcon name="close" size={16} color="var(--slate-11)" />
-            </IconButton>
+            />
           ) : (
             <IconButton
-              variant="ghost"
-              color="gray"
-              size="2"
-              className="touch-hit"
               aria-label={open ? t('setupList.collapse') : t('setupList.expand')}
               aria-expanded={open}
               onClick={() => setOpen((v) => !v)}
@@ -206,7 +201,7 @@ export function SetupList() {
               <MaterialIcon
                 name="expand_more"
                 size={18}
-                color="var(--slate-11)"
+                color="var(--text-secondary)"
                 className="setup-list-chevron"
                 style={{ transform: open ? undefined : 'rotate(180deg)' }}
               />
@@ -220,17 +215,10 @@ export function SetupList() {
           aria-valuemax={steps.length}
           aria-valuenow={doneCount}
           aria-label={t('setupList.progress')}
-          style={{ height: 4, marginTop: 'var(--space-2)', borderRadius: 2, background: 'var(--olive-4)', overflow: 'hidden' }}
+          style={{ marginTop: 'var(--space-2)' }}
         >
-          <Box
-            style={{
-              height: '100%',
-              // A sliver at zero, so the bar reads as started rather than broken.
-              width: `${doneCount === 0 ? 6 : Math.round((doneCount / steps.length) * 100)}%`,
-              background: 'var(--accent-9)',
-              transition: 'width 300ms ease',
-            }}
-          />
+          {/* A sliver at zero, so the bar reads as started rather than broken. */}
+          <ProgressLine share={doneCount === 0 ? 0.06 : doneCount / steps.length} />
         </Box>
 
         {!complete && (
@@ -245,7 +233,7 @@ export function SetupList() {
                   <li key={step.id}>
                     <button
                       type="button"
-                      className="setup-list-row"
+                      className="hover-row"
                       onClick={() => go(step)}
                       style={{
                         display: 'flex',
@@ -256,25 +244,19 @@ export function SetupList() {
                         // Touch size only where fingers are used: at 44px the six rows outgrow the rail on a laptop.
                         minHeight: belowDesktop ? 44 : 32,
                         padding: '6px var(--space-2)',
-                        border: 'none',
-                        borderRadius: 'var(--radius-1)',
-                        cursor: 'pointer',
+                        borderRadius: 'var(--radius-2)',
+                        font: 'inherit',
                         textAlign: 'left',
                       }}
                     >
-                      <MaterialIcon
-                        name={step.done ? 'check_circle' : 'radio_button_unchecked'}
-                        size={18}
-                        color={step.done ? 'var(--accent-11)' : 'var(--slate-11)'}
-                        style={{ marginTop: step.id === next?.id ? 1 : 0, flexShrink: 0 }}
-                      />
+                      <StepTick done={step.done} style={{ marginTop: step.id === next?.id ? 1 : 0 }} />
                       <span style={{ minWidth: 0, flex: 1 }}>
                         <Text
                           as="span"
                           size="2"
                           style={{
                             display: 'block',
-                            color: step.done ? 'var(--slate-11)' : 'var(--slate-12)',
+                            color: step.done ? 'var(--text-secondary)' : 'var(--text-primary)',
                             textDecoration: step.done ? 'line-through' : undefined,
                           }}
                         >
@@ -282,13 +264,13 @@ export function SetupList() {
                           {step.done && <VisuallyHidden> {t('setupList.doneSuffix')}</VisuallyHidden>}
                         </Text>
                         {step.id === next?.id && (
-                          <Text as="span" size="1" style={{ display: 'block', color: 'var(--slate-11)', marginTop: 2 }}>
+                          <Text as="span" size="1" style={{ display: 'block', color: 'var(--text-secondary)', marginTop: 2 }}>
                             {t(`setupList.steps.${step.id}.hint`)}
                           </Text>
                         )}
                       </span>
                       {!step.done && waiting && (
-                        <Text as="span" size="1" style={{ color: 'var(--slate-11)', flexShrink: 0 }}>
+                        <Text as="span" size="1" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
                           {t('setupList.needsEmail')}
                         </Text>
                       )}
@@ -370,7 +352,7 @@ function SetupSpotlight({
   if (!rect) return null;
   // The hole is the list itself; its ring is drawn just outside, so it does not reach into the chats above.
   const hole = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-  const block = { position: 'fixed' as const, zIndex: 180 };
+  const block = { position: 'fixed' as const, zIndex: 'var(--z-panel)' };
   // Beside the list where the window is wide enough; above it on a narrow one.
   const beside = hole.left + hole.width + 16 + 320 <= window.innerWidth;
 
@@ -382,7 +364,7 @@ function SetupSpotlight({
         style={{
           ...block,
           ...hole,
-          borderRadius: 'var(--radius-2)',
+          borderRadius: 'var(--radius-4)',
           boxShadow: '0 0 0 2px var(--accent-9), 0 0 0 100vmax rgba(0, 0, 0, 0.55)',
           pointerEvents: 'none',
         }}
@@ -400,22 +382,22 @@ function SetupSpotlight({
             : { left: 'var(--space-3)', right: 'var(--space-3)', bottom: window.innerHeight - hole.top + 14 }),
           maxWidth: 320,
           padding: 'var(--space-4)',
-          borderRadius: 'var(--radius-3)',
+          borderRadius: 'var(--radius-4)',
           background: 'var(--color-panel-solid)',
           boxShadow: 'var(--shadow-5)',
         }}
       >
-        <Text id="setup-spotlight-title" as="div" size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+        <Text id="setup-spotlight-title" as="div" size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('setupList.spotlight.title')}
         </Text>
-        <Text as="p" size="2" style={{ color: 'var(--slate-11)', margin: 'var(--space-1) 0 0' }}>
+        <Text as="p" size="2" style={{ color: 'var(--text-secondary)', margin: 'var(--space-1) 0 0' }}>
           {t('setupList.spotlight.body')}
         </Text>
         <Flex gap="2" mt="4" justify="end" wrap="wrap">
-          <Button size="2" variant="outline" color="gray" onClick={onLater}>
+          <Button intent="secondary" onClick={onLater}>
             {t('setupList.spotlight.later')}
           </Button>
-          <Button ref={startRef} size="2" onClick={onStart}>
+          <Button ref={startRef} onClick={onStart}>
             {t('setupList.spotlight.start')}
           </Button>
         </Flex>

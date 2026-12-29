@@ -6,7 +6,8 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { buildChatHref } from '@/chat/build-chat-url';
 import { ChatApi } from '@/chat/api';
 import type { Conversation } from '@/chat/types';
-import { Box, Dialog, Flex, IconButton, Text, TextField, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Dialog, Flex, Text, TextField, VisuallyHidden } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useCommandStore } from '@/lib/store/command-store';
@@ -19,7 +20,7 @@ import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
 import { ChatRow } from './chat-row';
 import { SearchResultRow } from './search-result-row';
 import { CommandPalette } from './command-palette';
-import { CMDK_ROW_CLASS, CMDK_ROW_CSS } from './row-styles';
+import { CMDK_ROW_CLASS } from './row-styles';
 import { useDebouncedSearch } from '@/knowledge-base/hooks/use-debounced-search';
 
 // ── Constants ──
@@ -35,19 +36,8 @@ const TIME_GROUP_I18N: Record<TimeGroupKey, string> = {
   'Older': 'timeGroup.older',
 };
 
-/** Marks the search dialog, so its scrim can take a lighter wash than other dialogs. */
+/** Marks the search dialog: the chat page's shortcuts stay on while it is open. */
 const CMDK_DIALOG_CLASS = 'cmdk-dialog';
-
-/**
- * Scoped to this dialog. The scrim is a soft veil (the panel itself is
- * translucent, so a heavy wash would muddy it); Radix draws the overlay with a
- * pseudo-element that inline styles cannot reach.
- */
-const CMDK_DIALOG_CSS = `
-.rt-DialogOverlay:has(.${CMDK_DIALOG_CLASS})::before {
-  background-color: var(--black-a4);
-}
-${CMDK_ROW_CSS}`;
 
 /** On screen and reachable (not inside an inert or hidden subtree). */
 function isFocusable(el: HTMLElement): boolean {
@@ -92,7 +82,7 @@ function isAbortOrCancelError(err: unknown): boolean {
 function ListNote({ failed, children }: { failed?: boolean; children: React.ReactNode }) {
   return (
     <Flex align="center" justify="center" style={{ padding: 'var(--space-6)' }}>
-      <Text size="2" role={failed ? 'alert' : undefined} style={{ color: failed ? 'var(--red-11)' : 'var(--slate-a11)' }}>
+      <Text size="2" role={failed ? 'alert' : undefined} style={{ color: failed ? 'var(--red-11)' : 'var(--text-tertiary)' }}>
         {children}
       </Text>
     </Flex>
@@ -306,9 +296,9 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
         style={{
           // Fixed at 28% of the viewport, centred, so the panel does not jump as the
           // list grows. Centring by margin, not transform: Radix's entrance animation
-          // owns the transform.
+          // owns the transform. On a phone it starts at the top: the keyboard takes the lower half.
           position: 'fixed',
-          top: '28%',
+          top: isMobile ? 'var(--space-4)' : '28%',
           left: 0,
           right: 0,
           margin: '0 auto',
@@ -317,26 +307,24 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
           // Sized to its content, up to 444px: the field, New chat and seven and a half chats (five and a
           // third search hits), so the list ends in a cut row that says it scrolls. On a short window it
           // stops 64px above the bottom, never at it.
-          maxHeight: 'min(calc(var(--space-9) * 7 - var(--space-1)), calc(72dvh - var(--space-9)))',
+          maxHeight: isMobile
+            ? 'calc(100dvh - 2 * var(--space-4))'
+            : 'min(calc(var(--space-9) * 7 - var(--space-1)), calc(72dvh - var(--space-9)))',
           padding: 'var(--space-4) 0',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
-          backdropFilter: 'var(--frost-filter)',
-          WebkitBackdropFilter: 'var(--frost-filter)',
-          backgroundColor: 'var(--frost-bg-strong)',
-          border: '1px solid var(--border-subtle)',
-          borderRadius: 'var(--radius-2)',
+          backgroundColor: 'var(--color-panel-solid)',
+          borderRadius: 'var(--radius-5)',
         }}
       >
-        <style>{CMDK_DIALOG_CSS}</style>
         <VisuallyHidden>
           <Dialog.Title>{t('nav.searchChats')}</Dialog.Title>
         </VisuallyHidden>
 
         <Flex
           direction="column"
-          gap="5"
+          gap="4"
           style={{ flex: 1, minHeight: 0, padding: '0 var(--space-4)' }}
         >
           {/* Search field and the New chat action */}
@@ -353,22 +341,12 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
                   style={{ flex: 1, minWidth: 0 }}
                 >
                   <TextField.Slot>
-                    <MaterialIcon name="search" size={16} color="var(--text-placeholder)" />
+                    <MaterialIcon name="search" size={16} color="var(--text-secondary)" />
                   </TextField.Slot>
                 </TextField.Root>
                 {/* Phones have no Escape key, and the scrim is a small target. */}
                 {isMobile && (
-                  <IconButton
-                    type="button"
-                    variant="ghost"
-                    color="gray"
-                    className="touch-hit"
-                    aria-label={t('common.close')}
-                    onClick={onClose}
-                    style={{ margin: 0 }}
-                  >
-                    <MaterialIcon name="close" size={20} color="var(--text-secondary)" />
-                  </IconButton>
+                  <IconButton size="lg" type="button" icon="close" aria-label={t('common.close')} onClick={onClose} />
                 )}
               </Flex>
             </form>
@@ -393,7 +371,7 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
                   exiting={searchSkeleton.exiting}
                 />
               ) : searchResults.length > 0 ? (
-                <Flex direction="column">
+                <Flex direction="column" className="enter-fade">
                   {searchResults.map((conv) => (
                     <SearchResultRow
                       key={conv.id}
@@ -414,15 +392,15 @@ export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversat
                 exiting={browseSkeleton.exiting}
               />
             ) : (
-              <Flex direction="column" gap="5">
+              <Flex direction="column" gap="4" className="enter-fade">
                 {loadFailed && <ListNote failed>{t('nav.loadChatsFailed')}</ListNote>}
                 {timeGroups.map(([groupKey, groupConversations]) => (
-                  <Flex key={groupKey} direction="column" gap="3">
+                  <Flex key={groupKey} direction="column" gap="1">
                     <Text
                       as="div"
                       size="1"
                       weight="medium"
-                      style={{ color: 'var(--text-secondary)' }}
+                      style={{ color: 'var(--text-secondary)', paddingInline: 'var(--space-3)' }}
                     >
                       {t(TIME_GROUP_I18N[groupKey])}
                     </Text>

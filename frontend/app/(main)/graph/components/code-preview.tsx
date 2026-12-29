@@ -52,12 +52,12 @@ export function CodePreview({ recordId, from, to, highlight, read }: CodePreview
           margin: 0,
           maxHeight: 320,
           overflow: 'auto',
-          background: 'var(--gray-2)',
-          border: '1px solid var(--gray-5)',
+          background: 'var(--surface-subtle)',
+          border: '1px solid var(--border-strong)',
           borderRadius: 'var(--radius-2)',
           padding: '6px 0',
           fontFamily: 'var(--code-font-family)',
-          fontSize: 12,
+          fontSize: 'var(--font-size-1)',
           lineHeight: 1.55,
           tabSize: 2,
         }}
@@ -67,7 +67,7 @@ export function CodePreview({ recordId, from, to, highlight, read }: CodePreview
             const line = startLine + i;
             return (
               <div key={line} style={{ display: 'flex', whiteSpace: 'pre', paddingRight: 10, background: line === highlight ? 'var(--accent-a4)' : undefined }}>
-                <span aria-hidden="true" style={{ flex: 'none', width: '4em', paddingRight: 10, textAlign: 'right', color: 'var(--gray-11)', userSelect: 'none' }}>
+                <span aria-hidden="true" style={{ flex: 'none', width: '4em', paddingRight: 10, textAlign: 'right', color: 'var(--text-secondary)', userSelect: 'none' }}>
                   {line}
                 </span>
                 {text}

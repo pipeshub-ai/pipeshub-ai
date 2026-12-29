@@ -1,13 +1,18 @@
 'use client';
 
-import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Box, Button, Card, Flex, IconButton, Kbd, Spinner, Text, Tooltip } from '@radix-ui/themes';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Box, Flex, Text, Tooltip } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { FollowCard } from '@/app/(main)/graph/components/follow-card';
+import { NodeMenu, type NodeMenuItem } from '@/app/(main)/graph/components/node-menu';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import type { ExplorerGraph } from '../engine/model';
 import { hasWebgl2, LARGE_VIEW, Renderer, type Theme } from '../engine/renderer';
 import type { EdgeCount } from '../types';
+import { CanvasFooter, CanvasStatus, CanvasTool, CanvasTools, LegendCard } from './canvas-chrome';
 import { FindBar, type Match } from './find-bar';
 
 const THEMES: Record<'light' | 'dark', Theme> = {
@@ -58,6 +63,7 @@ export function GraphCanvas(props: Props) {
   const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
   const [supported] = useState(hasWebgl2);
   const findInput = useRef<HTMLInputElement>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
   const getRenderer = useCallback(() => renderer.current, []);
   const onFound = useCallback((found: { nodes: string[]; edges: string[] } | null) => renderer.current?.setFound(found), []);
   const onGo = useCallback((m: Match) => {
@@ -117,7 +123,7 @@ export function GraphCanvas(props: Props) {
         findInput.current.select();
         return;
       }
-      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      if (target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.closest('[role="menu"]'))) return;
       if (e.key === '/' && findInput.current) {
         e.preventDefault();
         findInput.current.focus();
@@ -149,21 +155,42 @@ export function GraphCanvas(props: Props) {
       const cur = seen.get(a.collection);
       seen.set(a.collection, { colour: a.color, n: (cur?.n ?? 0) + 1 });
     });
-    return [...seen.entries()].sort((x, y) => y[1].n - x[1].n).slice(0, 10);
+    return [...seen.entries()]
+      .sort((x, y) => y[1].n - x[1].n)
+      .slice(0, 10)
+      .map(([name, { colour, n }]) => ({ key: name, label: name, colour, count: n }));
   }, [graph, version]);
 
   const empty = counts.nodes === 0;
 
   if (!supported) {
     return (
-      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 24, textAlign: 'center' }}>
-        <MaterialIcon name="hide_image" size={36} color="var(--gray-11)" />
-        <Text size="3" weight="medium">{t('dataExplorer.canvas.noWebglTitle')}</Text>
-        <Text size="2" color="gray" style={{ maxWidth: 420 }}>{t('dataExplorer.canvas.noWebglBody')}</Text>
-        <Button onClick={onUnsupported}>{t('dataExplorer.canvas.openTable')}</Button>
-      </Flex>
+      <EmptyState
+        icon={<MaterialIcon name="hide_image" size={40} color="var(--text-secondary)" />}
+        title={t('dataExplorer.canvas.noWebglTitle')}
+        description={t('dataExplorer.canvas.noWebglBody')}
+        action={<Button onClick={onUnsupported}>{t('dataExplorer.canvas.openTable')}</Button>}
+        style={{ height: '100%' }}
+      />
     );
   }
+
+  const menuItems = (id: string): NodeMenuItem[] => {
+    const choose = (run: () => void) => () => { run(); setMenu(null); };
+    const group = id.startsWith('group:');
+    return [
+      { key: 'expand', icon: 'unfold_more', label: t(group ? 'dataExplorer.inspector.loadMore' : 'dataExplorer.inspector.expandAll'), onClick: choose(() => onExpand(id)) },
+      ...((selected === id && edgeCounts) || []).slice(0, 8).map((c) => ({
+        key: `${c.edgeCollection}:${c.direction}`,
+        icon: c.direction === 'out' ? 'arrow_forward' : 'arrow_back',
+        label: `${c.edgeCollection} (${c.count.toLocaleString()}${c.capped ? '+' : ''})`,
+        onClick: choose(() => onExpandEdge(id, c)),
+        indent: true,
+      })),
+      ...(group ? [] : [{ key: 'focus', icon: 'center_focus_strong', label: t('dataExplorer.inspector.focus'), onClick: choose(() => renderer.current?.reveal(id)) }]),
+      { key: 'hide', icon: 'visibility_off', label: t('dataExplorer.inspector.hide'), onClick: choose(() => onHide(id)) },
+    ];
+  };
 
   return (
     <Box style={{ position: 'relative', height: '100%', minHeight: 0, background: 'var(--color-background)' }}>
@@ -179,11 +206,12 @@ export function GraphCanvas(props: Props) {
       />
 
       {empty ? (
-        <Flex direction="column" align="center" justify="center" gap="2" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', textAlign: 'center', padding: 24 }}>
-          <MaterialIcon name="scatter_plot" size={40} color="var(--gray-11)" />
-          <Text size="3" weight="medium">{t('dataExplorer.canvas.emptyTitle')}</Text>
-          <Text size="2" color="gray" style={{ maxWidth: 380 }}>{t('dataExplorer.canvas.emptyBody')}</Text>
-        </Flex>
+        <EmptyState
+          icon={<MaterialIcon name="scatter_plot" size={40} color="var(--text-secondary)" />}
+          title={t('dataExplorer.canvas.emptyTitle')}
+          description={t('dataExplorer.canvas.emptyBody')}
+          style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
+        />
       ) : null}
 
       {!empty ? (
@@ -192,191 +220,64 @@ export function GraphCanvas(props: Props) {
         </Box>
       ) : null}
 
-      <Flex direction="column" gap="1" style={{ position: 'absolute', right: 12, top: 12 }}>
-        <Card size="1" style={{ padding: 4 }}>
-          <Flex direction="column" gap="1">
-            <Tool icon="add" label={t('dataExplorer.canvas.zoomIn')} onClick={() => renderer.current?.zoom(1)} />
-            <Tool icon="remove" label={t('dataExplorer.canvas.zoomOut')} onClick={() => renderer.current?.zoom(-1)} />
-            <Tool icon="fit_screen" label={t('dataExplorer.canvas.fit')} onClick={() => renderer.current?.fit()} />
-            <Tool icon="bubble_chart" label={t('dataExplorer.canvas.relayout')} onClick={() => renderer.current?.relayout()} disabled={empty} />
-          </Flex>
-        </Card>
-      </Flex>
+      <CanvasTools>
+        <CanvasTool icon="add" label={t('dataExplorer.canvas.zoomIn')} onClick={() => renderer.current?.zoom(1)} />
+        <CanvasTool icon="remove" label={t('dataExplorer.canvas.zoomOut')} onClick={() => renderer.current?.zoom(-1)} />
+        <CanvasTool icon="fit_screen" label={t('dataExplorer.canvas.fit')} onClick={() => renderer.current?.fit()} />
+        <CanvasTool icon="bubble_chart" label={t('dataExplorer.canvas.relayout')} onClick={() => renderer.current?.relayout()} disabled={empty} />
+      </CanvasTools>
 
-      <Flex align="end" justify="between" gap="2" wrap="wrap" style={{ position: 'absolute', left: 12, right: 12, bottom: 12, pointerEvents: 'none' }}>
-        {legend.length ? (
-          <Card size="1" style={{ pointerEvents: 'auto', maxWidth: 'min(520px, 100%)' }}>
-            <Flex gap="3" wrap="wrap">
-              {legend.map(([name, { colour, n }]) => (
-                <Flex key={name} align="center" gap="1">
-                  <span aria-hidden style={{ width: 8, height: 8, borderRadius: '50%', background: colour }} />
-                  <Text size="1">{name}</Text>
-                  <Text size="1" color="gray">{n.toLocaleString()}</Text>
-                </Flex>
-              ))}
-            </Flex>
-          </Card>
-        ) : <span />}
-        <Card size="1" style={{ pointerEvents: 'auto' }}>
-          <Flex align="center" gap="3">
-            {busy ? <Spinner size="1" /> : null}
-            <Text size="1" color="gray" style={{ fontVariantNumeric: 'tabular-nums' }}>
-              {t('dataExplorer.canvas.counts', { nodes: counts.nodes.toLocaleString(), edges: counts.edges.toLocaleString() })}
-            </Text>
-            {counts.nodes > LARGE_VIEW ? (
-              <Tooltip content={t('dataExplorer.canvas.largeHint')}>
-                <Text size="1" style={{ color: 'var(--amber-11)' }}>{t('dataExplorer.canvas.large')}</Text>
-              </Tooltip>
-            ) : null}
-            <Tooltip content={<Flex direction="column" gap="1">
-              <Text size="1"><Kbd>2×click</Kbd> {t('dataExplorer.canvas.keys.toggle')}</Text>
-              <Text size="1"><Kbd>Enter</Kbd> {t('dataExplorer.canvas.keys.expand')}</Text>
-              <Text size="1"><Kbd>Del</Kbd> {t('dataExplorer.canvas.keys.hide')}</Text>
-              <Text size="1"><Kbd>F</Kbd> {t('dataExplorer.canvas.keys.fit')}</Text>
-              <Text size="1"><Kbd>Ctrl F</Kbd> <Kbd>/</Kbd> {t('dataExplorer.canvas.keys.find')}</Text>
-              <Text size="1"><Kbd>[</Kbd> <Kbd>]</Kbd> {t('dataExplorer.canvas.keys.panels')}</Text>
-              <Text size="1"><Kbd>Esc</Kbd> {t('dataExplorer.canvas.keys.clear')}</Text>
-            </Flex>}>
-              <IconButton size="1" variant="ghost" color="gray" aria-label={t('dataExplorer.canvas.keys.title')}>
-                <MaterialIcon name="keyboard" size={14} />
-              </IconButton>
+      <CanvasFooter>
+        <LegendCard items={legend} />
+        <CanvasStatus
+          busy={busy}
+          nodes={counts.nodes}
+          edges={counts.edges}
+          note={counts.nodes > LARGE_VIEW ? (
+            <Tooltip content={t('dataExplorer.canvas.largeHint')}>
+              <Text size="1" style={{ color: 'var(--amber-11)' }}>{t('dataExplorer.canvas.large')}</Text>
             </Tooltip>
-          </Flex>
-        </Card>
-      </Flex>
+          ) : null}
+          keys={[
+            { keys: ['2×click'], does: t('dataExplorer.canvas.keys.toggle') },
+            { keys: ['Enter'], does: t('dataExplorer.canvas.keys.expand') },
+            { keys: ['Del'], does: t('dataExplorer.canvas.keys.hide') },
+            { keys: ['F'], does: t('dataExplorer.canvas.keys.fit') },
+            { keys: ['Ctrl F', '/'], does: t('dataExplorer.canvas.keys.find') },
+            { keys: ['[', ']'], does: t('dataExplorer.canvas.keys.panels') },
+            { keys: ['Esc'], does: t('dataExplorer.canvas.keys.clear') },
+          ]}
+        />
+      </CanvasFooter>
 
       {hover && !menu && graph.hasNode(hover.id) ? <HoverCard graph={graph} id={hover.id} x={hover.x} y={hover.y} getRenderer={getRenderer} /> : null}
 
-      {menu ? (
-        <ContextMenu
-          x={menu.x}
-          y={menu.y}
-          group={menu.id.startsWith('group:')}
-          edgeCounts={selected === menu.id ? edgeCounts : null}
-          onClose={() => setMenu(null)}
-          onExpand={() => { onExpand(menu.id); setMenu(null); }}
-          onExpandEdge={(c) => { onExpandEdge(menu.id, c); setMenu(null); }}
-          onHide={() => { onHide(menu.id); setMenu(null); }}
-          onFocus={() => { renderer.current?.reveal(menu.id); setMenu(null); }}
-        />
+      {menu && graph.hasNode(menu.id) ? (
+        <NodeMenu x={menu.x} y={menu.y} label={graph.getNodeAttribute(menu.id, 'label')} items={menuItems(menu.id)} onClose={closeMenu} />
       ) : null}
     </Box>
   );
 }
 
-/**
- * What the pointer is over, at a glance; the inspector has the rest. It sits beside the node and follows it on every drawn
- * frame (a drag, the zoom, a settle), switching sides near the canvas edge; (x, y), the pointer, is only its first place.
- */
+/** What the pointer is over, at a glance; the inspector has the rest. */
 function HoverCard({ graph, id, x, y, getRenderer }: {
   graph: ExplorerGraph; id: string; x: number; y: number; getRenderer: () => Renderer | null;
 }) {
   const { t } = useTranslation();
-  const ref = useRef<HTMLDivElement>(null);
   const a = graph.getNodeAttributes(id);
   const group = a.kind === 'group';
-  useLayoutEffect(() => {
-    const renderer = getRenderer();
-    const place = () => {
-      const el = ref.current;
-      if (!el) return;
-      const at = renderer?.screenPosition(id);
-      if (!at) {
-        el.style.transform = `translate(${x + 14}px, ${y + 14}px)`;
-        return;
-      }
-      const w = el.offsetWidth;
-      const h = el.offsetHeight;
-      const width = el.parentElement?.clientWidth ?? Infinity;
-      const height = el.parentElement?.clientHeight ?? Infinity;
-      const gap = at.r + 10;
-      let left = at.x + gap;
-      if (left + w > width - 8) left = Math.max(8, at.x - gap - w);
-      const top = Math.max(8, Math.min(at.y - h / 2, height - h - 8));
-      el.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
-    };
-    place();
-    return renderer?.onFrame(place);
-  }, [getRenderer, id, x, y]);
   return (
-    <Card
-      ref={ref}
-      size="1"
-      style={{
-        // No transform here: the layout effect owns it, and a re-render must not put the card back at the pointer.
-        position: 'absolute', left: 0, top: 0, zIndex: 4,
-        pointerEvents: 'none', maxWidth: 280, boxShadow: 'var(--shadow-3)', padding: '8px 10px',
-      }}
-    >
-      <Flex direction="column" gap="1">
-        <Flex align="center" gap="2">
-          <span aria-hidden style={{ width: 9, height: 9, borderRadius: '50%', background: a.color, flexShrink: 0 }} />
-          <Text size="1" color="gray">{group ? t('dataExplorer.inspector.group') : a.collection}</Text>
-        </Flex>
-        <Text size="2" weight="medium" style={{ overflowWrap: 'anywhere' }}>{a.label}</Text>
-        {!group ? (
-          <Text size="1" color="gray" style={{ fontFamily: 'var(--code-font-family)', overflowWrap: 'anywhere' }}>
-            {id.slice(a.collection.length + 1)} · {t('dataExplorer.canvas.inView', { n: graph.degree(id) })}
-          </Text>
-        ) : null}
+    <FollowCard id={id} getEngine={getRenderer} from={{ x, y }}>
+      <Flex align="center" gap="2">
+        <span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: '50%', background: a.color, flexShrink: 0 }} />
+        <Text size="1" color="gray">{group ? t('dataExplorer.inspector.group') : a.collection}</Text>
       </Flex>
-    </Card>
-  );
-}
-
-function Tool({ icon, label, onClick, disabled }: { icon: string; label: string; onClick: () => void; disabled?: boolean }) {
-  return (
-    <Tooltip content={label} side="left">
-      <IconButton size="2" variant="ghost" color="gray" aria-label={label} onClick={onClick} disabled={disabled}>
-        <MaterialIcon name={icon} size={18} />
-      </IconButton>
-    </Tooltip>
-  );
-}
-
-function ContextMenu({ x, y, group, edgeCounts, onClose, onExpand, onExpandEdge, onHide, onFocus }: {
-  x: number; y: number; group: boolean; edgeCounts: EdgeCount[] | null; onClose: () => void; onExpand: () => void;
-  onExpandEdge: (c: EdgeCount) => void; onHide: () => void; onFocus: () => void;
-}) {
-  const { t } = useTranslation();
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const away = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
-    window.addEventListener('mousedown', away);
-    return () => window.removeEventListener('mousedown', away);
-  }, [onClose]);
-  return (
-    <Card ref={ref} size="1" role="menu" className="menu-in" style={{ ...({ '--menu-origin': 'top left' } as CSSProperties), position: 'absolute', left: x, top: y, minWidth: 200, padding: 4, zIndex: 5, boxShadow: 'var(--shadow-4)' }}>
-      <Flex direction="column">
-        <MenuItem icon="unfold_more" label={group ? t('dataExplorer.inspector.loadMore') : t('dataExplorer.inspector.expandAll')} onClick={onExpand} />
-        {(edgeCounts ?? []).slice(0, 8).map((c) => (
-          <MenuItem key={`${c.edgeCollection}:${c.direction}`} icon={c.direction === 'out' ? 'arrow_forward' : 'arrow_back'}
-                    label={`${c.edgeCollection} (${c.count.toLocaleString()}${c.capped ? '+' : ''})`} onClick={() => onExpandEdge(c)} indent />
-        ))}
-        {!group ? <MenuItem icon="center_focus_strong" label={t('dataExplorer.inspector.focus')} onClick={onFocus} /> : null}
-        <MenuItem icon="visibility_off" label={t('dataExplorer.inspector.hide')} onClick={onHide} />
-      </Flex>
-    </Card>
-  );
-}
-
-function MenuItem({ icon, label, onClick, indent }: { icon: string; label: string; onClick: () => void; indent?: boolean }) {
-  const [hover, setHover] = useState(false);
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      onClick={onClick}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      style={{
-        all: 'unset', boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 8, minHeight: 32,
-        padding: `4px 8px 4px ${indent ? 24 : 8}px`, borderRadius: 'var(--radius-2)', cursor: 'pointer',
-        background: hover ? 'var(--accent-a3)' : 'transparent', fontSize: 'var(--font-size-2)', color: 'var(--gray-12)',
-      }}
-    >
-      <MaterialIcon name={icon} size={16} color="var(--gray-11)" />
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
-    </button>
+      <Text size="2" weight="medium" style={{ overflowWrap: 'anywhere' }}>{a.label}</Text>
+      {!group ? (
+        <Text size="1" color="gray" style={{ fontFamily: 'var(--code-font-family)', overflowWrap: 'anywhere' }}>
+          {id.slice(a.collection.length + 1)} · {t('dataExplorer.canvas.inView', { n: graph.degree(id) })}
+        </Text>
+      ) : null}
+    </FollowCard>
   );
 }

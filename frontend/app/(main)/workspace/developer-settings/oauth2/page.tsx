@@ -2,23 +2,27 @@
 
 import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
-import { Flex, Grid, Text, Button } from '@radix-ui/themes';
+import { Box, Flex, Grid } from '@radix-ui/themes';
+import { NoResults } from '@/app/components/ui/empty-state';
 import { useTranslation } from 'react-i18next';
 import {
   useUserStore,
   selectIsAdmin,
   selectIsProfileInitialized,
 } from '@/lib/store/user-store';
-import { pagePaddingX } from '@/app/components/ui/responsive';
-import { EntityEmptyState, EntityPagination } from '../../components';
+import { PAGE_INSET } from '@/app/components/ui/responsive';
+import { EntityEmptyState, EntityPageHeader, EntityPagination } from '../../components';
+import { LoadFailed } from '../../components/load-failed';
+import { WorkspaceDocsButton } from '../../components/workspace-docs-button';
 import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { Oauth2Api } from './api';
 import type { OAuthClient, OAuthClientsPagination } from './types';
-import { Oauth2PageHeader } from './components/oauth2-page-header';
 import { CreateOAuthApplicationPanel } from './components/create-oauth-application-panel';
 import { ManageOAuthApplicationPanel } from './components/manage-oauth-application-panel';
 import { OAuthApplicationCard } from './components/oauth-application-card';
 import { PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+
+const GRID_COLUMNS = { initial: '1', sm: '2', lg: '3' } as const;
 
 function Oauth2PageContent() {
   const { t } = useTranslation();
@@ -122,132 +126,60 @@ function Oauth2PageContent() {
       style={{
         height: '100%',
         width: '100%',
-        paddingInline: pagePaddingX(40),
+        paddingInline: PAGE_INSET,
         // Same gap below the table frame as above the page title
         paddingBottom: PAGE_PADDING_TOP,
         boxSizing: 'border-box',
         minWidth: 0,
       }}
     >
-      <Oauth2PageHeader
+      <EntityPageHeader
         title={t('workspace.oauth2.title')}
         subtitle={t(isAdmin ? 'workspace.oauth2.subtitleAdmin' : 'workspace.oauth2.subtitle')}
         searchPlaceholder={t('workspace.oauth2.searchPlaceholder')}
         searchValue={searchQuery}
         onSearchChange={setSearchQuery}
-        newApplicationLabel={t('workspace.oauth2.newApplication')}
-        onNewApplication={handleNewApplication}
+        additionalActions={<WorkspaceDocsButton href="https://docs.pipeshub.com/developer/oauth2" />}
+        ctaLabel={t('workspace.oauth2.newApplication')}
+        ctaIcon="add"
+        onCtaClick={handleNewApplication}
       />
 
-      <Flex
-        direction="column"
-        style={{
-          flex: 1,
-          minHeight: 0,
-          width: '100%',
-          minWidth: 0,
-        }}
-      >
-        {isLoading && (
-          <CardGridSkeleton variant="oauth" columns={{ initial: '2', md: '3', lg: '3' }} />
-        )}
-
-        {!isLoading && error && (
-          <Flex
-            direction="column"
-            align="center"
-            justify="center"
-            gap="3"
-            style={{ flex: 1, padding: 'var(--space-6)' }}
-          >
-            <Text size="2" style={{ color: 'var(--red-11)', textAlign: 'center' }}>
-              {error}
-            </Text>
-            <Button size="2" variant="soft" color="gray" onClick={() => void fetchClients()}>
-              {t('workspace.oauth2.retry')}
-            </Button>
-          </Flex>
-        )}
-
-        {!isLoading && !error && isEmpty && (
-          <Flex
-            direction="column"
-            style={{
-              flex: 1,
-              minHeight: 'min(60vh, 560px)',
-              width: '100%',
-              minWidth: 0,
-              paddingLeft: 'var(--space-2)',
-              paddingRight: 'var(--space-2)',
-              boxSizing: 'border-box',
-            }}
-          >
-            <EntityEmptyState
-              icon="vpn_key"
-              title={t('workspace.oauth2.emptyTitle')}
-              description={t('workspace.oauth2.emptyDescription')}
-              ctaLabel={t('workspace.oauth2.newApplication')}
-              ctaIcon="add"
-              onCtaClick={handleNewApplication}
-            />
-          </Flex>
-        )}
-
-        {!isLoading && !error && !isEmpty && (
-          <Flex
-            direction="column"
-            style={{
-              flex: 1,
-              minHeight: 0,
-              overflow: 'hidden',
-            }}
-          >
-            <Flex
-              direction="column"
-              style={{
-                flex: 1,
-                minHeight: 0,
-                overflow: 'auto',
-                paddingLeft: 'var(--space-2)',
-                paddingRight: 'var(--space-2)',
-                paddingTop: 'var(--space-4)',
-                paddingBottom: 'var(--space-4)',
-                boxSizing: 'border-box',
-              }}
-            >
-              {noSearchResults ? (
-                <Flex align="center" justify="center" style={{ flex: 1, minHeight: 200 }}>
-                  <Text size="2" style={{ color: 'var(--slate-11)', textAlign: 'center' }}>
-                    {t('workspace.oauth2.noSearchResults')}
-                  </Text>
-                </Flex>
-              ) : (
-                <Grid
-                  columns={{ initial: '2', md: '3', lg: '3' }}
-                  gap="4"
-                  style={{ width: '100%' }}
-                >
-                  {clients.map((client) => (
-                    <OAuthApplicationCard
-                      key={client.id}
-                      client={client}
-                      onManage={handleManageClient}
-                    />
-                  ))}
-                </Grid>
-              )}
-            </Flex>
-
-            <EntityPagination
-              page={page}
-              limit={limit}
-              totalCount={totalCount}
-              onPageChange={setPage}
-              onLimitChange={handleLimitChange}
-            />
-          </Flex>
-        )}
-      </Flex>
+      {isLoading ? (
+        <CardGridSkeleton variant="oauth" columns={GRID_COLUMNS} />
+      ) : error ? (
+        <LoadFailed title={error} onRetry={() => void fetchClients()} />
+      ) : isEmpty ? (
+        <EntityEmptyState
+          icon="vpn_key"
+          title={t('workspace.oauth2.emptyTitle')}
+          description={t('workspace.oauth2.emptyDescription')}
+          ctaLabel={t('workspace.oauth2.newApplication')}
+          ctaIcon="add"
+          onCtaClick={handleNewApplication}
+        />
+      ) : (
+        <Flex direction="column" gap="4" flexGrow="1" minHeight="0">
+          <Box flexGrow="1" minHeight="0" overflow="auto">
+            {noSearchResults ? (
+              <NoResults title={t('workspace.oauth2.noSearchResults')} description={null} />
+            ) : (
+              <Grid columns={GRID_COLUMNS} gap="4" className="stagger">
+                {clients.map((client) => (
+                  <OAuthApplicationCard key={client.id} client={client} onManage={handleManageClient} />
+                ))}
+              </Grid>
+            )}
+          </Box>
+          <EntityPagination
+            page={page}
+            limit={limit}
+            totalCount={totalCount}
+            onPageChange={setPage}
+            onLimitChange={handleLimitChange}
+          />
+        </Flex>
+      )}
 
       <CreateOAuthApplicationPanel
         open={createPanelOpen}

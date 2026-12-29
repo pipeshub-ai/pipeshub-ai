@@ -1,8 +1,7 @@
 'use client';
 
-import { IconButton } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from './MaterialIcon';
 
 interface PasswordRevealButtonProps {
   /** Whether the secret is currently readable. */
@@ -25,16 +24,10 @@ export function PasswordRevealButton({ shown, onToggle, disabled, showLabel, hid
   return (
     <IconButton
       type="button"
-      className="touch-hit"
-      variant="ghost"
-      color="gray"
-      size="1"
+      icon={shown ? 'visibility_off' : 'visibility'}
       disabled={disabled}
       aria-label={label}
       onClick={onToggle}
-      style={{ cursor: disabled ? 'default' : 'pointer', margin: 0 }}
-    >
-      <MaterialIcon name={shown ? 'visibility_off' : 'visibility'} size={16} color="var(--gray-11)" />
-    </IconButton>
+    />
   );
 }

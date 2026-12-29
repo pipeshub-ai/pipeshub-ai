@@ -3,7 +3,7 @@
 import React, { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Box, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { IconButton } from '@/app/components/ui/icon-button';
 import type { ShareRole, ShareSelection } from './types';
 import { RoleDropdownMenu } from './role-dropdown-menu';
 
@@ -66,7 +66,7 @@ export function ShareSearchInput({
       align="center"
       onClick={() => inputRef.current?.focus()}
       style={{
-        border: '1px solid var(--slate-6)',
+        border: '1px solid var(--gray-a7)',
         borderRadius: 'var(--radius-3)',
         background: 'var(--tokens-colors-surface)',
         padding: '4px',
@@ -123,26 +123,17 @@ export function ShareSearchInput({
             >
               {selection.email || selection.name}
             </Text>
-            <button
+            <IconButton
               type="button"
-              className="focus-ring-inset"
+              icon="close"
               aria-label={t('shareSidebar.removeSelection', { name: selection.email || selection.name })}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                padding: 0,
-                border: 'none',
-                borderRadius: 'var(--radius-1)',
-                background: 'none',
-                cursor: 'pointer',
-              }}
+              className="search-clear"
+              style={{ marginRight: -4 }}
               onClick={(e) => {
                 e.stopPropagation();
                 onRemoveSelection(selection.id);
               }}
-            >
-              <MaterialIcon name="close" size={14} color={selection.isInvalid ? 'var(--red-11)' : 'var(--accent-11)'} />
-            </button>
+            />
           </Flex>
         ))}
 
@@ -172,10 +163,10 @@ export function ShareSearchInput({
             outline: 'none',
             flex: 1,
             minWidth: 120,
-            fontSize: '14px',
+            fontSize: 'var(--font-size-2)',
             fontFamily: 'var(--default-font-family)',
             backgroundColor: 'transparent',
-            color: 'var(--slate-12)',
+            color: 'var(--text-primary)',
             padding: 0,
           }}
         />

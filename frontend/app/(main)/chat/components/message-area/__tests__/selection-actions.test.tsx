@@ -24,7 +24,7 @@ describe('SelectionActions', () => {
     const bar = screen.getByRole('group', { name: 'Selected text' });
     // Left to right: each button by its label, each divider as "|".
     const layout = Array.from(bar.children, (el) =>
-      el.classList.contains('rt-Separator') ? '|' : el.querySelector('.rt-Text')?.textContent,
+      el.classList.contains('rt-Separator') ? '|' : el.querySelector('.button-label')?.lastChild?.textContent,
     );
     expect(layout.join(' ')).toBe(expected);
     const dividers = Array.from(bar.querySelectorAll('.rt-Separator'), (el) => el.outerHTML);

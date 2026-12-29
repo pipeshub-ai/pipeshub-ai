@@ -1,17 +1,10 @@
 'use client';
 
-import { overlayWidth } from '@/app/components/ui/responsive';
-import React, { useId, useState } from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  Dialog,
-  Flex,
-  Text,
-  Button,
-  TextField,
-  Spinner,
-} from '@radix-ui/themes';
-import { DialogHeading } from '@/app/components/ui/dialog-heading';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
+import { FormField, LabeledTextField } from '@/app/(main)/workspace/components/form-field';
 import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { ProfileApi, getUserIdFromToken, getUserEmailFromToken } from '@/app/(main)/workspace/profile/api';
 
@@ -36,24 +29,9 @@ export interface FullNameDialogProps {
  */
 export function FullNameDialog({ open, onSuccess }: FullNameDialogProps) {
   const { t } = useTranslation();
-  const inputId = useId();
-  const errorId = useId();
   const [fullName, setFullName] = useState('');
   const [error, setError] = useState<string | undefined>(undefined);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  // ── Shared dialog content style (matches the project-wide dialog pattern) ──
-
-  const contentStyle: React.CSSProperties = {
-    width: overlayWidth(480),
-    padding: 'var(--space-5)',
-    backgroundColor: 'var(--color-panel-solid)',
-    borderRadius: 'var(--radius-5)',
-    border: '1px solid var(--olive-a3)',
-    boxShadow:
-      '0 16px 36px -20px rgba(0, 6, 46, 0.2), 0 16px 64px rgba(0, 0, 85, 0.02), 0 12px 60px rgba(0, 0, 0, 0.15)',
-    overflow: 'hidden',
-  };
 
   // ── Handlers ─────────────────────────────────────────────────────────────
 
@@ -107,61 +85,38 @@ export function FullNameDialog({ open, onSuccess }: FullNameDialogProps) {
   // ── Render ───────────────────────────────────────────────────────────────
 
   return (
-    <Dialog.Root open={open} onOpenChange={handleOpenChange}>
-      <Dialog.Content style={contentStyle}>
-        <Flex direction="column" gap="4">
-          <DialogHeading title={t('fullNameDialog.title')} description={t('fullNameDialog.description')} />
-
-          {/* Full name input */}
-          <Flex direction="column" gap="1">
-            <Text as="label" htmlFor={inputId} size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-              {t('fullNameDialog.label')}
-            </Text>
-            <TextField.Root
-              id={inputId}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? errorId : undefined}
-              placeholder={t('fullNameDialog.placeholder')}
-              value={fullName}
-              maxLength={100}
-              onChange={(e) => {
-                setFullName(e.target.value);
-                if (error) setError(undefined);
-              }}
-              onKeyDown={handleKeyDown}
-              color={error ? 'red' : undefined}
-              disabled={isSubmitting}
-              autoFocus
-            />
-            {error && (
-              <Text id={errorId} role="alert" size="1" style={{ color: 'var(--red-a11)' }}>
-                {error}
-              </Text>
-            )}
-          </Flex>
-
-          {/* Submit button */}
-          <Flex justify="end" style={{ marginTop: 'var(--space-1)' }}>
-            <Button
-              variant="solid"
-              size="2"
-              type="button"
-              onClick={() => void handleSubmit()}
-              disabled={isSubmitting || !fullName.trim()}
-              style={{ cursor: isSubmitting ? 'not-allowed' : 'pointer', minWidth: 120 }}
-            >
-              {isSubmitting ? (
-                <Flex align="center" gap="2">
-                  <Spinner size="1" />
-                  <span>{t('common.saving')}</span>
-                </Flex>
-              ) : (
-                t('fullNameDialog.submit')
-              )}
-            </Button>
-          </Flex>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+    <AppDialog
+      open={open}
+      onOpenChange={handleOpenChange}
+      closeButton={false}
+      title={t('fullNameDialog.title')}
+      description={t('fullNameDialog.description')}
+      footer={
+        <Button
+          type="button"
+          onClick={() => void handleSubmit()}
+          disabled={!fullName.trim()}
+          loading={isSubmitting}
+          loadingLabel={t('common.saving')}
+        >
+          {t('fullNameDialog.submit')}
+        </Button>
+      }
+    >
+      <FormField label={t('fullNameDialog.label')} error={error}>
+        <LabeledTextField
+          placeholder={t('fullNameDialog.placeholder')}
+          value={fullName}
+          maxLength={100}
+          onChange={(e) => {
+            setFullName(e.target.value);
+            if (error) setError(undefined);
+          }}
+          onKeyDown={handleKeyDown}
+          disabled={isSubmitting}
+          autoFocus
+        />
+      </FormField>
+    </AppDialog>
   );
 }

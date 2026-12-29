@@ -14,8 +14,8 @@ export function IndexingPriorityNotice() {
   if (!show) return null;
   return (
     <Flex align="center" gap="2" mt="3" data-testid="indexing-priority-notice">
-      <MaterialIcon name="low_priority" size={14} color="var(--slate-11)" />
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+      <MaterialIcon name="low_priority" size={14} color="var(--text-secondary)" />
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {t('workspace.connectors.indexPriorityNotice')}
       </Text>
       <EnterpriseBadge availableIn="enterprise" tooltip={t('workspace.connectors.indexPriorityNoticeEnterprise')} />

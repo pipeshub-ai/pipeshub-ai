@@ -42,12 +42,12 @@ describe('AnswerContent — third-party images need a click to load', () => {
 
   it('gives the load button a 44px touch target on mobile only', () => {
     const desktop = renderAnswer(`![chart](${EXFIL})`);
-    expect((desktop.getByText('Load image') as HTMLElement).style.minHeight).toBe('');
+    expect(desktop.getByRole('button', { name: 'Load image' }).style.minHeight).toBe('');
     cleanup();
 
     mockIsMobile.value = true;
     const mobile = renderAnswer(`![chart](${EXFIL})`);
-    const button = mobile.getByText('Load image') as HTMLElement;
+    const button = mobile.getByRole('button', { name: 'Load image' });
     expect(button.style.minHeight).toBe('44px');
     expect(button.style.minWidth).toBe('44px');
   });

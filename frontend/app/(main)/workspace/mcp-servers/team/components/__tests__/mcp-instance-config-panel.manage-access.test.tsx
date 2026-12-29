@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string) => k }), initReactI18next: { type: '3rdParty', init: () => undefined } }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
-vi.mock('@/lib/store/toast-store', () => ({ toast: mocks.toast }));
+vi.mock('@/lib/store/toast-store', () => ({ useToastStore: () => vi.fn(), toast: mocks.toast }));
 vi.mock('@/lib/api', () => ({ apiClient: { post: vi.fn() }, isProcessedError: () => false, fieldErrorsOf: () => ({}) }));
 // Stands in for a section that saves who may use the server: it registers its save.
 vi.mock('@/config', () => ({

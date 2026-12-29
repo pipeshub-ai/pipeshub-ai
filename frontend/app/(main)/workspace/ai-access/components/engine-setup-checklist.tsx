@@ -2,7 +2,9 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Code, Flex, Link as RadixLink, Text } from '@radix-ui/themes';
+import { Box, Code, Flex, Link as RadixLink, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { CopyButton } from '@/app/components/ui/copy-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Link } from '@/lib/navigation';
 import { Fold } from '@/app/components/ui/fold';
@@ -60,7 +62,7 @@ const MARKS: Readonly<Record<SetupState, { icon: string; color: string }>> = {
   ok: { icon: 'check_circle', color: 'var(--green-11)' },
   action_needed: { icon: 'warning', color: 'var(--amber-11)' },
   // Not a failure: its source could not be read, so it is neither ok nor to fix.
-  unknown: { icon: 'help_outline', color: 'var(--gray-11)' },
+  unknown: { icon: 'help_outline', color: 'var(--text-secondary)' },
 };
 
 /**
@@ -94,9 +96,8 @@ export function EngineSetupChecklist({
   };
 
   const recheckButton = (
-    <Button type="button" size="1" variant="soft" color="gray" disabled={checking} onClick={() => void recheck()} data-testid="engine-setup-recheck">
-      <MaterialIcon name="refresh" size={14} />
-      {t(checking ? 'aiAccounts.codingEngine.setup.rechecking' : 'aiAccounts.codingEngine.setup.recheck')}
+    <Button intent="secondary" size="sm" icon="refresh" type="button" loading={checking} loadingLabel={t('aiAccounts.codingEngine.setup.rechecking')} onClick={() => void recheck()} data-testid="engine-setup-recheck">
+      {t('aiAccounts.codingEngine.setup.recheck')}
     </Button>
   );
 
@@ -127,7 +128,7 @@ export function EngineSetupChecklist({
                 {t('aiAccounts.codingEngine.setup.ready', { engines: engineList(setup.readyEngines) })}
               </Text>
               {open && recheckButton}
-              <Button type="button" size="1" variant="soft" color="gray" aria-expanded={open} onClick={() => setOpen(!open)}>
+              <Button intent="secondary" size="sm" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
                 {t(open ? 'aiAccounts.codingEngine.setup.hideChecks' : 'aiAccounts.codingEngine.setup.showChecks')}
               </Button>
             </Flex>
@@ -182,7 +183,7 @@ function CheckRow({ check }: { check: SetupCheck }) {
         </Box>
         {line && (
           <Flex direction="column" gap="2" style={{ flex: 1, minWidth: 0 }}>
-            <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '20px' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: '20px' }}>
               {line}
             </Text>
             {check.state === 'action_needed' && check.fix && <Fix check={check.id} fix={check.fix} />}
@@ -205,24 +206,19 @@ function Fix({ check, fix }: { check: SetupCheckId; fix: SetupFix }) {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
   if (fix.kind === 'server_command') {
-    const copy = async () => {
-      try {
-        await navigator.clipboard.writeText(fix.value);
-        addToast({ variant: 'success', title: t('aiAccounts.codingEngine.setup.copied') });
-      } catch {
-        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
-        addToast({ variant: 'error', title: t('aiAccounts.codingEngine.setup.copyFailed') });
-      }
-    };
     return (
       <Flex align="center" gap="2" wrap="wrap">
         <Code size="1" variant="soft" style={{ wordBreak: 'break-all' }}>
           {fix.value}
         </Code>
-        <Button type="button" size="1" variant="soft" color="gray" onClick={() => void copy()}>
-          <MaterialIcon name="content_copy" size={14} />
-          {t('aiAccounts.codingEngine.setup.copyCommand')}
-        </Button>
+        <CopyButton
+          type="button"
+          text={fix.value}
+          label={t('aiAccounts.codingEngine.setup.copyCommand')}
+          onCopied={(ok) => {
+            if (!ok) addToast({ variant: 'error', title: t('aiAccounts.codingEngine.setup.copyFailed') });
+          }}
+        />
       </Flex>
     );
   }
@@ -235,7 +231,7 @@ function Fix({ check, fix }: { check: SetupCheckId; fix: SetupFix }) {
           : t('aiAccounts.codingEngine.setup.openPage');
     return (
       <Box>
-        <Button asChild size="1" variant="soft">
+        <Button intent="accent" size="sm" asChild>
           <Link href={fix.value}>{label}</Link>
         </Button>
       </Box>

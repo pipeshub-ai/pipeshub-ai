@@ -1,14 +1,14 @@
 'use client';
 
 import React from 'react';
-import { Card, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { KbdChip } from '@/app/components/sidebar/kbd-chip';
 import { getModifierSymbol } from '@/lib/utils/platform';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
 import { TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
-import { CMDK_ROW_CLASS, cmdkRowStyle } from './row-styles';
+import { CMDK_ROW_CLASSES, cmdkRowStyle } from './row-styles';
 
 interface CommandPaletteProps {
   onClick: () => void;
@@ -25,10 +25,9 @@ export function CommandPalette({ onClick }: CommandPaletteProps) {
   const modKey = getModifierSymbol();
 
   return (
-    <Card asChild variant="ghost">
       <button
         type="button"
-        className={CMDK_ROW_CLASS}
+        className={CMDK_ROW_CLASSES}
         onClick={onClick}
         aria-keyshortcuts={modKey === '⌘' ? 'Meta+Shift+K' : 'Control+Shift+K'}
         style={{
@@ -37,18 +36,16 @@ export function CommandPalette({ onClick }: CommandPaletteProps) {
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 'var(--space-2)',
-          padding: 'var(--space-2) var(--space-1)',
           minHeight: canHover ? cmdkRowStyle.minHeight : TOUCH_TARGET_PX,
         }}
       >
         <Flex as="span" align="center" gap="2" style={{ minWidth: 0 }}>
           <MaterialIcon name="assistant" size={16} color="var(--accent-a11)" />
-          <Text size="2" weight="medium" style={{ color: 'var(--text-secondary)' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('chat.newChat')}
           </Text>
         </Flex>
         {canHover && <KbdChip keys={[modKey, t('common.shiftKey'), 'K']} />}
       </button>
-    </Card>
   );
 }

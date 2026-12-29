@@ -2,13 +2,16 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Callout, Flex, Separator, Text } from '@radix-ui/themes';
+import { Box, Flex, Separator, Text } from '@radix-ui/themes';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 import { toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { FormField, FormFieldTextField, WorkspaceRightPanel } from '../../components';
+import { FormField, WorkspaceRightPanel } from '../../components';
 import { mcpOAuthFailureMessage, useMcpOAuthPopup } from '../../mcp-servers/hooks/use-mcp-oauth-popup';
 import { ApiToolsetsApi } from '../api';
 import {
@@ -22,7 +25,6 @@ import {
 } from '../toolset-form';
 import type { ApiToolset, ApiToolsetTestResult } from '../types';
 import { ApiOperationsChecklist } from './api-operations-checklist';
-import { PanelSection } from './panel-section';
 
 interface ApiActionConnectionPanelProps {
   toolset: ApiToolset | null;
@@ -122,18 +124,18 @@ export function ApiActionConnectionPanel({ toolset, isAdmin, onOpenChange, onCha
     >
       <Flex direction="column" gap="6" style={{ minWidth: 0, padding: '4px 0' }}>
         <Box>
-          <Text as="div" size="4" weight="bold" style={{ color: 'var(--slate-12)', overflowWrap: 'anywhere' }}>
+          <Text as="div" size="4" weight="medium" style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
             {toolset.name}
           </Text>
           <Text as="div" size="2" color="gray" mt="1" style={{ lineHeight: 1.5 }}>
             {toolset.description || toolset.specTitle}
           </Text>
           <Flex gap="2" mt="3" wrap="wrap">
-            <Badge variant="soft" color="gray">
+            <Badge>
               {t(`workspace.apiToolsets.authType.${toolset.authType}`)}
             </Badge>
             {toolset.useSharedCredential ? (
-              <Badge variant="soft" color="blue">
+              <Badge tone="info">
                 {t('workspace.apiToolsets.status.shared')}
               </Badge>
             ) : null}
@@ -142,7 +144,7 @@ export function ApiActionConnectionPanel({ toolset, isAdmin, onOpenChange, onCha
 
         <Separator size="4" />
 
-        <PanelSection
+        <SettingsSection
           title={t('workspace.apiToolsets.connect.connectionHeading')}
           description={t(`workspace.apiToolsets.connect.mode.${mode}`)}
         >
@@ -151,28 +153,27 @@ export function ApiActionConnectionPanel({ toolset, isAdmin, onOpenChange, onCha
               <Text size="2" weight="medium">
                 {t('workspace.apiToolsets.connect.status')}
               </Text>
-              <Badge color={status === 'notConnected' ? 'amber' : status === 'connected' ? 'jade' : 'gray'}>
+              <Badge tone={status === 'notConnected' ? 'warning' : status === 'connected' ? 'success' : 'neutral'} dot={status === 'connected'}>
                 {t(`workspace.apiToolsets.status.${status}`)}
               </Badge>
             </Flex>
             {canManage && toolset.isConnected ? (
-              <LoadingButton
-                size="1"
-                variant="ghost"
-                color="red"
+              <Button
+                intent="dangerGhost"
+                size="sm"
                 disabled={busy !== null}
                 loading={busy === 'disconnect'}
                 loadingLabel={t('workspace.apiToolsets.connect.disconnecting')}
                 onClick={() => void disconnect()}
               >
                 {t('workspace.apiToolsets.connect.disconnect')}
-              </LoadingButton>
+              </Button>
             ) : null}
           </Flex>
 
           {canManage && usesSignIn(toolset.authType) ? (
-            <LoadingButton
-              size="2"
+            <Button
+              icon="login"
               loading={signInStatus === 'authenticating'}
               loadingLabel={t('workspace.apiToolsets.connect.signingIn')}
               onClick={() => {
@@ -180,9 +181,8 @@ export function ApiActionConnectionPanel({ toolset, isAdmin, onOpenChange, onCha
                 void startOAuthPopup(toolset.id);
               }}
             >
-              <MaterialIcon name="login" size={16} />
               {t(toolset.isConnected ? 'workspace.apiToolsets.connect.signInAgain' : 'workspace.apiToolsets.connect.signIn')}
-            </LoadingButton>
+            </Button>
           ) : null}
 
           {canSave
@@ -199,29 +199,29 @@ export function ApiActionConnectionPanel({ toolset, isAdmin, onOpenChange, onCha
                 </FormField>
               ))
             : null}
-        </PanelSection>
+        </SettingsSection>
 
-        <PanelSection
+        <SettingsSection
           title={t('workspace.apiToolsets.connect.testHeading')}
           description={t('workspace.apiToolsets.connect.testHint')}
-          aside={
+          rightAction={
             <Button
-              size="1"
-              variant="soft"
-              color="gray"
+              intent="secondary"
+              size="sm"
+              icon="play_arrow"
               disabled={busy !== null || status === 'notConnected'}
+              loading={busy === 'test'}
+              loadingLabel={t('workspace.apiToolsets.connect.testing')}
               onClick={() => void test()}
-              style={{ cursor: 'pointer' }}
             >
-              <MaterialIcon name="play_arrow" size={16} />
-              {t(busy === 'test' ? 'workspace.apiToolsets.connect.testing' : 'workspace.apiToolsets.connect.test')}
+              {t('workspace.apiToolsets.connect.test')}
             </Button>
           }
         >
           {testResult ? (
             <Flex direction="column" gap="2">
               <Flex align="center" gap="2">
-                <Badge color={testResult.ok ? 'jade' : 'red'}>{testResult.status}</Badge>
+                <Badge tone={testResult.ok ? 'success' : 'danger'}>{testResult.status}</Badge>
                 <Text size="2">
                   {t(testResult.ok ? 'workspace.apiToolsets.connect.testOk' : 'workspace.apiToolsets.connect.testFailed')}
                 </Text>
@@ -235,10 +235,10 @@ export function ApiActionConnectionPanel({ toolset, isAdmin, onOpenChange, onCha
                     margin: 0,
                     padding: 'var(--space-3)',
                     background: 'var(--color-surface)',
-                    border: '1px solid var(--olive-4)',
+                    border: '1px solid var(--border-default)',
                     borderRadius: 'var(--radius-2)',
                     fontFamily: 'var(--code-font-family)',
-                    fontSize: 12,
+                    fontSize: 'var(--font-size-1)',
                     whiteSpace: 'pre-wrap',
                     overflowWrap: 'anywhere',
                   }}
@@ -247,29 +247,26 @@ export function ApiActionConnectionPanel({ toolset, isAdmin, onOpenChange, onCha
                 </Box>
               ) : null}
               {testResult.truncated ? (
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.apiToolsets.connect.testTruncated')}
                 </Text>
               ) : null}
             </Flex>
           ) : (
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {t(status === 'notConnected' ? 'workspace.apiToolsets.connect.testNeedsConnection' : 'workspace.apiToolsets.connect.testIdle')}
             </Text>
           )}
-        </PanelSection>
+        </SettingsSection>
 
         {error ? (
-          <Callout.Root color="red" variant="surface" size="1">
-            <Callout.Icon>
-              <MaterialIcon name="error_outline" size={16} />
-            </Callout.Icon>
-            <Callout.Text>{error}</Callout.Text>
-          </Callout.Root>
+          <Notice tone="danger" role="alert">
+            {error}
+          </Notice>
         ) : null}
 
         <Flex direction="column" gap="3">
-          <Text size="2" weight="bold" style={{ color: 'var(--slate-12)' }}>
+          <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('workspace.apiToolsets.connect.operationsHeading', { count: toolset.operations.length })}
           </Text>
           <ApiOperationsChecklist operations={toolset.operations} />

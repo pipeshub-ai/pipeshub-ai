@@ -1,13 +1,16 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Box, Button, Dialog, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useCommandStore } from '@/lib/store/command-store';
 import { ChatApi } from '../api';
 import { BUILTIN_BUS } from '../builtin-commands';
+
+const LIST_STYLE: React.CSSProperties = { margin: 0, paddingLeft: 'var(--space-5)' };
 
 interface ContinuePrivatelyProps {
   conversationId: string;
@@ -100,68 +103,55 @@ export function ContinuePrivately({
 
   return (
     <>
-      {!own && <Button
-        size="1"
-        variant="ghost"
-        color="gray"
-        onClick={openDialog}
-        style={{ gap: 'var(--space-1)', height: '20px', padding: '0 var(--space-2)', color: 'var(--slate-11)' }}
-      >
-        <MaterialIcon name="lock" size={14} />
-        <Text size="1" style={{ whiteSpace: 'nowrap', color: 'var(--slate-11)' }}>
+      {!own && (
+        <Button intent="quiet" size="sm" icon="lock" onClick={openDialog}>
           {t('chat.continuePrivately.action')}
-        </Text>
-      </Button>}
-      <Dialog.Root open={open} onOpenChange={(next) => !busy && setOpen(next)}>
-        <Dialog.Content style={{ maxWidth: '32rem', width: '100%', padding: 'var(--space-5)' }}>
-          <Dialog.Title>{t(own ? 'chat.continuePrivately.forkTitle' : 'chat.continuePrivately.title')}</Dialog.Title>
-          <Dialog.Description size="2" style={{ color: 'var(--slate-11)' }}>
-            {t(own ? 'chat.continuePrivately.forkDescription' : 'chat.continuePrivately.description')}
-          </Dialog.Description>
-          <Flex direction="column" gap="2" mt="4">
-            <Text size="2" weight="medium">
-              {t('chat.continuePrivately.copiedHeading')}
-            </Text>
-            <Box asChild>
-              <ul style={{ margin: 0, paddingLeft: 'var(--space-5)' }}>
-                {copied.map((line) => (
-                  <li key={line}>
-                    <Text size="2">{line}</Text>
-                  </li>
-                ))}
-              </ul>
-            </Box>
-            <Text size="2" weight="medium" mt="2">
-              {t('chat.continuePrivately.notCopiedHeading')}
-            </Text>
-            <Box asChild>
-              <ul style={{ margin: 0, paddingLeft: 'var(--space-5)' }}>
-                {!own && (
-                  <li>
-                    <Text size="2">{t('chat.continuePrivately.othersBecomePlaceholders')}</Text>
-                  </li>
-                )}
-                <li>
-                  <Text size="2">{t('chat.continuePrivately.noToolResults')}</Text>
-                </li>
-              </ul>
-            </Box>
-            {failed && (
-              <Text size="2" color="red" role="alert">
-                {t('chat.continuePrivately.failed')}
-              </Text>
-            )}
-          </Flex>
-          <Flex gap="2" justify="end" mt="5">
-            <Button variant="outline" color="gray" onClick={() => setOpen(false)} disabled={busy}>
+        </Button>
+      )}
+      <AppDialog
+        open={open}
+        onOpenChange={setOpen}
+        busy={busy}
+        title={t(own ? 'chat.continuePrivately.forkTitle' : 'chat.continuePrivately.title')}
+        description={t(own ? 'chat.continuePrivately.forkDescription' : 'chat.continuePrivately.description')}
+        footer={
+          <>
+            <Button intent="secondary" onClick={() => setOpen(false)} disabled={busy}>
               {t('action.cancel')}
             </Button>
-            <LoadingButton onClick={confirm} loading={busy} loadingLabel={t('chat.continuePrivately.working')}>
+            <Button onClick={confirm} loading={busy} loadingLabel={t('chat.continuePrivately.working')}>
               {t(own ? 'chat.continuePrivately.forkConfirm' : 'chat.continuePrivately.confirm')}
-            </LoadingButton>
-          </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
+            </Button>
+          </>
+        }
+      >
+        <Flex direction="column" gap="2">
+          <Text size="2" weight="medium">
+            {t('chat.continuePrivately.copiedHeading')}
+          </Text>
+          <Text size="2" asChild>
+            <ul style={LIST_STYLE}>
+              {copied.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </Text>
+          <Text size="2" weight="medium" mt="2">
+            {t('chat.continuePrivately.notCopiedHeading')}
+          </Text>
+          <Text size="2" asChild>
+            <ul style={LIST_STYLE}>
+              {!own && <li>{t('chat.continuePrivately.othersBecomePlaceholders')}</li>}
+              <li>{t('chat.continuePrivately.noToolResults')}</li>
+            </ul>
+          </Text>
+          {failed && (
+            <Notice tone="danger" role="alert" mt="2">
+              {t('chat.continuePrivately.failed')}
+            </Notice>
+          )}
+        </Flex>
+      </AppDialog>
     </>
   );
 }

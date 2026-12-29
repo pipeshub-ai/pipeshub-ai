@@ -214,7 +214,7 @@ export function useAiModelsManager({
         }}
         heading={t('workspace.aiModels.deleteDialogTitle')}
         body={
-          <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+          <Text size="2" style={{ color: 'var(--text-primary)', lineHeight: '20px' }}>
             {t('workspace.aiModels.deleteTypedConfirmBody', { name: deleteKeyword })}
           </Text>
         }

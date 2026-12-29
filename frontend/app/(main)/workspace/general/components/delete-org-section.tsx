@@ -2,8 +2,9 @@
 
 import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
 import { DestructiveTypedConfirmationDialog } from '../../components/destructive-typed-confirmation-dialog';
 import { logoutAndRedirect } from '@/config';
 import { toast } from '@/lib/store/toast-store';
@@ -44,27 +45,15 @@ export function DeleteOrgSection({ orgName, confirmName }: DeleteOrgSectionProps
   }, [confirmName, t]);
 
   return (
-    <Flex
-      direction="column"
-      gap="4"
-      data-testid="delete-org-section"
-      style={{
-        border: '1px solid var(--red-7)',
-        borderRadius: 'var(--radius-1)',
-        padding: 'var(--space-4)',
-        background: 'var(--olive-2)',
-      }}
-    >
-      <Flex direction="column" gap="1">
-        <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+    <Card surface="subtle" data-testid="delete-org-section" style={{ borderColor: 'var(--red-7)' }}>
+      <Flex direction="column" gap="1" pb="4" mb="4" style={{ borderBottom: '1px solid var(--red-6)' }}>
+        <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('orgDeletion.section.title')}
         </Text>
-        <Text size="1" style={{ color: 'var(--slate-11)', fontWeight: 300, lineHeight: '16px' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('orgDeletion.section.descriptionNow', { org: orgName })}
         </Text>
       </Flex>
-      <Box style={{ height: 1, backgroundColor: 'var(--red-6)', width: '100%' }} />
-
       <Flex
         direction={{ initial: 'column', sm: 'row' }}
         align={{ initial: 'start', sm: 'center' }}
@@ -73,24 +62,22 @@ export function DeleteOrgSection({ orgName, confirmName }: DeleteOrgSectionProps
         style={{ width: '100%' }}
       >
         <Box style={{ flex: 1, minWidth: 0 }}>
-          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', display: 'block' }}>
             {t('orgDeletion.section.deleteLabel', { org: orgName })}
           </Text>
           <Text
             size="1"
-            style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}
+            style={{ color: 'var(--text-secondary)', display: 'block', marginTop: 2 }}
           >
             {t('orgDeletion.section.deleteNow')}
           </Text>
         </Box>
         <Button
-          variant="outline"
-          color="red"
+          intent="dangerQuiet"
+          icon="delete_forever"
           onClick={() => setDialogOpen(true)}
           disabled={confirmName === ''}
-          style={{ minHeight: 36 }}
         >
-          <MaterialIcon name="delete_forever" size={16} />
           {t('orgDeletion.section.deleteButton')}
         </Button>
       </Flex>
@@ -101,7 +88,7 @@ export function DeleteOrgSection({ orgName, confirmName }: DeleteOrgSectionProps
         heading={t('orgDeletion.dialog.heading', { org: orgName })}
         headingIcon="warning"
         body={
-          <Text size="2" style={{ color: 'var(--slate-12)' }}>
+          <Text size="2" style={{ color: 'var(--text-primary)' }}>
             {t('orgDeletion.dialog.deletedNow', { org: orgName })}
           </Text>
         }
@@ -115,8 +102,7 @@ export function DeleteOrgSection({ orgName, confirmName }: DeleteOrgSectionProps
         onConfirm={() => void confirmDelete()}
         isLoading={deleting}
         phoneSheet
-        maxWidth="32rem"
       />
-    </Flex>
+    </Card>
   );
 }

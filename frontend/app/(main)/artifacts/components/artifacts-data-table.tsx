@@ -2,8 +2,10 @@
 
 import type { ReactNode, RefObject } from 'react';
 import Link from 'next/link';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { EmptyIcon } from '@/app/components/ui';
+import { EmptyState } from '@/app/components/ui/empty-state';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useTranslation } from 'react-i18next';
 import type { ArtifactListItem, ArtifactsOwnership, ArtifactsSortField, ArtifactsViewMode } from '../types';
@@ -34,23 +36,6 @@ interface ArtifactsDataTableProps extends ArtifactActionHandlers {
   onPageChange: (page: number) => void;
 }
 
-function CenteredState({ icon, title, hint, action }: { icon: ReactNode; title: string; hint?: string; action?: ReactNode }) {
-  return (
-    <Flex direction="column" align="center" justify="center" gap="2" style={{ flex: 1, padding: 'var(--space-6)', textAlign: 'center' }}>
-      {icon}
-      <Text size="3" weight="medium" style={{ marginTop: 'var(--space-2)' }}>
-        {title}
-      </Text>
-      {hint && (
-        <Text size="2" style={{ color: 'var(--slate-11)', maxWidth: 360 }}>
-          {hint}
-        </Text>
-      )}
-      {action && <Box style={{ marginTop: 'var(--space-3)' }}>{action}</Box>}
-    </Flex>
-  );
-}
-
 export function ArtifactsDataTable({
   items,
   viewMode,
@@ -77,7 +62,7 @@ export function ArtifactsDataTable({
       direction="column"
       aria-label={t('nav.allArtifacts')}
       aria-busy={busy}
-      style={{ flex: 1, minHeight: 0, outline: 'none', opacity: busy ? 0.6 : 1, transition: 'opacity 150ms ease' }}
+      style={{ flex: 1, minHeight: 0, outline: 'none', opacity: busy ? 0.6 : 1, transition: 'opacity var(--motion-micro) var(--motion-ease)' }}
     >
       {content}
     </Flex>
@@ -85,13 +70,12 @@ export function ArtifactsDataTable({
 
   if (error) {
     return region(
-      <CenteredState
-        icon={<MaterialIcon name="cloud_off" size={40} color="var(--slate-11)" />}
+      <EmptyState
+        icon={<MaterialIcon name="cloud_off" size={40} color="var(--text-secondary)" />}
         title={error}
-        hint={errorHint || t('artifacts.loadFailedHint')}
+        description={errorHint || t('artifacts.loadFailedHint')}
         action={
-          <Button variant="soft" color="gray" onClick={onRetry}>
-            <MaterialIcon name="refresh" size={16} />
+          <Button intent="secondary" icon="refresh" onClick={onRetry}>
             {t('action.tryAgain')}
           </Button>
         }
@@ -111,24 +95,24 @@ export function ArtifactsDataTable({
 
   if (items.length === 0) {
     return region(hasActiveFilters ? (
-      <CenteredState
-        icon={<MaterialIcon name="search_off" size={40} color="var(--slate-11)" />}
+      <EmptyState
+        icon={<MaterialIcon name="search_off" size={40} color="var(--text-secondary)" />}
         title={t('artifacts.noMatches')}
-        hint={t('artifacts.noMatchesHint')}
+        description={t('artifacts.noMatchesHint')}
         action={
-          <Button variant="soft" color="gray" onClick={onClearFilters}>
+          <Button intent="secondary" onClick={onClearFilters}>
             {t('artifacts.clearFilters')}
           </Button>
         }
       />
     ) : (
-      <CenteredState
+      <EmptyState
         icon={<EmptyIcon />}
         title={ownership === 'shared' ? t('artifacts.emptyShared') : t('artifacts.empty')}
-        hint={ownership === 'shared' ? t('artifacts.emptySharedHint') : t('artifacts.emptyHint')}
+        description={ownership === 'shared' ? t('artifacts.emptySharedHint') : t('artifacts.emptyHint')}
         action={
           ownership === 'shared' ? undefined : (
-            <Button asChild variant="soft">
+            <Button intent="accent" asChild>
               <Link href="/chat/">
                 <MaterialIcon name="chat_bubble_outline" size={16} />
                 {t('chat.startChat')}

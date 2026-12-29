@@ -4,7 +4,7 @@ import { IconFontScript } from '@/app/components/ui/icon-font-script';
 import '@/app/components/ui/shimmer-clock';
 import '@/app/components/ui/surface-morph';
 import { LoaderMark } from '@/app/components/ui/loader-mark';
-import React, { Suspense, useEffect, useState } from "react"
+import React, { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { usePathname } from "next/navigation"
 import { Flex, Box } from "@radix-ui/themes"
 import { ThemeProvider, ThemeScript } from "../components/theme-provider"
@@ -98,11 +98,11 @@ export default function RootLayout({
             style={{
               position: 'fixed',
               inset: 0,
-              zIndex: 2147483647,
+              zIndex: 'var(--z-toast)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              backgroundColor: 'var(--olive-1)',
+              backgroundColor: 'var(--surface-raised)',
             }}
           >
             <LoaderMark size={64} />
@@ -148,7 +148,19 @@ function AppLayout({
   const navHidden = useNavHidden()
   // One chat rail for every page that shows it, kept here rather than in each page's sidebar slot, which would
   // build it again on every move between those pages.
-  const chatRail = isChatRailPath(usePathname())
+  const pathname = usePathname()
+  const chatRail = isChatRailPath(pathname)
+
+  // Each page fades in as it takes the last one's place. The class is restarted rather than the box keyed by path,
+  // which would throw away the layouts that stay, and it only fades: a moved box would shift the page's fixed panels.
+  const mainScroll = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const box = mainScroll.current
+    if (!box) return
+    box.classList.remove('enter-fade')
+    void box.offsetWidth
+    box.classList.add('enter-fade')
+  }, [pathname])
 
   // ── Full-name guard ────────────────────────────────────────────────────────
   const showFullNameDialog = useUserStore(selectNeedsFullName)
@@ -250,6 +262,7 @@ function AppLayout({
           <UpdateBanner key="update-banner" />
           <Box
             key="app-main-scroll"
+            ref={mainScroll}
             data-app-main-scroll
             style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden' }}
           >

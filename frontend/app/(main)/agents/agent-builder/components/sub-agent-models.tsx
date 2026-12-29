@@ -3,7 +3,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useReactFlow } from '@xyflow/react';
-import { Button, Callout, Flex, IconButton, Select, Text, TextField } from '@radix-ui/themes';
+import { Flex, Select, Text, TextField } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { AvailableLlmModel } from '@/chat/types';
 import { ModelAccountsApi } from '@/app/(main)/workspace/ai-accounts/api';
@@ -231,9 +234,9 @@ export function SubAgentModelsSection({
         {t('agentBuilder.subAgentModels.hint')}
       </Text>
       {startsSubAgents ? null : (
-        <Callout.Root size="1" color="gray" variant="surface" data-testid="sub-agent-models-none">
-          <Callout.Text>{t('agentBuilder.subAgentModels.startsNone')}</Callout.Text>
-        </Callout.Root>
+        <Notice tone="neutral" icon={null} data-testid="sub-agent-models-none">
+          {t('agentBuilder.subAgentModels.startsNone')}
+        </Notice>
       )}
 
       {rows.map((row) => {
@@ -270,9 +273,6 @@ export function SubAgentModelsSection({
                 <IconButton
                   className="nodrag nopan"
                   type="button"
-                  size="1"
-                  variant="ghost"
-                  color="gray"
                   aria-label={t('agentBuilder.subAgentModels.removeRole', { role: name })}
                   onClick={() => {
                     commit(rows.filter((r) => r.id !== row.id));
@@ -320,7 +320,7 @@ export function SubAgentModelsSection({
                     <Select.Item key={modelChoiceId(choice)} value={modelChoiceId(choice)}>
                       {choice.label}
                       {choice.usdPerMTok !== null ? (
-                        <span style={{ color: 'var(--gray-11)' }}>{` · ${priceText(choice.usdPerMTok)}`}</span>
+                        <span style={{ color: 'var(--text-secondary)' }}>{` · ${priceText(choice.usdPerMTok)}`}</span>
                       ) : null}
                     </Select.Item>
                   ))}
@@ -372,11 +372,10 @@ export function SubAgentModelsSection({
         <Flex gap="2" wrap="wrap">
           {!hasDefaultRow ? (
             <Button
+              intent="secondary"
+              size="sm"
               className="nodrag nopan"
               type="button"
-              size="1"
-              variant="soft"
-              color="gray"
               disabled={full}
               onClick={() => addRow(true)}
             >
@@ -384,12 +383,11 @@ export function SubAgentModelsSection({
             </Button>
           ) : null}
           <Button
+            intent="secondary"
+            size="sm"
             ref={addRoleButton}
             className="nodrag nopan"
             type="button"
-            size="1"
-            variant="soft"
-            color="gray"
             disabled={full}
             onClick={() => addRow(false)}
           >

@@ -18,7 +18,7 @@ describe('ItemActionMenu', () => {
   it('does not pin the trigger to 24px when a bigger size is requested', () => {
     render(
       <Theme>
-        <ItemActionMenu triggerSize="3" triggerLabel="More" actions={[{ icon: 'x', label: 'X', onClick: () => {} }]} />
+        <ItemActionMenu triggerSize="md" triggerLabel="More" actions={[{ icon: 'x', label: 'X', onClick: () => {} }]} />
       </Theme>,
     );
     expect(screen.getByLabelText('More').style.width).not.toBe('24px');

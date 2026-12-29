@@ -2,7 +2,10 @@
 
 import { Fragment } from 'react';
 import { useTranslation } from 'react-i18next';
-import { DropdownMenu, Flex, IconButton, Text } from '@radix-ui/themes';
+import { DropdownMenu, Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { McpLogoImage } from '../../components/mcp-logo-image';
@@ -20,39 +23,23 @@ export function McpPanelTitle({
   logo?: string | null;
 }) {
   const { t } = useTranslation();
-  const look = state === 'disabled' ? { color: 'gray' as const, key: 'workspace.mcpServers.status.disabled' } : mcpStatusLook(state);
+  const look = state === 'disabled' ? { tone: 'neutral' as const, key: 'workspace.mcpServers.status.disabled' } : mcpStatusLook(state);
   return (
     <Flex align="center" gap="3" style={{ minWidth: 0 }}>
-      <Flex
-        align="center"
-        justify="center"
-        style={{
-          width: 32,
-          height: 32,
-          borderRadius: 'var(--radius-2)',
-          backgroundColor: 'var(--gray-a3)',
-          flexShrink: 0,
-        }}
-      >
+      <IconTile>
         {logo ? (
           <McpLogoImage src={logo} size={18} />
         ) : (
-          <ConnectorIcon type={resolveConnectorType(instance.typeId || instance.name)} size={18} color="var(--gray-11)" />
+          <ConnectorIcon type={resolveConnectorType(instance.typeId || instance.name)} size={18} color="var(--text-secondary)" />
         )}
-      </Flex>
-      <Flex direction="column" style={{ minWidth: 0 }}>
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }} truncate>
+      </IconTile>
+      <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }} truncate>
           {instance.name}
         </Text>
-        <Flex align="center" gap="1" data-testid="mcp-panel-status">
-          <span
-            aria-hidden
-            style={{ width: 7, height: 7, borderRadius: '50%', backgroundColor: `var(--${look.color}-9)`, flexShrink: 0 }}
-          />
-          <Text size="1" style={{ color: `var(--${look.color}-11)` }}>
-            {t(look.key)}
-          </Text>
-        </Flex>
+        <Badge tone={look.tone} dot data-testid="mcp-panel-status" style={{ alignSelf: 'flex-start' }}>
+          {t(look.key)}
+        </Badge>
       </Flex>
     </Flex>
   );
@@ -79,9 +66,7 @@ export function McpServerActionsMenu({ entries, container }: { entries: McpMenuE
   return (
     <DropdownMenu.Root modal={false}>
       <DropdownMenu.Trigger>
-        <IconButton variant="ghost" color="gray" size="2" aria-label={t('workspace.mcpServers.configPanel.menu.label')}>
-          <MaterialIcon name="more_horiz" size={18} color="var(--slate-11)" />
-        </IconButton>
+        <IconButton size="md" icon="more_horiz" aria-label={t('workspace.mcpServers.configPanel.menu.label')} />
       </DropdownMenu.Trigger>
       {/* The drawer's host ignores the pointer, and a non-modal menu doesn't turn it back on. */}
       <DropdownMenu.Content align="end" container={container ?? undefined} style={{ minWidth: 260, pointerEvents: 'auto' }}>
@@ -92,8 +77,8 @@ export function McpServerActionsMenu({ entries, container }: { entries: McpMenuE
             ) : entry.kind === 'info' ? (
               <DropdownMenu.Item disabled>
                 <Flex align="center" gap="2">
-                  <MaterialIcon name={entry.icon} size={16} color="var(--gray-11)" />
-                  <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                  <MaterialIcon name={entry.icon} size={16} color="var(--text-secondary)" />
+                  <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                     {entry.label}
                   </Text>
                 </Flex>
@@ -105,11 +90,11 @@ export function McpServerActionsMenu({ entries, container }: { entries: McpMenuE
                 style={entry.description ? { height: 'auto', paddingTop: 6, paddingBottom: 6 } : undefined}
               >
                 <Flex align="start" gap="2">
-                  <MaterialIcon name={entry.icon} size={16} color={entry.danger ? 'var(--red-11)' : 'var(--gray-11)'} />
+                  <MaterialIcon name={entry.icon} size={16} color={entry.danger ? 'var(--red-11)' : 'var(--text-secondary)'} />
                   <Flex direction="column">
                     <Text size="2">{entry.label}</Text>
                     {entry.description && (
-                      <Text size="1" style={{ color: entry.danger ? 'var(--red-11)' : 'var(--gray-11)' }}>
+                      <Text size="1" style={{ color: entry.danger ? 'var(--red-11)' : 'var(--text-secondary)' }}>
                         {entry.description}
                       </Text>
                     )}

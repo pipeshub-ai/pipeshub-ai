@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { EnterpriseFeatureNotice } from '@/config';
 import {
@@ -42,10 +43,10 @@ export function ClientCredentialsKnowledgeLimitField({ value, onChange }: Client
       />
       {kept && (
         <Flex direction="column" align="start" gap="2" data-testid="kept-knowledge-limit">
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('knowledgeLimit.app.clientCredentials.kept', { count: limitSize(kept) })}
           </Text>
-          <Button type="button" size="1" variant="soft" color="gray" onClick={() => onChange(null)}>
+          <Button intent="secondary" size="sm" type="button" onClick={() => onChange(null)}>
             {t('knowledgeLimit.app.clientCredentials.remove')}
           </Button>
         </Flex>

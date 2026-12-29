@@ -1,9 +1,9 @@
 'use client';
 
 import React from 'react';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
 /** The collections list could not be read: says so, with a way to ask again. The page's table error, at sidebar size. */
 export function SidebarLoadError({ onRetry }: { onRetry: () => void }) {
@@ -14,8 +14,7 @@ export function SidebarLoadError({ onRetry }: { onRetry: () => void }) {
       <Text size="1" color="red" role="alert">
         {t('kb.collectionsLoadFailed', { action })}
       </Text>
-      <Button type="button" size="1" variant="soft" className="touch-hit" onClick={onRetry}>
-        <MaterialIcon name="refresh" size={14} />
+      <Button intent="accent" size="sm" icon="refresh" type="button" onClick={onRetry}>
         {action}
       </Button>
     </Flex>

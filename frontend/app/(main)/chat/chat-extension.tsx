@@ -862,7 +862,7 @@ function DefaultComposerBanners({ slotId }: { slotId: string | null }) {
   if (!onlyMe) return null;
   return (
     <Flex align="center" gap="1" style={{ paddingBottom: 'var(--space-2)' }}>
-      <MaterialIcon name="lock" size={14} color="var(--slate-11)" />
+      <MaterialIcon name="lock" size={14} color="var(--text-secondary)" />
       <Text size="1" color="gray">{t('chat.projects.newOnlyYouChat')}</Text>
     </Flex>
   );

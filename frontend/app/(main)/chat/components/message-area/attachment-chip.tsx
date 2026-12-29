@@ -23,7 +23,7 @@ const CHIP_STYLE: React.CSSProperties = {
 };
 
 const NAME_STYLE: React.CSSProperties = {
-  color: 'var(--slate-11)',
+  color: 'var(--text-secondary)',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
@@ -48,11 +48,11 @@ export function AttachmentChip({ attachment, onOpen }: AttachmentChipProps) {
         aria-label={explanation}
         style={{ ...CHIP_STYLE, maxWidth: '260px', border: '1px dashed var(--slate-6)', backgroundColor: 'var(--slate-a2)' }}
       >
-        <MaterialIcon name="link_off" size={14} color="var(--slate-11)" />
-        <Text size="1" style={{ ...NAME_STYLE, color: 'var(--slate-11)', textDecoration: 'line-through' }}>
+        <MaterialIcon name="link_off" size={14} color="var(--text-secondary)" />
+        <Text size="1" style={{ ...NAME_STYLE, color: 'var(--text-secondary)', textDecoration: 'line-through' }}>
           {name}
         </Text>
-        <Text size="1" style={{ color: 'var(--slate-11)', whiteSpace: 'nowrap' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
           {t('chat.attachments.removed')}
         </Text>
       </Flex>

@@ -7,7 +7,7 @@ import { Theme } from '@radix-ui/themes';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (k: string) => k }), initReactI18next: { type: '3rdParty', init: () => undefined } }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
-vi.mock('@/lib/store/toast-store', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('@/lib/store/toast-store', () => ({ useToastStore: () => vi.fn(), toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/api', () => ({ apiClient: { post: vi.fn() }, isProcessedError: () => false, fieldErrorsOf: () => ({}) }));
 vi.mock('@/config', () => ({
   isMcpInstanceReadOnly: () => false,

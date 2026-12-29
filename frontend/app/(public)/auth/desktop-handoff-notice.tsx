@@ -1,6 +1,7 @@
 'use client';
 
-import { Button, Flex, Heading, Text } from '@radix-ui/themes';
+import { StatusPage } from '@/app/components/feedback/status-page';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 
 /**
@@ -22,20 +23,16 @@ export default function DesktopHandoffNotice({
   const { t } = useTranslation();
 
   return (
-    <Flex
-      align="center"
-      justify="center"
-      direction="column"
-      gap="3"
-      style={{ height: '100vh', padding: 'var(--space-4)', textAlign: 'center' }}
+    <StatusPage
+      icon="desktop_windows"
+      title={t(titleKey)}
+      action={
+        <Button asChild>
+          <a href={deepLink}>{t('auth.desktopHandoff.openApp')}</a>
+        </Button>
+      }
     >
-      <Heading size="4">{t(titleKey)}</Heading>
-      <Text size="2" color="gray">
-        {t('auth.desktopHandoff.description')}
-      </Text>
-      <Button asChild size="2" variant="soft">
-        <a href={deepLink}>{t('auth.desktopHandoff.openApp')}</a>
-      </Button>
-    </Flex>
+      {t('auth.desktopHandoff.description')}
+    </StatusPage>
   );
 }

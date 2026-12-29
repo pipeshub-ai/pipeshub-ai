@@ -1,10 +1,12 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
-import { Flex, Box, Text, Checkbox, IconButton, Tooltip } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { useState, useRef } from 'react';
+import { Flex, Box, Text, Checkbox, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Card } from '@/app/components/ui/card';
 import { KbNodeNameIcon } from '../utils/kb-node-name-icon';
 import { EmptyBadge } from './empty-badge';
+import { RenameField, useFocusAfterRename } from './rename-field';
 import { KbPaginationFooter } from './kb-pagination';
 import { ItemActionMenu, type ItemActionMenuProps } from './item-action-menu';
 import { useKbItemMenuExtras } from '@/config';
@@ -13,12 +15,10 @@ import {
   getKbItemStatusIcon,
   getKbItemStatusLabel,
   isAllRecordDisplayRow,
-  ROW_ACTION_BUTTON,
   type KbListExtraColumns,
 } from './kb-list-view';
 
 type MenuActionList = ItemActionMenuProps['actions'];
-import { rowRevealDelay } from '../utils/row-reveal';
 import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 import { useIndexingReasonReader } from '../hooks/use-indexing-reason-reader';
 import { formatDate, formatSize } from '@/lib/utils/formatters';
@@ -67,7 +67,6 @@ interface GridCardProps {
   onDownload?: (item: TableItem) => void;
   /** Extra entries a build adds to the card's ⋯ menu. */
   extraActions?: MenuActionList;
-  revealIndex?: number;
 }
 
 function GridCard({
@@ -88,23 +87,14 @@ function GridCard({
   onDelete,
   onDownload,
   extraActions,
-  revealIndex = 0,
 }: GridCardProps) {
   const { t } = useTranslation();
   const hubItem = isKnowledgeHubNode(item) ? item : null;
   const reasonReader = useIndexingReasonReader(hubItem?.uploadedBy, hubItem?.reason);
-  const [isHovered, setIsHovered] = useState(false);
   const canHover = useCanHover();
-  const [isFocused, setIsFocused] = useState(false);
-  // Focus anywhere in the card (its checkbox, menu button), so the checkbox stays shown while it has focus.
-  const [focusWithin, setFocusWithin] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const menuExtras = useKbItemMenuExtras(item);
-  const [editValue, setEditValue] = useState('');
-  const editInputRef = useRef<HTMLInputElement>(null);
-  const [inputWidth, setInputWidth] = useState<number | undefined>(undefined);
-  const measureRef = useRef<HTMLSpanElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
 
   // Determine if item is a file (record) for extension preservation
@@ -120,77 +110,7 @@ function GridCard({
     : true;
   const groupPermissions = useCollectionGroupPermissions();
 
-  // Split name into base and extension for files
-  const getNameParts = (name: string) => {
-    if (!isFile) return { baseName: name, extension: '' };
-    const lastDot = name.lastIndexOf('.');
-    if (lastDot <= 0) return { baseName: name, extension: '' };
-    return { baseName: name.substring(0, lastDot), extension: name.substring(lastDot) };
-  };
-
-  // Measure text width using a hidden span
-  const measureTextWidth = (text: string) => {
-    if (measureRef.current) {
-      measureRef.current.textContent = text || ' ';
-      return measureRef.current.offsetWidth;
-    }
-    return undefined;
-  };
-
-  useEffect(() => {
-    if (isEditing && editInputRef.current) {
-      editInputRef.current.focus();
-      editInputRef.current.select();
-      // Measure initial text width
-      const width = measureTextWidth(editValue);
-      if (width !== undefined) {
-        setInputWidth(width + 24); // 12px padding + border buffer
-      }
-    }
-  }, [isEditing]);
-
-  // The rename field is gone once the edit ends: the card takes the focus back, unless it moved elsewhere.
-  const wasEditing = useRef(false);
-  useEffect(() => {
-    if (wasEditing.current && !isEditing && document.activeElement === document.body) {
-      cardRef.current?.focus({ preventScroll: true });
-    }
-    wasEditing.current = isEditing;
-  }, [isEditing]);
-
-  const startEditing = () => {
-    const { baseName } = getNameParts(item.name);
-    setEditValue(baseName);
-    setIsEditing(true);
-  };
-
-  const handleRenameSave = async () => {
-    const trimmed = editValue.trim();
-    const { baseName, extension } = getNameParts(item.name);
-    if (!trimmed || trimmed === baseName) {
-      setIsEditing(false);
-      return;
-    }
-    const newName = trimmed + extension;
-    try {
-      await onRename!(item, newName);
-    } catch {
-      // Error toast handled by parent; revert
-    }
-    setIsEditing(false);
-  };
-
-  const handleRenameKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      e.stopPropagation();
-      handleRenameSave();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      setIsEditing(false);
-    }
-  };
+  useFocusAfterRename(cardRef, isEditing);
 
   const isHubNode = isKnowledgeHubNode(item);
   const isFolder = isHubNode
@@ -217,7 +137,8 @@ function GridCard({
     .filter(Boolean)
     .join(' · ');
 
-  const showCheckboxNow = showCheckbox && (isHovered || isFocused || focusWithin || isSelected || selectionActive || !canHover);
+  // Else the checkbox takes the icon's place under the pointer or with the focus in the card (.hover-show).
+  const checkboxStays = showCheckbox && (isSelected || selectionActive || !canHover);
 
   // Keyboard event handler
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -229,44 +150,28 @@ function GridCard({
   };
 
   return (
-    <Flex
+    <Card
       ref={cardRef}
       data-kb-item={item.id}
-      className="kb-row-in"
-      direction="column"
-      gap="2"
+      padding="sm"
+      selected={isSelected}
+      className="hover-host"
       tabIndex={0}
       role="gridcell"
       aria-selected={isSelected}
       aria-label={item.name}
       style={{
-        minWidth: 0,
-        animationDelay: rowRevealDelay(revealIndex),
-        backgroundColor: isSelected ? 'var(--accent-a3)' : isHovered ? 'var(--olive-2)' : 'var(--olive-1)',
-        border: `1px solid ${isSelected ? 'var(--accent-8)' : isHovered ? 'var(--olive-5)' : 'var(--olive-3)'}`,
-        // A ring, not a thicker border, so focusing a card does not shift its content.
-        boxShadow: isFocused ? '0 0 0 2px var(--accent-8)' : undefined,
-        borderRadius: 'var(--radius-2)',
-        padding: 'var(--space-3)',
-        cursor: 'pointer',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 'var(--space-2)',
+        backgroundColor: isSelected ? 'var(--row-selected)' : undefined,
         userSelect: 'none',
-        outline: 'none',
       }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      onFocus={(e) => {
-        setIsFocused(e.target === e.currentTarget);
-        setFocusWithin(true);
-      }}
-      onBlur={(e) => {
-        setIsFocused(false);
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusWithin(false);
-      }}
+      onPress={onClick}
       onKeyDown={handleKeyDown}
-      onClick={onClick}
     >
       {/* Top row: selection, type, then the same actions a list row offers */}
-      <Flex align="center" gap="2" style={{ height: isMobile ? 40 : 24 }}>
+      <Flex align="center" gap="2" style={{ height: isMobile ? 'var(--control-md)' : 'var(--control-sm)' }}>
         {/* Touch screens show the checkbox beside the icon. With a pointer it takes the icon's
             place on hover, so the icon never sits shifted behind an empty gap. */}
         <Box
@@ -281,7 +186,7 @@ function GridCard({
         >
           <Flex
             align="center"
-            className="touch-hit"
+            className={canHover && !checkboxStays ? 'hover-show' : undefined}
             style={
               canHover
                 ? {
@@ -289,9 +194,6 @@ function GridCard({
                     inset: 0,
                     justifyContent: 'center',
                     zIndex: 1,
-                    opacity: showCheckboxNow ? 1 : 0,
-                    pointerEvents: showCheckboxNow ? 'auto' : 'none',
-                    transition: 'opacity 120ms ease',
                   }
                 : { flexShrink: 0 }
             }
@@ -312,14 +214,14 @@ function GridCard({
             )}
           </Flex>
           <Box
+            className={showCheckbox && canHover && !checkboxStays ? 'hover-hide' : undefined}
             style={{
               width: 20,
               height: 20,
               flexShrink: 0,
               display: 'flex',
               alignItems: 'center',
-              opacity: canHover && showCheckboxNow ? 0 : 1,
-              transition: 'opacity 120ms ease',
+              opacity: canHover && checkboxStays ? 0 : undefined,
             }}
           >
             <KbNodeNameIcon
@@ -340,45 +242,30 @@ function GridCard({
         {isHubNode && <DemoSourceBadge connectorId={item.connectorId} />}
         <Box style={{ flex: 1 }} />
         {canPreview && (
-          <Tooltip content={t('kb.rowActions.preview')} side="top" delayDuration={200}>
-            <IconButton
-              variant="ghost"
-              size="1"
-              color="gray"
-              aria-label={t('kb.rowActions.preview')}
-              onClick={(e) => {
-                e.stopPropagation();
-                onPreview!(item);
-              }}
-              style={{ ...ROW_ACTION_BUTTON, margin: 0 }}
-            >
-              <MaterialIcon name="visibility" size={16} color="var(--neutral-11)" />
-            </IconButton>
-          </Tooltip>
+          <IconButton
+            icon="visibility"
+            tooltip
+            aria-label={t('kb.rowActions.preview')}
+            onClick={(e) => {
+              e.stopPropagation();
+              onPreview!(item);
+            }}
+          />
         )}
         {parentTarget && (
-          <Tooltip
-            content={parentTarget.parent?.name ? t('kb.rowActions.goToNamed', { name: parentTarget.parent.name }) : t('kb.rowActions.goToParent')}
-            side="top"
-            delayDuration={200}
-          >
-            <IconButton
-              variant="ghost"
-              size={isMobile ? '3' : '1'}
-              color="gray"
-              aria-label={t('kb.rowActions.goToParent')}
-              onClick={(e) => {
-                e.stopPropagation();
-                onGoToParent!(parentTarget);
-              }}
-              style={isMobile ? { margin: 0 } : { ...ROW_ACTION_BUTTON, margin: 0 }}
-            >
-              <MaterialIcon name="north_west" size={16} color="var(--neutral-11)" />
-            </IconButton>
-          </Tooltip>
+          <IconButton
+            size={isMobile ? 'md' : 'sm'}
+            icon="north_west"
+            tooltip={parentTarget.parent?.name ? t('kb.rowActions.goToNamed', { name: parentTarget.parent.name }) : true}
+            aria-label={t('kb.rowActions.goToParent')}
+            onClick={(e) => {
+              e.stopPropagation();
+              onGoToParent!(parentTarget);
+            }}
+          />
         )}
         <ItemActionMenu
-          triggerSize={isMobile ? '3' : '1'}
+          triggerSize={isMobile ? 'md' : 'sm'}
           triggerLabel={t('kb.rowActions.moreFor', { name: item.name })}
           open={isMenuOpen}
           onOpenChange={setIsMenuOpen}
@@ -388,7 +275,7 @@ function GridCard({
               onPreview && isHubNode
                 ? () => onPreview(item, { tab: 'file-details' })
                 : undefined,
-            onStartRename: startEditing,
+            onStartRename: () => setIsEditing(true),
             onDownload,
             onRename,
             onReindex,
@@ -405,48 +292,12 @@ function GridCard({
       {/* Name: two lines are always reserved, so every card in the grid has the same height */}
       <Box style={{ minHeight: 'calc(2 * var(--line-height-2))' }}>
         {isEditing ? (
-          <>
-            {/* Hidden span to measure text width */}
-            <span
-              ref={measureRef}
-              style={{
-                position: 'absolute',
-                visibility: 'hidden',
-                whiteSpace: 'pre',
-                font: 'inherit',
-                fontSize: '14px',
-                padding: 'var(--space-1) var(--space-2)',
-              }}
-            />
-            <input
-              ref={editInputRef}
-              value={editValue}
-              onChange={(e) => {
-                setEditValue(e.target.value);
-                const width = measureTextWidth(e.target.value);
-                if (width !== undefined) {
-                  setInputWidth(width + 24);
-                }
-              }}
-              onBlur={handleRenameSave}
-              onKeyDown={handleRenameKeyDown}
-              onClick={(e) => e.stopPropagation()}
-              onDoubleClick={(e) => e.stopPropagation()}
-              style={{
-                font: 'inherit',
-                fontSize: '14px',
-                color: 'var(--slate-12)',
-                backgroundColor: 'var(--slate-1)',
-                border: '1px solid var(--accent-8)',
-                borderRadius: 'var(--radius-1)',
-                padding: 'var(--space-1) var(--space-2)',
-                outline: 'none',
-                width: inputWidth ? `${inputWidth}px` : 'auto',
-                minWidth: '60px',
-                maxWidth: '100%',
-              }}
-            />
-          </>
+          <RenameField
+            name={item.name}
+            keepExtension={isFile}
+            onSave={(name) => onRename!(item, name)}
+            onClose={() => setIsEditing(false)}
+          />
         ) : (
           <Text
             as="p"
@@ -455,10 +306,10 @@ function GridCard({
             title={item.name}
             onClick={onRename && canEditItem && groupPermissions.canEdit && canHover ? (e: React.MouseEvent) => {
               e.stopPropagation();
-              startEditing();
+              setIsEditing(true);
             } : undefined}
             style={{
-              color: 'var(--slate-12)',
+              color: 'var(--text-primary)',
               display: '-webkit-box',
               WebkitLineClamp: 2,
               WebkitBoxOrient: 'vertical',
@@ -478,12 +329,12 @@ function GridCard({
         {isFolder ? (
           !item.hasChildren && <EmptyBadge />
         ) : hideStatus ? (
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>—</Text>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>—</Text>
         ) : statusIcon ? (
           <Tooltip content={statusLabel} side="top" delayDuration={200}>
             <Flex align="center" gap="1" style={{ minWidth: 0 }}>
               <Box style={{ display: 'inline-flex', flexShrink: 0 }}>{statusIcon}</Box>
-              <Text size="1" truncate style={{ color: 'var(--neutral-11)' }}>
+              <Text size="1" truncate style={{ color: 'var(--text-secondary)' }}>
                 {statusShort}
               </Text>
             </Flex>
@@ -491,10 +342,10 @@ function GridCard({
         ) : null}
       </Flex>
 
-      <Text size="1" truncate title={meta} style={{ color: 'var(--neutral-11)', minHeight: 16 }}>
+      <Text size="1" truncate title={meta} style={{ color: 'var(--text-secondary)', minHeight: 16 }}>
         {meta}
       </Text>
-    </Flex>
+    </Card>
   );
 }
 
@@ -558,6 +409,8 @@ export function KbGridView({
 }: KbGridViewProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  // The cards follow one another in once; the next page, a sort or a poll changes them in place.
+  const [firstItems] = useState(items);
   const allows = (item: TableItem, action: 'rename' | 'move' | 'delete') =>
     hasCollectionContext || !needsCollectionContext(item, action);
   return (
@@ -573,7 +426,7 @@ export function KbGridView({
         }}
       >
         {showCheckbox && onSelectAll && (
-          <Text as="label" size="1" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)', marginBottom: 'var(--space-3)', color: 'var(--neutral-11)', cursor: 'pointer' }}>
+          <Text as="label" size="1" style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--space-2)', marginBottom: 'var(--space-3)', color: 'var(--text-secondary)', cursor: 'pointer' }}>
             <Checkbox
               size="1"
               // "Some" when part of the page is selected; clicking it then selects the whole page
@@ -586,16 +439,16 @@ export function KbGridView({
         )}
         {/* As many columns as fit; narrower on phones so two cards share a row */}
         <Box
+          className={items === firstItems ? 'stagger' : undefined}
           style={{
             display: 'grid',
             gridTemplateColumns: `repeat(auto-fill, minmax(${isMobile ? 150 : 200}px, 1fr))`,
             gap: 'var(--space-3)',
           }}
         >
-          {items.map((item, index) => (
+          {items.map((item) => (
             <GridCard
               key={item.id}
-              revealIndex={index}
               item={item}
               isSelected={selectedItems.has(item.id)}
               showCheckbox={showCheckbox}

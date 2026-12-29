@@ -3,7 +3,8 @@
 import { useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, IconButton } from '@radix-ui/themes';
+import { Box, Flex } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { NeedsYouMenuDot, OpenSidebarButton, useOpenSidebarName } from '@/app/components/sidebar/sidebar-expand-button';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
@@ -82,22 +83,20 @@ export function MobileMenuButton() {
         left: 'var(--space-2)',
         width: 'var(--space-7)',
         height: 'var(--space-7)',
-        zIndex: 100,
+        zIndex: 'var(--z-panel)',
         borderRadius: 'var(--radius-3)',
       }}
     >
       <IconButton
+        size="lg"
         ref={buttonRef}
         className="touch-hit"
-        variant="ghost"
-        color="gray"
-        size="3"
         onClick={open}
         aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-controls={MOBILE_NAV_ID}
-        style={{ margin: 0, padding: 0, boxSizing: 'border-box', width: '100%', height: '100%', borderRadius: 'var(--radius-3)', position: 'relative' }}
+        style={{ padding: 0, boxSizing: 'border-box', width: '100%', height: '100%', position: 'relative' }}
       >
         {/* The same panel glyph, size and colour as the desktop Show sidebar control. */}
         <MaterialIcon name="left_panel_open" size={16} color="var(--text-secondary)" />

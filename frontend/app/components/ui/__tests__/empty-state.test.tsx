@@ -51,12 +51,12 @@ describe('EmptyState (panel)', () => {
     expect(screen.queryByRole('heading')).toBeNull();
   });
 
-  it('sets the description on the secondary text role, 300px wide at most', () => {
+  it('sets the description on the secondary text role, 400px wide at most', () => {
     render(<EmptyState title="No members yet" description="Add people to this team." />);
     const description = screen.getByText('Add people to this team.');
     expect(description.className).toContain('rt-r-size-2');
     expect(description.style.color).toBe('var(--text-secondary)');
-    expect(description.style.maxWidth).toBe('300px');
+    expect(description.style.maxWidth).toBe('400px');
     expect(description.style.lineHeight).toBe('var(--line-height-2)');
   });
 
@@ -85,7 +85,7 @@ describe('NoResults', () => {
     const svg = box.querySelector('svg')!;
     expect(svg.getAttribute('width')).toBe('40');
     expect(svg.getAttribute('height')).toBe('40');
-    expect(svg.style.color).toBe('var(--gray-11)');
+    expect(svg.style.color).toBe('var(--text-secondary)');
   });
 
   it('drops the glyph when icon is null', () => {

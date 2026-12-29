@@ -6,6 +6,7 @@ import * as XLSX from 'xlsx';
 import { useTranslation } from 'react-i18next';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import { PreviewLoader } from '../preview-loader';
+import { PreviewError } from '../preview-error';
 import { pressable } from '@/app/components/ui/pressable';
 import type { PreviewCitation } from '../types';
 import { declaredUnpackedBytes } from './zip-size';
@@ -341,11 +342,11 @@ const TableCellMemo = memo(function TableCellMemo({
         textOverflow: 'ellipsis',
         whiteSpace: 'nowrap',
         backgroundColor: bg,
-        color: isDark ? '#e1e3e7' : 'var(--olive-12)',
+        color: isDark ? '#e1e3e7' : 'var(--text-primary)',
         fontFamily: "'Manrope', sans-serif",
       }}
     >
-      {text || (isHeaderRow ? <span style={{ color: 'var(--olive-11)', fontStyle: 'italic' }}>(Empty)</span> : '')}
+      {text || (isHeaderRow ? <span style={{ color: 'var(--text-secondary)', fontStyle: 'italic' }}>(Empty)</span> : '')}
     </td>
   );
 });
@@ -680,12 +681,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   // ── Error state ─────────────────────────────────────────────────
   if (state.error || !state.workbookData) {
     return (
-      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-11)' }}>error_outline</span>
-        <Text size="3" weight="medium" color="red" align="center">
-          {state.error === TOO_LARGE ? t('filePreview.tooLarge') : state.error || 'Failed to load spreadsheet'}
-        </Text>
-      </Flex>
+      <PreviewError title={state.error === TOO_LARGE ? t('filePreview.tooLarge') : state.error || 'Failed to load spreadsheet'} />
     );
   }
 
@@ -696,7 +692,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
         <Flex align="center" justify="center" direction="column" gap="3"
           style={{ flex: 1, backgroundColor: isDark ? '#1e2125' : 'white', borderRadius: 'var(--radius-3)', border: `1px solid ${isDark ? '#404448' : 'var(--olive-6)'}`, margin: 'var(--space-4)' }}
         >
-          <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--olive-11)' }}>table_chart</span>
+          <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--text-secondary)' }}>table_chart</span>
           <Text size="2" color="gray">This sheet is empty</Text>
         </Flex>
         {state.availableSheets.length > 1 && (
@@ -760,10 +756,10 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
                   fontSize: '10px',
                   fontWeight: 600,
                   textAlign: 'center',
-                  backgroundColor: isDark ? '#2a2d32' : 'var(--olive-3)',
+                  backgroundColor: isDark ? '#2a2d32' : 'var(--fill-muted)',
                   borderRight: `1px solid ${isDark ? '#404448' : 'var(--olive-5)'}`,
                   borderBottom: `1px solid ${isDark ? '#404448' : 'var(--olive-5)'}`,
-                  color: isDark ? '#999' : 'var(--olive-11)',
+                  color: isDark ? '#999' : 'var(--text-secondary)',
                   position: 'sticky',
                   left: 0,
                   zIndex: 3,
@@ -781,10 +777,10 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
                     fontSize: '10px',
                     fontWeight: 600,
                     textAlign: 'center',
-                    backgroundColor: isDark ? '#2a2d32' : 'var(--olive-3)',
+                    backgroundColor: isDark ? '#2a2d32' : 'var(--fill-muted)',
                     borderRight: `1px solid ${isDark ? '#404448' : 'var(--olive-5)'}`,
                     borderBottom: `1px solid ${isDark ? '#404448' : 'var(--olive-5)'}`,
-                    color: isDark ? '#999' : 'var(--olive-11)',
+                    color: isDark ? '#999' : 'var(--text-secondary)',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -818,8 +814,8 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
                       : hasCitation
                         ? 'rgba(16, 185, 129, 0.08)'
                         : undefined,
-                    animation: doPulse ? 'phRowPulse 0.7s ease-out 1' : undefined,
-                    transition: 'background-color 0.2s ease',
+                    animation: doPulse ? 'phRowPulse var(--motion-page) var(--motion-ease) 2' : undefined,
+                    transition: 'background-color var(--motion-control) var(--motion-ease)',
                   }}
                 >
                   {/* Row number cell (sticky left) */}
@@ -831,10 +827,10 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
                       fontSize: '10px',
                       fontWeight: 500,
                       textAlign: 'center',
-                      backgroundColor: isDark ? '#2a2d32' : 'var(--olive-2)',
+                      backgroundColor: isDark ? '#2a2d32' : 'var(--surface-subtle)',
                       borderRight: `1px solid ${isDark ? '#404448' : 'var(--olive-5)'}`,
                       borderBottom: `1px solid ${isDark ? '#404448' : 'var(--olive-4)'}`,
-                      color: isDark ? '#999' : 'var(--olive-11)',
+                      color: isDark ? '#999' : 'var(--text-secondary)',
                       position: 'sticky',
                       left: 0,
                       zIndex: 1,
@@ -871,7 +867,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
             borderTop: `1px solid ${isDark ? '#404448' : 'var(--olive-4)'}`,
           }}
         >
-          <span className="material-icons-outlined" style={{ fontSize: '16px', color: 'var(--olive-11)' }}>info</span>
+          <span className="material-icons-outlined" style={{ fontSize: '16px', color: 'var(--text-secondary)' }}>info</span>
           <Text size="1" color="gray">
             Showing first {displayedDataRows.toLocaleString()} of {totalDataRows.toLocaleString()} rows. Download to view all data.
           </Text>
@@ -909,10 +905,12 @@ function SheetTabs({
         return (
           <Box
             key={name}
-            {...pressable(() => onSelect(name))} aria-pressed={isActive}
+            {...pressable(() => onSelect(name))}
+            aria-pressed={isActive}
+            className="hover-fill"
             style={{
               padding: '6px 16px',
-              fontSize: '12px',
+              fontSize: 'var(--font-size-1)',
               fontWeight: isActive ? 500 : 400,
               cursor: 'pointer',
               userSelect: 'none',
@@ -921,19 +919,8 @@ function SheetTabs({
                 ? `2px solid var(--accent-9)`
                 : '2px solid transparent',
               color: isActive
-                ? (isDark ? '#e1e3e7' : 'var(--olive-12)')
-                : (isDark ? '#999' : 'var(--olive-11)'),
-              backgroundColor: 'transparent',
-              transition: 'color 0.15s ease, border-color 0.15s ease',
-              fontFamily: "'Manrope', sans-serif",
-            }}
-            onMouseEnter={(e) => {
-              if (!isActive) {
-                (e.currentTarget as HTMLElement).style.backgroundColor = isDark ? '#2a2d32' : 'var(--olive-2)';
-              }
-            }}
-            onMouseLeave={(e) => {
-              (e.currentTarget as HTMLElement).style.backgroundColor = 'transparent';
+                ? (isDark ? '#e1e3e7' : 'var(--text-primary)')
+                : (isDark ? '#999' : 'var(--text-secondary)'),
             }}
           >
             {name}

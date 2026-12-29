@@ -1,7 +1,9 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Box, Button, Flex, IconButton, Spinner, Text, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Spinner, Text, Tooltip } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
@@ -57,11 +59,11 @@ export function BackgroundAgentsList({ jobs, asks, session, owner, isMobile, onO
   if (sections.length === 0) {
     return (
       <Flex direction="column" gap="1" align="center" justify="center" data-testid="background-agents-empty" style={{ flex: 1, textAlign: 'center', padding: 'var(--space-6) var(--space-4)' }}>
-        <MaterialIcon name="deployed_code" size={20} color="var(--gray-11)" />
-        <Text size="2" style={{ color: 'var(--gray-11)' }}>
+        <MaterialIcon name="deployed_code" size={20} color="var(--text-secondary)" />
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {t('backgroundAgents.empty')}
         </Text>
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('backgroundAgents.emptyBody')}
         </Text>
       </Flex>
@@ -78,15 +80,14 @@ export function BackgroundAgentsList({ jobs, asks, session, owner, isMobile, onO
           <Flex key={section.id} direction="column" gap="3" role="group" aria-labelledby={labelId} data-testid={`background-agents-section-${section.id}`}>
             {folds ? (
               <Button
+                intent="quiet"
+                size="sm"
                 id={labelId}
-                size="1"
-                variant="ghost"
-                color="gray"
                 aria-expanded={open}
                 onClick={() => setFinishedOpen(!open)}
-                style={{ alignSelf: 'flex-start', margin: 0, gap: 'var(--space-1)', ...touchTarget(isMobile) }}
+                style={{ alignSelf: 'flex-start', gap: 'var(--space-1)', ...touchTarget(isMobile) }}
               >
-                <MaterialIcon name={open ? 'arrow_drop_down' : 'arrow_right'} size={16} color="var(--gray-11)" />
+                <MaterialIcon name={open ? 'arrow_drop_down' : 'arrow_right'} size={16} color="var(--text-secondary)" />
                 <GroupLabel count={section.count}>{section.label}</GroupLabel>
               </Button>
             ) : (
@@ -140,22 +141,20 @@ function RequestTitle({ title, count, isMobile, onOpen }: { title: string; count
   const { t } = useTranslation();
   return (
     <Button
-      variant="ghost"
-      color="gray"
-      size="2"
+      intent="quiet"
       data-testid="background-agents-request"
       onClick={onOpen}
       title={title}
-      style={{ width: '100%', margin: 0, justifyContent: 'flex-start', gap: 'var(--space-2)', minHeight: isMobile ? 44 : 36, boxSizing: 'border-box', paddingInline: 'var(--space-2)' }}
+      style={{ width: '100%', justifyContent: 'flex-start', gap: 'var(--space-2)', minHeight: isMobile ? 44 : 36, boxSizing: 'border-box', paddingInline: 'var(--space-2)' }}
     >
-      <MaterialIcon name="forum" size={16} color="var(--gray-11)" />
-      <Text size="2" style={{ ...ONE_LINE, color: 'var(--gray-12)', flex: 1, textAlign: 'left' }}>
+      <MaterialIcon name="forum" size={16} color="var(--text-secondary)" />
+      <Text size="2" style={{ ...ONE_LINE, color: 'var(--text-primary)', flex: 1, textAlign: 'left' }}>
         {title}
       </Text>
-      <Text size="1" style={{ color: 'var(--gray-11)', flexShrink: 0 }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
         {t('backgroundAgents.jobCount', { count })}
       </Text>
-      <MaterialIcon name="chevron_right" size={16} color="var(--gray-11)" />
+      <MaterialIcon name="chevron_right" size={16} color="var(--text-secondary)" />
     </Button>
   );
 }
@@ -199,38 +198,33 @@ export function AgentRow({
     <Flex direction="column" data-testid="background-agents-row" data-status={row.status} data-run-id={row.runId}>
       <Flex align="center" gap="2" style={{ paddingLeft: nested ? 'var(--space-4)' : 0, paddingRight: 'var(--space-1)' }}>
         <Button
-          variant="ghost"
-          color="gray"
-          size="2"
+          intent="quiet"
           onClick={onOpen}
           title={row.title}
-          style={{ flex: 1, minWidth: 0, margin: 0, justifyContent: 'flex-start', gap: 'var(--space-2)', minHeight: 44, boxSizing: 'border-box', paddingInline: 'var(--space-2)', color: 'var(--gray-12)' }}
+          style={{ flex: 1, minWidth: 0, minHeight: isMobile ? 44 : 36, justifyContent: 'flex-start', gap: 'var(--space-2)', boxSizing: 'border-box', paddingInline: 'var(--space-2)', color: 'var(--text-primary)' }}
         >
           <AgentTile agent={row.agent} size={28} status={row.status} />
           <Text size="2" style={{ ...ONE_LINE, textAlign: 'left' }}>
             {row.title}
           </Text>
           {/* The way in; on a phone the row's width goes to the name instead. */}
-          {isMobile ? null : <MaterialIcon name="chevron_right" size={16} color="var(--gray-11)" />}
+          {isMobile ? null : <MaterialIcon name="chevron_right" size={16} color="var(--text-secondary)" />}
         </Button>
         <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
           <StatusGlyph status={row.status} />
-          <Text size="1" data-testid="background-agents-meta" style={{ color: row.status === 'couldntFinish' ? 'var(--red-11)' : 'var(--gray-11)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+          <Text size="1" data-testid="background-agents-meta" style={{ color: row.status === 'couldntFinish' ? 'var(--red-11)' : 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
             {agentRowWords(row, now, words)}
           </Text>
         </Flex>
         {live && canStop ? (
           <Tooltip content={t('backgroundAgents.stop', { name: row.title })}>
             <IconButton
-              size="1"
-              variant="ghost"
-              color="gray"
               aria-label={t('backgroundAgents.stop', { name: row.title })}
               disabled={stopping}
               onClick={() => void onStop()}
-              style={{ margin: 0, flexShrink: 0, ...(isMobile ? touchTarget(true) : { width: 28, height: 28 }) }}
+              style={{ ...(isMobile ? touchTarget(true) : { width: 28, height: 28 }) }}
             >
-              {stopping ? <Spinner size="1" /> : <MaterialIcon name="stop" size={16} variant="filled" color="var(--gray-12)" />}
+              {stopping ? <Spinner size="1" /> : <MaterialIcon name="stop" size={16} variant="filled" color="var(--text-primary)" />}
             </IconButton>
           </Tooltip>
         ) : null}
@@ -250,21 +244,20 @@ function TaskFold({ tasks, initiallyOpen, inset, isMobile }: { tasks: ReadonlyAr
   return (
     <Flex direction="column" style={{ paddingLeft: inset, paddingRight: 'var(--space-2)', paddingBottom: open ? 'var(--space-1)' : 0 }}>
       <Button
-        size="1"
-        variant="ghost"
-        color="gray"
+        intent="quiet"
+        size="sm"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
         data-testid="background-agents-tasks"
-        style={{ alignSelf: 'flex-start', margin: 0, gap: 'var(--space-1)', color: 'var(--gray-11)', ...touchTarget(isMobile) }}
+        style={{ alignSelf: 'flex-start', gap: 'var(--space-1)', color: 'var(--text-secondary)', ...touchTarget(isMobile) }}
       >
-        <MaterialIcon name={open ? 'arrow_drop_down' : 'arrow_right'} size={16} color="var(--gray-11)" />
+        <MaterialIcon name={open ? 'arrow_drop_down' : 'arrow_right'} size={16} color="var(--text-secondary)" />
         {t('backgroundAgents.tasks', { count: tasks.length })}
       </Button>
       <Fold open={open}>
         <Flex direction="column" role="list" style={{ paddingLeft: 'var(--space-1)' }}>
           {hidden > 0 ? (
-            <Button size="1" variant="ghost" color="gray" onClick={() => setAll(true)} style={{ alignSelf: 'flex-start', margin: 0, ...touchTarget(isMobile) }}>
+            <Button intent="quiet" size="sm" onClick={() => setAll(true)} style={{ alignSelf: 'flex-start', ...touchTarget(isMobile) }}>
               {t('backgroundAgents.showEarlier', { count: hidden })}
             </Button>
           ) : null}
@@ -272,14 +265,14 @@ function TaskFold({ tasks, initiallyOpen, inset, isMobile }: { tasks: ReadonlyAr
             <Flex key={task.id} role="listitem" align="center" gap="2" data-mark={task.mark} style={{ minHeight: 24 }}>
               <Flex align="center" justify="center" style={{ width: 16, flexShrink: 0 }}>
                 {task.mark === 'done' ? (
-                  <MaterialIcon name="check" size={14} color="var(--gray-11)" />
+                  <MaterialIcon name="check" size={14} color="var(--text-secondary)" />
                 ) : task.mark === 'now' ? (
                   <Spinner size="1" />
                 ) : (
-                  <MaterialIcon name="radio_button_unchecked" size={14} color="var(--gray-11)" />
+                  <MaterialIcon name="radio_button_unchecked" size={14} color="var(--text-secondary)" />
                 )}
               </Flex>
-              <Text size="1" style={{ ...ONE_LINE, color: task.mark === 'now' ? 'var(--gray-12)' : 'var(--gray-11)' }}>
+              <Text size="1" style={{ ...ONE_LINE, color: task.mark === 'now' ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
                 {task.mark === 'now' ? t('backgroundAgents.taskNow', { title: task.title }) : task.title}
               </Text>
             </Flex>

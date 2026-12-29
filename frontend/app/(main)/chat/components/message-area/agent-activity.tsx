@@ -17,7 +17,10 @@ import type { TFunction } from 'i18next';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { PluggableList } from 'unified';
-import { Badge, Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import type { Tone } from '@/app/components/ui/design-config';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
 import { FileIcon } from '@/app/components/ui/file-icon';
@@ -265,7 +268,7 @@ function timelineIconForStatus(status: ToolStatus, glyph: string | React.ReactNo
   const node = sign ? (
     <MaterialIcon name={sign} size={13} color={recovered ? RECOVERED_COLOR : TOOL_STATUS_COLOR[status]} />
   ) : typeof glyph === 'string' ? (
-    <MaterialIcon name={glyph} size={13} color="var(--slate-11)" />
+    <MaterialIcon name={glyph} size={13} color="var(--text-secondary)" />
   ) : (
     glyph
   );
@@ -308,7 +311,7 @@ export function ToolGlyph({ part, size = 13 }: { part: Pick<MessagePart, 'toolNa
     const type = resolveConnectorType(tool.app);
     if (type !== 'generic') return <ConnectorIcon type={type} size={size} />;
   }
-  return <MaterialIcon name={icon ?? (isSearchLike(part.toolName) ? 'manage_search' : 'build')} size={size} color="var(--slate-11)" />;
+  return <MaterialIcon name={icon ?? (isSearchLike(part.toolName) ? 'manage_search' : 'build')} size={size} color="var(--text-secondary)" />;
 }
 
 /** One consistent glyph per activity type for the rail node — Claude-style,
@@ -320,7 +323,7 @@ function getTimelineIcon(item: RenderItem, recovered: ReadonlySet<string> = NONE
     case 'reasoning':
       return {
         kind: 'icon',
-        node: <MaterialIcon name="psychology" size={13} color="var(--slate-11)" />,
+        node: <MaterialIcon name="psychology" size={13} color="var(--text-secondary)" />,
         bg: 'var(--slate-a3)',
         border: 'var(--slate-6)',
       };
@@ -328,7 +331,7 @@ function getTimelineIcon(item: RenderItem, recovered: ReadonlySet<string> = NONE
       if (isAskUserQuestionTool(part.toolName)) {
         return {
           kind: 'icon',
-          node: <MaterialIcon name="question_answer" size={13} color="var(--slate-11)" />,
+          node: <MaterialIcon name="question_answer" size={13} color="var(--text-secondary)" />,
           bg: 'var(--slate-a3)',
           border: 'var(--slate-6)',
         };
@@ -351,14 +354,14 @@ function getTimelineIcon(item: RenderItem, recovered: ReadonlySet<string> = NONE
     case 'approval':
       return {
         kind: 'icon',
-        node: <MaterialIcon name="front_hand" size={13} color="var(--slate-11)" />,
+        node: <MaterialIcon name="front_hand" size={13} color="var(--text-secondary)" />,
         bg: 'var(--slate-a3)',
         border: 'var(--slate-6)',
       };
     case 'user_input':
       return {
         kind: 'icon',
-        node: <MaterialIcon name="person" size={13} color="var(--slate-11)" />,
+        node: <MaterialIcon name="person" size={13} color="var(--text-secondary)" />,
         bg: 'var(--slate-a3)',
         border: 'var(--slate-6)',
       };
@@ -425,7 +428,7 @@ function TimelineRow({ icon, isLast, opens = false, children }: { icon: Timeline
               width: 2,
               flex: 1,
               minHeight: 'var(--space-3)',
-              backgroundColor: 'var(--slate-5)',
+              backgroundColor: 'var(--fill-active)',
               marginTop: 'var(--space-1)',
             }}
           />
@@ -573,7 +576,7 @@ export function AgentActivityTimeline({ parts, liftJobs = false, isNested = fals
       {setupHidden ? (
         // Under the rows' text: past the rail (24 px) and its gap.
         <Box mt="2" style={{ paddingLeft: 'calc(24px + var(--space-3))' }}>
-          <Button size="1" variant="ghost" color="gray" onClick={() => setSetupShown(true)}>
+          <Button intent="quiet" size="sm" onClick={() => setSetupShown(true)}>
             {t('chat.trail.showAllSteps')}
           </Button>
         </Box>
@@ -609,7 +612,7 @@ function AgentActivityPart({ part, live = false, recovered = false, isStreaming,
       return <SteeringMessage part={part} />;
     case 'slash_command':
       return (
-        <Text size="1" style={{ color: 'var(--slate-11)' }} data-testid="slash-command-step">
+        <Text size="1" style={{ color: 'var(--text-secondary)' }} data-testid="slash-command-step">
           {part.commandVersion
             ? t('agentActivity.slashCommand.ranVersion', { name: part.commandName, version: part.commandVersion })
             : t('agentActivity.slashCommand.ran', { name: part.commandName })}
@@ -651,8 +654,8 @@ const OUTPUT_STYLE: React.CSSProperties = {
   margin: 0,
   padding: 'var(--space-2)',
   borderRadius: 'var(--radius-2)',
-  backgroundColor: 'var(--olive-2)',
-  border: '1px solid var(--olive-5)',
+  backgroundColor: 'var(--surface-subtle)',
+  border: '1px solid var(--border-strong)',
   maxHeight: '240px',
   overflow: 'auto',
   fontFamily: 'monospace',
@@ -703,12 +706,12 @@ export function EngineCommandRow({ part }: { part: MessagePart }) {
         style={{ cursor: opens ? 'pointer' : 'default', minWidth: 0, minHeight: 24 }}
       >
         {skill !== null ? (
-          <Text size="1" data-testid="engine-command-skill" style={{ color: 'var(--slate-11)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+          <Text size="1" data-testid="engine-command-skill" style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
             {skill}
           </Text>
         ) : (
           <>
-            <Text size="1" style={{ color: 'var(--slate-11)', flexShrink: 0 }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
               {part.status === 'running' ? t('agentActivity.command.running') : t('agentActivity.command.ran')}
             </Text>
             <Text size="1" asChild style={{ fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
@@ -722,10 +725,10 @@ export function EngineCommandRow({ part }: { part: MessagePart }) {
           </Text>
         ) : null}
         {part.status === 'completed' ? <MaterialIcon name="check" size={13} color="var(--accent-11)" /> : null}
-        {opens ? <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={14} color="var(--slate-11)" /> : null}
+        {opens ? <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={14} color="var(--text-secondary)" /> : null}
       </Flex>
       {open && skill !== null ? (
-        <Text as="p" size="1" style={{ margin: 'var(--space-1) 0 0', color: 'var(--slate-11)', minWidth: 0, wordBreak: 'break-all' }}>
+        <Text as="p" size="1" style={{ margin: 'var(--space-1) 0 0', color: 'var(--text-secondary)', minWidth: 0, wordBreak: 'break-all' }}>
           {t('agentActivity.command.ran')}{' '}
           <code data-testid="engine-command-line" style={{ fontFamily: 'monospace' }}>{part.command}</code>
         </Text>
@@ -779,13 +782,13 @@ export function EngineFileRow({ file }: { file: NonNullable<MessagePart['file']>
         onKeyDown={(e) => handleToggleKeyDown(e, toggle)}
         style={{ cursor: 'pointer', minWidth: 0, minHeight: 24 }}
       >
-        <Text size="1" style={{ color: 'var(--slate-11)', flexShrink: 0 }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
           {t(FILE_VERB[file.change])}
         </Text>
         <Text size="1" asChild style={{ fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
           <code>{file.path}</code>
         </Text>
-        <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={14} color="var(--slate-11)" />
+        <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={14} color="var(--text-secondary)" />
       </Flex>
       <Fold open={open}>
         <Box style={{ marginTop: 'var(--space-1)' }}>
@@ -974,10 +977,10 @@ export function SteeringMessage({ part, queuedNote }: { part: MessagePart; queue
         padding: 'var(--space-2) var(--space-3)',
       }}
     >
-      <Text as="div" size="1" style={{ color: 'var(--slate-11)', marginBottom: 2 }}>
+      <Text as="div" size="1" style={{ color: 'var(--text-secondary)', marginBottom: 2 }}>
         {part.askedByOther === true ? t('chat.steering.asker') : t('chat.steering.you')}
       </Text>
-      <Text as="div" size="2" style={{ color: 'var(--slate-12)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+      <Text as="div" size="2" style={{ color: 'var(--text-primary)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         {part.content ?? ''}
       </Text>
       {part.attachments && part.attachments.length > 0 && (
@@ -990,7 +993,7 @@ export function SteeringMessage({ part, queuedNote }: { part: MessagePart; queue
                 size={14}
                 fallbackIcon="insert_drive_file"
               />
-              <Text size="1" style={{ color: 'var(--slate-11)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {att.recordName}
               </Text>
             </Flex>
@@ -998,12 +1001,12 @@ export function SteeringMessage({ part, queuedNote }: { part: MessagePart; queue
         </Flex>
       )}
       {part.consumed === false && (
-        <Text as="div" size="1" style={{ color: 'var(--slate-11)', marginTop: 4 }}>
+        <Text as="div" size="1" style={{ color: 'var(--text-secondary)', marginTop: 4 }}>
           {t('chat.steering.notTaken')}
         </Text>
       )}
       {queuedNote ? (
-        <Text as="div" size="1" style={{ color: 'var(--slate-11)', marginTop: 4 }}>
+        <Text as="div" size="1" style={{ color: 'var(--text-secondary)', marginTop: 4 }}>
           {queuedNote}
         </Text>
       ) : null}
@@ -1044,7 +1047,7 @@ function NarrationTextImpl({ content, citationMaps, citationCallbacks }: { conte
 
   // Its row fades it in as it does every step (`TimelineRow`): a fade of its own would make it rise twice as far.
   return (
-    <Box className="narration-text" style={{ color: 'var(--slate-12)', fontSize: 'var(--font-size-2)', lineHeight: 1.6 }}>
+    <Box className="narration-text" style={{ color: 'var(--text-primary)', fontSize: 'var(--font-size-2)', lineHeight: 1.6 }}>
       <ReactMarkdown remarkPlugins={NARRATION_REMARK_PLUGINS} urlTransform={markdownUrlTransform} components={components}>
         {cleanContent}
       </ReactMarkdown>
@@ -1085,7 +1088,7 @@ function LiveNarrationTextImpl({ content, citationMaps, citationCallbacks }: { c
     <Box
       className="live-narration-text agent-activity-enter"
       style={{
-        color: 'var(--slate-12)',
+        color: 'var(--text-primary)',
         fontSize: 'var(--font-size-2)',
         lineHeight: 1.6,
       }}
@@ -1125,7 +1128,7 @@ function QuestionRow({ question, repliedByOther }: { question: NonNullable<Messa
       data-testid="trail-question"
       className="agent-activity-enter"
       style={{
-        border: '1px solid var(--slate-4)',
+        border: '1px solid var(--border-default)',
         borderRadius: 'var(--radius-3)',
         backgroundColor: 'var(--slate-a2)',
         padding: 'var(--space-2) var(--space-3)',
@@ -1142,7 +1145,7 @@ function QuestionBody({ question, repliedByOther }: { question: NonNullable<Mess
   const { payload } = question;
   const skipped = t('askUserQuestion.skipped');
   const rows = answeredQuestions(payload, question.answers ?? {}, skipped);
-  const muted: React.CSSProperties = { margin: 0, color: 'var(--slate-11)' };
+  const muted: React.CSSProperties = { margin: 0, color: 'var(--text-secondary)' };
   return (
     <>
       <Text as="p" size="1" weight="medium" style={muted}>
@@ -1163,7 +1166,7 @@ function QuestionBody({ question, repliedByOther }: { question: NonNullable<Mess
               as="p"
               size="1"
               weight={row.answer === skipped ? 'regular' : 'medium'}
-              style={{ margin: 'var(--space-1) 0 0', color: row.answer === skipped ? 'var(--slate-11)' : 'var(--slate-12)' }}
+              style={{ margin: 'var(--space-1) 0 0', color: row.answer === skipped ? 'var(--text-secondary)' : 'var(--text-primary)' }}
             >
               {row.answer}
             </Text>
@@ -1199,7 +1202,7 @@ export function ThinkingBlock({ content, live = false }: { content: string; live
       ? t('ui.trail.thoughtFor', { time: `${seconds}s` })
       : t('agentActivity.summary.thought_one');
   const toggle = () => setExpanded((prev) => !prev);
-  const text: React.CSSProperties = { color: 'var(--slate-11)', fontSize: 'var(--font-size-1)', lineHeight: 1.5, whiteSpace: 'pre-wrap' };
+  const text: React.CSSProperties = { color: 'var(--text-secondary)', fontSize: 'var(--font-size-1)', lineHeight: 1.5, whiteSpace: 'pre-wrap' };
 
   return (
     <Box className="agent-activity-enter" data-testid="thinking-block">
@@ -1219,11 +1222,11 @@ export function ThinkingBlock({ content, live = false }: { content: string; live
             <span className="generating-shimmer-overlay" aria-hidden="true">{label}</span>
           </Text>
         ) : (
-          <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
             {label}
           </Text>
         )}
-        <MaterialIcon name="chevron_right" size={16} color="var(--slate-11)" className="disclosure-chevron" />
+        <MaterialIcon name="chevron_right" size={16} color="var(--text-secondary)" className="disclosure-chevron" />
       </Flex>
       {live && !expanded ? (
         <Box className="thinking-window" aria-hidden="true" style={{ ...text, marginTop: 2 }}>
@@ -1232,7 +1235,7 @@ export function ThinkingBlock({ content, live = false }: { content: string; live
       ) : null}
       <Box className="thinking-fold" data-open={expanded ? '' : undefined} aria-hidden={!expanded}>
         <Box>
-          <Box style={{ ...text, margin: '2px 0 var(--space-1)', paddingLeft: 'var(--space-3)', borderLeft: '2px solid var(--slate-5)' }}>
+          <Box style={{ ...text, margin: '2px 0 var(--space-1)', paddingLeft: 'var(--space-3)', borderLeft: '2px solid var(--border-strong)' }}>
             {content}
           </Box>
         </Box>
@@ -1374,7 +1377,7 @@ export function ToolCallCard({
           size="1"
           weight="medium"
           style={{
-            color: 'var(--slate-11)',
+            color: 'var(--text-secondary)',
             minWidth: 0,
             overflow: 'hidden',
             textOverflow: 'ellipsis',
@@ -1391,14 +1394,14 @@ export function ToolCallCard({
             <span style={{ fontWeight: 400 }}>{' · '}{t('agentActivity.step.results', { count: found.total })}</span>
           )}
           {!part.step && sourceInfo && (
-            <span style={{ color: 'var(--slate-11)', fontWeight: 400 }}>
+            <span style={{ color: 'var(--text-secondary)', fontWeight: 400 }}>
               {' · '}{sourceInfo}
             </span>
           )}
         </Text>
         <StepDuration ms={part.durationMs} />
         <ApprovalChip part={part} />
-        {expandable ? <MaterialIcon name="chevron_right" size={16} color="var(--slate-11)" className="disclosure-chevron" /> : null}
+        {expandable ? <MaterialIcon name="chevron_right" size={16} color="var(--text-secondary)" className="disclosure-chevron" /> : null}
       </Flex>
       {status === 'failed' && (
         <Text
@@ -1412,7 +1415,7 @@ export function ToolCallCard({
       )}
       {sites.length > 0 && <StepSites sites={sites} />}
       {outcome && !ask && !open && (
-        <Text as="p" size="1" truncate data-testid="step-outcome" style={{ color: 'var(--slate-11)', margin: '2px 0 0' }}>
+        <Text as="p" size="1" truncate data-testid="step-outcome" style={{ color: 'var(--text-secondary)', margin: '2px 0 0' }}>
           {outcome}
         </Text>
       )}
@@ -1444,11 +1447,11 @@ export function ToolCallCard({
 }
 
 
-const APPROVAL_CHIP: Record<'awaiting_approval' | NonNullable<MessagePart['approvalAnswer']>, { key: string; color: 'amber' | 'green' | 'gray' }> = {
-  awaiting_approval: { key: 'chat.toolCard.needsApproval', color: 'amber' },
-  allowed: { key: 'chat.toolCard.approved', color: 'green' },
-  declined: { key: 'chat.toolCard.declined', color: 'gray' },
-  expired: { key: 'chat.toolCard.expired', color: 'gray' },
+const APPROVAL_CHIP: Record<'awaiting_approval' | NonNullable<MessagePart['approvalAnswer']>, { key: string; tone: Tone }> = {
+  awaiting_approval: { key: 'chat.toolCard.needsApproval', tone: 'warning' },
+  allowed: { key: 'chat.toolCard.approved', tone: 'success' },
+  declined: { key: 'chat.toolCard.declined', tone: 'neutral' },
+  expired: { key: 'chat.toolCard.expired', tone: 'neutral' },
 };
 
 /** A call that went through an approval card says how it was answered. */
@@ -1459,7 +1462,7 @@ function ApprovalChip({ part }: { part: MessagePart }) {
     : part.status === 'awaiting_approval' ? APPROVAL_CHIP.awaiting_approval : null;
   if (!chip) return null;
   return (
-    <Badge size="1" variant="soft" color={chip.color} style={{ flexShrink: 0 }}>
+    <Badge tone={chip.tone} style={{ flexShrink: 0 }}>
       {t(chip.key)}
     </Badge>
   );
@@ -1626,7 +1629,7 @@ function StepDuration({ ms }: { ms: number | undefined }) {
   const shown = formatDuration(ms, t);
   if (!shown) return null;
   return (
-    <Text size="1" data-testid="step-duration" style={{ color: 'var(--slate-11)', whiteSpace: 'nowrap' }}>
+    <Text size="1" data-testid="step-duration" style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
       {shown}
     </Text>
   );
@@ -1726,8 +1729,8 @@ export function buildActivitySummary(
 const PLAN_ICON: Record<SSEPlanStep['status'], { name: string; color: string }> = {
   completed: { name: 'check_circle', color: 'var(--accent-11)' },
   in_progress: { name: 'autorenew', color: 'var(--accent-11)' },
-  pending: { name: 'radio_button_unchecked', color: 'var(--slate-11)' },
-  cancelled: { name: 'do_not_disturb_on', color: 'var(--slate-11)' },
+  pending: { name: 'radio_button_unchecked', color: 'var(--text-secondary)' },
+  cancelled: { name: 'do_not_disturb_on', color: 'var(--text-secondary)' },
 };
 
 /** The run's plan (UXR-B1) as a checklist: each step with its state, the one in progress marked current. */
@@ -1752,13 +1755,13 @@ export function PlanChecklist({ plan }: { plan: SSEPlanEvent }) {
                   name={icon.name}
                   size={14}
                   color={icon.color}
-                  style={step.status === 'in_progress' ? { animation: 'spin 1s linear infinite' } : undefined}
+                  style={step.status === 'in_progress' ? { animation: 'spin calc(var(--motion-page) * 3) linear infinite' } : undefined}
                 />
               </span>
               <Text
                 size="1"
                 style={{
-                  color: step.status === 'pending' || step.status === 'cancelled' ? 'var(--slate-11)' : 'var(--slate-12)',
+                  color: step.status === 'pending' || step.status === 'cancelled' ? 'var(--text-secondary)' : 'var(--text-primary)',
                   textDecoration: step.status === 'cancelled' ? 'line-through' : undefined,
                 }}
               >
@@ -1933,7 +1936,7 @@ export function CollapsibleActivitySection({
         gap="2"
         wrap="nowrap"
         data-testid="activity-summary-row"
-        style={{ marginBottom: collapsed ? 0 : 'var(--space-2)', transition: 'margin-bottom 200ms ease-out', minWidth: 0 }}
+        style={{ marginBottom: collapsed ? 0 : 'var(--space-2)', transition: 'margin-bottom var(--motion-control) var(--motion-ease)', minWidth: 0 }}
       >
         <Flex
           align="center"
@@ -1949,14 +1952,14 @@ export function CollapsibleActivitySection({
           <MaterialIcon
             name={collapsed ? 'expand_more' : 'expand_less'}
             size={ICON_SIZES.PRIMARY}
-            color="var(--slate-11)"
+            color="var(--text-secondary)"
           />
           <Text
             size="1"
             truncate
             data-testid="activity-summary-text"
             title={paused ? undefined : summary}
-            style={{ color: 'var(--slate-11)', minWidth: 0 }}
+            style={{ color: 'var(--text-secondary)', minWidth: 0 }}
           >
             {paused ? t('interaction.paused') : summary}
           </Text>

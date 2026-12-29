@@ -5,9 +5,10 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
-import { Box } from '@radix-ui/themes';
 import { ServiceGate } from '@/app/components/ui/service-gate';
-import { FootNote } from '@/app/components/ui/foot-note';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Notice } from '@/app/components/ui/notice';
 import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
 import { claimStoredSettingsError, isStoreUnavailableError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import {
@@ -16,7 +17,7 @@ import {
   selectFeatureFlagsKnown,
   selectFeatureFlagsLoaded,
 } from '@/lib/store/feature-flags-store';
-import { ConfirmationDialog, WorkspaceHeaderIconButton } from '../../components';
+import { ConfirmationDialog } from '../../components';
 import { useMcpPersonalStore } from './store';
 import { McpServersApi } from '../api';
 import { mcpOAuthFailureMessage, useMcpOAuthPopup } from '../hooks/use-mcp-oauth-popup';
@@ -24,7 +25,7 @@ import { isPersonalMcpInstance, type McpMyServerEntry } from '../types';
 import { offeredForPersonalServers } from '../catalog-replacement';
 import { McpInstanceConfigPanel } from '../team/components';
 import { McpAuthDialog, McpAddServerDialog } from './components';
-import { McpAddServerButton, McpServerPage, McpServersLayout } from '../components';
+import { McpServerPage, McpServersLayout } from '../components';
 import { reloadMcpLogos } from '../logo-store';
 
 const LIST_PATH = '/workspace/mcp-servers/personal/';
@@ -200,8 +201,10 @@ function PersonalMcpServersPageContent() {
           subtitle={t('workspace.mcpServers.personal.subtitle')}
           actions={
             <>
-              <McpAddServerButton onClick={store.openAddDialog} />
-              <WorkspaceHeaderIconButton icon="refresh" onClick={refresh} aria-label={t('action.refresh')} />
+              <IconButton intent="secondary" size="md" icon="refresh" tooltip aria-label={t('action.refresh')} onClick={refresh} />
+              <Button type="button" icon="add" onClick={store.openAddDialog}>
+                {t('workspace.mcpServers.addServer')}
+              </Button>
             </>
           }
           isLoading={store.isLoading}
@@ -220,9 +223,9 @@ function PersonalMcpServersPageContent() {
               <>
                 <StoredSettingsBanner kind={storedSettingsError} />
                 {storeUnavailable && (
-                  <Box role="alert" data-testid="mcp-store-unavailable">
-                    <FootNote tone="caution">{t('workspace.mcpServers.unavailable')}</FootNote>
-                  </Box>
+                  <Notice role="alert" tone="warning" data-testid="mcp-store-unavailable">
+                    {t('workspace.mcpServers.unavailable')}
+                  </Notice>
                 )}
               </>
             ) : undefined

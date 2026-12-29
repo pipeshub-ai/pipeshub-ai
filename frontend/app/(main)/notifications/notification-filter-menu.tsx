@@ -1,12 +1,13 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { DropdownMenu, Flex, Text, IconButton, Tooltip, Box } from '@radix-ui/themes';
+import { DropdownMenu, Flex, Text, Tooltip, Box } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useTranslation } from 'react-i18next';
 import type { NotificationListFilter } from './api';
 
-/** Raised above the notifications panel (9100) when portaled to document.body. */
+/** Raised above the notifications panel when portaled to document.body. */
 export const NOTIFICATIONS_PANEL_TOOLTIP_CLASS = 'ph-notifications-panel-tooltip';
 
 export function useNotificationFilterLabels(): Record<NotificationListFilter, string> {
@@ -54,16 +55,11 @@ export function NotificationFilterMenu({ value, onChange }: NotificationFilterMe
         >
           <DropdownMenu.Trigger>
             <IconButton
-              variant="ghost"
               className="touch-size"
-              size="1"
-              color="gray"
               aria-label={t('notifications.filter')}
+              icon="filter_list"
               onClick={(e) => e.stopPropagation()}
-              style={{ cursor: 'pointer', margin: 0 }}
-            >
-              <MaterialIcon name="filter_list" size={16} color="var(--text-secondary)" />
-            </IconButton>
+            />
           </DropdownMenu.Trigger>
         </Tooltip>
         <DropdownMenu.Content
@@ -76,7 +72,7 @@ export function NotificationFilterMenu({ value, onChange }: NotificationFilterMe
         style={{
           minWidth: 200,
           padding: 'var(--space-1)',
-          zIndex: 9200,
+          zIndex: 'calc(var(--z-overlay) + 1)',
         }}
       >
         {FILTER_OPTIONS.map((option) => {
@@ -89,17 +85,16 @@ export function NotificationFilterMenu({ value, onChange }: NotificationFilterMe
                 onChange(option.id);
                 setOpen(false);
               }}
-              style={{ padding: 'var(--space-2) var(--space-3)' }}
             >
               <Flex align="center" justify="between" gap="3" style={{ width: '100%' }}>
                 <Flex align="center" gap="2">
-                  <MaterialIcon name={option.icon} size={18} color="var(--slate-11)" />
-                  <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                  <MaterialIcon name={option.icon} size={18} color="var(--text-secondary)" />
+                  <Text size="2" style={{ color: 'var(--text-primary)' }}>
                     {labels[option.id]}
                   </Text>
                 </Flex>
                 {selected && (
-                  <MaterialIcon name="check" size={18} color="var(--slate-12)" />
+                  <MaterialIcon name="check" size={18} color="var(--text-primary)" />
                 )}
               </Flex>
             </DropdownMenu.Item>

@@ -58,14 +58,15 @@ File and folder names are kebab-case (`kb-data-table.tsx`), hooks are `use-*.ts`
 
 ## Styling
 
-- There is no Tailwind. Use Radix Themes layout and text components (`Flex`, `Box`, `Grid`, `Text`, `Heading`, `Card`) and their props (`gap="2"`, `size="2"`, `color="gray"`, responsive `columns={{ initial: '1', md: '2' }}`).
-- For values outside the Radix scale, use inline `style` with CSS variables from `app/globals.css` (`var(--olive-3)`, `var(--accent-9)`, `var(--space-4)`, `var(--radius-2)`). Check `globals.css` before inventing a color.
-- `className` is only for classes defined in `globals.css`: mainly `material-icons-outlined` (Material Icons font) and `no-scrollbar`, plus a few feature classes for animations and React Flow. Do not add utility-class strings.
-- Hover and active states that Radix props cannot express are done with React state and inline styles.
+- Read `docs/design-system.md` before writing any screen: which component to use for each need, sizes, text roles, colour roles and motion. ESLint refuses Radix `Button`, `IconButton`, `Badge` and `Callout` outside `app/components/ui/`, gray scale steps as text, and typed times in a transition (`eslint-rules/design-system.mjs`).
+- To change how every button, field, card, dialog or animation looks, change the token in `app/design-system.css` (size, shape, press, enter), `app/globals.css` (colours, `--motion-*`) or `app/components/ui/design-config.ts` (what an intent or tone means), never one screen.
+- There is no Tailwind. Use Radix Themes for layout and text (`Flex`, `Box`, `Grid`, `Text`, `Heading`) and their props (`gap="2"`, `size="2"`, responsive `columns={{ initial: '1', md: '2' }}`). For values outside the Radix scale use inline `style` with a CSS variable.
+- `className` is only for classes defined in `design-system.css` and `globals.css`. Do not add utility-class strings.
+- Hover is CSS (`eased`, `hover-row`, `hover-fill`, `hover-show`), not React state, unless hovering changes more than a colour.
 - The theme is set once in `app/components/theme-provider.tsx` (accent `jade`, gray `olive`, radius `medium`, light/dark/system appearance). Do not wrap subtrees in another `<Theme>`.
 - Text in a hue (status words, links, icons) is step 11 (`var(--red-11)`, `color="amber"`), never 9 or 10. `globals.css` darkens the light step 11 of the hues the UI writes text in so it holds 4.5:1 on the page and neutral steps 1-5; a new hue used as text must pass `text-step-contrast.test.ts` (TEXTSTEP-6/7) or get its own line in that `globals.css` block.
 - Icons: use `MaterialIcon` from `app/components/ui/`.
-- Read `docs/style-guide.md` for Radix usage details.
+- `docs/style-guide.md` covers Radix itself: theme, colour scales, responsive props.
 
 ## i18n
 

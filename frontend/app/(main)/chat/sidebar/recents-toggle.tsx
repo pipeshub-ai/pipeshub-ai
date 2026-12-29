@@ -25,6 +25,7 @@ export function RecentsToggle({
   return (
     <button
       type="button"
+      className="hover-fill"
       aria-expanded={!collapsed}
       aria-controls={controls}
       data-testid="recents-toggle"
@@ -46,14 +47,14 @@ export function RecentsToggle({
         margin: 0,
       }}
     >
-      <Text style={{ fontSize: 14, fontWeight: 600, color: 'var(--slate-12)', lineHeight: 1 }}>{t('chat.recents')}</Text>
+      <Text style={{ fontSize: 'var(--font-size-2)', fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1 }}>{t('chat.recents')}</Text>
       <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
         {mark}
         <MaterialIcon
           name="chevron_right"
           size={16}
-          color="var(--slate-11)"
-          style={{ transform: collapsed ? 'rotate(0deg)' : 'rotate(90deg)', transition: 'transform 0.2s ease', display: 'block' }}
+          color="var(--text-secondary)"
+          style={{ transform: collapsed ? 'rotate(0deg)' : 'rotate(90deg)', transition: 'transform var(--motion-control) var(--motion-ease)', display: 'block' }}
         />
       </span>
     </button>

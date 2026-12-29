@@ -60,11 +60,11 @@ export function renderInlineMarkdown(text: string): React.ReactNode {
         <code
           key={key++}
           style={{
-            background: 'var(--slate-4)',
-            border: '1px solid var(--slate-6)',
+            background: 'var(--fill-hover)',
+            border: '1px solid var(--border-default)',
             color: 'inherit',
             padding: '1px 4px',
-            borderRadius: '4px',
+            borderRadius: 'var(--radius-1)',
             fontFamily: '"Fira Code", "Cascadia Code", Consolas, "Courier New", monospace',
             fontSize: '0.9em',
             whiteSpace: 'pre-wrap',

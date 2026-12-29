@@ -6,8 +6,8 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import { Markdown, type MarkdownStorage } from 'tiptap-markdown';
-import { Flex, IconButton, Separator, Text, TextArea, Tooltip } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Separator, Text, TextArea } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 
 // tiptap-markdown does not register its storage on tiptap 3's typed `Storage`.
@@ -211,11 +211,11 @@ export function MarkdownEditor({
     <Flex
       direction="column"
       style={{
-        border: '1px solid var(--olive-4)',
+        border: '1px solid var(--border-default)',
         borderRadius: 'var(--radius-2)',
         overflow: 'hidden',
         flex: 1,
-        transition: 'border-color 150ms ease',
+        transition: 'border-color var(--motion-micro) var(--motion-ease)',
       }}
       className="ph-skill-editor-container"
     >
@@ -257,44 +257,29 @@ function MarkdownEditorToolbar({ editor }: { editor: ReturnType<typeof useEditor
 
   return (
     <Flex
-      className="touch-row"
       align="center"
       gap="1"
       wrap="wrap"
       style={{
         padding: 'var(--space-1) var(--space-2)',
-        borderBottom: '1px solid var(--olive-3)',
-        background: 'var(--gray-a2)',
+        borderBottom: '1px solid var(--border-subtle)',
+        background: 'var(--surface-subtle)',
       }}
     >
       {items.map((item) => (
-        <Tooltip key={item.icon} content={item.label}>
-          <IconButton
-            className="touch-hit"
-            aria-label={item.label}
-            type="button"
-            variant={item.isActive() ? 'solid' : 'ghost'}
-            color={item.isActive() ? undefined : 'gray'}
-            size="1"
-            onClick={item.action}
-            // margin 0: a ghost button's negative margin pulled each hover box over its neighbour's.
-            style={{ cursor: 'pointer', margin: 0 }}
-          >
-            <MaterialIcon name={item.icon} size={15} color={item.isActive() ? 'white' : 'var(--slate-11)'} />
-          </IconButton>
-        </Tooltip>
+        <IconButton
+          key={item.icon}
+          type="button"
+          icon={item.icon}
+          aria-label={item.label}
+          tooltip
+          active={item.isActive()}
+          onClick={item.action}
+        />
       ))}
       <Separator orientation="vertical" size="1" style={{ margin: '0 4px' }} />
-      <Tooltip content={t('common.undo')}>
-        <IconButton className="touch-hit" aria-label={t('common.undo')} type="button" variant="ghost" color="gray" size="1" onClick={() => editor.chain().focus().undo().run()} style={{ cursor: 'pointer', margin: 0 }}>
-          <MaterialIcon name="undo" size={15} color="var(--slate-11)" />
-        </IconButton>
-      </Tooltip>
-      <Tooltip content={t('common.redo')}>
-        <IconButton className="touch-hit" aria-label={t('common.redo')} type="button" variant="ghost" color="gray" size="1" onClick={() => editor.chain().focus().redo().run()} style={{ cursor: 'pointer', margin: 0 }}>
-          <MaterialIcon name="redo" size={15} color="var(--slate-11)" />
-        </IconButton>
-      </Tooltip>
+      <IconButton type="button" icon="undo" aria-label={t('common.undo')} tooltip onClick={() => editor.chain().focus().undo().run()} />
+      <IconButton type="button" icon="redo" aria-label={t('common.redo')} tooltip onClick={() => editor.chain().focus().redo().run()} />
     </Flex>
   );
 }

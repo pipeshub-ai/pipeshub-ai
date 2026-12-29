@@ -94,7 +94,7 @@ export function InlineEditableName({
             style={{
               font: 'inherit',
               fontSize,
-              color: 'var(--gray-12)',
+              color: 'var(--text-primary)',
               backgroundColor: 'var(--color-surface)',
               border: `1px solid ${renameError ? 'var(--red-8)' : 'var(--accent-8)'}`,
               borderRadius: 'var(--radius-1)',
@@ -133,7 +133,7 @@ export function InlineEditableName({
             size={textSize}
             weight={textWeight}
             style={{
-              color: 'var(--gray-12)',
+              color: 'var(--text-primary)',
               ...(truncate
                 ? {
                     overflow: 'hidden',
@@ -151,7 +151,7 @@ export function InlineEditableName({
             <MaterialIcon
               name="edit"
               size={iconSize}
-              color="var(--gray-11)"
+              color="var(--text-secondary)"
               style={{ flexShrink: 0 }}
             />
           )}

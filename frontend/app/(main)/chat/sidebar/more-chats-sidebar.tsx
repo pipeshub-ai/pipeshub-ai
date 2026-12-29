@@ -2,9 +2,9 @@
 
 import React, { useEffect, useRef, useCallback, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Flex, Box, Text, TextField } from '@radix-ui/themes';
+import { Flex, Box, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SearchField } from '@/app/components/ui/search-field';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
 import { SecondaryPanel, SidebarBackHeader } from '@/app/components/sidebar';
@@ -19,6 +19,7 @@ import { ProjectApi } from '@/chat/project-api';
 import { isGoneError } from '@/lib/api/api-error';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
 import { ChatSectionElement } from './chat-section-element';
+import { ListFailed } from './list-failed';
 import { projectRowToConversation } from './project-rail-rows';
 import type { Conversation } from '@/chat/types';
 import { startListRead, withHeldTitles, withHeldTitlesBy } from '@/chat/utils/held-titles';
@@ -158,6 +159,10 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({
   /** The list whose project answered 403/404: deleted, or no longer this person's to open. */
   const [goneList, setGoneList] = useState<number | null>(null);
   const gone = goneList !== null && goneList === moreChats.key;
+  /** The list whose first page did not load, for another reason. */
+  const [failedList, setFailedList] = useState<number | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const failed = failedList !== null && failedList === moreChats.key;
   const [listHeight, setListHeight] = useState(0);
   const skeletonRows = skeletonRowsFor(listHeight);
 
@@ -208,11 +213,13 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({
           // A refresh that fails keeps the rows on screen.
           useChatStore.getState().endMoreChatsLoad(key);
         } else {
+          startedList.query = '';
+          setFailedList(key);
           setMoreChatsPage(key, [], 1, false);
         }
       }
     })();
-  }, [search, projectsEnabled, sectionType, projectId, excludeProjectChats, startMoreChatsList, setMoreChatsPage]);
+  }, [search, projectsEnabled, sectionType, projectId, excludeProjectChats, startMoreChatsList, setMoreChatsPage, attempt]);
 
   const handleSelect = (conv: Conversation) => {
     if (sectionType === 'your') {
@@ -307,18 +314,12 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({
       {/* A full-height column: the search stays put and only the list below it scrolls */}
       <Flex direction="column" gap="3" style={{ height: '100%', minHeight: 0 }}>
         {!projectId && (
-          <TextField.Root
-            size="2"
+          <SearchField
             placeholder={t('nav.searchChatsPlaceholder')}
             aria-label={t('nav.searchChats')}
             value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            style={{ width: '100%', flexShrink: 0 }}
-          >
-            <TextField.Slot side="left">
-              <MaterialIcon name="search" size={18} color="var(--text-secondary)" />
-            </TextField.Slot>
-          </TextField.Root>
+            onChange={setSearchInput}
+          />
         )}
 
         {/* Chat list: rows sit flush, one 36px row after another, like the skeleton */}
@@ -339,7 +340,9 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({
               statusLabel={t('nav.loadingChats')}
               exiting={listSkeleton.exiting}
             />
-          ) : isLoading ? null : visibleRows.length > 0 ? (
+          ) : isLoading ? null : failed ? (
+            <ListFailed onRetry={() => setAttempt((n) => n + 1)} />
+          ) : visibleRows.length > 0 ? (
             visibleRows.map(renderRow)
           ) : hasNextPage ? null : (
             <Flex
@@ -347,7 +350,7 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({
               justify="center"
               style={{ padding: 'var(--space-4) var(--space-3)' }}
             >
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                 {gone ? t('chat.projects.unavailable') : searching ? t('message.noResults') : t('chat.noChatsYet')}
               </Text>
             </Flex>

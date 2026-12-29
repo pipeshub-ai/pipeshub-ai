@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect, useRef } from 'react';
-import { Box, Button, Flex } from '@radix-ui/themes';
+import { Box, Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { FootNote } from '@/app/components/ui/foot-note';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
@@ -47,7 +48,7 @@ export function StoredSettingsBanner({
         tone={kind === 'unreadable' ? 'danger' : 'caution'}
         action={
           replace ? (
-            <Button size="1" color="red" variant="soft" onClick={onReplace} data-testid="stored-settings-replace">
+            <Button intent="dangerQuiet" size="sm" onClick={onReplace} data-testid="stored-settings-replace">
               {t(actionLabelKey)}
             </Button>
           ) : undefined

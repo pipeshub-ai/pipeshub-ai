@@ -2,8 +2,10 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Flex, Link as RadixLink, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Link as RadixLink, Text } from '@radix-ui/themes';
+import { Badge, type BadgeProps } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { engineName } from '../../ai-accounts/access-copy';
 import { ENGINES_GUIDE_URL, engineCards, type EngineCard, type EngineCardState } from '../../ai-accounts/engine-setup';
 import type { CodingEngineView } from '../../ai-accounts/types';
@@ -12,10 +14,10 @@ import { ThemeableAssetIcon } from '@/app/components/ui/themeable-asset-icon';
 import { SettingsSection } from '../../components/settings-section';
 import { Fold } from '@/app/components/ui/fold';
 
-const BADGE: Readonly<Record<EngineCardState, { color: 'green' | 'amber' | 'gray'; key: string }>> = {
-  ready: { color: 'green', key: 'aiAccounts.codingEngine.cards.ready' },
-  needs_setup: { color: 'amber', key: 'aiAccounts.codingEngine.cards.needsSetup' },
-  off_for_org: { color: 'gray', key: 'aiAccounts.codingEngine.cards.offForOrg' },
+const BADGE: Readonly<Record<EngineCardState, { tone: BadgeProps['tone']; key: string }>> = {
+  ready: { tone: 'success', key: 'aiAccounts.codingEngine.cards.ready' },
+  needs_setup: { tone: 'warning', key: 'aiAccounts.codingEngine.cards.needsSetup' },
+  off_for_org: { tone: 'neutral', key: 'aiAccounts.codingEngine.cards.offForOrg' },
 };
 
 /** Each engine's own mark; one not listed here gets a terminal glyph. */
@@ -55,15 +57,14 @@ export function EngineCards({ view }: { view: CodingEngineView }) {
       {unavailable.length > 0 && (
         <Box>
           <Button
+            intent="quiet"
+            size="sm"
+            icon={showUnavailable ? 'expand_less' : 'expand_more'}
             type="button"
-            size="1"
-            variant="ghost"
-            color="gray"
             aria-expanded={showUnavailable}
             onClick={() => setShowUnavailable((open) => !open)}
             data-testid="engine-cards-unavailable-toggle"
           >
-            <MaterialIcon name={showUnavailable ? 'expand_less' : 'expand_more'} size={16} />
             {t('aiAccounts.codingEngine.cards.unavailableGroup')}
           </Button>
           <Fold open={showUnavailable}>
@@ -92,17 +93,9 @@ function EngineRow({ card, showNeeds }: { card: EngineCard; showNeeds: boolean }
   const icon = ENGINE_ICONS[card.kind];
   return (
     <Flex align="center" gap="3" data-testid={`engine-card-${card.kind}`} data-state={card.state}>
-      <Flex
-        align="center"
-        justify="center"
-        style={{ width: 32, height: 32, flexShrink: 0, borderRadius: 'var(--radius-2)', backgroundColor: 'var(--gray-a3)' }}
-      >
-        {icon ? (
-          <ThemeableAssetIcon src={icon} size={18} color="var(--gray-12)" variant="flat" />
-        ) : (
-          <MaterialIcon name="terminal" size={18} color="var(--gray-11)" />
-        )}
-      </Flex>
+      <IconTile icon={icon ? undefined : 'terminal'}>
+        {icon && <ThemeableAssetIcon src={icon} size={18} color="var(--text-primary)" variant="flat" />}
+      </IconTile>
       <Flex direction="column" style={{ flex: 1, minWidth: 0 }}>
         <Flex align="baseline" gap="2" wrap="wrap">
           <Text size="2" weight="medium">
@@ -115,13 +108,13 @@ function EngineRow({ card, showNeeds }: { card: EngineCard; showNeeds: boolean }
           )}
         </Flex>
         {showNeeds && card.checks.length > 0 && (
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('aiAccounts.codingEngine.cards.needs', { checks: checkNames(card) })}
           </Text>
         )}
         {card.kind === 'claude_code' && (
           // Claude Code is never pulled: its image is built on the server from the admin's own claude binary.
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('aiAccounts.codingEngine.cards.claudeCodeByo')}{' '}
             <RadixLink href={ENGINES_GUIDE_URL} target="_blank" rel="noopener noreferrer">
               {t('aiAccounts.codingEngine.cards.adminGuide')}
@@ -129,7 +122,7 @@ function EngineRow({ card, showNeeds }: { card: EngineCard; showNeeds: boolean }
           </Text>
         )}
       </Flex>
-      <Badge color={badge.color} variant="soft" style={{ flexShrink: 0 }}>
+      <Badge tone={badge.tone} style={{ flexShrink: 0 }}>
         {t(badge.key)}
       </Badge>
     </Flex>

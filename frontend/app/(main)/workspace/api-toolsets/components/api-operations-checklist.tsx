@@ -1,14 +1,17 @@
 'use client';
 
 import { useTranslation } from 'react-i18next';
-import { Badge, Checkbox, Flex, Text, Tooltip } from '@radix-ui/themes';
+import { Checkbox, Flex, Text, Tooltip } from '@radix-ui/themes';
+import type { Tone } from '@/app/components/ui/design-config';
+import { Card } from '@/app/components/ui/card';
+import { Badge } from '@/app/components/ui/badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { ApiOperationKind, ApiOperationSummary } from '../types';
 
-const KIND_COLOR: Record<ApiOperationKind, 'jade' | 'amber' | 'red'> = {
-  read: 'jade',
-  write: 'amber',
-  destructive: 'red',
+const KIND_TONE: Record<ApiOperationKind, Tone> = {
+  read: 'success',
+  write: 'warning',
+  destructive: 'danger',
 };
 
 interface ApiOperationsChecklistProps {
@@ -24,10 +27,7 @@ interface ApiOperationsChecklistProps {
 export function ApiOperationsChecklist({ operations, onToggle, selected, flagSecured = false }: ApiOperationsChecklistProps) {
   const { t } = useTranslation();
   return (
-    <Flex
-      direction="column"
-      style={{ border: '1px solid var(--olive-4)', borderRadius: 'var(--radius-2)', background: 'var(--color-surface)' }}
-    >
+    <Card padding="none">
       {operations.map((op, index) => {
         const row = (
           <Flex
@@ -35,7 +35,7 @@ export function ApiOperationsChecklist({ operations, onToggle, selected, flagSec
             gap="3"
             px="3"
             py="2"
-            style={{ minHeight: 44, borderTop: index === 0 ? undefined : '1px solid var(--olive-3)' }}
+            style={{ minHeight: 44, borderTop: index === 0 ? undefined : '1px solid var(--border-subtle)' }}
           >
             {onToggle ? (
               <Checkbox
@@ -49,16 +49,16 @@ export function ApiOperationsChecklist({ operations, onToggle, selected, flagSec
                 <Text
                   size="1"
                   weight="bold"
-                  style={{ fontFamily: 'var(--code-font-family)', color: 'var(--gray-11)', minWidth: 44 }}
+                  style={{ fontFamily: 'var(--code-font-family)', color: 'var(--text-secondary)', minWidth: 44 }}
                 >
                   {op.method.toUpperCase()}
                 </Text>
-                <Text size="1" style={{ fontFamily: 'var(--code-font-family)', color: 'var(--gray-12)', overflowWrap: 'anywhere' }}>
+                <Text size="1" style={{ fontFamily: 'var(--code-font-family)', color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
                   {op.path}
                 </Text>
               </Flex>
               {op.summary ? (
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {op.summary}
                 </Text>
               ) : null}
@@ -74,20 +74,18 @@ export function ApiOperationsChecklist({ operations, onToggle, selected, flagSec
                   </Flex>
                 </Tooltip>
               ) : null}
-              <Badge size="1" variant="soft" color={KIND_COLOR[op.kind]}>
-                {t(`workspace.apiToolsets.kind.${op.kind}`)}
-              </Badge>
+              <Badge tone={KIND_TONE[op.kind]}>{t(`workspace.apiToolsets.kind.${op.kind}`)}</Badge>
             </Flex>
           </Flex>
         );
         return onToggle ? (
-          <Text as="label" key={op.toolName} size="2" style={{ cursor: 'pointer' }}>
+          <Text as="label" key={op.toolName} size="2" className="hover-fill" style={{ display: 'block', cursor: 'pointer' }}>
             {row}
           </Text>
         ) : (
           <div key={op.toolName}>{row}</div>
         );
       })}
-    </Flex>
+    </Card>
   );
 }

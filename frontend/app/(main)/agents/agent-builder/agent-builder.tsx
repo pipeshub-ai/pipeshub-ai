@@ -12,7 +12,13 @@ import {
   type Edge,
   type Node,
 } from '@xyflow/react';
-import { Box, Flex, Text, Button, Dialog, Callout, VisuallyHidden, IconButton, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Tooltip } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Notice } from '@/app/components/ui/notice';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { AgentPublishIncompleteError, AgentsApi } from '../api';
 import { changedFields, extractAgentConfigFromFlow } from './extract-agent-config';
 import { useAgentBuilderData } from './hooks/use-agent-builder-data';
@@ -46,7 +52,6 @@ import { FLOW_EDGE } from './flow-theme';
 import { connectionError } from './connection-rules';
 import { buildChatHref } from '@/chat/build-chat-url';
 import { invalidateModelsForContext } from '@/chat/utils/fetch-models-for-context';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { canConvertToServiceAgent, getAgentBuilderPermissions, isOrgShareLocked } from './agent-builder-permissions';
 import { selectRefreshedIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { useUserPermission, agentBuilderExtension } from '@/config';
@@ -64,7 +69,6 @@ import { apiToolsetSidebarRow, isApiToolsetNode } from './api-toolset-attachment
 import { ErrorBoundary, ErrorFallback } from '@/app/components/ui/error-boundary';
 import { PaletteTapAddContext } from './components/sidebar-draggable-row';
 import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
-import { touchTarget } from '@/app/components/ui/responsive';
 import { useIsBelowDesktop, useIsMobile } from '@/lib/hooks/use-is-mobile';
 
 /** Palette width: comfortable for labels; chrome matches `SecondaryPanel` / chat sidebars. */
@@ -1241,7 +1245,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         top: 0,
         bottom: 0,
         left: 0,
-        zIndex: 10,
+        zIndex: 'var(--z-sticky)',
         width: `min(${paletteWidth}px, 85vw)`,
         display: 'flex',
         boxShadow: 'var(--shadow-4)',
@@ -1297,7 +1301,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         />
 
         {importResult ? (
-          <Box px="4" py="3" style={{ flexShrink: 0, borderBottom: '1px solid var(--olive-3)', background: 'var(--olive-1)' }}>
+          <Box px="4" py="3" style={{ flexShrink: 0, borderBottom: '1px solid var(--border-subtle)', background: 'var(--surface-raised)' }}>
             <ImportNeedsChoice result={importResult} configuredModels={availableModels} onChoose={() => setSidebarOpen(true)} onClose={closeImportResult} />
           </Box>
         ) : null}
@@ -1314,38 +1318,39 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
             py="3"
             style={{
               flexShrink: 0,
-              borderBottom: '1px solid var(--olive-3)',
-              background: 'var(--olive-1)',
+              borderBottom: '1px solid var(--border-subtle)',
+              background: 'var(--surface-raised)',
             }}
           >
             {loadedAgent && !canPersist ? (
-              <Callout.Root color="blue" variant="surface" size="1">
-                <Callout.Text style={{ flex: 1, minWidth: 0 }}>
-                  {isServiceAccount
-                    ? t('chat.viewAgentTooltipServiceAccount')
-                    : t('chat.viewAgentTooltipIndividual')}
-                </Callout.Text>
-              </Callout.Root>
+              <Notice>
+                {isServiceAccount ? t('chat.viewAgentTooltipServiceAccount') : t('chat.viewAgentTooltipIndividual')}
+              </Notice>
             ) : null}
             {error ? (
-              <Callout.Root color="red" variant="surface" size="1">
-                <Flex align="start" justify="between" gap="3" wrap="wrap">
-                  <Callout.Text style={{ flex: 1, minWidth: 0 }}>{error}</Callout.Text>
-                  <Button variant="soft" color="gray" size="1" onClick={() => setError(null)}>
+              <Notice
+                tone="danger"
+                role="alert"
+                action={
+                  <Button intent="secondary" size="sm" onClick={() => setError(null)}>
                     {t('agentBuilder.dismiss')}
                   </Button>
-                </Flex>
-              </Callout.Root>
+                }
+              >
+                {error}
+              </Notice>
             ) : null}
             {banner ? (
-              <Callout.Root color="amber" variant="surface" size="1">
-                <Flex align="start" justify="between" gap="3" wrap="wrap">
-                  <Callout.Text style={{ flex: 1, minWidth: 0 }}>{banner}</Callout.Text>
-                  <Button variant="soft" color="gray" size="1" onClick={() => setBanner(null)}>
+              <Notice
+                tone="warning"
+                action={
+                  <Button intent="secondary" size="sm" onClick={() => setBanner(null)}>
                     {t('common.ok')}
                   </Button>
-                </Flex>
-              </Callout.Root>
+                }
+              >
+                {banner}
+              </Notice>
             ) : null}
             {showDeprecatedBanner ? (
               (() => {
@@ -1364,63 +1369,49 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
                     ? `${toolsText} +${remainingCount}`
                     : toolsText;
                 return (
-                  <Callout.Root color="amber" variant="surface" size="1">
-                    <Flex align="start" justify="between" gap="3" wrap="wrap">
-                      <Callout.Text style={{ flex: 1, minWidth: 0 }}>
-                        {t('agentBuilder.deprecatedToolsBanner', {
-                          count: totalCount,
-                          tools: toolsWithSuffix,
-                        })}
-                        {hasMoreThanPreview ? (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            color="amber"
-                            size="1"
-                            onClick={() => setDeprecatedListExpanded((v) => !v)}
-                            style={{
-                              display: 'inline-flex',
-                              verticalAlign: 'baseline',
-                              height: 'auto',
-                              padding: '0 4px',
-                              marginLeft: 8,
-                            }}
-                          >
-                            {deprecatedListExpanded
-                              ? t('agentBuilder.showLess')
-                              : t('agentBuilder.showMore')}
-                          </Button>
-                        ) : null}
-                      </Callout.Text>
-                      <Button
-                        variant="solid"
-                        color="amber"
-                        size="1"
-                        onClick={handleRemoveDeprecatedTools}
-                      >
+                  <Notice
+                    tone="warning"
+                    action={
+                      <Button intent="caution" size="sm" onClick={handleRemoveDeprecatedTools}>
                         {t('agentBuilder.removeDeprecatedTools')}
                       </Button>
-                    </Flex>
-                  </Callout.Root>
+                    }
+                  >
+                    {t('agentBuilder.deprecatedToolsBanner', {
+                      count: totalCount,
+                      tools: toolsWithSuffix,
+                    })}
+                    {hasMoreThanPreview ? (
+                      <Button
+                        intent="link"
+                        size="sm"
+                        type="button"
+                        onClick={() => setDeprecatedListExpanded((v) => !v)}
+                        style={{ marginInlineStart: 'var(--space-2)', verticalAlign: 'baseline' }}
+                      >
+                        {deprecatedListExpanded ? t('agentBuilder.showLess') : t('agentBuilder.showMore')}
+                      </Button>
+                    ) : null}
+                  </Notice>
                 );
               })()
             ) : null}
             {saveBlockedByEmptyMcpServers ? (
-              <Callout.Root color="amber" variant="surface" size="1">
-                <Callout.Text>
-                  {t('agentBuilder.mcpServerNeedsToolsBanner', { names: mcpServersWithoutTools.join(', ') })}
-                </Callout.Text>
-              </Callout.Root>
+              <Notice tone="warning">
+                {t('agentBuilder.mcpServerNeedsToolsBanner', { names: mcpServersWithoutTools.join(', ') })}
+              </Notice>
             ) : null}
             {success ? (
-              <Callout.Root color="green" variant="surface" size="1">
-                <Flex align="start" justify="between" gap="3" wrap="wrap">
-                  <Callout.Text style={{ flex: 1, minWidth: 0 }}>{success}</Callout.Text>
-                  <Button variant="soft" color="gray" size="1" onClick={() => setSuccess(null)}>
+              <Notice
+                tone="success"
+                action={
+                  <Button intent="secondary" size="sm" onClick={() => setSuccess(null)}>
                     {t('agentBuilder.dismiss')}
                   </Button>
-                </Flex>
-              </Callout.Root>
+                }
+              >
+                {success}
+              </Notice>
             ) : null}
           </Flex>
         )}
@@ -1467,135 +1458,100 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           {agentLoadFailed ? (
             <Flex
               role="alert"
-              direction="column"
-              align="center"
-              justify="center"
-              gap="3"
-              p="4"
-              style={{
-                position: 'absolute',
-                inset: 0,
-                zIndex: 11,
-                textAlign: 'center',
-                background: 'var(--agent-flow-canvas-bg)',
-              }}
+              style={{ position: 'absolute', inset: 0, zIndex: 'var(--z-float)', background: 'var(--agent-flow-canvas-bg)' }}
             >
-              <MaterialIcon name="error_outline" size={32} color="var(--red-11)" />
-              <Text size="3" weight="medium" style={{ color: 'var(--olive-12)' }}>
-                {agentGone ? t('chat.agentNotFound.title') : t('agentBuilder.agentLoadFailedTitle')}
-              </Text>
-              <Text size="2" style={{ color: 'var(--olive-11)', maxWidth: 360 }}>
-                {agentGone ? t('chat.agentNotFound.description') : t('agentBuilder.agentLoadFailedDescription')}
-              </Text>
-              <Flex gap="2" wrap="wrap" justify="center">
-                <Button variant="soft" color="gray" onClick={() => router.push('/chat')} style={touchTarget(isMobile)}>
-                  {t('chat.backToChat')}
-                </Button>
-                {agentGone ? null : (
-                  <Button onClick={retryLoad} style={touchTarget(isMobile)}>
-                  {t('agentBuilder.agentLoadRetry')}
-                </Button>
-                )}
-              </Flex>
+              <EmptyState
+                icon={<IconTile icon="error_outline" tone="danger" size="lg" />}
+                title={agentGone ? t('chat.agentNotFound.title') : t('agentBuilder.agentLoadFailedTitle')}
+                description={agentGone ? t('chat.agentNotFound.description') : t('agentBuilder.agentLoadFailedDescription')}
+                action={
+                  <Flex gap="2" wrap="wrap" justify="center">
+                    <Button intent="secondary" onClick={() => router.push('/chat')}>
+                      {t('chat.backToChat')}
+                    </Button>
+                    {agentGone ? null : <Button onClick={retryLoad}>{t('agentBuilder.agentLoadRetry')}</Button>}
+                  </Flex>
+                }
+              />
             </Flex>
           ) : null}
           {/* The palette hides from its own header; this brings it back, where it was. */}
           {!isMobile && !sidebarOpen ? (
             <Tooltip content={t('agentBuilder.showPalette')} side="right">
               <IconButton
+                intent="secondary"
+                size="md"
+                icon="left_panel_open"
                 type="button"
-                variant="surface"
-                color="gray"
-                size="2"
                 aria-label={t('agentBuilder.showPalette')}
                 data-palette-toggle="show"
                 onClick={() => togglePalette(true)}
-                style={{ position: 'absolute', top: 12, left: 12, zIndex: 10, boxShadow: 'var(--shadow-2)' }}
-              >
-                <MaterialIcon name="left_panel_open" size={18} />
-              </IconButton>
+                style={{
+                  position: 'absolute',
+                  top: 'var(--space-3)',
+                  left: 'var(--space-3)',
+                  zIndex: 'var(--z-sticky)',
+                  boxShadow: 'var(--shadow-2)',
+                }}
+              />
             </Tooltip>
           ) : null}
           {isMobile && !sidebarOpen ? (
             <IconButton
+              intent="primary"
+              size="lg"
+              round
+              icon={isAgentStructureLocked ? 'account_tree' : 'add'}
               type="button"
-              size="3"
-              radius="full"
               // A viewer who cannot edit still opens the palette to authenticate toolsets.
               aria-label={isAgentStructureLocked ? t('agentBuilder.palette') : t('agentBuilder.addToCanvas')}
               onClick={() => setSidebarOpen(true)}
               style={{
-                ...touchTarget(true),
                 position: 'absolute',
                 right: 'calc(var(--space-4) + env(safe-area-inset-right))',
                 bottom: 'calc(var(--space-4) + env(safe-area-inset-bottom))',
-                zIndex: 10,
+                zIndex: 'var(--z-sticky)',
                 boxShadow: 'var(--shadow-4)',
               }}
-            >
-              <MaterialIcon name={isAgentStructureLocked ? 'account_tree' : 'add'} size={24} />
-            </IconButton>
+            />
           ) : null}
         </Flex>
 
       </Flex>
 
       {/* ── Delete node dialog ── */}
-      <Dialog.Root open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
-        <Dialog.Content style={{ maxWidth: 400 }}>
-          <Dialog.Title>{t('agentBuilder.removeNodeTitle')}</Dialog.Title>
-          <Text size="2" mb="3">
-            {nodeToDeleteLabel
-              ? <>{t('agentBuilder.removeNodeWithName', { name: nodeToDeleteLabel })}</>
-              : t('agentBuilder.removeNodeFallback')}
-          </Text>
-          <Flex gap="2" justify="end">
-            <Dialog.Close>
-              <Button variant="outline" color="gray">
-                {t('action.cancel')}
-              </Button>
-            </Dialog.Close>
-            <Button color="red" onClick={confirmDelete} disabled={deleting}>
-              {t('agentBuilder.remove')}
-            </Button>
-          </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
+      <ConfirmationDialog
+        open={deleteDialogOpen}
+        onOpenChange={setDeleteDialogOpen}
+        title={t('agentBuilder.removeNodeTitle')}
+        message={
+          nodeToDeleteLabel
+            ? t('agentBuilder.removeNodeWithName', { name: nodeToDeleteLabel })
+            : t('agentBuilder.removeNodeFallback')
+        }
+        confirmLabel={t('agentBuilder.remove')}
+        isLoading={deleting}
+        onConfirm={confirmDelete}
+      />
 
       {/* ── Delete edge dialog ── */}
-      <Dialog.Root
+      <ConfirmationDialog
         open={edgeDeleteDialogOpen}
         onOpenChange={(o) => {
           setEdgeDeleteDialogOpen(o);
           if (!o) setEdgeToDelete(null);
         }}
-      >
-        <Dialog.Content style={{ maxWidth: 400 }}>
-          <Dialog.Title>{t('agentBuilder.removeConnectionTitle')}</Dialog.Title>
-          <Text size="2" mb="3">
-            {t('agentBuilder.removeConnectionDesc')}
-          </Text>
-          <Flex gap="2" justify="end">
-            <Dialog.Close>
-              <Button variant="outline" color="gray">
-                {t('action.cancel')}
-              </Button>
-            </Dialog.Close>
-            <Button
-              color="red"
-              onClick={() => {
-                if (edgeToDelete) {
-                  setEdges((eds) => eds.filter((e) => e.id !== edgeToDelete));
-                }
-                setEdgeDeleteDialogOpen(false);
-                setEdgeToDelete(null);
-              }}
-            >
-              {t('agentBuilder.remove')}
-            </Button>
-          </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
+        title={t('agentBuilder.removeConnectionTitle')}
+        message={t('agentBuilder.removeConnectionDesc')}
+        confirmLabel={t('agentBuilder.remove')}
+        onConfirm={() => {
+          if (edgeToDelete) {
+            setEdges((eds) => eds.filter((e) => e.id !== edgeToDelete));
+          }
+          setEdgeDeleteDialogOpen(false);
+          setEdgeToDelete(null);
+        }}
+      />
 
       <ServiceAccountConfirmDialog
         open={serviceAccountConfirmOpen}
@@ -1681,73 +1637,36 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       />
 
       {/* ── Post-update dialog ── */}
-      <Dialog.Root open={showPostUpdateDialog} onOpenChange={setShowPostUpdateDialog}>
-        <Dialog.Content style={{ maxWidth: 360 }}>
-          <VisuallyHidden>
-            <Dialog.Title>
-              {publishedVersion
-                ? t('agentVersions.publishedTitle', { version: publishedVersion })
-                : t('agentVersions.publishedTitleGeneric')}
-            </Dialog.Title>
-          </VisuallyHidden>
-          <Flex direction="column" gap="4">
-            <Flex align="center" gap="3">
-              <Box
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 'var(--radius-2)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  background: 'var(--green-3)',
-                  border: '1px solid var(--green-6)',
-                  flexShrink: 0,
-                }}
-              >
-                <MaterialIcon name="check_circle" size={20} style={{ color: 'var(--green-11)' }} />
-              </Box>
-              <Box>
-                <Text size="3" weight="bold" style={{ color: 'var(--olive-12)', display: 'block', lineHeight: 1.3 }}>
-                  {publishedVersion
-                    ? t('agentVersions.publishedTitle', { version: publishedVersion })
-                    : t('agentVersions.publishedTitleGeneric')}
-                </Text>
-                <Text size="2" style={{ color: 'var(--olive-11)', display: 'block', lineHeight: 1.4 }}>
-                  {t('agentVersions.publishedDesc')}
-                </Text>
-              </Box>
-            </Flex>
-            <Flex gap="2" justify="end">
-              <Button
-                variant="soft"
-                color="gray"
-                size="2"
-                onClick={() => setShowPostUpdateDialog(false)}
-              >
-                {t('agentBuilder.continueEditing')}
-              </Button>
-              <Button
-                size="2"
-                color="jade"
-                onClick={() => {
-                  setShowPostUpdateDialog(false);
-                  if (loadedAgent) router.push(buildChatHref({ agentId: loadedAgent._key }));
-                }}
-              >
-                <Flex align="center" gap="2">
-                  <MaterialIcon name="chat" size={16} />
-                  {t('agentBuilder.openInChat')}
-                </Flex>
-              </Button>
-            </Flex>
-          </Flex>
-        </Dialog.Content>
-      </Dialog.Root>
+      <AppDialog
+        open={showPostUpdateDialog}
+        onOpenChange={setShowPostUpdateDialog}
+        width="sm"
+        title={
+          publishedVersion
+            ? t('agentVersions.publishedTitle', { version: publishedVersion })
+            : t('agentVersions.publishedTitleGeneric')
+        }
+        description={t('agentVersions.publishedDesc')}
+        footer={
+          <>
+            <Button intent="secondary" onClick={() => setShowPostUpdateDialog(false)}>
+              {t('agentBuilder.continueEditing')}
+            </Button>
+            <Button
+              icon="chat"
+              onClick={() => {
+                setShowPostUpdateDialog(false);
+                if (loadedAgent) router.push(buildChatHref({ agentId: loadedAgent._key }));
+              }}
+            >
+              {t('agentBuilder.openInChat')}
+            </Button>
+          </>
+        }
+      />
       <ConfirmationDialog
         open={leavingTo !== null}
         onOpenChange={(open) => !open && setLeavingTo(null)}
-        size="compact"
         returnFocus
         title={t('workspace.general.discardDialog.title')}
         message={t('agentBuilder.unsavedChangesConfirm')}

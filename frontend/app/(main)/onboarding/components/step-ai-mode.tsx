@@ -2,9 +2,10 @@
 
 import React, { useEffect } from 'react';
 import useSWR from 'swr';
-import { Box, Flex, Text } from '@radix-ui/themes';
+import { Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useOnboardingStore } from '../store';
+import { StepCard } from './step-card';
 import { SWR_POLICY } from '@/lib/api/swr-cache';
 import { AI_MODEL_KEYS, AIModelsApi } from '@/app/(main)/workspace/ai-models/api';
 import { ModeCardRow } from '@/app/(main)/workspace/ai-models/components/ai-mode';
@@ -27,22 +28,10 @@ export function StepAiMode() {
   }, [markStepCompleted]);
 
   return (
-    <Box
-      style={{
-        backgroundColor: 'var(--gray-2)',
-        border: '1px solid var(--gray-4)',
-        borderRadius: 'var(--radius-3)',
-        width: 'min(1100px, 100%)',
-        maxHeight: '100%',
-        overflowY: 'auto',
-        padding: 'var(--space-5)',
-      }}
-      className="no-scrollbar"
-    >
-      <Flex direction="column" gap="2" mb="3">
-        <Text size="4" weight="bold">{t('onboarding.stepAiMode.title')}</Text>
-        <Text size="2" color="gray">{t('onboarding.stepAiMode.intro')}</Text>
-      </Flex>
+    <StepCard title={t('onboarding.stepAiMode.title')}>
+      <Text as="p" size="2" mb="4" style={{ color: 'var(--text-secondary)' }}>
+        {t('onboarding.stepAiMode.intro')}
+      </Text>
       <ModeCardRow
         status={aiMode.status}
         loading={aiMode.loading}
@@ -52,6 +41,6 @@ export function StepAiMode() {
         overrideSpecs={AI_MODE_OVERRIDE_SPECS}
         hideAdvanced
       />
-    </Box>
+    </StepCard>
   );
 }

@@ -68,14 +68,14 @@ export function RunSummary({ run }: { run: DurableAgentRunHandle | null }) {
   if (!digest) return null;
   return (
     <Box data-testid="run-summary" style={{ marginTop: 'var(--space-2)' }}>
-      <Text as="div" size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+      <Text as="div" size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
         {t('agentActivity.runSummary.title')}
       </Text>
       <Flex direction="column" gap="1" asChild>
         <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
           {runSummaryLines(digest, t).map((line) => (
             <li key={line}>
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {line}
               </Text>
             </li>

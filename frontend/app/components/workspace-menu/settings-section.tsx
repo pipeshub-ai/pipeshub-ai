@@ -133,7 +133,7 @@ export function SettingsSection({
             <MaterialIcon
               name="settings"
               size={ICON_SIZE_DEFAULT}
-              color="var(--slate-11)"
+              color="var(--text-secondary)"
             />
           }
           label={t('workspaceMenu.workspaceSettings')}

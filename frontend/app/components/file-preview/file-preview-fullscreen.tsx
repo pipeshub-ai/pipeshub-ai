@@ -2,34 +2,24 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Text, IconButton } from '@radix-ui/themes';
+import { Box, Flex } from '@radix-ui/themes';
 import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { FileIcon } from '@/app/components/ui/file-icon';
 
-import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { FilePreviewRenderer } from './renderers/file-preview-renderer';
 import { CitationsPanel } from './citations-panel';
-import { VersionSwitcher } from './version-switcher';
+import { PdfToolbar } from './pdf-toolbar';
+import { PreviewError } from './preview-error';
+import { PreviewHeader } from './preview-header';
 import { useCitationSync } from './use-citation-sync';
 import { usePdfZoom } from './use-pdf-zoom';
-import { downloadPreviewFile, shouldShowPagination, resolvePreviewIconExtension } from './utils';
+import { shouldShowPagination } from './utils';
 import { resolveWebUrl } from './resolve-web-url';
+import { PreviewLoader } from './preview-loader';
+import { ResizeHandle } from './resize-handle';
 import { useOrgHref } from '@/lib/navigation';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
-import {
-  PDF_ZOOM_MAX,
-  PDF_ZOOM_MIN,
-} from './types';
 import type { FilePreviewProps, PaginationControls } from './types';
 import { useCitationsColumnResize } from './use-citations-column-resize';
-import {
-  PREVIEW_TOOLBAR_BAR,
-  PREVIEW_TOOLBAR_BUTTON,
-  PREVIEW_TOOLBAR_DIVIDER,
-  PREVIEW_TOOLBAR_PAGE,
-  PREVIEW_TOOLBAR_VALUE,
-} from './preview-toolbar-styles';
 
 export function FilePreviewFullscreen({
   source: _source,
@@ -63,14 +53,11 @@ export function FilePreviewFullscreen({
   // Below desktop a citations column leaves the document too narrow; show one at a time.
   const belowDesktop = useIsBelowDesktop();
   const stackCitations = belowDesktop && !!hasCitations;
-  // The 24px header buttons keep their look but get a 44px tap area on touch screens.
-  const headerButtonClass = belowDesktop ? 'touch-hit' : undefined;
   const [stackedView, setStackedView] = useState<'document' | 'citations'>('document');
   const showDocument = !stackCitations || stackedView === 'document';
   const [currentPage, setCurrentPage] = useState(initialPage ?? 1);
   const [totalPages, setTotalPages] = useState<number | null>(null);
-  const { pdfScale, pdfScaleValue, setPdfScale, handlePdfZoomIn, handlePdfZoomOut, isZoomLocked, toggleZoomLock } =
-    usePdfZoom(file.id, file.url, initialPage);
+  const zoom = usePdfZoom(file.id, file.url, initialPage);
 
   // Calculate pagination visibility
   const paginationVisibility = shouldShowPagination(
@@ -129,8 +116,8 @@ export function FilePreviewFullscreen({
     totalPages,
     onPageChange: handlePageChange,
     onTotalPagesDetected: handleTotalPagesDetected,
-    scale: pdfScaleValue,
-    onScaleChange: setPdfScale,
+    scale: zoom.pdfScaleValue,
+    onScaleChange: zoom.setPdfScale,
   };
 
   const handleHighlightClick = useCallback(
@@ -151,125 +138,26 @@ export function FilePreviewFullscreen({
         backgroundColor: 'var(--color-background)',
         display: 'flex',
         flexDirection: 'column',
-        zIndex: 100,
+        zIndex: 'var(--z-panel)',
       }}
     >
-      {/* Header */}
-      <Flex
-        align="center"
-        justify="between"
-        style={{
-          padding: 'var(--space-2) var(--space-3)',
-          borderBottom: '1px solid var(--slate-6)',
-          backdropFilter: 'var(--frost-filter-subtle)',
-          backgroundColor: 'var(--color-panel-translucent)',
-          height: '40px',
-        }}
-      >
-        <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
-          <FileIcon
-            extension={resolvePreviewIconExtension(_recordDetails, file.type, file.sourceType)}
-            filename={file.name}
-            mimeType={file.type}
-            size={16}
-            fallbackIcon="description"
-          />
-          <Text 
-            size="2" 
-            weight="medium"
-            style={{
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {file.name}
-          </Text>
-          {linkedWebUrl && (
-            <a
-              href={linkedWebUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={t('filePreview.openNamedInSource', { name: file.name })}
-              title={t('filePreview.openInSource')}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-                color: 'var(--accent-11)',
-                lineHeight: 0,
-              }}
-            >
-              <MaterialIcon name="open_in_new" size={ICON_SIZES.HEADER} color="var(--accent-11)" />
-            </a>
-          )}
-          {file.version !== undefined && onVersionChange && (
-            <VersionSwitcher
-              version={file.version}
-              latestVersion={latestVersion ?? file.version}
-              onVersionChange={onVersionChange}
-              isSwitching={isSwitchingVersion}
-            />
-          )}
-        </Flex>
-
-        <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
-          {onChat && (
-            <Button size="1" variant="soft" onClick={onChat} style={{ fontWeight: 500, gap: 'var(--space-1)', cursor: 'pointer' }}>
-              <MaterialIcon name="assistant" size={16} />
-              {t('kb.chatWithSelection')}
-            </Button>
-          )}
-          {canDownload && (
-            <IconButton
-              variant="ghost"
-              color="gray"
-              size="2"
-              onClick={() =>
-                downloadPreviewFile({
-                  name: file.name,
-                  url: file.url,
-                  blob: file.blob,
-                  onDownload,
-                })
-              }
-              className={headerButtonClass}
-              style={{ margin: 0 }}
-              title={t('action.download')}
-            >
-              <MaterialIcon name="download" size={ICON_SIZES.FILE_ICON_SMALL} />
-            </IconButton>
-          )}
-          {onExitFullscreen && (
-            <IconButton
-              variant="ghost"
-              color="gray"
-              size="2"
-              onClick={onExitFullscreen}
-              className={headerButtonClass}
-              style={{ margin: 0 }}
-              title={t('recordView.exitFullscreen')}
-            >
-              <MaterialIcon name="close_fullscreen" size={ICON_SIZES.FILE_ICON_SMALL} />
-            </IconButton>
-          )}
-          <IconButton
-            variant="ghost"
-            color="gray"
-            size="2"
-            onClick={onClose}
-            className={headerButtonClass}
-              style={{ margin: 0 }}
-            title={t('common.close')}
-          >
-            <MaterialIcon name="close" size={ICON_SIZES.FILE_ICON_SMALL} />
-          </IconButton>
-        </Flex>
-      </Flex>
+      <PreviewHeader
+        file={file}
+        recordDetails={_recordDetails}
+        sourceUrl={linkedWebUrl}
+        latestVersion={latestVersion}
+        onVersionChange={onVersionChange}
+        isSwitchingVersion={isSwitchingVersion}
+        onChat={onChat}
+        canDownload={canDownload}
+        onDownload={onDownload}
+        isFullscreen
+        onToggleFullscreen={onExitFullscreen}
+        onClose={onClose}
+      />
 
       {stackCitations && (
-        <Box style={{ padding: 'var(--space-2) var(--space-3)', borderBottom: '1px solid var(--slate-6)' }}>
+        <Box style={{ padding: 'var(--space-2) var(--space-3)', borderBottom: '1px solid var(--border-subtle)' }}>
           <SegmentedTabs<'document' | 'citations'>
             fill
             value={stackedView}
@@ -297,28 +185,15 @@ export function FilePreviewFullscreen({
             justifyContent: 'flex-start',
             padding: 'var(--space-6)',
             overflow: 'auto',
-            background: 'linear-gradient(180deg, var(--slate-2) 0%, var(--slate-1) 100%)',
+            background: 'linear-gradient(180deg, var(--surface-subtle) 0%, var(--surface-raised) 100%)',
             boxSizing: 'border-box',
           }}
           className="file-preview-scroll-area keep-scrollbar"
         >
           {isLoading ? (
-            <Flex align="center" justify="center" style={{ flex: 1, minHeight: '12rem' }}>
-              <div className="loading-spinner" />
-            </Flex>
+            <PreviewLoader />
           ) : hasError ? (
-            <Flex
-              direction="column"
-              align="center"
-              justify="center"
-              gap="3"
-              style={{ padding: 'var(--space-6)' }}
-            >
-              <MaterialIcon name="error_outline" size={48} color="var(--red-11)" />
-              <Text size="3" weight="medium" color="red">
-                {error}
-              </Text>
-            </Flex>
+            <PreviewError title={error} />
           ) : (
             <Box
               style={{
@@ -350,108 +225,14 @@ export function FilePreviewFullscreen({
 
           {/* Floating Pagination - Bottom Center */}
           {paginationVisibility.shouldShow && (
-            <Flex
-              align="center"
-              justify="center"
-              gap="1"
-              style={{
-                position: 'absolute',
-                bottom: 'var(--space-6)',
-                left: '50%',
-                transform: 'translateX(-50%)',
-                ...PREVIEW_TOOLBAR_BAR,
-                backgroundColor: 'var(--color-panel-solid)',
-                border: '1px solid var(--slate-3)',
-                borderRadius: 'var(--radius-1)',
-                boxShadow: '0px 20px 28px 0px rgba(0, 0, 0, 0.15)',
-                // Above .PdfHighlighter__highlight-layer (z-3) / tips (z-6); avoid PDF text/hit target stealing clicks
-                zIndex: 20,
-                isolation: 'isolate',
-                pointerEvents: 'auto',
-              }}
-            >
-              <IconButton
-                variant="ghost"
-                color="gray"
-                size="1"
-                onClick={handlePdfZoomOut}
-                disabled={pdfScale <= PDF_ZOOM_MIN}
-                style={PREVIEW_TOOLBAR_BUTTON}
-                aria-label={t('chat.zoomOut')}
-              >
-                <MaterialIcon name="remove" size={ICON_SIZES.SECONDARY} />
-              </IconButton>
-              <Box style={PREVIEW_TOOLBAR_VALUE}>
-                <Text
-                  as="span"
-                  size="2"
-                  weight="medium"
-                  style={{ color: 'var(--slate-11)' }}
-                >
-                  {Math.round(pdfScale * 100)}%
-                </Text>
-              </Box>
-              <IconButton
-                variant="ghost"
-                color="gray"
-                size="1"
-                onClick={handlePdfZoomIn}
-                disabled={pdfScale >= PDF_ZOOM_MAX}
-                style={PREVIEW_TOOLBAR_BUTTON}
-                aria-label={t('chat.zoomIn')}
-              >
-                <MaterialIcon name="add" size={ICON_SIZES.SECONDARY} />
-              </IconButton>
-
-              <IconButton
-                variant="ghost"
-                color="gray"
-                size="1"
-                onClick={toggleZoomLock}
-                style={PREVIEW_TOOLBAR_BUTTON}
-                title={isZoomLocked ? t('filePreview.unlockZoom') : t('filePreview.lockZoom')}
-                aria-label={isZoomLocked ? t('filePreview.unlockZoom') : t('filePreview.lockZoom')}
-                aria-pressed={isZoomLocked}
-              >
-                <MaterialIcon
-                  name={isZoomLocked ? 'lock' : 'lock_open'}
-                  size={ICON_SIZES.SECONDARY}
-                  color={isZoomLocked ? 'var(--accent-11)' : undefined}
-                />
-              </IconButton>
-
-              <Box style={PREVIEW_TOOLBAR_DIVIDER} aria-hidden />
-
-              <IconButton
-                aria-label={t('common.previousPage')}
-                variant="ghost"
-                color="gray"
-                size="1"
-                onClick={handlePrevPage}
-                disabled={currentPage === 1}
-                style={PREVIEW_TOOLBAR_BUTTON}
-              >
-                <MaterialIcon name="chevron_left" size={ICON_SIZES.SECONDARY} />
-              </IconButton>
-
-              <Box style={PREVIEW_TOOLBAR_PAGE}>
-                <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                  {totalPages === null ? `${currentPage}/?` : `${currentPage}/${totalPages}`}
-                </Text>
-              </Box>
-
-              <IconButton
-                aria-label={t('common.nextPage')}
-                variant="ghost"
-                color="gray"
-                size="1"
-                onClick={handleNextPage}
-                disabled={totalPages === null || currentPage === totalPages}
-                style={PREVIEW_TOOLBAR_BUTTON}
-              >
-                <MaterialIcon name="chevron_right" size={ICON_SIZES.SECONDARY} />
-              </IconButton>
-            </Flex>
+            <PdfToolbar
+              zoom={zoom}
+              currentPage={currentPage}
+              totalPages={totalPages}
+              onPrevPage={handlePrevPage}
+              onNextPage={handleNextPage}
+              style={{ bottom: 'var(--space-6)' }}
+            />
           )}
         </Box>
 
@@ -480,26 +261,10 @@ export function FilePreviewFullscreen({
         {/* Citations — resizable column */}
         {hasCitations && !stackCitations && (
           <>
-            <Box
-              role="separator"
-              aria-orientation="vertical"
-              aria-label={t('filePreview.resizeCitations')}
+            <ResizeHandle
+              label={t('filePreview.resizeCitations')}
               onPointerDown={beginCitationsSplitResize}
-              style={{
-                width: '6px',
-                flexShrink: 0,
-                alignSelf: 'stretch',
-                cursor: 'col-resize',
-                touchAction: 'none',
-                borderLeft: '1px solid var(--olive-3)',
-                backgroundColor: 'transparent',
-              }}
-              onPointerEnter={(ev) => {
-                ev.currentTarget.style.backgroundColor = 'var(--olive-4)';
-              }}
-              onPointerLeave={(ev) => {
-                ev.currentTarget.style.backgroundColor = 'transparent';
-              }}
+              style={{ borderLeft: '1px solid var(--border-subtle)' }}
             />
             <Box
               style={{

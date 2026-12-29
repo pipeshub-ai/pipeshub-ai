@@ -1,7 +1,7 @@
 /**
  * R31AXEU-FU-1: a dialog named by a hidden English title reads "Complete Your Profile" to a screen reader in every
  * language while the screen says something else. DLGTITLE-1/2 read every dialog in the classic UI: each is named (a
- * Dialog.Title, the shared DialogHeading, or aria-labelledby/aria-label on its content), and no visually hidden title
+ * Dialog.Title, a component with a required title, or aria-labelledby/aria-label on its content), and no visually hidden title
  * holds words that do not go through `t()`. DLGTITLE-4 and DLGTITLE-6 render the two that had one and are still
  * there (the archive dialog of DLGTITLE-5 is gone: a chat archives without one): each is named by its visible,
  * translated title.
@@ -35,7 +35,8 @@ function sources(rel: string): string[] {
   return readdirSync(at).flatMap((name) => (name === '__tests__' || name === 'node_modules' ? [] : sources(path.join(rel, name))));
 }
 
-const NAMED = /(?:Dialog|AlertDialog)\.Title\b|<DialogHeading\b|<TypedDeleteDialog\b/;
+// AppDialog and TypedDeleteDialog take their title as a required prop.
+const NAMED = /(?:Dialog|AlertDialog)\.Title\b|<TypedDeleteDialog\b|<AppDialog\b/;
 
 /** Whether a file that renders a dialog's content names it. */
 function namesItsDialog(source: string): boolean {
@@ -59,7 +60,7 @@ function hiddenLiteralTitles(source: string): string[] {
 
 const DIALOG_FILES = ROOTS.flatMap(sources)
   .map((file) => [file, readFileSync(path.join(FRONTEND, file), 'utf8')] as const)
-  .filter(([, source]) => /<(?:Dialog|AlertDialog)\.Content\b/.test(source));
+  .filter(([, source]) => /<(?:Dialog|AlertDialog)\.Content\b|<AppDialog\b/.test(source));
 
 afterEach(() => cleanup());
 

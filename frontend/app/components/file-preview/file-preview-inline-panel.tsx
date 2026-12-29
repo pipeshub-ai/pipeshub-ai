@@ -2,31 +2,23 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Text, IconButton } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { FileIcon } from '@/app/components/ui/file-icon';
-import { ICON_SIZES } from '@/lib/constants/icon-sizes';
+import { Box, Flex } from '@radix-ui/themes';
 import { FilePreviewTabs } from './file-preview-tabs';
 import { FilePreviewRenderer } from './renderers/file-preview-renderer';
 import { FileDetailsTab } from './file-details-tab';
 import { RecordMetadataPanel } from '@/app/(main)/record/components/record-metadata-panel';
 import { CitationsPanel } from './citations-panel';
-import { VersionSwitcher } from './version-switcher';
+import { PdfToolbar } from './pdf-toolbar';
+import { PreviewError } from './preview-error';
+import { PreviewHeader } from './preview-header';
 import { useCitationSync } from './use-citation-sync';
 import { usePdfZoom } from './use-pdf-zoom';
-import { downloadPreviewFile, formatFileSize, getTabsForSource, isNonFileRecord, tabAfterTabsChange, shouldShowPagination, resolvePreviewIconExtension } from './utils';
+import { formatFileSize, getTabsForSource, isNonFileRecord, tabAfterTabsChange, shouldShowPagination, resolvePreviewIconExtension } from './utils';
 import { resolveWebUrl } from './resolve-web-url';
+import { ResizeHandle } from './resize-handle';
 import { useOrgHref } from '@/lib/navigation';
-import { PDF_ZOOM_MAX, PDF_ZOOM_MIN } from './types';
 import type { FilePreviewProps, FilePreviewTab, PaginationControls } from './types';
 import { useCitationsColumnResize } from './use-citations-column-resize';
-import {
-  PREVIEW_TOOLBAR_BAR,
-  PREVIEW_TOOLBAR_BUTTON,
-  PREVIEW_TOOLBAR_DIVIDER,
-  PREVIEW_TOOLBAR_PAGE,
-  PREVIEW_TOOLBAR_VALUE,
-} from './preview-toolbar-styles';
 import { PreviewLoader } from './preview-loader';
 
 /**
@@ -51,9 +43,6 @@ export interface FilePreviewInlinePanelProps
   /** Optional inline styles applied to the root container. */
   style?: React.CSSProperties;
 }
-
-/** Radix ghost buttons have a negative margin equal to their padding; without this they overlap neighbours. */
-const GHOST_NO_BLEED: React.CSSProperties = { margin: 0 };
 
 /**
  * The body of the file-preview panel — header, tabs, renderer, citations —
@@ -101,8 +90,7 @@ export function FilePreviewInlinePanel({
   const [currentPage, setCurrentPage] = useState(initialPage ?? 1);
   const [totalPages, setTotalPages] = useState<number | null>(null);
 
-  const { pdfScale, pdfScaleValue, setPdfScale, handlePdfZoomIn, handlePdfZoomOut, isZoomLocked, toggleZoomLock } =
-    usePdfZoom(file.id, file.url, initialPage);
+  const zoom = usePdfZoom(file.id, file.url, initialPage);
 
   // Connector records such as Jira tickets open the source site from the web icon, so the
   // /record page's details are shown here instead of making users type the record URL.
@@ -180,8 +168,8 @@ export function FilePreviewInlinePanel({
     totalPages,
     onPageChange: handlePageChange,
     onTotalPagesDetected: handleTotalPagesDetected,
-    scale: pdfScaleValue,
-    onScaleChange: setPdfScale,
+    scale: zoom.pdfScaleValue,
+    onScaleChange: zoom.setPdfScale,
   };
 
   return (
@@ -195,126 +183,29 @@ export function FilePreviewInlinePanel({
         ...style,
       }}
     >
-      {/* ── Header ── */}
-      <Flex
-        align="center"
-        justify="between"
-        style={{
-          padding: '10px 12px 10px 14px',
-          flexShrink: 0,
-          borderBottom: '1px solid var(--olive-3)',
-          // Translucent so a frosted host (the records preview sidebar) shows through
-          background: 'var(--olive-a2)',
-        }}
-      >
-        <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
-          <FileIcon
-            extension={resolvePreviewIconExtension(recordDetails, file.type, file.sourceType)}
-            filename={file.name}
-            mimeType={file.type}
-            size={ICON_SIZES.FILE_ICON_LARGE}
-            fallbackIcon="description"
-          />
-          <Flex direction="column" style={{ minWidth: 0 }}>
-            <Text
-              size="2"
-              weight="medium"
-              style={{
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                color: 'var(--slate-12)',
-              }}
-            >
-              {file.name}
-            </Text>
-            {/* With no Details tab to hold them, the type and size sit under the name. */}
-            {singleTab && fileFacts && (
-              <Text size="1" style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
-                {fileFacts}
-              </Text>
-            )}
-          </Flex>
-          {linkedWebUrl && (
-            <a
-              href={linkedWebUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={t('filePreview.openNamedInSource', { name: file.name })}
-              title={t('filePreview.openInSource')}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-                color: 'var(--accent-11)',
-                lineHeight: 0,
-              }}
-            >
-              <MaterialIcon name="open_in_new" size={ICON_SIZES.FILE_ICON_SMALL} color="var(--accent-11)" />
-            </a>
-          )}
-          {file.version !== undefined && onVersionChange && (
-            <VersionSwitcher
-              version={file.version}
-              latestVersion={latestVersion ?? file.version}
-              onVersionChange={onVersionChange}
-              isSwitching={isSwitchingVersion}
-            />
-          )}
-        </Flex>
-
-        <Flex align="center" gap="2">
-          {onChat && (
-            <Button size="1" variant="soft" onClick={onChat} style={{ fontWeight: 500, gap: 'var(--space-1)', cursor: 'pointer' }}>
-              <MaterialIcon name="assistant" size={16} />
-              {t('kb.chatWithSelection')}
-            </Button>
-          )}
-          {canDownload && (
-            <IconButton
-              variant="ghost"
-              color="gray"
-              size="2"
-              style={GHOST_NO_BLEED}
-              onClick={() =>
-                downloadPreviewFile({ name: file.name, url: file.url, blob: file.blob, onDownload })
-              }
-              title={t('action.download')}
-            >
-              <MaterialIcon name="download" size={ICON_SIZES.FILE_ICON_SMALL} color="var(--slate-11)" />
-            </IconButton>
-          )}
-
-          {onToggleFullscreen && (
-            <IconButton
-              variant="ghost"
-              color="gray"
-              size="2"
-              style={GHOST_NO_BLEED}
-              onClick={onToggleFullscreen}
-              title={t('recordView.openFullscreen')}
-            >
-              <MaterialIcon name="open_in_full" size={ICON_SIZES.FILE_ICON_SMALL} color="var(--slate-11)" />
-            </IconButton>
-          )}
-
-          {onClose && (
-            <IconButton variant="ghost" color="gray" size="2" style={GHOST_NO_BLEED} onClick={onClose} aria-label={t('filePreview.closePreview')}>
-              <MaterialIcon name="close" size={ICON_SIZES.FILE_ICON_SMALL} color="var(--slate-11)" />
-            </IconButton>
-          )}
-        </Flex>
-      </Flex>
+      <PreviewHeader
+        file={file}
+        recordDetails={recordDetails}
+        // With no Details tab to hold them, the type and size sit under the name.
+        facts={singleTab ? fileFacts : undefined}
+        sourceUrl={linkedWebUrl}
+        latestVersion={latestVersion}
+        onVersionChange={onVersionChange}
+        isSwitchingVersion={isSwitchingVersion}
+        onChat={onChat}
+        canDownload={canDownload}
+        onDownload={onDownload}
+        onToggleFullscreen={onToggleFullscreen}
+        onClose={onClose}
+        closeLabel={t('filePreview.closePreview')}
+      />
 
       {/* ── Tabs: none for a lone Preview ── */}
       {!singleTab && (
       <Box
         style={{
           flexShrink: 0,
-          paddingTop: 'var(--space-4)',
-          paddingLeft: 'var(--space-4)',
-          paddingRight: 'var(--space-4)',
+          padding: 'var(--space-3) var(--space-4) 0',
           display: 'flex',
           justifyContent: 'center',
         }}
@@ -371,18 +262,7 @@ export function FilePreviewInlinePanel({
               {isLoading ? (
                 <PreviewLoader />
               ) : hasError && activeTab === 'preview' ? (
-                <Flex
-                  direction="column"
-                  align="center"
-                  justify="center"
-                  gap="3"
-                  style={{ height: '100%', padding: 'var(--space-6)' }}
-                >
-                  <MaterialIcon name="error_outline" size={48} color="var(--red-11)" />
-                  <Text size="3" weight="medium" color="red">
-                    {error}
-                  </Text>
-                </Flex>
+                <PreviewError title={error} />
               ) : activeTab === 'preview' ? (
                 <FilePreviewRenderer
                   fileUrl={file.url}
@@ -416,130 +296,23 @@ export function FilePreviewInlinePanel({
 
             {/* Floating pagination / zoom controls */}
             {activeTab === 'preview' && paginationVisibility.shouldShow && (
-              <Flex
-                align="center"
-                justify="center"
-                gap="1"
-                style={{
-                  position: 'absolute',
-                  bottom: 'var(--space-4)',
-                  left: '50%',
-                  transform: 'translateX(-50%)',
-                  ...PREVIEW_TOOLBAR_BAR,
-                  backgroundColor: 'var(--color-panel-solid)',
-                  border: '1px solid var(--slate-3)',
-                  borderRadius: 'var(--radius-1)',
-                  boxShadow: '0px 20px 28px 0px rgba(0, 0, 0, 0.15)',
-                  zIndex: 20,
-                  isolation: 'isolate',
-                  pointerEvents: 'auto',
-                }}
-              >
-                <IconButton
-                  variant="ghost"
-                  color="gray"
-                  size="1"
-                  onClick={handlePdfZoomOut}
-                  disabled={pdfScale <= PDF_ZOOM_MIN}
-                  style={PREVIEW_TOOLBAR_BUTTON}
-                  aria-label={t('chat.zoomOut')}
-                >
-                  <MaterialIcon name="remove" size={ICON_SIZES.SECONDARY} />
-                </IconButton>
-
-                <Box style={PREVIEW_TOOLBAR_VALUE}>
-                  <Text as="span" size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
-                    {Math.round(pdfScale * 100)}%
-                  </Text>
-                </Box>
-
-                <IconButton
-                  variant="ghost"
-                  color="gray"
-                  size="1"
-                  onClick={handlePdfZoomIn}
-                  disabled={pdfScale >= PDF_ZOOM_MAX}
-                  style={PREVIEW_TOOLBAR_BUTTON}
-                  aria-label={t('chat.zoomIn')}
-                >
-                  <MaterialIcon name="add" size={ICON_SIZES.SECONDARY} />
-                </IconButton>
-
-                <IconButton
-                  variant="ghost"
-                  color="gray"
-                  size="1"
-                  onClick={toggleZoomLock}
-                  style={PREVIEW_TOOLBAR_BUTTON}
-                  title={isZoomLocked ? t('filePreview.unlockZoom') : t('filePreview.lockZoom')}
-                  aria-label={isZoomLocked ? t('filePreview.unlockZoom') : t('filePreview.lockZoom')}
-                  aria-pressed={isZoomLocked}
-                >
-                  <MaterialIcon
-                    name={isZoomLocked ? 'lock' : 'lock_open'}
-                    size={ICON_SIZES.SECONDARY}
-                    color={isZoomLocked ? 'var(--accent-11)' : undefined}
-                  />
-                </IconButton>
-
-                <Box style={PREVIEW_TOOLBAR_DIVIDER} aria-hidden />
-
-                <IconButton
-                  aria-label={t('common.previousPage')}
-                  variant="ghost"
-                  color="gray"
-                  size="1"
-                  onClick={handlePrevPage}
-                  disabled={currentPage === 1}
-                  style={PREVIEW_TOOLBAR_BUTTON}
-                >
-                  <MaterialIcon name="chevron_left" size={ICON_SIZES.SECONDARY} />
-                </IconButton>
-
-                <Box style={PREVIEW_TOOLBAR_PAGE}>
-                  <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                    {totalPages === null ? `${currentPage}/?` : `${currentPage}/${totalPages}`}
-                  </Text>
-                </Box>
-
-                <IconButton
-                  aria-label={t('common.nextPage')}
-                  variant="ghost"
-                  color="gray"
-                  size="1"
-                  onClick={handleNextPage}
-                  disabled={totalPages === null || currentPage === totalPages}
-                  style={PREVIEW_TOOLBAR_BUTTON}
-                >
-                  <MaterialIcon name="chevron_right" size={ICON_SIZES.SECONDARY} />
-                </IconButton>
-              </Flex>
+              <PdfToolbar
+                zoom={zoom}
+                currentPage={currentPage}
+                totalPages={totalPages}
+                onPrevPage={handlePrevPage}
+                onNextPage={handleNextPage}
+              />
             )}
           </Box>
 
           {/* Citations panel — only on the Preview tab */}
           {hasCitations && activeTab === 'preview' && (
             <>
-              <Box
-                role="separator"
-                aria-orientation="vertical"
-                aria-label={t('filePreview.resizeCitations')}
+              <ResizeHandle
+                label={t('filePreview.resizeCitations')}
                 onPointerDown={beginCitationsSplitResize}
-                style={{
-                  width: '6px',
-                  flexShrink: 0,
-                  alignSelf: 'stretch',
-                  cursor: 'col-resize',
-                  touchAction: 'none',
-                  borderLeft: '1px solid var(--olive-3)',
-                  backgroundColor: 'transparent',
-                }}
-                onPointerEnter={(ev) => {
-                  ev.currentTarget.style.backgroundColor = 'var(--olive-4)';
-                }}
-                onPointerLeave={(ev) => {
-                  ev.currentTarget.style.backgroundColor = 'transparent';
-                }}
+                style={{ borderLeft: '1px solid var(--border-subtle)' }}
               />
               <Box
                 style={{
@@ -564,27 +337,10 @@ export function FilePreviewInlinePanel({
 
         {/* Left-edge resize strip — only rendered when inside the Dialog shell */}
         {showLeftEdgeResizeHandle && onPointerDownLeftEdgeResize && (
-          <Box
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t('filePreview.resizePreview')}
+          <ResizeHandle
+            label={t('filePreview.resizePreview')}
             onPointerDown={onPointerDownLeftEdgeResize}
-            style={{
-              position: 'absolute',
-              left: 0,
-              top: 0,
-              bottom: 0,
-              width: '6px',
-              zIndex: 20,
-              cursor: 'col-resize',
-              touchAction: 'none',
-            }}
-            onPointerEnter={(ev) => {
-              ev.currentTarget.style.backgroundColor = 'var(--olive-5)';
-            }}
-            onPointerLeave={(ev) => {
-              ev.currentTarget.style.backgroundColor = 'transparent';
-            }}
+            style={{ position: 'absolute', left: 0, top: 0, bottom: 0, zIndex: 'var(--z-float)' }}
           />
         )}
       </Box>

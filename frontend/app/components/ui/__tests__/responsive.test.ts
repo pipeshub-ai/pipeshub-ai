@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { overlayWidth, touchTarget, PAGE_PADDING_X, pagePaddingX } from '../responsive';
-import { pageInlinePadding } from '@/app/(main)/workspace/components/settings-page-container';
+import { overlayWidth, touchTarget, PAGE_INSET } from '../responsive';
 
 describe('responsive helpers', () => {
   it('overlayWidth caps at the viewport minus gutters', () => {
@@ -12,18 +13,9 @@ describe('responsive helpers', () => {
     expect(touchTarget(true)).toEqual({ minWidth: 44, minHeight: 44, boxSizing: 'border-box' });
   });
 
-  it('exposes the page padding token', () => {
-    expect(PAGE_PADDING_X).toBe('clamp(var(--space-4), 4vw, 100px)');
-  });
-
-  it('pagePaddingX is fluid below 1024px and fixed from there up', () => {
-    expect(pagePaddingX(40)).toBe(
-      'max(clamp(var(--space-4), 4vw, 40px), min(40px, calc((100vw - 1023px) * 1000)))',
-    );
-  });
-
-  it('pageInlinePadding keeps the page gutter and centres content capped at maxWidth', () => {
-    expect(pageInlinePadding(960)).toBe(`max(${PAGE_PADDING_X}, calc((100% - 960px) / 2))`);
-    expect(pageInlinePadding(1280)).toContain('calc((100% - 1280px) / 2)');
+  it('every page takes one inset: the gutter, or what centres the content once the window is wider than it', () => {
+    expect(PAGE_INSET).toBe('var(--page-inset)');
+    const css = readFileSync(path.resolve(__dirname, '../../../design-system.css'), 'utf8');
+    expect(css).toMatch(/--page-inset: max\(var\(--page-gutter\), calc\(\(100% - var\(--page-max\)\) \/ 2\)\);/);
   });
 });

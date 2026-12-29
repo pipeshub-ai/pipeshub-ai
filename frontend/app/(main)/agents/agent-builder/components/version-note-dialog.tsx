@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect, useId, useState } from 'react';
-import { Callout, Flex, Text, TextArea } from '@radix-ui/themes';
+import { Flex, Text, TextArea } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
 import { ConfirmationDialog } from '@/workspace/components/confirmation-dialog';
 
@@ -63,9 +64,9 @@ export function VersionNoteDialog({
         <Flex direction="column" gap="3">
           <Text size="2">{body}</Text>
           {warning ? (
-            <Callout.Root color="amber" variant="surface" size="1">
-              <Callout.Text weight="medium">{warning}</Callout.Text>
-            </Callout.Root>
+            <Notice tone="warning">
+              {warning}
+            </Notice>
           ) : null}
           <Flex direction="column" gap="1">
             <Text as="label" htmlFor={`${id}-note`} size="1" weight="medium" color="gray">
@@ -82,9 +83,9 @@ export function VersionNoteDialog({
             />
           </Flex>
           {error ? (
-            <Callout.Root color="red" variant="surface" size="1" role="alert">
-              <Callout.Text>{error}</Callout.Text>
-            </Callout.Root>
+            <Notice tone="danger" role="alert">
+              {error}
+            </Notice>
           ) : null}
         </Flex>
       }

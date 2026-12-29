@@ -1,17 +1,10 @@
 'use client';
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import {
-  Badge,
-  Button,
-  Card,
-  Checkbox,
-  Flex,
-  Heading,
-  RadioGroup,
-  Text,
-  TextArea,
-} from '@radix-ui/themes';
+import { Checkbox, Flex, Heading, RadioGroup, Text, TextArea } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
@@ -73,7 +66,7 @@ function sameText(a: string | undefined, b: string | undefined): boolean {
  * outside the box, where the timeline's column clips it (its right edge read broken), and the card is not amber.
  */
 export const questionCardStyle = (active: boolean): React.CSSProperties => ({
-  backgroundColor: active ? 'var(--color-panel-solid)' : 'var(--olive-2)',
+  backgroundColor: active ? 'var(--color-panel-solid)' : 'var(--surface-subtle)',
 });
 
 export function normalizeAskUserQuestionPayload(
@@ -824,8 +817,8 @@ export function AskUserQuestionCard({
         ? t('askUserQuestion.questionsHeadingSingular')
         : t('askUserQuestion.questionsHeadingPlural');
     return (
-      <Card size="2">
-        <Flex direction="column" gap="3" p="3">
+      <Card>
+        <Flex direction="column" gap="3">
           <Flex direction="column" gap="1">
             {normalized.userIntent ? (
               <Text size="2" color="gray">
@@ -843,15 +836,14 @@ export function AskUserQuestionCard({
                 style={{ flexShrink: 0 }}
               >
                 {showAnswers && !expired && hasVisibleSelections(questions, answers) ? (
-                  <Badge color="jade" size="1">
+                  <Badge tone="accent">
                     {t('askUserQuestion.answered')}
                   </Badge>
                 ) : null}
                 <Button
+                  intent="quiet"
+                  size="sm"
                   type="button"
-                  variant="ghost"
-                  size="1"
-                  color="gray"
                   onClick={() => setShowAnswers((v) => !v)}
                 >
                   <Flex align="center" gap="1">
@@ -894,7 +886,7 @@ export function AskUserQuestionCard({
                                 : (q.multiSelect ? 'check_box_outline_blank' : 'radio_button_unchecked')
                             }
                             size={18}
-                            color={row.selected ? 'var(--jade-11)' : 'var(--slate-11)'}
+                            color={row.selected ? 'var(--jade-11)' : 'var(--text-secondary)'}
                           />
                           <Text
                             size="2"
@@ -949,8 +941,6 @@ export function AskUserQuestionCard({
 
   return (
     <Card
-      size="2"
-      variant="surface"
       role="region"
       aria-labelledby={`${ids}-title`}
       aria-describedby={isActive ? `${ids}-keys` : undefined}
@@ -966,7 +956,7 @@ export function AskUserQuestionCard({
           {t('interaction.keysHintQuestion')}
         </span>
       ) : null}
-      <Flex direction="column" gap="3" p="3">
+      <Flex direction="column" gap="3">
         <Flex direction="column" gap="1">
           <Flex align="center" justify="between" gap="3" wrap="wrap">
             <Heading
@@ -982,7 +972,7 @@ export function AskUserQuestionCard({
                 ? t('askUserQuestion.quickQuestionSingular')
                 : t('askUserQuestion.quickQuestionPlural')}
             </Heading>
-            <Badge size="1" variant="outline" color="gray">
+            <Badge>
               {t('askUserQuestion.stepOf', { step: step + 1, total })}
             </Badge>
           </Flex>
@@ -1010,7 +1000,7 @@ export function AskUserQuestionCard({
         <Flex key={step} direction="column" gap="3" className="question-step-enter">
         <Flex direction="column" gap="1">
           {currentQ.header ? (
-            <Badge size="1" variant="soft" color="gray" style={{ alignSelf: 'flex-start' }}>
+            <Badge style={{ alignSelf: 'flex-start' }}>
               {words.header(currentQ.header)}
             </Badge>
           ) : null}
@@ -1022,7 +1012,7 @@ export function AskUserQuestionCard({
               {currentQ.multiSelect ? t('askUserQuestion.selectMany') : t('askUserQuestion.selectOne')}
             </Text>
             {currentQ.multiSelect && selectedIds.length > 0 ? (
-              <Badge size="1" color="jade" variant="soft">
+              <Badge tone="accent">
                 {t('askUserQuestion.selectedCount', { count: selectedIds.length })}
               </Badge>
             ) : null}
@@ -1131,7 +1121,7 @@ export function AskUserQuestionCard({
         </Flex>
 
         <Flex align="center" justify="between" gap="3" wrap="wrap">
-          <Button type="button" variant="soft" onClick={handleBack} disabled={step === 0 || sending} className="touch-size">
+          <Button intent="accent" type="button" onClick={handleBack} disabled={step === 0 || sending} className="touch-size">
             {t('askUserQuestion.back')}
           </Button>
           {submitHeld ? (
@@ -1141,14 +1131,13 @@ export function AskUserQuestionCard({
           ) : null}
           <Flex align="center" gap="2" wrap="wrap" data-testid="ask-card-actions">
             {total > 1 ? (
-              <Button type="button" variant="outline" color="gray" onClick={handleSkipAll} disabled={sending || locked || held} className="touch-size">
+              <Button intent="secondary" type="button" onClick={handleSkipAll} disabled={sending || locked || held} className="touch-size">
                 {t('askUserQuestion.skipAll')}
               </Button>
             ) : null}
             <Button
+              intent="secondary"
               type="button"
-              variant="outline"
-              color="gray"
               onClick={handleSkip}
               disabled={sending || locked || (held && isLast)}
               className="touch-size"

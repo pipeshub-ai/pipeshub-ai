@@ -3,15 +3,17 @@
 import { asArray } from '@/lib/utils/safe';
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Box, Button, Flex, Text, TextField } from '@radix-ui/themes';
+import { Flex, Text, TextField } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
+import { StatusPage } from '@/app/components/feedback/status-page';
 import { useTranslation } from 'react-i18next';
 
 import { apiClient } from '@/lib/api';
 import { oauthErrorMessage } from '@/lib/api/caught-api-error';
 import { useAuthStore } from '@/config';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { DecisionPage, ScopeList } from '../../components/decision-page';
 import { KnowledgeLimitNotice } from '@/app/components/knowledge-limit/knowledge-limit-summary';
 import type { KnowledgeLimit } from '@/app/components/knowledge-limit/knowledge-limit';
 
@@ -114,141 +116,69 @@ export function OAuthDeviceView() {
   }
 
   if (done) {
+    const granted = done === 'granted';
     return (
-      <Flex
-        align="center"
-        justify="center"
-        direction="column"
-        gap="3"
-        style={{ minHeight: '100vh', padding: 'var(--space-5)' }}
+      <StatusPage
+        icon={granted ? 'check' : 'block'}
+        tone={granted ? 'success' : 'neutral'}
+        title={t(granted ? 'oauthDevice.doneTitle' : 'oauthDevice.deniedTitle')}
       >
-        <Text size="5" weight="bold">
-          {done === 'granted'
-            ? t('oauthDevice.doneTitle')
-            : t('oauthDevice.deniedTitle')}
-        </Text>
-        <Text size="2" color="gray">
-          {done === 'granted'
-            ? t('oauthDevice.doneLine')
-            : t('oauthDevice.deniedLine')}
-        </Text>
-      </Flex>
+        {t(granted ? 'oauthDevice.doneLine' : 'oauthDevice.deniedLine')}
+      </StatusPage>
     );
   }
 
-  if (loading) {
-    return (
-      <Flex
-        align="center"
-        justify="center"
-        direction="column"
-        gap="3"
-        style={{ minHeight: '100vh', padding: 'var(--space-5)' }}
-      >
-        <LottieLoader variant="loader" size={64} />
-        <Text size="2" color="gray">
-          {t('oauthDevice.loading')}
-        </Text>
-      </Flex>
-    );
-  }
+  if (loading) return <StatusPage loading title={t('oauthDevice.loading')} />;
 
   if (!consentData) {
     return (
-      <Flex
-        align="center"
-        justify="center"
-        style={{ minHeight: '100vh', padding: 'var(--space-5)' }}
-      >
-        <Box style={{ width: '100%', maxWidth: 420 }}>
-          <Text size="5" weight="bold">
-            {t('oauthDevice.title')}
-          </Text>
-          <Text as="p" size="2" color="gray" mt="2">
-            {t('oauthDevice.codeLabel')}
-          </Text>
-          <Text as="p" size="2" color="amber" mt="2">
-            {t('oauthDevice.phishingWarning')}
-          </Text>
-          <TextField.Root
-            mt="3"
-            size="3"
-            placeholder={t('oauthDevice.codePlaceholder')}
-            value={userCode}
-            onChange={(e) => setUserCode(e.target.value)}
-            aria-label={t('oauthDevice.codeLabel')}
-          />
-          {error ? (
-            <Text as="p" size="2" color="red" mt="2">
-              {error}
-            </Text>
-          ) : null}
-          <Button
-            mt="4"
-            onClick={() => lookup(userCode)}
-            disabled={!userCode.trim()}
-          >
-            {t('oauthDevice.continue')}
-          </Button>
-        </Box>
-      </Flex>
+      <DecisionPage key="code" title={t('oauthDevice.title')}>
+        <Text as="p" size="2" style={{ color: 'var(--text-secondary)' }}>
+          {t('oauthDevice.codeLabel')}
+        </Text>
+        <Notice tone="warning">{t('oauthDevice.phishingWarning')}</Notice>
+        <TextField.Root
+          size="3"
+          placeholder={t('oauthDevice.codePlaceholder')}
+          value={userCode}
+          onChange={(e) => setUserCode(e.target.value)}
+          aria-label={t('oauthDevice.codeLabel')}
+          style={{ letterSpacing: '0.1em' }}
+        />
+        {error && <Notice tone="danger" role="alert">{error}</Notice>}
+        <Button size="lg" onClick={() => lookup(userCode)} disabled={!userCode.trim()} style={{ width: '100%' }}>
+          {t('oauthDevice.continue')}
+        </Button>
+      </DecisionPage>
     );
   }
 
   return (
-    <Flex
-      align="center"
-      justify="center"
-      style={{ minHeight: '100vh', padding: 'var(--space-5)' }}
-    >
-      <Box style={{ width: '100%', maxWidth: 480 }}>
-        <Text size="5" weight="bold">
-          {consentData.app.name}
-        </Text>
-        {consentData.app.isDynamic ? (
-          <Text as="p" size="2" color="amber" mt="2">
-            {t('oauthConsent.unreviewedApp')}
-          </Text>
-        ) : null}
-        <Text as="p" size="2" color="amber" mt="2">
-          {t('oauthDevice.phishingWarning')}
-        </Text>
-        <Text as="p" size="2" color="gray" mt="2">
-          {t('oauthConsent.requestHeading')}
-        </Text>
-        <Box mt="3">
-          {asArray(consentData.scopes).map((scope) => (
-            <Text as="p" size="2" key={scope.name}>
-              {scope.name}
-              {scope.description ? ` — ${scope.description}` : ''}
-            </Text>
-          ))}
-        </Box>
-        <Box mt="3">
-          <KnowledgeLimitNotice appName={consentData.app.name} limit={consentData.app.knowledgeLimit} />
-        </Box>
-        {error ? (
-          <Text as="p" size="2" color="red" mt="2">
-            {error}
-          </Text>
-        ) : null}
-        <Flex gap="3" mt="4">
-          <Button
-            variant="soft"
-            color="gray"
-            disabled={submitting}
-            onClick={() => handleConsent('denied')}
-          >
+    <DecisionPage
+      key="consent"
+      title={consentData.app.name}
+      actions={
+        <>
+          <Button size="lg" intent="secondary" disabled={submitting} onClick={() => handleConsent('denied')}>
             {t('oauthConsent.deny')}
           </Button>
-          <LoadingButton
-            loading={submitting}
-            onClick={() => handleConsent('granted')}
-          >
+          <Button size="lg" loading={submitting} onClick={() => handleConsent('granted')}>
             {t('oauthConsent.allow')}
-          </LoadingButton>
-        </Flex>
-      </Box>
-    </Flex>
+          </Button>
+        </>
+      }
+    >
+      <Notice tone="warning" title={consentData.app.isDynamic ? t('oauthConsent.unreviewedApp') : undefined}>
+        {t('oauthDevice.phishingWarning')}
+      </Notice>
+      <Flex direction="column" gap="2">
+        <Text as="p" size="2" weight="medium">
+          {t('oauthConsent.requestHeading')}
+        </Text>
+        <ScopeList scopes={asArray(consentData.scopes)} />
+      </Flex>
+      <KnowledgeLimitNotice appName={consentData.app.name} limit={consentData.app.knowledgeLimit} />
+      {error && <Notice tone="danger" role="alert">{error}</Notice>}
+    </DecisionPage>
   );
 }

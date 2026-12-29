@@ -21,7 +21,7 @@ export function LoadingScreen() {
       align="center"
       justify="center"
       className="viewport-height"
-      style={{ width: '100%', backgroundColor: 'var(--olive-1)' }}
+      style={{ width: '100%', backgroundColor: 'var(--surface-raised)' }}
     >
       <LoaderMark size={64} />
     </Flex>

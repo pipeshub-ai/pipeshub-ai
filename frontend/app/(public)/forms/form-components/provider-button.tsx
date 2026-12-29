@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Image from 'next/image';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Button } from '@/app/components/ui/button';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -104,22 +104,18 @@ export default function ProviderButton({
       ? `Continue with ${samlProviderName.trim()}`
       : defaultLabel;
   return (
-    <LoadingButton
+    <Button
+      intent={primary ? 'primary' : 'secondary'}
+      size="lg"
       type="button"
-      size="3"
-      variant={primary ? 'solid' : 'outline'}
       disabled={disabled}
       loading={loading}
       loadingLabel="Connecting…"
-      style={{
-        width: '100%',
-        fontWeight: 500,
-        ...(primary ? undefined : { color: 'var(--gray-12)', borderColor: 'var(--gray-a6)' }),
-      }}
+      style={{ width: '100%' }}
       onClick={onClick}
     >
       {icon}
       {label}
-    </LoadingButton>
+    </Button>
   );
 }

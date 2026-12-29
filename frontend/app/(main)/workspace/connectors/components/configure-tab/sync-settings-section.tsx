@@ -2,7 +2,8 @@
 
 import React, { useContext } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, Select } from '@radix-ui/themes';
+import { Text, Select } from '@radix-ui/themes';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { FormField, FormFieldSelectTrigger } from '@/app/(main)/workspace/components/form-field';
 import {
   WorkspaceRightPanelBodyPortalContext,
@@ -36,25 +37,10 @@ export function SyncSettingsSection({
 
   const { t } = useTranslation();
   return (
-    <Flex
-      direction="column"
-      gap="4"
-      style={{
-        padding: 16,
-        backgroundColor: 'var(--olive-2)',
-        borderRadius: 'var(--radius-2)',
-        border: '1px solid var(--olive-3)',
-      }}
+    <SettingsSection
+      title={t('workspace.connectors.configTab.syncSettings')}
+      description={t('workspace.connectors.configTab.syncSettingsDescription', { name: connectorName })}
     >
-      <Flex direction="column" gap="1">
-        <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-          {t('workspace.connectors.configTab.syncSettings')}
-        </Text>
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
-          {t('workspace.connectors.configTab.syncSettingsDescription', { name: connectorName })}
-        </Text>
-      </Flex>
-
       {/* Sync Strategy */}
       <FormField label={t('workspace.connectors.configTab.syncStrategy')}>
         <Select.Root
@@ -63,7 +49,7 @@ export function SyncSettingsSection({
           disabled={disabled}
         >
           <FormFieldSelectTrigger
-            style={{ width: '100%', height: 32 }}
+            style={{ width: '100%' }}
             placeholder={t('workspace.connectors.configTab.syncStrategyPlaceholder')}
           />
           <Select.Content
@@ -78,7 +64,7 @@ export function SyncSettingsSection({
             ))}
           </Select.Content>
         </Select.Root>
-        <Text size="1" style={{ color: 'var(--gray-11)', marginTop: 2 }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)', marginTop: 2 }}>
           {t('workspace.connectors.configTab.syncStrategyHelper', { name: connectorName })}
         </Text>
       </FormField>
@@ -92,7 +78,7 @@ export function SyncSettingsSection({
             disabled={disabled}
           >
             <FormFieldSelectTrigger
-              style={{ width: '100%', height: 32 }}
+              style={{ width: '100%' }}
               placeholder={t('workspace.connectors.configTab.syncIntervalPlaceholder')}
             />
             <Select.Content
@@ -107,11 +93,11 @@ export function SyncSettingsSection({
               ))}
             </Select.Content>
           </Select.Root>
-          <Text size="1" style={{ color: 'var(--gray-11)', marginTop: 2 }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', marginTop: 2 }}>
             {t('workspace.connectors.configTab.syncIntervalHelper', { name: connectorName })}
           </Text>
         </FormField>
       )}
-    </Flex>
+    </SettingsSection>
   );
 }

@@ -2,10 +2,14 @@
 
 import React, { useCallback, useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Checkbox, Flex, IconButton, RadioGroup, Text, TextField } from '@radix-ui/themes';
+import { Box, Checkbox, Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { SearchField } from '@/app/components/ui/search-field';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { selectAgentHarnessOn, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ShareCommonApi } from '@/app/components/share/api';
 import { fetchShareUsersPaginated } from '@/app/components/share/utils';
 import type { ShareTeam, ShareUser } from '@/app/components/share/types';
@@ -127,11 +131,11 @@ function CreateForm({
         <Text as="label" htmlFor={`${id}-people`} size="2" weight="medium">
           {t('publications.audience.people')}
         </Text>
-        <TextField.Root
+        <SearchField
           id={`${id}-people`}
           value={search}
           placeholder={t('publications.audience.searchPeople')}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={setSearch}
         />
         {found.length > 0 && (
           <Flex direction="column" gap="1" role="list" aria-label={t('publications.audience.matches')}>
@@ -140,8 +144,8 @@ function CreateForm({
               .map((user) => (
                 <Box key={user.id} role="listitem">
                   <Button
+                    intent="link"
                     type="button"
-                    variant="ghost"
                     style={{ justifyContent: 'flex-start' }}
                     onClick={() => {
                       setPeople((prev) => [...prev, user]);
@@ -158,19 +162,15 @@ function CreateForm({
         {people.length > 0 && (
           <Flex gap="2" wrap="wrap">
             {people.map((person) => (
-              <Badge key={person.id} variant="soft">
+              <Badge tone="accent" key={person.id}>
                 {person.name}
                 <IconButton
+                  intent="link"
+                  icon="close"
                   type="button"
-                  size="1"
-                  variant="ghost"
-                  className="touch-hit"
-                  style={{ margin: 0 }}
                   aria-label={t('publications.audience.removePerson', { name: person.name })}
                   onClick={() => setPeople((prev) => prev.filter((p) => p.id !== person.id))}
-                >
-                  <MaterialIcon name="close" size={14} color="currentColor" />
-                </IconButton>
+                 />
               </Badge>
             ))}
           </Flex>
@@ -212,7 +212,7 @@ function CreateForm({
             <RadioGroup.Item key={value} value={value}>
               <Flex direction="column">
                 <Text size="2">{t(`publications.mode.${value}.label`)}</Text>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t(`publications.mode.${value}.hint`)}
                 </Text>
               </Flex>
@@ -234,9 +234,9 @@ function CreateForm({
         </Text>
       )}
       <Flex>
-        <LoadingButton type="button" loading={busy} disabled={empty} onClick={() => void submit()}>
+        <Button type="button" loading={busy} disabled={empty} onClick={() => void submit()}>
           {t('publications.create.submit')}
-        </LoadingButton>
+        </Button>
       </Flex>
     </Flex>
   );
@@ -327,7 +327,7 @@ export function PublicationsPanel({
       hideFooter
     >
       <Flex direction="column" gap="5">
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {t('publications.description')}
         </Text>
         {forbidden ? (
@@ -339,7 +339,7 @@ export function PublicationsPanel({
             <LoadState load={list} unavailableKey="publications.refusal.unavailable" onRetry={() => void load()}>
               {(publications) =>
                 publications.length === 0 ? (
-                  <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                  <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                     {t('publications.empty')}
                   </Text>
                 ) : (
@@ -347,27 +347,26 @@ export function PublicationsPanel({
                     {publications.map((publication) => {
                       const live = isLive(publication, now);
                       return (
-                        <Flex
+                        <Card
                           key={publication.id}
-                          direction="column"
-                          gap="1"
+                          padding="sm"
                           role="listitem"
                           data-testid="publication"
-                          style={{ borderBottom: '1px solid var(--olive-3)', paddingBottom: 'var(--space-2)' }}
+                          style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}
                         >
                           <AudienceSummary publication={publication} names={names} />
                           <Flex gap="2" align="center" wrap="wrap">
-                            <Badge variant="soft">{t(`publications.mode.${publication.mode}.label`)}</Badge>
+                            <Badge tone="accent">{t(`publications.mode.${publication.mode}.label`)}</Badge>
                             {publication.revokedAt !== null ? (
-                              <Badge variant="soft" color="gray">
+                              <Badge>
                                 {t('publications.revoked')}
                               </Badge>
                             ) : !live ? (
-                              <Badge variant="soft" color="gray">
+                              <Badge>
                                 {t('publications.expired')}
                               </Badge>
                             ) : null}
-                            <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                               {publication.expiresAt !== null
                                 ? t('publications.until', { date: formatDateTime(publication.expiresAt, i18n.language) })
                                 : t('publications.noExpiry')}
@@ -375,12 +374,12 @@ export function PublicationsPanel({
                           </Flex>
                           {publication.revokedAt === null && (
                             <Flex>
-                              <Button type="button" size="1" variant="soft" color="red" disabled={busy} onClick={() => setRevoking(publication)}>
+                              <Button intent="dangerQuiet" size="sm" type="button" disabled={busy} onClick={() => setRevoking(publication)}>
                                 {t('publications.revoke')}
                               </Button>
                             </Flex>
                           )}
-                        </Flex>
+                        </Card>
                       );
                     })}
                   </Flex>

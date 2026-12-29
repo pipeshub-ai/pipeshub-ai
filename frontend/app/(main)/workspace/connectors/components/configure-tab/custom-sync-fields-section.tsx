@@ -57,7 +57,7 @@ function PageLimitLine({ summary, limit }: { summary?: LastSyncSummary | null; l
   if (status.leftOut > 0) parts.push(t('workspace.connectors.configTab.lastRunLimit.leftOut', { count: status.leftOut }));
   return (
     <Flex direction="column" gap="1">
-      <Text size="1" style={{ color: 'var(--gray-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {parts.join(' · ')}
       </Text>
       {status.nearLimit ? (
@@ -193,27 +193,12 @@ export function CustomSyncFieldsSection({
       })}
 
       {ungrouped.length > 0 && (
-        <Flex
-          direction="column"
-          gap="4"
-          style={{
-            padding: 16,
-            backgroundColor: 'var(--olive-2)',
-            borderRadius: 'var(--radius-2)',
-            border: '1px solid var(--olive-3)',
-          }}
+        <SettingsSection
+          title={t('workspace.connectors.configTab.additionalSettings')}
+          description={t('workspace.connectors.configTab.additionalSettingsDescription')}
         >
-          <Flex direction="column" gap="1">
-            <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-              {t('workspace.connectors.configTab.additionalSettings')}
-            </Text>
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
-              {t('workspace.connectors.configTab.additionalSettingsDescription')}
-            </Text>
-          </Flex>
-
           {ungrouped.map(renderField)}
-        </Flex>
+        </SettingsSection>
       )}
     </>
   );

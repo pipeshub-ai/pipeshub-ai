@@ -76,7 +76,7 @@ describe('BGUI-1: the status glyph', () => {
     const failed = glyph('couldntFinish').firstElementChild as HTMLElement;
     expect(failed.style.color).toBe('var(--red-11)');
     for (const s of ['upNext', 'done', 'stopped']) {
-      expect((glyph(s).firstElementChild as HTMLElement).style.color).toBe('var(--gray-11)');
+      expect((glyph(s).firstElementChild as HTMLElement).style.color).toBe('var(--text-secondary)');
     }
     expect(container.textContent).not.toMatch(/progress_activity/);
   });

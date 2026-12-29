@@ -2,9 +2,9 @@
 
 import { useState, useRef, useLayoutEffect, useCallback, type CSSProperties, type MouseEvent } from 'react';
 import { Link } from '@/lib/navigation';
-import { Flex, Text, Box, IconButton, Tooltip, Link as RadixLink } from '@radix-ui/themes';
+import { Flex, Text, Box, Tooltip, Link as RadixLink } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { Spinner } from '@/app/components/ui/spinner';
 import { useTranslation } from 'react-i18next';
 import type { NotificationListItem, NotificationSeverity } from './api';
 import { localDaysBetween } from '@/lib/utils/local-day';
@@ -170,9 +170,6 @@ function NotificationActionButton({
   disabled?: boolean;
   loading?: boolean;
 }) {
-  const [isHovered, setIsHovered] = useState(false);
-  const isDangerHover = variant === 'danger' && isHovered && !disabled && !loading;
-
   return (
     <Box style={{ display: 'inline-flex', flexShrink: 0, position: 'relative' }}>
       <Tooltip
@@ -181,31 +178,15 @@ function NotificationActionButton({
         side="bottom"
       >
         <IconButton
-          variant="ghost"
-          color="gray"
-          size="1"
+          icon={icon}
           onClick={onClick}
           aria-label={label}
-          disabled={disabled || loading}
-          onMouseEnter={() => setIsHovered(true)}
-          onMouseLeave={() => setIsHovered(false)}
-          style={{
-            flexShrink: 0,
-            cursor: disabled || loading ? 'not-allowed' : 'pointer',
-            opacity: disabled || loading ? 0.5 : 1,
-            pointerEvents: disabled || loading ? 'auto' : undefined,
-          }}
-        >
-          {loading ? (
-            <Spinner size={16} />
-          ) : (
-            <MaterialIcon
-              name={icon}
-              size={16}
-              color={isDangerHover ? 'var(--red-11)' : 'var(--slate-11)'}
-            />
-          )}
-        </IconButton>
+          disabled={disabled}
+          loading={loading}
+          data-removes={variant === 'danger' ? '' : undefined}
+          // A disabled button still answers what it is on hover.
+          style={{ pointerEvents: 'auto' }}
+        />
       </Tooltip>
     </Box>
   );
@@ -272,7 +253,7 @@ export function NotificationRow({
 
   const isRead = n.status === 'read' || n.status === 'archived';
   const readOpacity = isRead ? 0.65 : 1;
-  const titleStyle = { color: 'var(--slate-12)' };
+  const titleStyle = { color: 'var(--text-primary)' };
   const subtitle = decoration?.subtitle;
   const isBusy = pendingAction != null;
 
@@ -310,7 +291,7 @@ export function NotificationRow({
         cursor: href && title ? 'pointer' : undefined,
         width: '100%',
         boxSizing: 'border-box',
-        borderBottom: '1px solid var(--olive-4)',
+        borderBottom: '1px solid var(--border-default)',
         padding: 'var(--space-3) var(--space-4)',
       }}
     >
@@ -323,7 +304,7 @@ export function NotificationRow({
             width: 28,
             height: 28,
             borderRadius: 'var(--radius-2)',
-            backgroundColor: 'var(--olive-3)',
+            backgroundColor: 'var(--fill-muted)',
             flexShrink: 0,
             opacity: readOpacity,
           }}
@@ -354,7 +335,7 @@ export function NotificationRow({
                 size="1"
                 title={subtitle}
                 style={{
-                  color: 'var(--slate-12)',
+                  color: 'var(--text-primary)',
                   fontWeight: 500,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
@@ -396,7 +377,7 @@ export function NotificationRow({
                     fontSize: 'var(--font-size-1)',
                     lineHeight: 'var(--line-height-1)',
                     letterSpacing: 'var(--letter-spacing-1)',
-                    color: 'var(--gray-11)',
+                    color: 'var(--text-secondary)',
                   }}
                 >
                   {message}

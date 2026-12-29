@@ -2,7 +2,8 @@
 
 import React, { useEffect, useState } from 'react';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
-import { Callout, Flex, RadioGroup, Text } from '@radix-ui/themes';
+import { Flex, RadioGroup, Text } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
 import { isProcessedError } from '@/lib/api/api-error';
 import { asSentence, describeFailure } from '@/lib/api/error-description';
@@ -127,13 +128,13 @@ export function ExportAgentDialog({
               </RadioGroup.Item>
             </RadioGroup.Root>
           )}
-          <Callout.Root color="gray" variant="surface" size="1">
-            <Callout.Text>{t('agentTransfer.export.notIncluded')}</Callout.Text>
-          </Callout.Root>
+          <Notice tone="neutral" icon={null}>
+            {t('agentTransfer.export.notIncluded')}
+          </Notice>
           {error ? (
-            <Callout.Root color="red" variant="surface" size="1" role="alert">
-              <Callout.Text>{error}</Callout.Text>
-            </Callout.Root>
+            <Notice tone="danger" icon={null} role="alert">
+              {error}
+            </Notice>
           ) : null}
         </Flex>
       }

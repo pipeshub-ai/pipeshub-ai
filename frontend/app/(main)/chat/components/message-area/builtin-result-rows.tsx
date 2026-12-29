@@ -2,11 +2,12 @@
 
 import React, { useEffect } from 'react';
 import NextLink from 'next/link';
-import { Box, Button, Flex, Grid, IconButton, Text } from '@radix-ui/themes';
+import { Box, Flex, Grid, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useRouter } from 'next/navigation';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { RESERVED_COMMAND_NAMES } from '@/lib/commands/render';
@@ -128,8 +129,8 @@ function DiffBody({ result, row, rowKey }: { result: Extract<BuiltinResult, { ki
       <ChangedFiles diff={diff} />
       <Flex gap="2" wrap="wrap">
         <Button
-          size="1"
-          variant="soft"
+          intent="accent"
+          size="sm"
           disabled={running}
           style={{ minHeight: '28px' }}
           onClick={() => void startUndo(session, { rowKey, afterPairs: row.afterPairs, typed: '/undo' }, t)}
@@ -137,8 +138,8 @@ function DiffBody({ result, row, rowKey }: { result: Extract<BuiltinResult, { ki
           {t('slashCommands.result.diff.undo')}
         </Button>
         <Button
-          size="1"
-          variant="soft"
+          intent="accent"
+          size="sm"
           disabled={running}
           style={{ minHeight: '28px' }}
           onClick={() => useCommandStore.getState().dispatch(FILL_COMPOSER_COMMAND, { text: '/review ' })}
@@ -166,10 +167,10 @@ function UndoConfirmBody({ result, row, rowKey }: { result: Extract<BuiltinResul
       <ChangedFiles diff={diff} />
       <Text size="1" color="gray">{t('slashCommands.result.undo.filesOnly')}</Text>
       <Flex gap="2" wrap="wrap" role="group" aria-label={t('slashCommands.result.undo.confirmLabel')}>
-        <Button size="1" color="red" disabled={running || result.busy === true} style={{ minHeight: '28px' }} onClick={() => void confirmUndo(rowKey, row.id)}>
+        <Button intent="danger" size="sm" disabled={running || result.busy === true} style={{ minHeight: '28px' }} onClick={() => void confirmUndo(rowKey, row.id)}>
           {t('slashCommands.result.undo.restore')}
         </Button>
-        <Button size="1" variant="soft" color="gray" disabled={result.busy === true} style={{ minHeight: '28px' }} onClick={() => dismiss(rowKey, row.id)}>
+        <Button intent="secondary" size="sm" disabled={result.busy === true} style={{ minHeight: '28px' }} onClick={() => dismiss(rowKey, row.id)}>
           {t('durableRun.versions.cancel')}
         </Button>
       </Flex>
@@ -305,9 +306,9 @@ function ResultBody({ result, row, rowKey }: { result: BuiltinResult; row: Built
             <Flex direction="column" gap="1" align="start">
               {result.items.map((item) => (
                 <Button
+                  intent="link"
+                  size="sm"
                   key={item.id}
-                  size="1"
-                  variant="ghost"
                   onClick={() => router.push(buildChatHref({ agentId: item.id }))}
                 >
                   {item.name}
@@ -394,14 +395,10 @@ export function BuiltinResultRow({ row, rowKey }: { row: BuiltinRow; rowKey: str
           {row.typed}
         </Text>
         <IconButton
-          size="1"
-          variant="ghost"
-          color="gray"
+          icon="close"
           aria-label={t('slashCommands.result.dismiss')}
           onClick={() => dismiss(rowKey, row.id)}
-        >
-          <MaterialIcon name="close" size={14} />
-        </IconButton>
+         />
       </Flex>
       <Box style={{ marginTop: 'var(--space-1)' }}>
         <ResultBody result={row.result} row={row} rowKey={rowKey} />

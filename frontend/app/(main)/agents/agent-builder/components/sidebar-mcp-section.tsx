@@ -134,7 +134,7 @@ export function AgentBuilderMcpSection(props: {
   if (mcpServers.length === 0) {
     return (
       <Box>
-        <Text as="p" size="1" style={{ color: 'var(--slate-11)', padding: '4px 8px' }}>
+        <Text as="p" size="1" style={{ color: 'var(--text-secondary)', padding: '4px 8px' }}>
           {t('workspace.mcpServers.discover.emptyBuilder')}
         </Text>
         {discovery}
@@ -203,7 +203,7 @@ export function AgentBuilderMcpSection(props: {
             badge={grantable === null ? null : <CapabilityBadge item={grantable.get(entry._id)} />}
           >
             {shownTools.length === 0 ? (
-              <Text size="1" style={{ color: 'var(--slate-11)', padding: '4px 8px' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)', padding: '4px 8px' }}>
                 {t('agentBuilder.noToolsSelected')}
               </Text>
             ) : (
@@ -231,7 +231,7 @@ export function AgentBuilderMcpSection(props: {
       })}
 
       {noneMatch && (
-        <Text as="p" size="1" style={{ color: 'var(--slate-11)', padding: '4px 8px' }}>
+        <Text as="p" size="1" style={{ color: 'var(--text-secondary)', padding: '4px 8px' }}>
           {t('workspace.mcpServers.discover.noAddedMatch')}
         </Text>
       )}

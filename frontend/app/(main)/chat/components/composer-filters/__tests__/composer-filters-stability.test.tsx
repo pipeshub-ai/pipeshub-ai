@@ -345,7 +345,7 @@ describe('State safety', () => {
         <>
           <button type="button" onClick={() => setOpen((o) => !o)}>flip</button>
           <ComposerFiltersPopover open={open} onOpenChange={setOpen}>
-            <ComposerFiltersButton iconColor="var(--gray-11)" />
+            <ComposerFiltersButton />
           </ComposerFiltersPopover>
         </>
       );

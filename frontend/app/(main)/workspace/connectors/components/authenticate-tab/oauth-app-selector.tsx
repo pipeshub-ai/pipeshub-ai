@@ -1,15 +1,15 @@
 'use client';
 
 import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { Callout, Flex, Text, Select } from '@radix-ui/themes';
+import { Flex, Text, Select } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
 import { ShimmerBar } from '@/app/components/data-display/page-skeletons';
 import { Status } from '@/app/(main)/workspace/components/settings-skeletons';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { SERVICE_SECRET_PLACEHOLDER } from '@/lib/constants/config-secret-placeholder';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
 import { useTranslation } from 'react-i18next';
-import { WorkspaceRightPanelBodyPortalContext } from '@/app/(main)/workspace/components/workspace-right-panel';
+import { WORKSPACE_DRAWER_POPPER_Z_INDEX, WorkspaceRightPanelBodyPortalContext } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { FormField, FormFieldTextField } from '@/app/(main)/workspace/components/form-field';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ConnectorsApi } from '../../api';
@@ -414,25 +414,25 @@ export function OAuthAppSelector() {
   return (
     <Flex direction="column" gap="3" style={{ width: '100%' }}>
       <Flex direction="column" gap="1">
-        <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           OAuth app
         </Text>
         {oauthAppAuxiliaryDescription ? (
-          <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55, maxWidth: '100%' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: 1.55, maxWidth: '100%' }}>
             {oauthAppAuxiliaryDescription}
           </Text>
         ) : null}
       </Flex>
 
       {fetchError && (
-        <Text size="1" color="red">
+        <Notice tone="danger" role="alert">
           {fetchError}
-        </Text>
+        </Notice>
       )}
 
       {loading ? (
         <Status label="Loading OAuth configurations…">
-          <ShimmerBar height={40} radius="var(--radius-2)" />
+          <ShimmerBar height={32} radius="var(--radius-2)" />
         </Status>
       ) : showOAuthSelect ? (
         <Flex direction="column" gap="1" style={{ width: '100%' }}>
@@ -441,13 +441,7 @@ export function OAuthAppSelector() {
               data-ph-oauth-app-select
               color={oauthConfigError ? 'red' : undefined}
               data-invalid={oauthConfigError ? true : undefined}
-              style={{
-                width: '100%',
-                minHeight: 40,
-                height: 'auto',
-                minWidth: 0,
-                alignItems: 'center',
-              }}
+              style={{ width: '100%', minWidth: 0 }}
               placeholder={
                 mayEnterOAuthClient === true
                   ? 'Select OAuth app or create new…'
@@ -456,7 +450,7 @@ export function OAuthAppSelector() {
             />
             <Select.Content
               position="popper"
-              style={{ zIndex: 10000 }}
+              style={{ zIndex: WORKSPACE_DRAWER_POPPER_Z_INDEX }}
               container={panelBodyPortal ?? undefined}
             >
               {mayEnterOAuthClient === true ? (
@@ -488,14 +482,7 @@ export function OAuthAppSelector() {
       ) : null}
 
       {showOAuthReauthWarning ? (
-        <Callout.Root color="amber" size="1" variant="surface">
-          <Callout.Icon>
-            <MaterialIcon name="warning" size={14} color="var(--amber-11)" />
-          </Callout.Icon>
-          <Callout.Text>
-            {t('workspace.connectors.authTab.oauthAppChangeReauthWarning')}
-          </Callout.Text>
-        </Callout.Root>
+        <Notice tone="warning">{t('workspace.connectors.authTab.oauthAppChangeReauthWarning')}</Notice>
       ) : null}
 
       {showNewOAuthAppName ? (
@@ -518,7 +505,7 @@ export function OAuthAppSelector() {
               style={{ width: '100%' }}
             />
           </FormField>
-          <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: 1.55 }}>
             {isPersonalConnector
               ? t('workspace.connectors.authTab.oauthAppNameHelperPersonal')
               : t('workspace.connectors.authTab.oauthAppNameHelper')}

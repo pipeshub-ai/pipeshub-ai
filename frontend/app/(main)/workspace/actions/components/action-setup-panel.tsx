@@ -2,18 +2,14 @@
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  AlertDialog,
-  Badge,
-  Box,
-  Button,
-  Flex,
-  IconButton,
-  Select,
-  Separator,
-  Text,
-  Tooltip,
-} from '@radix-ui/themes';
+import { Box, Flex, Select, Separator, Text } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { CopyField } from '@/app/(main)/workspace/components/copy-field';
+import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FootNote } from '@/app/components/ui/foot-note';
 import { ConnectorIcon } from '@/app/components/ui';
@@ -295,25 +291,6 @@ export function ActionSetupPanel({
     const displayRedirect = fromEntry ?? fromRoot;
     return displayRedirect !== false;
   }, [authType, authConfigSchema, toolsetOAuthCallbackUrl]);
-
-  const copyOAuthRedirectUri = useCallback(async () => {
-    if (!toolsetOAuthCallbackUrl) return;
-    try {
-      await navigator.clipboard.writeText(toolsetOAuthCallbackUrl);
-      onNotify?.(t('workspace.actions.redirectUriCopied'));
-    } catch {
-      setError(t('workspace.actions.manage.copyFailed'));
-    }
-  }, [onNotify, t, toolsetOAuthCallbackUrl]);
-
-  const oauthRedirectCardShell = {
-    padding: 16,
-    backgroundColor: 'var(--olive-2)',
-    borderRadius: 'var(--radius-2)',
-    border: '1px solid var(--olive-3)',
-    width: '100%' as const,
-    boxSizing: 'border-box' as const,
-  };
 
   const manageFields = useMemo(
     () => configureAuthFieldsForType(authConfigSchema, authType),
@@ -679,23 +656,19 @@ export function ActionSetupPanel({
     docUrl ? (
       <Flex align="center" gap="1">
         <IconButton
-          variant="ghost"
-          color="gray"
-          size="1"
           type="button"
           aria-label={t('workspace.actions.documentation')}
+          icon="open_in_new"
+          tooltip
           onClick={() => window.open(docUrl, '_blank', 'noopener,noreferrer')}
-          style={{ cursor: 'pointer' }}
-        >
-          <MaterialIcon name="open_in_new" size={16} color="var(--gray-11)" />
-        </IconButton>
+        />
       </Flex>
     ) : null;
 
   const panelIcon = toolsetType ? (
     <ConnectorIcon type={resolveConnectorType(toolsetType)} size={20} />
   ) : (
-    <MaterialIcon name="bolt" size={20} color="var(--slate-12)" />
+    <MaterialIcon name="bolt" size={20} color="var(--text-primary)" />
   );
 
   // Shown with the admin-only notice too: another of the toolset's auth types may be one a member can add.
@@ -758,7 +731,7 @@ export function ActionSetupPanel({
           ) : null}
 
           <Box>
-            <Text as="div" size="4" weight="bold" style={{ color: 'var(--slate-12)' }}>
+            <Text as="div" size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {displayName}
             </Text>
             {registryRow?.description ? (
@@ -770,78 +743,29 @@ export function ActionSetupPanel({
 
           <Separator size="4" />
 
-          <Text as="div" size="2" weight="bold" style={{ color: 'var(--slate-12)' }}>
+          <Text as="div" size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('workspace.actions.configurationHeading')}
           </Text>
 
           {setupFieldsMissing ? (
-            <Text size="2" color="red" role="alert">
+            <Notice tone="danger" role="alert">
               {t('workspace.actions.errors.schemaLoadFailed', { name: displayName })}
-            </Text>
+            </Notice>
           ) : null}
           {savedSettingsFailed ? (
-            <Text size="2" color="red" role="alert">
+            <Notice tone="danger" role="alert">
               {t('workspace.actions.errors.savedSettingsLoadFailed')}
-            </Text>
+            </Notice>
           ) : null}
 
           {showOAuthRedirectUri ? (
-            <Flex direction="column" gap="4" style={oauthRedirectCardShell}>
-              <Flex direction="column" gap="2" style={{ width: '100%', minWidth: 0 }}>
-                <Flex direction="column" gap="1">
-                  <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-                    {t('workspace.actions.redirectUri')}
-                  </Text>
-                  <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
-                    {t('workspace.actions.redirectUriHint')}
-                  </Text>
-                </Flex>
-                <Flex
-                  align="center"
-                  gap="0"
-                  style={{
-                    width: '100%',
-                    minWidth: 0,
-                    border: '1px solid var(--olive-4)',
-                    borderRadius: 'var(--radius-2)',
-                    background: 'var(--color-surface)',
-                    paddingRight: 4,
-                  }}
-                >
-                  <Box
-                    asChild
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      padding: '10px 12px',
-                      overflowX: 'auto',
-                      overflowY: 'hidden',
-                      fontSize: 12,
-                      whiteSpace: 'nowrap',
-                      lineHeight: 1.5,
-                      fontFamily: 'var(--code-font-family, ui-monospace, monospace)',
-                      color: 'var(--gray-12)',
-                    }}
-                  >
-                    <code>{toolsetOAuthCallbackUrl}</code>
-                  </Box>
-                  <Tooltip content={t('workspace.actions.redirectUri')}>
-                    <IconButton
-                      type="button"
-                      size="1"
-                      variant="ghost"
-                      color="gray"
-                      radius="full"
-                      style={{ flexShrink: 0, cursor: 'pointer' }}
-                      aria-label={t('workspace.actions.redirectUri')}
-                      onClick={() => void copyOAuthRedirectUri()}
-                    >
-                      <MaterialIcon name="content_copy" size={18} color="var(--gray-11)" />
-                    </IconButton>
-                  </Tooltip>
-                </Flex>
-              </Flex>
-            </Flex>
+            <SettingsSection title={t('workspace.actions.redirectUri')} description={t('workspace.actions.redirectUriHint')}>
+              <CopyField
+                value={toolsetOAuthCallbackUrl}
+                aria-label={t('workspace.actions.redirectUri')}
+                copyLabel={t('workspace.actions.copyRedirectUri')}
+              />
+            </SettingsSection>
           ) : null}
 
           <div data-ph-action-instance-name>
@@ -910,7 +834,7 @@ export function ActionSetupPanel({
                   style={{ width: '100%' }}
                 />
               </FormField>
-              <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: 1.55 }}>
                 {t('workspace.actions.oauthAppNameHelper')}
               </Text>
             </Flex>
@@ -985,12 +909,12 @@ export function ActionSetupPanel({
 
           {toolNames.length > 0 ? (
             <Box>
-              <Text as="div" size="2" weight="medium" mb="2" style={{ color: 'var(--slate-12)' }}>
+              <Text as="div" size="2" weight="medium" mb="2" style={{ color: 'var(--text-primary)' }}>
                 {t('workspace.actions.availableActions')}
               </Text>
-              <Flex gap="2" wrap="wrap" style={{ rowGap: 8 }}>
+              <Flex gap="2" wrap="wrap">
                 {toolNames.map((n) => (
-                  <Badge key={n} size="1" color="gray" variant="soft">
+                  <Badge key={n}>
                     {n}
                   </Badge>
                 ))}
@@ -1021,16 +945,15 @@ export function ActionSetupPanel({
           ) : null}
 
           {error ? (
-            <Text size="2" color="red">
+            <Notice tone="danger" role="alert">
               {error}
-            </Text>
+            </Notice>
           ) : null}
 
           {editing ? (
             <Flex direction="column" gap="2" align="start">
               <Separator size="4" />
-              <Button type="button" variant="soft" color="red" onClick={() => setDeleteOpen(true)}>
-                <MaterialIcon name="delete" size={16} color="var(--red-11)" />
+              <Button intent="dangerQuiet" icon="delete" type="button" onClick={() => setDeleteOpen(true)}>
                 {t('workspace.actions.personal.delete')}
               </Button>
             </Flex>
@@ -1039,24 +962,17 @@ export function ActionSetupPanel({
       )}
 
       {editing && nestedModalHost ? (
-        <AlertDialog.Root open={deleteOpen} onOpenChange={setDeleteOpen}>
-          <AlertDialog.Content container={nestedModalHost} style={{ maxWidth: 440 }}>
-            <AlertDialog.Title>
-              {t('workspace.actions.personal.deleteTitle', { name: editInstance?.instanceName || displayName })}
-            </AlertDialog.Title>
-            <AlertDialog.Description size="2">{t('workspace.actions.personal.deleteBody')}</AlertDialog.Description>
-            <Flex gap="3" justify="end" mt="4">
-              <AlertDialog.Cancel>
-                <Button variant="outline" color="gray">
-                  {t('action.cancel')}
-                </Button>
-              </AlertDialog.Cancel>
-              <Button color="red" loading={deleting} onClick={() => void handleDelete()}>
-                {t('workspace.actions.personal.delete')}
-              </Button>
-            </Flex>
-          </AlertDialog.Content>
-        </AlertDialog.Root>
+        <ConfirmationDialog
+          open={deleteOpen}
+          onOpenChange={setDeleteOpen}
+          container={nestedModalHost}
+          title={t('workspace.actions.personal.deleteTitle', { name: editInstance?.instanceName || displayName })}
+          message={t('workspace.actions.personal.deleteBody')}
+          confirmLabel={t('workspace.actions.personal.delete')}
+          cancelLabel={t('action.cancel')}
+          isLoading={deleting}
+          onConfirm={() => void handleDelete()}
+        />
       ) : null}
     </WorkspaceRightPanel>
   );

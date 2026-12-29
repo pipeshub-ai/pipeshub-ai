@@ -16,15 +16,12 @@ import React, {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Theme, Flex, Box, Text, Button, IconButton, VisuallyHidden, Tooltip } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Theme, Flex, Box, Text, VisuallyHidden, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-
-// ========================================
-// Types
-// ========================================
 
 interface WorkspaceRightPanelProps {
   /** Controls open/close */
@@ -72,7 +69,7 @@ interface WorkspaceRightPanelProps {
 
   /** Override styles for the Dialog.Content container */
   style?: React.CSSProperties;
-  /** Secondary (Cancel) button style — `ghost` for text-like actions */
+  /** `ghost` draws the secondary (Cancel) button without its outline. */
   secondaryVariant?: 'outline' | 'ghost';
 
   /**
@@ -130,11 +127,10 @@ function isInsideToastRegion(node: EventTarget | null | undefined): boolean {
   return node instanceof Element && Boolean(node.closest(TOAST_REGION_SELECTOR));
 }
 
-/** Above main app chrome; nested Radix modals (e.g. confirm) should use z-index > PANEL. */
 /** Open panels, newest last. */
 const openPanels: object[] = [];
 
-const Z_BACKDROP = 9200;
+/** Above main app chrome; nested Radix modals (e.g. confirm) should use z-index > PANEL. */
 const Z_PANEL = 9201;
 
 /** Select/Dropdown portals render on `document.body`; must stack above the drawer (`Z_PANEL`). */
@@ -171,10 +167,6 @@ export function useWorkspaceDrawerNestedModalHost(enabled: boolean): HTMLElement
   }, [enabled]);
   return host;
 }
-
-// ========================================
-// Component
-// ========================================
 
 /**
  * Right-side workspace drawer. **Not** implemented with Radix Themes `Dialog` because that
@@ -341,6 +333,18 @@ export function WorkspaceRightPanel({
 
   if ((!open && !mounted) || typeof document === 'undefined') return null;
 
+  const primaryButton = (
+    <Button
+      data-tour="drawer-primary"
+      onClick={onPrimaryClick}
+      disabled={primaryDisabled}
+      loading={primaryLoading}
+      iconEnd={primaryIconEnd}
+    >
+      {primaryLabel}
+    </Button>
+  );
+
   return createPortal(
     /**
      * Portaled nodes are not under the app root `div.radix-themes`, so Radix Themes
@@ -377,8 +381,8 @@ export function WorkspaceRightPanel({
           padding: 0,
           margin: 0,
           // Frosted surface (tint + blur) comes from .workspace-drawer-frost in globals.css
-          border: '1px solid var(--olive-3)',
-          borderRadius: isMobile ? 0 : 'var(--radius-2)',
+          border: '1px solid var(--border-subtle)',
+          borderRadius: isMobile ? 0 : 'var(--radius-5)',
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
@@ -398,32 +402,22 @@ export function WorkspaceRightPanel({
           align="center"
           justify="between"
           style={{
-            padding: 'var(--space-2) var(--space-2) var(--space-2) var(--space-4)',
-            borderBottom: '1px solid var(--olive-3)',
+            padding: 'var(--space-2) var(--space-3) var(--space-2) var(--space-4)',
+            borderBottom: '1px solid var(--border-subtle)',
             flexShrink: 0,
           }}
         >
           <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
             {onBack && (
-              <IconButton
-                variant="ghost"
-                color="gray"
-                size="2"
-                onClick={onBack}
-                aria-label={t('common.back')}
-                // Radix ghost buttons pull out by their padding; keep the header's own inset
-                style={{ cursor: 'pointer', flexShrink: 0, margin: 0 }}
-              >
-                <MaterialIcon name="arrow_back" size={18} color="var(--slate-11)" />
-              </IconButton>
+              <IconButton size="md" icon="arrow_back" onClick={onBack} aria-label={t('common.back')} />
             )}
             {icon && (
               typeof icon === 'string'
-                ? <MaterialIcon name={icon} size={iconSize} color="var(--slate-12)"/>
+                ? <MaterialIcon name={icon} size={iconSize} color="var(--text-primary)"/>
                 : icon
             )}
             {titleNode ?? (
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }} truncate>
+              <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }} truncate>
                 {title}
               </Text>
             )}
@@ -433,16 +427,12 @@ export function WorkspaceRightPanel({
             {headerActions}
             <WhyDisabled reason={closeBlockedReason}>
               <IconButton
+                size="md"
+                icon="close"
                 aria-label={t('common.close')}
-                variant="ghost"
-                color="gray"
-                size="2"
                 onClick={handleClose}
                 disabled={closeBlocked}
-                style={{ cursor: closeBlocked ? 'not-allowed' : 'pointer', margin: 0 }}
-              >
-                <MaterialIcon name="close" size={18} color="var(--slate-11)" />
-              </IconButton>
+              />
             </WhyDisabled>
           </Flex>
         </Flex>
@@ -470,70 +460,29 @@ export function WorkspaceRightPanel({
             wrap="wrap"
             gap="2"
             style={{
-            padding: 'var(--space-2) var(--space-2) var(--space-2) var(--space-4)',
-              borderTop: '1px solid var(--olive-3)',
+              padding: 'var(--space-3) var(--space-4)',
+              borderTop: '1px solid var(--border-subtle)',
               flexShrink: 0,
             }}
           >
             {secondaryLabel !== null && (
               <WhyDisabled reason={closeBlockedReason}>
                 <Button
-                  variant={secondaryVariant}
-                  color="gray"
-                  size="2"
+                  intent={secondaryVariant === 'ghost' ? 'quiet' : 'secondary'}
+                  icon={secondaryIcon}
                   onClick={handleSecondaryClick}
                   disabled={secondaryDisabled}
-                  style={{ cursor: secondaryDisabled ? 'not-allowed' : 'pointer' }}
                 >
-                  {/* Decorative: MaterialIcon renders its name as text, which a screen reader would read out */}
-                  {secondaryIcon && (
-                    <span aria-hidden style={{ display: 'inline-flex' }}>
-                      <MaterialIcon name={secondaryIcon} size={16} />
-                    </span>
-                  )}
                   {secondaryLabel}
                 </Button>
               </WhyDisabled>
             )}
-            {showPrimaryButtonTooltip && primaryButtonTooltipText ? (
+            {showPrimaryButtonTooltip ? (
               <Tooltip content={primaryButtonTooltipText}>
-                <span
-                  className="inline-flex"
-                  style={{ maxWidth: '100%' }}
-                >
-                  <LoadingButton
-                    variant="solid"
-                    size="2"
-                    data-tour="drawer-primary"
-                    onClick={onPrimaryClick}
-                    disabled={primaryDisabled}
-                    loading={primaryLoading}
-                  >
-                    {primaryLabel}
-                    {primaryIconEnd && (
-                      <span aria-hidden style={{ display: 'inline-flex' }}>
-                        <MaterialIcon name={primaryIconEnd} size={16} />
-                      </span>
-                    )}
-                  </LoadingButton>
-                </span>
+                <span style={{ display: 'inline-flex', maxWidth: '100%' }}>{primaryButton}</span>
               </Tooltip>
             ) : (
-              <LoadingButton
-                variant="solid"
-                size="2"
-                data-tour="drawer-primary"
-                onClick={onPrimaryClick}
-                disabled={primaryDisabled}
-                loading={primaryLoading}
-              >
-                {primaryLabel}
-                {primaryIconEnd && (
-                  <span aria-hidden style={{ display: 'inline-flex' }}>
-                    <MaterialIcon name={primaryIconEnd} size={16} />
-                  </span>
-                )}
-              </LoadingButton>
+              primaryButton
             )}
           </Flex>
         )}
@@ -549,7 +498,7 @@ function WhyDisabled({ reason, children }: { reason?: string; children: React.Re
   if (!reason) return children;
   return (
     <Tooltip content={reason}>
-      <span className="inline-flex" tabIndex={0}>
+      <span style={{ display: 'inline-flex' }} tabIndex={0}>
         {children}
       </span>
     </Tooltip>

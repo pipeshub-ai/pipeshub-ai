@@ -1,20 +1,27 @@
 'use client';
 
-import { ListTableSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
-import { Badge, Button, Flex, Heading, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { EntityEmptyState, ConfirmationDialog, EntityRowActionMenu } from '../components';
+import {
+  ConfirmationDialog,
+  EntityDataTable,
+  EntityEmptyState,
+  EntityPageHeader,
+  EntityRowActionMenu,
+  EntityTableFrame,
+  type ColumnConfig,
+} from '../components';
+import { LoadFailed } from '../components/load-failed';
 import { isOwnerHandoverRefusal } from '../components/owner-handover';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { pagePaddingX } from '@/app/components/ui/responsive';
-import { PAGE_PADDING_TOP, usePagePaddingTop } from '../components/settings-page-container';
+import { PAGE_INSET } from '@/app/components/ui/responsive';
+import { PAGE_PADDING_TOP } from '../components/settings-page-container';
 import { DelegationsApi, ServiceAccountsApi } from './api';
 import type { ServiceAccount } from './types';
 import { CreateServiceAccountPanel } from './components/create-service-account-panel';
@@ -27,8 +34,6 @@ function ServiceAccountsPageContent() {
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
   const isAdmin = useUserStore(selectIsAdmin) === true;
   const addToast = useToastStore((s) => s.addToast);
-  const isMobile = useIsMobile();
-  const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
 
   const [accounts, setAccounts] = useState<ServiceAccount[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -153,7 +158,45 @@ function ServiceAccountsPageContent() {
 
   if (!isProfileInitialized || !isAdmin) return null;
 
-  const isEmpty = !isLoading && !error && accounts.length === 0;
+  const columns: ColumnConfig<ServiceAccount>[] = [
+    {
+      key: 'name',
+      label: t('workspace.serviceAccounts.columnName'),
+      minWidth: '200px',
+      render: (account) => (
+        <Flex direction="column" style={{ minWidth: 0 }}>
+          <Text size="2" weight="medium" truncate title={account.fullName} style={{ color: 'var(--text-primary)' }}>
+            {account.fullName}
+          </Text>
+          <Text size="1" truncate title={account.slug} style={{ color: 'var(--text-secondary)', fontFamily: 'var(--code-font-family)' }}>
+            {account.slug}
+          </Text>
+        </Flex>
+      ),
+    },
+    {
+      key: 'description',
+      label: t('workspace.serviceAccounts.columnDescription'),
+      width: '45%',
+      hideOnMobile: true,
+      render: (account) => (
+        <Text size="2" truncate title={account.description} style={{ color: 'var(--text-secondary)' }}>
+          {account.description ?? '—'}
+        </Text>
+      ),
+    },
+    {
+      key: 'status',
+      label: t('workspace.serviceAccounts.columnStatus'),
+      width: '140px',
+      render: (account) =>
+        account.isDisabled ? (
+          <Badge>{t('workspace.serviceAccounts.statusDisabled')}</Badge>
+        ) : (
+          <Badge tone="success">{t('workspace.serviceAccounts.statusActive')}</Badge>
+        ),
+    },
+  ];
 
   return (
     <Flex
@@ -161,176 +204,61 @@ function ServiceAccountsPageContent() {
       style={{
         height: '100%',
         width: '100%',
-        paddingInline: pagePaddingX(40),
+        paddingInline: PAGE_INSET,
+        // Same gap below the table frame as above the page title
+        paddingBottom: PAGE_PADDING_TOP,
         boxSizing: 'border-box',
         minWidth: 0,
       }}
     >
-      <Flex
-        justify="between"
-        align="start"
-        wrap="wrap"
-        gap="3"
-        style={{ paddingTop: pagePaddingTop, paddingBottom: 'var(--space-5)' }}
-      >
-        <Flex direction="column" gap="2" style={{ flex: '1 1 240px', minWidth: 0 }}>
-          <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-            {t('workspace.serviceAccounts.title')}
-          </Heading>
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {t('workspace.serviceAccounts.subtitle')}
-          </Text>
-        </Flex>
-        <Button
-          size="2"
-          className="touch-hit"
-          style={{ cursor: 'pointer' }}
-          onClick={() => setCreatePanelOpen(true)}
-        >
-          <MaterialIcon name="add" size={16} color="white" />
-          {t('workspace.serviceAccounts.newAccount')}
-        </Button>
-      </Flex>
+      <EntityPageHeader
+        title={t('workspace.serviceAccounts.title')}
+        subtitle={t('workspace.serviceAccounts.subtitle')}
+        ctaLabel={t('workspace.serviceAccounts.newAccount')}
+        ctaIcon="add"
+        onCtaClick={() => setCreatePanelOpen(true)}
+      />
 
-      <Flex direction="column" style={{ flex: 1, minHeight: 0, width: '100%' }}>
-        {isLoading && (
-          <Flex direction="column" style={{ paddingTop: 'var(--space-2)', paddingBottom: 'var(--space-4)' }}>
-            <ListTableSkeleton flex={[2, 3, 1]} rows={8} />
-          </Flex>
-        )}
-
-        {!isLoading && error && (
-          <Flex
-            direction="column"
-            align="center"
-            justify="center"
-            gap="3"
-            style={{ flex: 1, padding: 'var(--space-6)' }}
-          >
-            <Text size="2" style={{ color: 'var(--red-11)', textAlign: 'center' }}>
-              {error}
-            </Text>
-            <Button size="2" variant="soft" color="gray" onClick={() => void fetchAccounts()}>
-              {t('workspace.serviceAccounts.retry')}
-            </Button>
-          </Flex>
-        )}
-
-        {isEmpty && (
-          <Flex direction="column" style={{ flex: 1, minHeight: 'min(60vh, 560px)', width: '100%' }}>
-            <EntityEmptyState
-              icon="precision_manufacturing"
-              title={t('workspace.serviceAccounts.emptyTitle')}
-              description={t('workspace.serviceAccounts.emptyDescription')}
-              ctaLabel={t('workspace.serviceAccounts.newAccount')}
-              ctaIcon="add"
-              onCtaClick={() => setCreatePanelOpen(true)}
-            />
-          </Flex>
-        )}
-
-        {!isLoading && !error && !isEmpty && (
-          <Flex
-            direction="column"
-            style={{
-              flex: 1,
-              minHeight: 0,
-              overflow: 'auto',
-              paddingTop: 'var(--space-2)',
-              paddingBottom: 'var(--space-4)',
-            }}
-          >
-            <Flex
-              direction="column"
-              style={{
-                border: '1px solid var(--olive-3)',
-                borderRadius: 'var(--radius-3)',
-                // Keeps its full height, so the box around it scrolls instead of this one cutting rows off.
-                flexShrink: 0,
-                overflow: 'hidden',
-              }}
-            >
-              <Flex
-                style={{
-                  padding: 'var(--space-3) var(--space-4)',
-                  backgroundColor: 'var(--olive-2)',
-                  borderBottom: '1px solid var(--olive-3)',
-                }}
-              >
-                <Text size="1" weight="medium" style={{ color: 'var(--slate-11)', flex: 2 }}>
-                  {t('workspace.serviceAccounts.columnName')}
-                </Text>
-                {!isMobile && (
-                  <Text size="1" weight="medium" style={{ color: 'var(--slate-11)', flex: 3 }}>
-                    {t('workspace.serviceAccounts.columnDescription')}
-                  </Text>
-                )}
-                <Text size="1" weight="medium" style={{ color: 'var(--slate-11)', flex: 1 }}>
-                  {t('workspace.serviceAccounts.columnStatus')}
-                </Text>
-                <Text size="1" weight="medium" style={{ color: 'var(--slate-11)', width: 44, textAlign: 'right' }}>
-                  {' '}
-                </Text>
-              </Flex>
-
-              {accounts.map((account) => (
-                <Flex
-                  key={account.id}
-                  align="center"
-                  style={{
-                    padding: 'var(--space-3) var(--space-4)',
-                    borderBottom: '1px solid var(--olive-3)',
-                  }}
-                >
-                  <Flex direction="column" gap="1" style={{ flex: 2, minWidth: 0 }}>
-                    <Text size="2" weight="medium">
-                      {account.fullName}
-                    </Text>
-                    <Text
-                      size="1"
-                      style={{
-                        color: 'var(--slate-11)',
-                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                      }}
-                    >
-                      {account.slug}
-                    </Text>
-                  </Flex>
-                  {!isMobile && (
-                    <Text size="1" style={{ color: 'var(--slate-11)', flex: 3 }}>
-                      {account.description ?? '—'}
-                    </Text>
-                  )}
-                  <Flex style={{ flex: 1 }}>
-                    <Badge color={account.isDisabled ? 'gray' : 'green'} size="1">
-                      {account.isDisabled
-                        ? t('workspace.serviceAccounts.statusDisabled')
-                        : t('workspace.serviceAccounts.statusActive')}
-                    </Badge>
-                  </Flex>
-                  <Flex justify="end" style={{ width: 44 }}>
-                    <EntityRowActionMenu
-                      actions={[
-                        { icon: 'key', label: t('workspace.serviceAccounts.manageTokens'), onClick: () => setTokensFor(account) },
-                        { icon: 'switch_account', label: t('workspace.serviceAccounts.manageDelegations'), onClick: () => setDelegationsFor(account) },
-                        {
-                          icon: account.isDisabled ? 'play_arrow' : 'pause',
-                          label: account.isDisabled ? t('workspace.serviceAccounts.enable') : t('workspace.serviceAccounts.disable'),
-                          onClick: () => {
-                            if (account.isDisabled) void toggleDisabled(account);
-                            else setDisableTarget(account);
-                          },
-                        },
-                        { icon: 'delete', label: t('workspace.serviceAccounts.delete'), variant: 'danger', onClick: () => setDeleteTarget(account) },
-                      ]}
-                    />
-                  </Flex>
-                </Flex>
-              ))}
-            </Flex>
-          </Flex>
-        )}
-      </Flex>
+      {!isLoading && error ? (
+        <LoadFailed title={error} onRetry={() => void fetchAccounts()} />
+      ) : !isLoading && accounts.length === 0 ? (
+        <EntityEmptyState
+          icon="precision_manufacturing"
+          title={t('workspace.serviceAccounts.emptyTitle')}
+          description={t('workspace.serviceAccounts.emptyDescription')}
+          ctaLabel={t('workspace.serviceAccounts.newAccount')}
+          ctaIcon="add"
+          onCtaClick={() => setCreatePanelOpen(true)}
+        />
+      ) : (
+        <EntityTableFrame fit>
+          <EntityDataTable<ServiceAccount>
+            columns={columns}
+            data={accounts}
+            getItemId={(account) => account.id}
+            selectable={false}
+            isLoading={isLoading}
+            ariaLabel={t('workspace.serviceAccounts.title')}
+            renderRowActions={(account) => (
+              <EntityRowActionMenu
+                actions={[
+                  { icon: 'key', label: t('workspace.serviceAccounts.manageTokens'), onClick: () => setTokensFor(account) },
+                  { icon: 'switch_account', label: t('workspace.serviceAccounts.manageDelegations'), onClick: () => setDelegationsFor(account) },
+                  {
+                    icon: account.isDisabled ? 'play_arrow' : 'pause',
+                    label: account.isDisabled ? t('workspace.serviceAccounts.enable') : t('workspace.serviceAccounts.disable'),
+                    onClick: () => {
+                      if (account.isDisabled) void toggleDisabled(account);
+                      else setDisableTarget(account);
+                    },
+                  },
+                  { icon: 'delete', label: t('workspace.serviceAccounts.delete'), variant: 'danger', onClick: () => setDeleteTarget(account) },
+                ]}
+              />
+            )}
+          />
+        </EntityTableFrame>
+      )}
 
       <CreateServiceAccountPanel
         open={createPanelOpen}

@@ -4,7 +4,7 @@
  */
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
@@ -53,9 +53,9 @@ describe('preview surfaces hand a range-read PDF to the renderer', () => {
 it('phone: Download and Close grow themselves for fingers, so neither tap area lies over the other', () => {
   const stored = { ...file, blob: new Blob(['x']) };
   render(<Theme><FilePreviewMobile source="chat" file={stored} showDownload open onOpenChange={() => {}} /></Theme>);
-  const icon = (name: string) => document.querySelector(`button[title="${name}"]`);
   for (const name of ['Download', 'Close']) {
-    expect(icon(name)?.classList.contains('touch-size')).toBe(true);
-    expect(icon(name)?.classList.contains('touch-hit')).toBe(false);
+    const button = screen.getByRole('button', { name });
+    expect(button.classList.contains('touch-size')).toBe(true);
+    expect(button.classList.contains('touch-hit')).toBe(false);
   }
 });

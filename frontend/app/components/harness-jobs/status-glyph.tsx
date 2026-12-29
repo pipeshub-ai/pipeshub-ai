@@ -12,13 +12,13 @@ import type { JobStatus } from '@/lib/harness-jobs/job-status';
 export function StatusGlyph({ status, size = 12 }: { status: JobStatus; size?: number }) {
   switch (status) {
     case 'done':
-      return <MaterialIcon name="check" size={size} color="var(--gray-11)" />;
+      return <MaterialIcon name="check" size={size} color="var(--text-secondary)" />;
     case 'stopped':
-      return <MaterialIcon name="stop_circle" size={size} color="var(--gray-11)" />;
+      return <MaterialIcon name="stop_circle" size={size} color="var(--text-secondary)" />;
     case 'couldntFinish':
       return <MaterialIcon name="error" size={size} color="var(--red-11)" />;
     case 'upNext':
-      return <MaterialIcon name="schedule" size={size} color="var(--gray-11)" />;
+      return <MaterialIcon name="schedule" size={size} color="var(--text-secondary)" />;
     default:
       return (
         <span aria-hidden="true" data-glyph="spinner" style={{ display: 'inline-flex', width: size, height: size }}>
@@ -61,7 +61,7 @@ export function StatusBadge({ status }: { status: JobStatus }) {
         borderRadius: '50%',
         boxSizing: 'border-box',
         border: '2px solid var(--color-background)',
-        background: kind === 'done' ? 'var(--accent-9)' : 'var(--gray-3)',
+        background: kind === 'done' ? 'var(--accent-9)' : 'var(--fill-muted)',
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -72,7 +72,7 @@ export function StatusBadge({ status }: { status: JobStatus }) {
       ) : kind === 'failed' ? (
         <MaterialIcon name="priority_high" size={10} color="var(--red-11)" />
       ) : kind === 'stopped' ? (
-        <MaterialIcon name="stop" size={10} color="var(--gray-11)" variant="filled" />
+        <MaterialIcon name="stop" size={10} color="var(--text-secondary)" variant="filled" />
       ) : (
         <Spinner size="1" style={{ width: 10, height: 10 }} />
       )}

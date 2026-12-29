@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useMemo, useRef, useState } from 'react';
-import { Badge, Box, Button, Checkbox, Flex, Link, Text } from '@radix-ui/themes';
+import { Box, Checkbox, Flex, Link, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { maskedReason, previewPayload, safeText, sourceHref } from '../../approval-preview';
@@ -173,7 +175,7 @@ export function ChildAttribution({ approval }: { approval: Pick<PendingApproval,
   const { t } = useTranslation();
   return (
     <Flex align="center" gap="1" data-testid="child-attribution">
-      <MaterialIcon name="account_tree" size={14} color="var(--gray-11)" />
+      <MaterialIcon name="account_tree" size={14} color="var(--text-secondary)" />
       <Text size="1" color="gray">
         {childAttribution(t, approval)}
       </Text>
@@ -199,7 +201,7 @@ export function PausedLine() {
 
 /** The active card's frame: a warm outline, so the one call to action reads at a glance. */
 export const activeCardStyle = (active: boolean): React.CSSProperties =>
-  active ? { boxShadow: '0 0 0 2px var(--amber-7)', backgroundColor: 'var(--color-panel-solid)' } : { backgroundColor: 'var(--olive-2)' };
+  active ? { boxShadow: '0 0 0 2px var(--amber-7)', backgroundColor: 'var(--color-panel-solid)' } : { backgroundColor: 'var(--surface-subtle)' };
 
 /**
  * The approval card's frame, the legacy tool-approval card's (`ToolApprovalCard`): while it waits, an amber border and
@@ -215,9 +217,6 @@ export const approvalFrameStyle = (open: boolean): React.CSSProperties => ({
 /** The heading the active card focuses: a soft accent ring, not the browser's black box. */
 // Focus is moved to a card's heading so a screen reader reads the card; the heading is no control, so it draws no ring.
 export const HEADING_FOCUS: React.CSSProperties = { outline: 'none' };
-
-/** Buttons a person taps: 44 px (frontend guide), the primary one full width on a phone. */
-export const TARGET: React.CSSProperties = { minHeight: 44 };
 
 /** "What will be sent", as labelled values for every rule: never the raw JSON (UXINT-3). */
 export function WhatWillBeSent({ args }: { args: string }) {
@@ -235,7 +234,7 @@ export function WhatWillBeSent({ args }: { args: string }) {
         style={{
           padding: 'var(--space-2)',
           borderRadius: 'var(--radius-2)',
-          backgroundColor: 'var(--olive-3)',
+          backgroundColor: 'var(--fill-muted)',
           maxHeight: '320px',
           overflow: 'auto',
         }}
@@ -459,7 +458,7 @@ export function ApprovalCard({
   const outcome =
     approval.status === 'approved'
       ? {
-          color: 'green' as const,
+          tone: 'success' as const,
           label: edited
             ? t('approvalCard.edit.approvedWithChanges')
             : approval.scope === 'conversation'
@@ -467,11 +466,11 @@ export function ApprovalCard({
               : t('approvalCard.approved'),
         }
       : approval.status === 'denied'
-        ? { color: 'red' as const, label: t('approvalCard.denied') }
+        ? { tone: 'danger' as const, label: t('approvalCard.denied') }
         : approval.status === 'expired'
-          ? { color: 'gray' as const, label: t('approvalCard.expired') }
+          ? { tone: 'neutral' as const, label: t('approvalCard.expired') }
           : approval.status === 'closed'
-            ? { color: 'gray' as const, label: t('approvalCard.closed') }
+            ? { tone: 'neutral' as const, label: t('approvalCard.closed') }
             : null;
   const tool = interactionAction(t, approval);
   // WP-63: a clone shows what it brings, not its arguments; the upload hold is decided for this run only.
@@ -534,11 +533,11 @@ export function ApprovalCard({
               width: 32,
               height: 32,
               borderRadius: 'var(--radius-3)',
-              backgroundColor: open ? 'var(--amber-a4)' : 'var(--gray-a3)',
+              backgroundColor: open ? 'var(--amber-a4)' : 'var(--fill-ghost-hover)',
               flexShrink: 0,
             }}
           >
-            <MaterialIcon name="pending_actions" size={18} color={open ? 'var(--amber-11)' : 'var(--gray-11)'} />
+            <MaterialIcon name="pending_actions" size={18} color={open ? 'var(--amber-11)' : 'var(--text-secondary)'} />
           </Flex>
           <Box style={{ flex: 1, minWidth: 0 }}>
             <Flex align="center" gap="2" wrap="wrap">
@@ -555,12 +554,12 @@ export function ApprovalCard({
                 <MarkedText text={title} />
               </Text>
               {undoable ? (
-                <Badge size="1" variant="soft" color="red" data-testid="approval-cant-undo">
+                <Badge tone="danger" data-testid="approval-cant-undo">
                   {t('chat.toolApproval.cantBeUndone')}
                 </Badge>
               ) : null}
               {outcome ? (
-                <Badge color={outcome.color} variant="soft">
+                <Badge tone={outcome.tone}>
                   {outcome.label}
                 </Badge>
               ) : null}
@@ -682,9 +681,8 @@ export function ApprovalCard({
             <Flex gap="2" wrap="wrap" direction={isMobile ? 'column' : 'row'} style={isMobile ? { alignSelf: 'stretch' } : undefined}>
               {canApprove ? (
                 <Button
-                  size="2"
+                  intent={undoable ? 'danger' : 'primary'}
                   className="touch-size"
-                  color={undoable ? 'red' : undefined}
                   disabled={sending}
                   onClick={() => decide('approved')}
                   // The name starts with the words on the button, so a voice user can say what they see (F5, WCAG 2.5.3).
@@ -695,7 +693,6 @@ export function ApprovalCard({
               ) : blocked !== undefined ? (
                 // 8f: shown, not hidden, so the person sees why the action can't run here; Deny stays beside it.
                 <Button
-                  size="2"
                   className="touch-size"
                   disabled
                   aria-describedby={blockedId}
@@ -707,9 +704,8 @@ export function ApprovalCard({
               ) : null}
               {offerConversation ? (
                 <Button
-                  size="2"
+                  intent="accent"
                   className="touch-size"
-                  variant="soft"
                   disabled={sending}
                   onClick={() => onDecide?.('approved', 'conversation')}
                   aria-label={
@@ -723,9 +719,8 @@ export function ApprovalCard({
               ) : null}
               {offerEdit && canApprove ? (
                 <Button
-                  size="2"
+                  intent="accent"
                   className="touch-size"
-                  variant="soft"
                   disabled={sending}
                   onClick={() => setEditing(true)}
                   aria-label={t('approvalCard.edit.editLabel', { tool })}
@@ -736,10 +731,8 @@ export function ApprovalCard({
               ) : null}
               {canDeny ? (
                 <Button
-                  size="2"
+                  intent="secondary"
                   className="touch-size"
-                  variant="soft"
-                  color="gray"
                   disabled={sending}
                   onClick={() => setDenying(true)}
                   aria-label={t('approvalCard.flow.denyLabel', { tool })}

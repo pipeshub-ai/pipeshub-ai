@@ -27,7 +27,7 @@ export function KbPaginationFooter({
   const limit = Math.max(1, pagination.limit);
   const page = Math.floor(((pagination.startIndex ?? 1) - 1) / limit) + 1;
   return (
-    <div style={{ position: 'relative', zIndex: 16, flexShrink: 0 }}>
+    <div style={{ position: 'relative', zIndex: 'var(--z-sticky)', flexShrink: 0 }}>
       <PaginationFooter
         pagination={{
           page,

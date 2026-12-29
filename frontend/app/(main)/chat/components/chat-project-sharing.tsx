@@ -25,7 +25,7 @@ export function ChatProjectSharing({ conversationId }: { conversationId: string 
   if (access === 'loading') return null;
   if (access === 'unknown') {
     return (
-      <Text as="p" role="status" size="1" style={{ color: 'var(--slate-11)' }}>
+      <Text as="p" role="status" size="1" style={{ color: 'var(--text-secondary)' }}>
         {t('chat.projects.chatAccess.loadFailed')}
       </Text>
     );
@@ -65,7 +65,7 @@ export function ChatProjectSharing({ conversationId }: { conversationId: string 
         background: 'var(--olive-2)',
       }}
     >
-      <Text as="label" id={labelId} size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+      <Text as="label" id={labelId} size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
         {projectName
           ? t('chat.projects.chatAccess.label', { project: projectName })
           : t('chat.projects.chatAccess.labelUnnamed')}
@@ -83,7 +83,7 @@ export function ChatProjectSharing({ conversationId }: { conversationId: string 
           <Select.Item value="project">{t('chat.projects.chatAccess.project')}</Select.Item>
         </Select.Content>
       </Select.Root>
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {value === 'project' ? t('chat.projects.chatAccess.projectHint') : t('chat.projects.chatAccess.privateHint')}
       </Text>
     </Flex>

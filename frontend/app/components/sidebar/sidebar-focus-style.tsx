@@ -21,6 +21,9 @@ const SIDEBAR_FOCUS_CSS = `
   outline: 2px solid var(--focus-ring);
   outline-offset: -1px;
 }
+.${SIDEBAR_ROW_TINT_CLASS} {
+  background-color: transparent;
+}
 @media (hover: hover) {
   .${SIDEBAR_ROW_TINT_CLASS}:hover {
     background-color: var(--surface-subtle);

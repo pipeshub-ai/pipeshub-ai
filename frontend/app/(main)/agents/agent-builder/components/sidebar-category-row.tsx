@@ -2,7 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Text, IconButton, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Text, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
 import { ConnectorIcon } from '@/app/components/ui';
@@ -185,11 +186,8 @@ export function SidebarCategoryRow(props: {
         className="agent-builder-sidebar-category-row"
       >
         <IconButton
+          icon={isExpanded ? 'expand_more' : 'chevron_right'}
           type="button"
-          size="1"
-          variant="ghost"
-          color="gray"
-          className="touch-hit"
           aria-expanded={isExpanded}
           aria-label={isExpanded ? t('agentBuilder.collapse') : t('agentBuilder.expand')}
           onClick={(e) => {
@@ -197,15 +195,7 @@ export function SidebarCategoryRow(props: {
             onToggle();
           }}
           onPointerDown={(e) => e.stopPropagation()}
-          // A ghost button's negative margin pulled it 4px from the row's edge and left 8px above and below.
-          style={{ flexShrink: 0, margin: 0 }}
-        >
-          <MaterialIcon
-            name={isExpanded ? 'expand_more' : 'chevron_right'}
-            size={16}
-            color="var(--slate-11)"
-          />
-        </IconButton>
+        />
 
         <Flex align="center" gap="1" flexGrow="1" flexShrink="1" style={{ flex: 1, minWidth: 0 }}>
           <Flex
@@ -246,36 +236,24 @@ export function SidebarCategoryRow(props: {
                 fallbackSrc={groupIconFallbackSrc}
               />
             ) : groupMaterialIcon ? (
-              <MaterialIcon name={groupMaterialIcon} size={18} color="var(--slate-11)" style={{ flexShrink: 0 }} />
+              <MaterialIcon name={groupMaterialIcon} size={18} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
             ) : (
-              <MaterialIcon name="extension" size={18} color="var(--slate-11)" style={{ flexShrink: 0 }} />
+              <MaterialIcon name="extension" size={18} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
             )}
             <Tooltip content={groupLabel}>
-              <Text size="2" weight="medium" style={{ ...ellipsisLabel, color: 'var(--slate-12)' }}>
+              <Text size="2" weight="medium" style={{ ...ellipsisLabel, color: 'var(--text-primary)' }}>
                 {groupLabel}
               </Text>
             </Tooltip>
-            <Text
-              size="1"
-              style={{
-                flexShrink: 0,
-                color: 'var(--slate-11)',
-                background: 'var(--olive-3)',
-                padding: '2px 6px',
-                borderRadius: 'var(--radius-1)',
-                fontWeight: 500,
-              }}
-            >
-              {itemCount}
-            </Text>
+            <span className="agent-builder-section-count">{itemCount}</span>
             {toolsetStatus === 'authenticated' && statusTooltip ? (
               <StatusGlyphTooltip label={statusTooltip}>
-                <MaterialIcon name="check_circle" size={18} color="var(--accent-11)" />
+                <MaterialIcon name="check_circle" size={16} color="var(--accent-11)" />
               </StatusGlyphTooltip>
             ) : null}
             {needsAuthGlyphOnly ? (
               <StatusGlyphTooltip label={statusTooltip!}>
-                <MaterialIcon name="open_in_new" size={18} color="var(--amber-11)" />
+                <MaterialIcon name="open_in_new" size={16} color="var(--amber-11)" />
               </StatusGlyphTooltip>
             ) : null}
           </Flex>
@@ -292,17 +270,13 @@ export function SidebarCategoryRow(props: {
                   <Tooltip content={configureTooltip || statusTooltip || t('agentBuilder.authenticateShort')}>
                     <IconButton
                       type="button"
-                      size="1"
-                      variant="ghost"
-                      color="gray"
-                      className="touch-hit"
                       onClick={(e) => {
                         e.stopPropagation();
                         openInNewHandler();
                       }}
                       aria-label={configureTooltip || statusTooltip || t('agentBuilder.authenticateShort')}
                     >
-                      <MaterialIcon name="open_in_new" size={18} color="var(--amber-11)" />
+                      <MaterialIcon name="open_in_new" size={16} color="var(--amber-11)" />
                     </IconButton>
                   </Tooltip>
                 </Box>
@@ -322,14 +296,10 @@ export function SidebarCategoryRow(props: {
                   >
                     <IconButton
                       type="button"
-                      size="1"
-                      variant="ghost"
-                      color="gray"
                       disabled
                       aria-label={configureDisabledTooltip || t('agentBuilder.authenticateShort')}
-                      style={{ cursor: 'not-allowed', opacity: 0.55 }}
                     >
-                      <MaterialIcon name="open_in_new" size={18} color="var(--slate-11)" />
+                      <MaterialIcon name="open_in_new" size={16} color="var(--text-secondary)" />
                     </IconButton>
                   </Tooltip>
                 </Box>
@@ -344,10 +314,6 @@ export function SidebarCategoryRow(props: {
                 <Tooltip content={configureTooltip || t('agentBuilder.configureShort')}>
                   <IconButton
                     type="button"
-                    size="1"
-                    variant="ghost"
-                    color="gray"
-                    className="touch-hit"
                     onClick={(e) => {
                       e.stopPropagation();
                       gearHandler();
@@ -356,7 +322,7 @@ export function SidebarCategoryRow(props: {
                   >
                     <MaterialIcon
                       name={configureUseKeyIcon ? 'vpn_key' : 'settings'}
-                      size={18}
+                      size={16}
                       color={configureGlyphColor}
                     />
                   </IconButton>
@@ -373,17 +339,13 @@ export function SidebarCategoryRow(props: {
                 >
                   <IconButton
                     type="button"
-                    size="1"
-                    variant="ghost"
-                    color="gray"
                     disabled
                     aria-label={configureDisabledTooltip || t('agentBuilder.configureShort')}
-                    style={{ cursor: 'not-allowed', opacity: 0.55 }}
                   >
                     <MaterialIcon
                       name={configureUseKeyIcon ? 'vpn_key' : 'settings'}
-                      size={18}
-                      color="var(--slate-11)"
+                      size={16}
+                      color="var(--text-secondary)"
                     />
                   </IconButton>
                 </Tooltip>
@@ -394,7 +356,7 @@ export function SidebarCategoryRow(props: {
       </Flex>
       {badge}
       <Fold open={isExpanded}>
-        <Box pl="3" pr="1" pt="1" style={{ borderLeft: '1px solid var(--olive-4)', marginLeft: 18 }}>
+        <Box pl="3" pr="1" pt="1" style={{ borderLeft: '1px solid var(--border-default)', marginLeft: 18 }}>
           {children}
         </Box>
       </Fold>

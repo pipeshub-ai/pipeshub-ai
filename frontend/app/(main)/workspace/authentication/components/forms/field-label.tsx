@@ -11,7 +11,7 @@ interface FieldLabelProps {
 
 export function FieldLabel({ label, labelSuffix, required }: FieldLabelProps) {
   return (
-    <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+    <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
       {label}
       {required && (
         <Text as="span" style={{ color: 'var(--red-11)' }}>
@@ -19,7 +19,7 @@ export function FieldLabel({ label, labelSuffix, required }: FieldLabelProps) {
         </Text>
       )}
       {labelSuffix && (
-        <Text as="span" size="1" style={{ color: 'var(--slate-11)', fontWeight: 400 }}>
+        <Text as="span" size="1" style={{ color: 'var(--text-secondary)', fontWeight: 400 }}>
           {' '}{labelSuffix}
         </Text>
       )}

@@ -1,7 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Badge, Box, Button, Callout, Flex, Heading, IconButton, Kbd, SegmentedControl, Spinner, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Heading, SegmentedControl, Spinner } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { Notice } from '@/app/components/ui/notice';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -10,6 +15,7 @@ import { DataExplorerApi } from '../api';
 import { ExplorerController, splitId } from '../controller';
 import type { EdgeCount, ExplorerSession, ExplorerStatus, SearchFilter, SessionReason, ViewMode } from '../types';
 import { CollectionsSidebar } from './collections-sidebar';
+import { PanelRail } from './fold-button';
 import { GraphCanvas, type CanvasApi } from './graph-canvas';
 import { Inspector } from './inspector';
 import { QueryBar } from './query-bar';
@@ -66,13 +72,15 @@ export function DataExplorer() {
   const canvas = useRef<CanvasApi | null>(null);
   const entry = useRef(params.get('node'));
 
-  useEffect(() => {
+  const loadStatus = useCallback(() => {
     let live = true;
+    setStatusFailed(false);
     DataExplorerApi.status()
       .then((s) => live && setStatus(s))
       .catch(() => live && setStatusFailed(true));
     return () => { live = false; };
   }, []);
+  useEffect(loadStatus, [loadStatus]);
 
   useEffect(() => {
     // A narrow screen opens panels over the graph on demand; a wide one restores what the person last chose.
@@ -179,10 +187,12 @@ export function DataExplorer() {
   if (statusFailed || status === null) {
     return (
       <Flex align="center" justify="center" style={{ height: '100%', padding: 'var(--space-5)' }}>
-        <Callout.Root color={status === null ? 'gray' : 'red'}>
-          <Callout.Icon><MaterialIcon name="info" size={16} /></Callout.Icon>
-          <Callout.Text>{t(status === null ? 'dataExplorer.gate.offBody' : 'dataExplorer.errors.unavailable')}</Callout.Text>
-        </Callout.Root>
+        <EmptyState
+          icon={<MaterialIcon name={status === null ? 'account_tree' : 'cloud_off'} size={40} color="var(--text-secondary)" />}
+          title={t(status === null ? 'dataExplorer.gate.offTitle' : 'dataExplorer.errors.unavailable')}
+          description={status === null ? t('dataExplorer.gate.offBody') : undefined}
+          action={statusFailed ? <Button intent="secondary" icon="refresh" onClick={loadStatus}>{t('common.retry')}</Button> : undefined}
+        />
       </Flex>
     );
   }
@@ -199,14 +209,12 @@ export function DataExplorer() {
       <Flex align="center" justify="between" gap="3" px="4" py="2" wrap="wrap" style={{ borderBottom: '1px solid var(--gray-a4)' }}>
         <Flex align="center" gap="2">
           {narrow ? (
-            <IconButton variant="ghost" color="gray" onClick={() => setShowSidebar((v) => !v)} aria-label={t('dataExplorer.sidebar.title')}>
-              <MaterialIcon name="menu" size={18} />
-            </IconButton>
+            <IconButton size="md" icon="menu" onClick={() => setShowSidebar((v) => !v)} aria-label={t('dataExplorer.sidebar.title')} />
           ) : null}
           <MaterialIcon name="account_tree" size={20} color="var(--accent-11)" />
           <Heading as="h1" size="4">{t('dataExplorer.title')}</Heading>
-          <Badge color="gray" variant="soft">{t('dataExplorer.readOnly')}</Badge>
-          <Badge color="amber" variant="soft">{t(`dataExplorer.reasons.${session.reason}`)}</Badge>
+          <Badge>{t('dataExplorer.readOnly')}</Badge>
+          <Badge tone="warning">{t(`dataExplorer.reasons.${session.reason}`)}</Badge>
         </Flex>
         <Flex align="center" gap="2">
           <SessionTimer expiresAt={session.expiresAt} onExpire={() => endSession('expired')} onEnd={() => endSession('ended')} />
@@ -218,8 +226,8 @@ export function DataExplorer() {
         <QueryBar schema={snap.schema} collection={collection} busy={busy} compact={narrow} seenFields={snap.seenFields} onCollection={setCollection} onSearch={runSearch} />
         <Flex align="center" gap="2" wrap="wrap">
           {snap.search?.cursor ? (
-            <Button size="2" variant="soft" onClick={() => void controller.searchMore()} disabled={busy}>
-              <MaterialIcon name="playlist_add" size={16} />{t('dataExplorer.query.loadMore')}
+            <Button intent="accent" icon="playlist_add" onClick={() => void controller.searchMore()} disabled={busy}>
+              {t('dataExplorer.query.loadMore')}
             </Button>
           ) : null}
           <SegmentedControl.Root size="2" value={view} onValueChange={(v) => setView(v as ViewMode)}>
@@ -227,21 +235,19 @@ export function DataExplorer() {
             <SegmentedControl.Item value="table">{t('dataExplorer.views.table')}</SegmentedControl.Item>
             <SegmentedControl.Item value="raw">{t('dataExplorer.views.raw')}</SegmentedControl.Item>
           </SegmentedControl.Root>
-          <IconButton size="2" variant="soft" color="gray" onClick={() => controller.clear()} aria-label={t('dataExplorer.clear')} title={t('dataExplorer.clear')}>
-            <MaterialIcon name="delete_sweep" size={18} />
-          </IconButton>
+          <IconButton intent="secondary" size="md" icon="delete_sweep" tooltip onClick={() => controller.clear()} aria-label={t('dataExplorer.clear')} />
         </Flex>
       </Flex>
 
       {snap.failure || snap.full ? (
         <Box px="4" pt="2">
-          <Callout.Root color={snap.full ? 'amber' : snap.failure === 'rateLimited' || snap.failure === 'tooSlow' ? 'amber' : 'red'} size="1" role="alert">
-            <Callout.Icon><MaterialIcon name="warning" size={16} /></Callout.Icon>
-            <Flex align="center" justify="between" gap="3" style={{ width: '100%' }}>
-              <Callout.Text>{snap.full ? t('dataExplorer.errors.full') : t(`dataExplorer.errors.${snap.failure}`)}</Callout.Text>
-              <Button size="1" variant="ghost" onClick={() => controller.dismissFailure()}>{t('dataExplorer.dismiss')}</Button>
-            </Flex>
-          </Callout.Root>
+          <Notice
+            role="alert"
+            tone={snap.full || snap.failure === 'rateLimited' || snap.failure === 'tooSlow' ? 'warning' : 'danger'}
+            action={<Button intent="quiet" size="sm" onClick={() => controller.dismissFailure()}>{t('dataExplorer.dismiss')}</Button>}
+          >
+            {snap.full ? t('dataExplorer.errors.full') : t(`dataExplorer.errors.${snap.failure}`)}
+          </Notice>
         </Box>
       ) : null}
 
@@ -262,7 +268,7 @@ export function DataExplorer() {
             />
           </Box>
         ) : !narrow ? (
-          <Rail side="left" label={t('dataExplorer.panels.showCollections')} onOpen={() => togglePanel('left')} />
+          <PanelRail side="left" label={t('dataExplorer.panels.showCollections')} onOpen={() => togglePanel('left')} />
         ) : null}
 
         <Box style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
@@ -318,30 +324,10 @@ export function DataExplorer() {
             />
           </Box>
         ) : !narrow ? (
-          <Rail side="right" label={t('dataExplorer.panels.showDetails')} onOpen={() => togglePanel('right')}
+          <PanelRail side="right" label={t('dataExplorer.panels.showDetails')} onOpen={() => togglePanel('right')}
                 marked={Boolean(snap.selected || snap.selectedEdge)} />
         ) : null}
       </Flex>
-    </Flex>
-  );
-}
-
-/**
- * What is left of a folded panel: a thin strip at the edge that opens it again. The details strip shows a dot while
- * something is selected, so a selection made with the panel folded is not missed.
- */
-function Rail({ side, label, marked, onOpen }: { side: 'left' | 'right'; label: string; marked?: boolean; onOpen: () => void }) {
-  return (
-    <Flex direction="column" align="center" gap="2" py="2" style={{
-      width: 40, flexShrink: 0, background: 'var(--color-panel-solid)',
-      [side === 'left' ? 'borderRight' : 'borderLeft']: '1px solid var(--gray-a4)',
-    }}>
-      <Tooltip content={<>{label} <Kbd>{side === 'left' ? '[' : ']'}</Kbd></>} side={side === 'left' ? 'right' : 'left'}>
-        <IconButton size="2" variant="ghost" color="gray" aria-label={label} onClick={onOpen}>
-          <MaterialIcon name={side === 'left' ? 'left_panel_open' : 'right_panel_open'} size={18} />
-        </IconButton>
-      </Tooltip>
-      {marked ? <span aria-hidden style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--accent-9)' }} /> : null}
     </Flex>
   );
 }

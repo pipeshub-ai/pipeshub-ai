@@ -1,7 +1,9 @@
 'use client';
 
 import { useEffect, useMemo, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
-import { Badge, Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ICON_SIZE_DEFAULT, KbdChip } from '@/app/components/sidebar';
 import { SIDEBAR_ROW_TINT_CLASS } from '@/app/components/sidebar/sidebar-focus-style';
@@ -64,7 +66,7 @@ function BetaNavLabel({ text }: { text: string }) {
       >
         {text}
       </span>
-      <Badge size="1" color="amber" variant="soft" style={{ flexShrink: 0 }}>
+      <Badge tone="warning" style={{ flexShrink: 0 }}>
         {t('nav.beta', { defaultValue: 'Beta' })}
       </Badge>
     </Flex>
@@ -151,10 +153,8 @@ function NavRow({ icon, label, href, onClick, accent = false, selected = false, 
     };
     return (
       <Button
+        intent={accent ? 'link' : 'quiet'}
         asChild
-        variant="ghost"
-        color={accent ? undefined : 'gray'}
-        size="2"
         className={SIDEBAR_ROW_TINT_CLASS}
         style={style}
       >
@@ -168,10 +168,8 @@ function NavRow({ icon, label, href, onClick, accent = false, selected = false, 
   }
   return (
     <Button
+      intent={accent ? 'link' : 'quiet'}
       type="button"
-      variant="ghost"
-      color={accent ? undefined : 'gray'}
-      size="2"
       className={SIDEBAR_ROW_TINT_CLASS}
       onClick={onClick}
       aria-current={selected ? 'page' : undefined}

@@ -50,12 +50,12 @@ export function SharedAvatarStack({
             borderRadius: '50%',
             overflow: 'hidden',
             flexShrink: 0,
-            border: '1px solid var(--slate-5)',
+            border: '1px solid var(--border-strong)',
             backgroundColor: member.type === 'team' ? 'var(--accent-6)' : undefined,
           }}
         >
           {member.type === 'team' ? (
-            <MaterialIcon name="group" size={size * 0.65} color="var(--slate-12)" />
+            <MaterialIcon name="group" size={size * 0.65} color="var(--text-primary)" />
           ) : (
             <Avatar
               size="1"

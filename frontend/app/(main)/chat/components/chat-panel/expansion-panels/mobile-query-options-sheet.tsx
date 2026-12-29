@@ -213,7 +213,7 @@ function RootPanel({ queryMode, onNavigate, isAgentChat, isProjectChat, showFilt
     <Flex direction="column" gap="5">
       {/* Manage section */}
       <Flex direction="column" gap="3">
-        <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
+        <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
           {t('chat.manage', { defaultValue: 'Manage' })}
         </Text>
         <Flex direction="column" gap="2">
@@ -286,7 +286,6 @@ interface ManageRowProps {
 }
 
 function ManageRow({ icon, label, subtitle, onClick, disabled, testId }: ManageRowProps) {
-  const [isHovered, setIsHovered] = useState(false);
   return (
     <Flex
       align="center"
@@ -301,34 +300,32 @@ function ManageRow({ icon, label, subtitle, onClick, disabled, testId }: ManageR
         e.preventDefault();
         onClick?.();
       }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      className="hover-fill"
       style={{
         padding: 'var(--space-3) var(--space-4)',
         minHeight: 44,
         boxSizing: 'border-box',
-        borderRadius: 'var(--radius-1)',
-        border: '1px solid var(--olive-3)',
-        backgroundColor: isHovered && !disabled ? 'var(--olive-3)' : 'var(--olive-2)',
+        borderRadius: 'var(--radius-2)',
+        border: '1px solid var(--border-subtle)',
+        backgroundColor: 'var(--surface-subtle)',
         cursor: disabled ? 'default' : 'pointer',
         opacity: disabled ? 0.5 : 1,
-        transition: 'background-color 0.12s ease',
       }}
     >
       <Flex align="center" gap="3">
-        <MaterialIcon name={icon} size={ICON_SIZES.PRIMARY} color="var(--gray-11)" />
+        <MaterialIcon name={icon} size={ICON_SIZES.PRIMARY} color="var(--text-secondary)" />
         <Flex direction="column" gap="0">
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {label}
           </Text>
           {subtitle && (
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {subtitle}
             </Text>
           )}
         </Flex>
       </Flex>
-      <MaterialIcon name="chevron_right" size={ICON_SIZES.PRIMARY} color="var(--gray-11)" />
+      <MaterialIcon name="chevron_right" size={ICON_SIZES.PRIMARY} color="var(--text-secondary)" />
     </Flex>
   );
 }

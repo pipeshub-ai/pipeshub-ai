@@ -49,7 +49,7 @@ export function stepTargetText(step: ToolStepFacts): string | null {
   return step.action === 'webSearch' ? `“${step.target}”` : step.target;
 }
 
-const MUTED: React.CSSProperties = { color: 'var(--slate-11)', fontWeight: 400 };
+const MUTED: React.CSSProperties = { color: 'var(--text-secondary)', fontWeight: 400 };
 const CODE: React.CSSProperties = { fontFamily: 'monospace', fontSize: '0.95em' };
 
 /** The page a step read, as a link that opens it in a new tab; a click on it never toggles the row it sits in. */

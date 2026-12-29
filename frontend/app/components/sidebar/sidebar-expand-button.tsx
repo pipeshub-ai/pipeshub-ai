@@ -3,7 +3,8 @@
 import { forwardRef, useEffect, useLayoutEffect, useMemo } from 'react';
 import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Box, IconButton, Tooltip } from '@radix-ui/themes';
+import { Box, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useSidebarWidthStore } from '@/lib/store/sidebar-width-store';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
@@ -73,9 +74,6 @@ export const OpenSidebarButton = forwardRef<HTMLButtonElement>(function OpenSide
     <IconButton
       ref={ref}
       className="touch-hit"
-      variant="ghost"
-      color="gray"
-      size="1"
       onClick={open}
       aria-label={label}
       aria-haspopup="dialog"
@@ -163,9 +161,6 @@ export function SidebarExpandButton({ placement = 'absolute' }: SidebarExpandBut
       <IconButton
         data-sidebar-toggle="show"
         className="touch-hit"
-        variant="ghost"
-        color="gray"
-        size="1"
         aria-label={t('sidebar.show')}
         onClick={() => {
           setNavCollapsed(false);
@@ -180,7 +175,7 @@ export function SidebarExpandButton({ placement = 'absolute' }: SidebarExpandBut
 
   if (placement === 'inline') return button;
   if (placement === 'shell') {
-    return <Box style={{ position: 'fixed', ...FLOATING_POSITION, zIndex: 100 }}>{button}</Box>;
+    return <Box style={{ position: 'fixed', ...FLOATING_POSITION, zIndex: 'var(--z-panel)' }}>{button}</Box>;
   }
-  return <Box style={{ position: 'absolute', ...FLOATING_POSITION, zIndex: 25 }}>{button}</Box>;
+  return <Box style={{ position: 'absolute', ...FLOATING_POSITION, zIndex: 'var(--z-float)' }}>{button}</Box>;
 }

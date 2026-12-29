@@ -1,9 +1,13 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Heading, Tabs, Text } from '@radix-ui/themes';
+import { Box, Flex, Tabs } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Notice } from '@/app/components/ui/notice';
 import { useFeatureFlagGuard } from '@/lib/hooks/use-feature-flag-guard';
 import { selectAgentHarnessPaused, selectScheduledRunsEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
@@ -11,7 +15,7 @@ import { LoadState } from '../../ai-accounts/components/load-state';
 import { ApprovalsDirectory } from '../../approvals/directory';
 import { SettingsSection } from '../../components/settings-section';
 import { SettingsPageContainer } from '../../components/settings-page-container';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SettingsPageHeader } from '../../components/settings-page-header';
 import { SchedulesOrgTab } from '@/config';
 import { useSchedulesStore } from '../store';
 import type { Schedule, ScheduleScope } from '../types';
@@ -35,11 +39,12 @@ function ScheduleList({ scope, onEdit }: { scope: ScheduleScope; onEdit: (schedu
     <LoadState load={load} unavailableKey="schedules.unavailable" onRetry={() => void reload(scope)}>
       {(schedules) =>
         schedules.length === 0 ? (
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {t('schedules.empty')}
-          </Text>
+          <EmptyState
+            icon={<MaterialIcon name="schedule" size={32} color="var(--text-tertiary)" />}
+            title={t('schedules.empty')}
+          />
         ) : (
-          <Flex direction="column" gap="3">
+          <Flex direction="column" gap="2">
             {schedules.map((schedule) => (
               <ScheduleRow
                 key={schedule.id}
@@ -86,28 +91,6 @@ export function SchedulesPage() {
       .catch(() => setAgents([]));
   }, [creating]);
 
-  const header = useMemo(
-    () => (
-      <Box style={{ marginBottom: 'var(--space-6)' }}>
-        <Flex align="center" gap="2">
-          <Heading as="h1" size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-            {t('schedules.title')}
-          </Heading>
-          <BetaBadge />
-        </Flex>
-        <Text size="2" as="p" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)' }}>
-          {t('schedules.subtitle')}
-        </Text>
-        {paused && (
-          <Text size="2" as="p" role="note" data-testid="schedules-paused" style={{ color: 'var(--amber-11)', marginTop: 'var(--space-2)' }}>
-            {t('schedules.harnessPaused')}
-          </Text>
-        )}
-      </Box>
-    ),
-    [t, paused],
-  );
-
   if (!ready) return null;
 
   const mine = (
@@ -115,8 +98,7 @@ export function SchedulesPage() {
       title={t('schedules.mineTitle')}
       description={t('schedules.mineDescription')}
       rightAction={
-        <Button type="button" data-tour="new-schedule" onClick={() => setDrawer({})}>
-          <MaterialIcon name="add" size={16} />
+        <Button icon="add" type="button" data-tour="new-schedule" onClick={() => setDrawer({})}>
           {t('schedules.new')}
         </Button>
       }
@@ -128,7 +110,12 @@ export function SchedulesPage() {
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
       <SettingsPageContainer>
-        {header}
+        <SettingsPageHeader title={t('schedules.title')} badge={<BetaBadge />} subtitle={t('schedules.subtitle')} />
+        {paused && (
+          <Notice tone="warning" role="note" mb="5" data-testid="schedules-paused">
+            {t('schedules.harnessPaused')}
+          </Notice>
+        )}
         {isAdmin && SchedulesOrgTab !== null ? (
           <Tabs.Root defaultValue="mine">
             <AnimatedTabsList aria-label={t('schedules.title')}>

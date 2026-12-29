@@ -1,7 +1,11 @@
 'use client';
 
 import { useEffect, useState, useRef } from 'react';
-import { Badge, Button, Flex, Heading, Text } from '@radix-ui/themes';
+import { Flex, Heading, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { DetailList, DetailRow } from '@/app/components/data-display/detail-list';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import {
@@ -107,7 +111,7 @@ export function DetailPanel(props: DetailPanelProps) {
             })}
           </ol>
         ) : null}
-        <Button size="2" variant="soft" highContrast onClick={onClosePath} style={{ alignSelf: 'flex-start' }}>
+        <Button intent="accent" onClick={onClosePath} style={{ alignSelf: 'flex-start' }}>
           {t('graph.path.back')}
         </Button>
       </Flex>
@@ -132,8 +136,8 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
     const confidence = edge.confidence === 'EXTRACTED' || edge.confidence === 'INFERRED' ? edge.confidence : 'none';
     const where = from.file ? `${from.file}${edge.line ? `:${edge.line}` : ''}` : null;
     const end = (id: NodeId) => (
-      <Button size="2" variant="soft" color="gray" highContrast onClick={() => onSelect?.(id)} style={{ justifyContent: 'flex-start', maxWidth: '100%' }}>
-        {kindWord(t, model.nodes[id]) ? <Badge color="gray">{kindWord(t, model.nodes[id])}</Badge> : null}
+      <Button intent="secondary" onClick={() => onSelect?.(id)} style={{ justifyContent: 'flex-start', maxWidth: '100%' }}>
+        {kindWord(t, model.nodes[id]) ? <Badge>{kindWord(t, model.nodes[id])}</Badge> : null}
         <Text truncate>{names[id]}</Text>
       </Button>
     );
@@ -150,18 +154,13 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
           {end(edge.to)}
         </Flex>
         {/* How a link was found, and where in a file, are about code. */}
-        {knowledge ? null : <dl style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: '6px 12px', margin: 0 }}>
-          <Text as="span" size="2" color="gray">{t('graph.edge.title')}</Text>
-          <Text as="span" size="2">{t(familyLabelKey(family))}</Text>
-          <Text as="span" size="2" color="gray">{t('graph.edge.found')}</Text>
-          <Text as="span" size="2">{t(`graph.confidence.${confidence}`)}</Text>
-          {where ? (
-            <>
-              <Text as="span" size="2" color="gray">{t('graph.edge.where')}</Text>
-              <Text as="span" size="1" style={{ fontFamily: 'var(--code-font-family)', overflowWrap: 'anywhere' }}>{where}</Text>
-            </>
-          ) : null}
-        </dl>}
+        {knowledge ? null : (
+          <DetailList>
+            <DetailRow label={t('graph.edge.title')} value={t(familyLabelKey(family))} />
+            <DetailRow label={t('graph.edge.found')} value={t(`graph.confidence.${confidence}`)} />
+            {where ? <DetailRow label={t('graph.edge.where')} value={<Text size="1" style={{ fontFamily: 'var(--code-font-family)' }}>{where}</Text>} /> : null}
+          </DetailList>
+        )}
         {edge.confidence === 'INFERRED' ? <Text size="1" color="gray">{t('graph.edge.inferredNote')}</Text> : null}
         {readLines && from.recordId && edge.line ? (
           <Flex direction="column" gap="1">
@@ -174,14 +173,22 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
   }
 
   const node = selection ? model.nodes[selection] : undefined;
-  if (!node) return <Text size="2" color="gray">{selectionGone ? t('graph.ui.selectionGone') : t('graph.ui.nothingSelected')}</Text>;
+  if (!node) {
+    return (
+      <EmptyState
+        icon={<MaterialIcon name={selectionGone ? 'visibility_off' : 'touch_app'} size={28} color="var(--text-secondary)" />}
+        title={selectionGone ? t('graph.ui.selectionGone') : t('graph.ui.nothingSelected')}
+      />
+    );
+  }
+  const previewable = Boolean(onPreview && previewableRecord(node));
   const groups = groupsOf(model, node.id).sort(
     (a, b) => SIDES.indexOf(a.side) - SIDES.indexOf(b.side) || FAMILIES.indexOf(a.family) - FAMILIES.indexOf(b.family),
   );
   return (
     <Flex direction="column" gap="3" aria-label={t('graph.ui.details')} role="region">
       <Flex direction="column" gap="1">
-        {kindWord(t, node) ? <Badge color="gray" highContrast style={{ alignSelf: 'flex-start' }}>{kindWord(t, node)}</Badge> : null}
+        {kindWord(t, node) ? <Badge style={{ alignSelf: 'flex-start' }}>{kindWord(t, node)}</Badge> : null}
         <Heading size="4" as="h2" style={{ overflowWrap: 'anywhere' }}>{names[node.id]}</Heading>
         {node.file ? (
           <Text size="1" color="gray" style={{ fontFamily: 'var(--code-font-family)', overflowWrap: 'anywhere' }}>
@@ -191,24 +198,23 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
         ) : null}
       </Flex>
       <Flex gap="2" wrap="wrap">
-        {onPreview && previewableRecord(node) ? (
-          <Button size="2" highContrast onClick={() => onPreview(node.id)}>
-            <MaterialIcon name="visibility" size={14} />
+        {previewable ? (
+          <Button icon="visibility" onClick={() => onPreview?.(node.id)}>
             {t('filePreview.preview')}
           </Button>
         ) : null}
         {node.id !== focus ? (
-          <Button size="2" highContrast title={t('graph.ui.openHint')} onClick={() => onOpen(node.id)}>
+          <Button intent={previewable ? 'secondary' : 'primary'} title={t('graph.ui.openHint')} onClick={() => onOpen(node.id)}>
             {t('graph.ui.open')}
           </Button>
         ) : null}
         {!model.expanded[node.id] ? (
-          <Button size="2" variant="soft" highContrast title={t('graph.ui.expandHint')} onClick={() => onExpand(node.id)}>
+          <Button intent="secondary" title={t('graph.ui.expandHint')} onClick={() => onExpand(node.id)}>
             {t('graph.ui.expand')}
           </Button>
         ) : null}
         {onWhy ? (
-          <Button size="2" variant="soft" onClick={() => {
+          <Button intent="secondary" onClick={() => {
             setWhy(null);
             whyFor.current = node.id;
             const keep = (steps: Awaited<ReturnType<typeof onWhy>> | null) => { if (whyFor.current === node.id) setWhy(steps); };
@@ -218,17 +224,17 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
           </Button>
         ) : null}
         {onStartPath && !path && !pathFrom ? (
-          <Button size="2" variant="soft" color="gray" highContrast title={t('graph.path.startHint')} onClick={() => onStartPath(node.id)}>
+          <Button intent="secondary" title={t('graph.path.startHint')} onClick={() => onStartPath(node.id)}>
             {t('graph.path.start')}
           </Button>
         ) : null}
         {onPathTo && pathFrom && pathFrom !== node.id ? (
-          <Button size="2" highContrast onClick={() => onPathTo(node.id)}>
+          <Button onClick={() => onPathTo(node.id)}>
             {t('graph.path.toHere')}
           </Button>
         ) : null}
       </Flex>
-      {why ? <Text size="2">{why.map((step) => step.label || step.kind || t('graph.knowledge.step', { defaultValue: 'Step' })).join(' → ')}</Text> : null}
+      {why ? <Text size="2" className="enter-fade">{why.map((step) => step.label || step.kind || t('graph.knowledge.step', { defaultValue: 'Step' })).join(' → ')}</Text> : null}
       {groups.length ? (
         <Flex direction="column" gap="1">
           <Text size="2" weight="medium" color="gray">{t(knowledge ? 'graph.knowledge.links' : 'graph.ui.relationships')}</Text>
@@ -240,7 +246,7 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
               <>
                 {line(FAMILY_HUE[g.family])}
                 <Text size="2" style={{ flex: 1, textAlign: 'start' }}>{knowledge ? t(`graph.knowledge.group.${g.side}`) : t(groupTitleKey(g.family, g.side))}</Text>
-                <Text size="2" weight="medium" style={{ fontVariantNumeric: 'tabular-nums' }}>{count}</Text>
+                <Text size="2" weight="medium" className="figures">{count}</Text>
               </>
             );
             return (
@@ -249,13 +255,12 @@ function Details({ model, selection, edgeSelection = null, focus = null, onOpen,
                 {knowledge ? (
                   <Flex align="center" gap="2" px="2" style={{ flex: 1 }}>{row}</Flex>
                 ) : (
-                  <Button size="2" variant="ghost" color="gray" highContrast onClick={() => onOnly?.(node.id, g.side, g.family)} style={{ flex: 1, justifyContent: 'flex-start' }}>
+                  <Button intent="quiet" onClick={() => onOnly?.(node.id, g.side, g.family)} style={{ flex: 1, justifyContent: 'flex-start' }}>
                     {row}
                   </Button>
                 )}
                 {g.more ? (
-                  <Button size="1" variant="soft" color="gray" highContrast title={g.exact ? t('graph.ui.moreCount', { n: fmt(Math.max(0, g.total - g.members.length)) }) : undefined} onClick={() => onShowMore(key)}>
-                    <MaterialIcon name="unfold_more" size={14} />
+                  <Button intent="secondary" size="sm" icon="unfold_more" title={g.exact ? t('graph.ui.moreCount', { n: fmt(Math.max(0, g.total - g.members.length)) }) : undefined} onClick={() => onShowMore(key)}>
                     {t('graph.ui.loadMore', { defaultValue: 'Load more' })}
                   </Button>
                 ) : null}

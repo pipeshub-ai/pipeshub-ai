@@ -1,6 +1,7 @@
 'use client';
 
-import { Button, Text } from '@radix-ui/themes';
+import { Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -39,9 +40,8 @@ export function SourcesButton({
   const names = connectors.map((c) => getConnectorConfig(c).label).join(', ');
   return (
     <Button
-      size="1"
-      variant="ghost"
-      color="gray"
+      intent="quiet"
+      size="sm"
       data-testid="answer-sources"
       // With no sources, the word alone names it.
       aria-label={connectors.length > 0 ? t('chat.answerPanel.sourcesLabel', { names }) : undefined}
@@ -54,8 +54,6 @@ export function SourcesButton({
       style={{
         paddingInline: 'calc(var(--space-1) * 1.5)',
         gap: 'var(--space-2)',
-        borderRadius: 'var(--radius-2)',
-        cursor: 'pointer',
       }}
     >
       {connectors.length > 0 ? (

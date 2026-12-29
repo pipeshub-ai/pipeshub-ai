@@ -4,7 +4,8 @@ import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button
 import React, { useState, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Flex, Box, Text, TextField, Button } from '@radix-ui/themes';
+import { Flex, Box, Text, TextField } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { WorkspaceRightPanel } from '../../components/workspace-right-panel';
@@ -68,11 +69,11 @@ interface FieldLabelProps {
 function FieldLabel({ label, hint }: FieldLabelProps) {
   return (
     <Box style={{ marginBottom: 6 }}>
-      <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+      <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
         {label}
       </Text>
       {hint && (
-        <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2 }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)', display: 'block', marginTop: 2 }}>
           {hint}
         </Text>
       )}
@@ -212,13 +213,12 @@ export function SmtpConfigurePanel({
   // ── Doc button ──────────────────────────────────────────
   const docButton = (
     <Button
-      variant="outline"
-      color="gray"
-      size="1"
+      intent="secondary"
+      size="sm"
       onClick={() => window.open('https://docs.pipeshub.com/smtp', '_blank')}
-      style={{ cursor: 'pointer', gap: 'var(--space-1)' }}
+      style={{ gap: 'var(--space-1)' }}
     >
-      <span className="material-icons-outlined" style={{ fontSize: 14 }}>open_in_new</span>
+      <span className="material-icons-outlined" style={{ fontSize: 'var(--font-size-2)' }}>open_in_new</span>
       <Text size="1">{t('workspace.bots.documentation')}</Text>
     </Button>
   );
@@ -260,7 +260,7 @@ export function SmtpConfigurePanel({
           >
             <Box
               style={{
-                background: 'var(--olive-a3)',
+                background: 'var(--fill-ghost-hover)',
                 borderRadius: 'var(--radius-1)',
                 padding: 8,
                 flexShrink: 0,
@@ -271,7 +271,7 @@ export function SmtpConfigurePanel({
             >
               <MaterialIcon name="info" size={16} color="var(--accent-11)" />
             </Box>
-            <Text size="1" style={{ color: 'var(--slate-11)', lineHeight: '18px' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: '18px' }}>
               {t('workspace.mail.infoBanner')}
             </Text>
           </Flex>
@@ -281,7 +281,7 @@ export function SmtpConfigurePanel({
         <Box
           style={{
             background: 'var(--olive-a2)',
-            border: '1px solid var(--olive-3)',
+            border: '1px solid var(--border-subtle)',
             borderRadius: 'var(--radius-2)',
             padding: 'var(--space-4)',
           }}
@@ -309,7 +309,7 @@ export function SmtpConfigurePanel({
                 color={errors.host ? 'red' : undefined}
               >
                 <TextField.Slot>
-                  <MaterialIcon name="dns" size={16} color="var(--slate-11)" />
+                  <MaterialIcon name="dns" size={16} color="var(--text-secondary)" />
                 </TextField.Slot>
               </TextField.Root>
               {errors.host && (
@@ -333,7 +333,7 @@ export function SmtpConfigurePanel({
                 color={errors.port ? 'red' : undefined}
               >
                 <TextField.Slot>
-                  <MaterialIcon name="cell_tower" size={16} color="var(--slate-11)" />
+                  <MaterialIcon name="cell_tower" size={16} color="var(--text-secondary)" />
                 </TextField.Slot>
               </TextField.Root>
               {errors.port && (
@@ -357,7 +357,7 @@ export function SmtpConfigurePanel({
                 color={errors.fromEmail ? 'red' : undefined}
               >
                 <TextField.Slot>
-                  <MaterialIcon name="mail" size={16} color="var(--slate-11)" />
+                  <MaterialIcon name="mail" size={16} color="var(--text-secondary)" />
                 </TextField.Slot>
               </TextField.Root>
               {errors.fromEmail && (
@@ -379,7 +379,7 @@ export function SmtpConfigurePanel({
                 onChange={handleChange('username')}
               >
                 <TextField.Slot>
-                  <MaterialIcon name="manage_accounts" size={16} color="var(--slate-11)" />
+                  <MaterialIcon name="manage_accounts" size={16} color="var(--text-secondary)" />
                 </TextField.Slot>
               </TextField.Root>
             </Box>
@@ -397,7 +397,7 @@ export function SmtpConfigurePanel({
                 onChange={handleChange('password')}
               >
                 <TextField.Slot>
-                  <MaterialIcon name="lock" size={16} color="var(--slate-11)" />
+                  <MaterialIcon name="lock" size={16} color="var(--text-secondary)" />
                 </TextField.Slot>
                 <TextField.Slot side="right">
                   <PasswordRevealButton shown={showPassword} onToggle={() => setShowPassword((v) => !v)} />

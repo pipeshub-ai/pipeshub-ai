@@ -60,11 +60,11 @@ export function OnboardingHeader({
               }}
             />
             <Flex direction="column" gap="0">
-              <Text size="2" weight="medium" style={{ color: 'var(--gray-12)', lineHeight: '1.3' }}>
+              <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', lineHeight: '1.3' }}>
                 {orgDisplayName}
               </Text>
               {orgSubtitle && (
-                <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: '1.3' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: '1.3' }}>
                   {orgSubtitle}
                 </Text>
               )}
@@ -87,12 +87,12 @@ export function OnboardingHeader({
             {!isMobile && (
             <Flex direction="column" align="end" gap="0">
               {userName && (
-                <Text size="2" weight="medium" style={{ color: 'var(--gray-12)', lineHeight: '1.3' }}>
+                <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', lineHeight: '1.3' }}>
                   {userName}
                 </Text>
               )}
               {userEmail && (
-                <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: '1.3' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: '1.3' }}>
                   {userEmail}
                 </Text>
               )}

@@ -8,6 +8,7 @@ import { indexingStatusLabel, permissionLabel } from '@/app/(main)/record/utils/
 import { formatDate } from '@/lib/utils/formatters';
 import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { EmptyState } from '@/app/components/ui/empty-state';
 import { OpenInGraphLink } from './open-in-graph-link';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 
@@ -40,18 +41,7 @@ export function FileDetailsTab({ recordDetails }: FileDetailsTabProps) {
   const { t } = useTranslation();
   if (!recordDetails) {
     return (
-      <Flex
-        align="center"
-        justify="center"
-        style={{
-          height: '100%',
-          padding: 'var(--space-6)',
-        }}
-      >
-        <Text size="2" style={{ color: 'var(--olive-a11)' }}>
-          {t('filePreview.noDetails')}
-        </Text>
-      </Flex>
+      <EmptyState title={t('filePreview.noDetails')} />
     );
   }
 
@@ -86,10 +76,9 @@ export function FileDetailsTab({ recordDetails }: FileDetailsTabProps) {
     >
       {/* Metadata Section */}
       <Flex direction="column" gap="2">
-        <Text size="3" weight="medium" style={{ color: 'var(--olive-12)' }}>
+        <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('filePreview.metadata')}
         </Text>
-        
         <DetailList>
           {record.origin !== 'UPLOAD' && !record.hideWeburl && (
             <LinkRow label={t('filePreview.webUrl')} href={record.webUrl || record.fileRecord?.webUrl} />

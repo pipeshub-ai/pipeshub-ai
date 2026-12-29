@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Box, Button } from '@radix-ui/themes';
+import { Box } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import type { ActivityStream } from '../../types';
 import { useFollowTail } from './use-follow-tail';
@@ -80,7 +81,7 @@ export function TerminalOutput({ lines, label, maxHeight = 280 }: TerminalOutput
           backgroundColor: TERMINAL_COLORS.surface,
           color: TERMINAL_COLORS.text,
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-          fontSize: 12,
+          fontSize: 'var(--font-size-1)',
           lineHeight: `${ROW_HEIGHT_PX}px`,
           borderRadius: 'var(--radius-2)',
           outlineOffset: 2,
@@ -106,8 +107,7 @@ export function TerminalOutput({ lines, label, maxHeight = 280 }: TerminalOutput
       </div>
       {hasNew && !following ? (
         <Button
-          size="1"
-          variant="solid"
+          size="sm"
           onClick={jumpToLatest}
           style={{ position: 'absolute', right: 'var(--space-2)', bottom: 'var(--space-2)' }}
         >

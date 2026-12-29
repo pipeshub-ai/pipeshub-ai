@@ -10,11 +10,11 @@ import {
 } from '../utils/connector-progress';
 
 const TONE: Record<ProgressTone, { icon: string; color: string }> = {
-  ok: { icon: 'check_circle', color: 'var(--jade-11)' },
+  ok: { icon: 'check_circle', color: 'var(--green-11)' },
   busy: { icon: 'sync', color: 'var(--accent-11)' },
   warn: { icon: 'warning', color: 'var(--amber-11)' },
   error: { icon: 'error', color: 'var(--red-11)' },
-  off: { icon: 'pause_circle', color: 'var(--gray-11)' },
+  off: { icon: 'pause_circle', color: 'var(--text-secondary)' },
 };
 
 /** A connector's state in one line, with a bar only when there is a real total. */
@@ -32,7 +32,7 @@ export function ConnectorProgressLine({
     <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
       <Flex align="center" gap="2" style={{ minWidth: 0 }} role="status" aria-live="polite">
         <MaterialIcon name={tone.icon} size={16} color={tone.color} />
-        <Text size="2" style={{ color: 'var(--gray-12)', minWidth: 0 }}>
+        <Text size="2" style={{ color: 'var(--text-primary)', minWidth: 0 }}>
           {line.text}
         </Text>
       </Flex>
@@ -42,7 +42,7 @@ export function ConnectorProgressLine({
             width: '100%',
             height: 4,
             borderRadius: 'var(--radius-full)',
-            backgroundColor: 'var(--gray-a3)',
+            backgroundColor: 'var(--fill-ghost-hover)',
             overflow: 'hidden',
           }}
           role="progressbar"
@@ -60,7 +60,7 @@ export function ConnectorProgressLine({
                 height: '100%',
                 borderRadius: 'var(--radius-full)',
                 backgroundColor: 'var(--accent-9)',
-                transition: 'width 300ms ease',
+                transition: 'width var(--motion-surface) var(--motion-ease)',
               }}
             />
           )}

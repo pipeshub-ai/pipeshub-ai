@@ -3,8 +3,7 @@
 import { useTranslation } from 'react-i18next';
 import React from 'react';
 import { DropdownMenu, Text, Flex, Box } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { Button } from '@/app/components/ui/button';
 import type { ShareRole } from './types';
 import { getShareRoleLabels } from './types';
 
@@ -51,7 +50,6 @@ export function RoleDropdownMenu({ role, onRoleChange, onRemove, isTeam = false,
   const isNoRoles = isTeam || !!noRolesInfo;
   const noRolesTitle = noRolesInfo?.title ?? t('shareSidebar.team');
   const noRolesDescription = noRolesInfo?.description ?? t('shareSidebar.teamsNoRoles');
-  const isMobile = useIsMobile();
   const triggerLabel = isNoRoles
     ? noRolesTitle
     : effectiveLabels[role]?.label ?? (typeof role === 'string' ? role : t('shareSidebar.roles.reader.label'));
@@ -59,36 +57,15 @@ export function RoleDropdownMenu({ role, onRoleChange, onRemove, isTeam = false,
   return (
     <DropdownMenu.Root onOpenChange={onOpenChange}>
       <DropdownMenu.Trigger>
-        <button
+        <Button
           type="button"
+          intent="secondary"
+          size="sm"
+          iconEnd="expand_more"
           {...(memberName && { 'aria-label': t('shareSidebar.roleOf', { role: triggerLabel, name: memberName }) })}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            // A finger needs 44 px on a phone; the desktop row stays compact.
-            height: isMobile ? 44 : 28,
-            padding: isMobile ? '0 12px' : '0 8px',
-            borderRadius: 'var(--radius-1)',
-            backgroundColor: 'var(--slate-a4)',
-            border: 'none',
-            cursor: 'pointer',
-            fontFamily: 'var(--default-font-family)',
-            fontSize: isMobile ? 13 : 11,
-            fontWeight: 400,
-            lineHeight: '14px',
-            letterSpacing: '0.02px',
-            color: 'var(--slate-11)',
-            flexShrink: 0,
-            userSelect: 'none',
-          }}
         >
           {triggerLabel}
-          {/* The icon's ligature text must not become part of the button's name. */}
-          <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-            <MaterialIcon name="expand_more" size={16} color="var(--slate-11)" />
-          </span>
-        </button>
+        </Button>
       </DropdownMenu.Trigger>
 
       <DropdownMenu.Content
@@ -104,17 +81,17 @@ export function RoleDropdownMenu({ role, onRoleChange, onRemove, isTeam = false,
           width: MENU_WIDTH,
           maxWidth: 'calc(100vw - 16px)',
           padding: 0,
-          backgroundColor: 'var(--olive-2)',
-          border: '1px solid var(--olive-3)',
-          zIndex: 9999,
+          backgroundColor: 'var(--surface-raised)',
+          // Above every layer the drawer opens over, under the toasts.
+          zIndex: 'calc(var(--z-toast) - 1)',
         }}
       >
         {isNoRoles ? (
           <Flex direction="column" style={{ padding: '10px 12px' }}>
-            <Text size="1" weight="medium" style={{ color: 'var(--slate-12)', fontSize: 14, lineHeight: '16px' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {noRolesTitle}
             </Text>
-            <Text size="1" style={{ color: 'var(--slate-11)', fontSize: 12, lineHeight: '16px' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {noRolesDescription}
             </Text>
           </Flex>
@@ -129,13 +106,13 @@ export function RoleDropdownMenu({ role, onRoleChange, onRemove, isTeam = false,
                 <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
                   {/* No fixed colors: the highlighted item switches text to its contrasting color. */}
                   <Text
-                    size="1"
+                    size="2"
                     weight={r === role ? 'medium' : 'regular'}
-                    style={{ color: 'var(--olive-12)', fontSize: 14, lineHeight: '16px' }}
+                    style={{ color: 'var(--text-primary)' }}
                   >
                     {effectiveLabels[r]?.label ?? r}
                   </Text>
-                  <Text size="1" style={{ color: 'var(--olive-11)', fontSize: 12, lineHeight: '15px', whiteSpace: 'normal' }}>
+                  <Text size="1" style={{ color: 'var(--text-secondary)', whiteSpace: 'normal' }}>
                     {effectiveLabels[r]?.description ?? ''}
                   </Text>
                 </Flex>
@@ -146,7 +123,7 @@ export function RoleDropdownMenu({ role, onRoleChange, onRemove, isTeam = false,
 
         {onRemove && (
           <>
-            <Box style={{ height: 1, backgroundColor: 'var(--olive-3)' }} />
+            <Box style={{ height: 1, backgroundColor: 'var(--fill-muted)' }} />
             <DropdownMenu.Item
               color="red"
               onSelect={onRemove}

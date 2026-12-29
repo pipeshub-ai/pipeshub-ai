@@ -1,10 +1,7 @@
 'use client';
 
 import React, { useEffect, useState, Suspense } from 'react';
-import { Flex } from '@radix-ui/themes';
-import { useAuthWideLayout } from '@/lib/hooks/use-breakpoint';
-import AuthHero from '../components/auth-hero';
-import FormPanel from '../components/form-panel';
+import AuthShell from '../components/auth-shell';
 import PasswordResetSuccess from '../components/password-reset-success';
 import PasswordResetFailure from '../components/password-reset-failure';
 import ChangePassword from '../forms/change-password';
@@ -23,7 +20,6 @@ import type { PasswordResetFailureVariant } from './types';
 // ─── Inner component ─────────────────────────────────────────────────────────
 
 function ResetPasswordContent() {
-  const splitLayout = useAuthWideLayout();
   const isHydrated = useAuthStore((s) => s.isHydrated);
 
   const [token, setToken] = useState<string | null>(null);
@@ -99,32 +95,22 @@ function ResetPasswordContent() {
   }
 
   return (
-    <Flex
-      direction={splitLayout ? 'row' : 'column'}
-      style={{
-        minHeight: '100dvh',
-        overflow: splitLayout ? 'hidden' : undefined,
-      }}
-    >
-      <AuthHero splitLayout={splitLayout} />
-
-      <FormPanel splitLayout={splitLayout}>
-        {success ? (
-          <PasswordResetSuccess joining={joining} />
-        ) : failureVariant ? (
-          <PasswordResetFailure variant={failureVariant} />
-        ) : (
-          <ChangePassword
-            token={token!}
-            user={user}
-            disabled={false}
-            onSuccess={handleSuccess}
-            onInvalidToken={() => setTokenInvalidated(true)}
-            joining={joining}
-          />
-        )}
-      </FormPanel>
-    </Flex>
+    <AuthShell>
+      {success ? (
+        <PasswordResetSuccess joining={joining} />
+      ) : failureVariant ? (
+        <PasswordResetFailure variant={failureVariant} />
+      ) : (
+        <ChangePassword
+          token={token!}
+          user={user}
+          disabled={false}
+          onSuccess={handleSuccess}
+          onInvalidToken={() => setTokenInvalidated(true)}
+          joining={joining}
+        />
+      )}
+    </AuthShell>
   );
 }
 

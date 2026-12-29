@@ -4,9 +4,13 @@ import { WebSearchSkeleton } from '@/app/(main)/workspace/components/settings-sk
 import { useTranslation } from 'react-i18next';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { Box, Callout, Flex, Text, Heading, Button, IconButton, Switch } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { SettingsSaveBar } from '../components/settings-save-bar';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { ProviderInUse } from './components/provider-in-use';
+import { SwitchRow } from '@/app/(main)/workspace/components/settings-row';
+import { SettingsPageHeader } from '@/app/(main)/workspace/components/settings-page-header';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { Button } from '@/app/components/ui/button';
 import { ConfirmationDialog } from '../components/confirmation-dialog';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
@@ -342,214 +346,115 @@ export default function WebSearchPage() {
     <ServiceGate services={['query']}>
     <Box style={{ height: '100%', overflowY: 'auto', position: 'relative' }}>
       <SettingsPageContainer>
-        {/* ── Page header ── */}
-        <Flex align="start" justify="between" wrap="wrap" gap="3" style={{ marginBottom: 'var(--space-6)' }}>
-          <Box style={{ flex: '1 1 240px', minWidth: 0 }}>
-            <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('workspace.webSearch.heading')}
-            </Heading>
-            <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
-             {t('workspace.webSearch.subtitle')}
-            </Text>
-          </Box>
+        <SettingsPageHeader
+          title={t('workspace.webSearch.heading')}
+          subtitle={t('workspace.webSearch.subtitle')}
+          actions={
+            <Button
+              intent="secondary"
+              icon="open_in_new"
+              onClick={() => window.open('https://docs.pipeshub.com/workspace/web-search', '_blank')}
+            >
+              {t('workspace.bots.documentation')}
+            </Button>
+          }
+        />
 
-          <Button
-            variant="outline"
-            color="gray"
-            size="2"
-            onClick={() =>
-              window.open('https://docs.pipeshub.com/workspace/web-search', '_blank')
-            }
-            style={{ cursor: 'pointer', flexShrink: 0, gap: 6 }}
-          >
-            <span className="material-icons-outlined" style={{ fontSize: 15 }}>
-              open_in_new
-            </span>
-            {t('workspace.bots.documentation')}
-          </Button>
-        </Flex>
-
-        {/* ── Enable toggle: off keeps every configured provider ── */}
-        <Flex
-          align="center"
-          gap="3"
-          style={{
-            border: '1px solid var(--olive-3)',
-            borderRadius: 'var(--radius-1)',
-            background: 'var(--olive-2)',
-            padding: '14px 16px',
-            marginBottom: 'var(--space-4)',
-          }}
-        >
-          <Box style={{ flex: 1, minWidth: 0 }}>
-            <Text as="label" htmlFor="web-search-enabled" size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-              {t('workspace.webSearch.enabledTitle')}
-            </Text>
-            <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}>
-              {t('workspace.webSearch.enabledDescription')}
-            </Text>
-          </Box>
-          <Flex align="center" style={{ flexShrink: 0, minHeight: 44 }}>
-            <Switch
-              id="web-search-enabled"
-              color="jade"
-              size="2"
+        <Flex direction="column" gap="5">
+          <SettingsSection>
+            <SwitchRow
+              label={t('workspace.webSearch.enabledTitle')}
+              description={t('workspace.webSearch.enabledDescription')}
               checked={enabled}
               disabled={isTogglingEnabled || inherited || !imageSettings.hasLoaded}
-              onCheckedChange={handleEnabledToggle}
+              onChange={handleEnabledToggle}
             />
-          </Flex>
-        </Flex>
+          </SettingsSection>
 
-        {!enabled && (
-          <Callout.Root color="amber" size="1" role="status" style={{ marginBottom: 'var(--space-4)' }}>
-            <Callout.Icon>
-              <MaterialIcon name="info" size={16} color="var(--amber-11)" />
-            </Callout.Icon>
-            <Callout.Text>
-              <Text weight="medium">{t('workspace.webSearch.disabledNotice.title')}</Text>{' '}
+          {!enabled && (
+            <Notice tone="warning" icon="info" role="status" title={t('workspace.webSearch.disabledNotice.title')}>
               {t('workspace.webSearch.disabledNotice.description')}
-            </Callout.Text>
-          </Callout.Root>
-        )}
-
-        {enabled && isSetUp === false && (
-          <Callout.Root color="amber" size="1" role="status" style={{ marginBottom: 'var(--space-4)' }}>
-            <Callout.Icon>
-              <MaterialIcon name="info" size={16} color="var(--amber-11)" />
-            </Callout.Icon>
-            <Callout.Text>
-              <Text weight="medium">{t('workspace.webSearch.notSetUp.title')}</Text>{' '}
-              {t('workspace.webSearch.notSetUp.description')}
-            </Callout.Text>
-          </Callout.Root>
-        )}
-
-        {/* ── Providers section ── */}
-        <Flex
-          direction="column"
-          style={{
-            border: '1px solid var(--olive-3)',
-            borderRadius: 'var(--radius-1)',
-            background: 'var(--olive-2)',
-            marginBottom: 'var(--space-5)',
-            // Off keeps the providers but they are not used: show them as inactive.
-            opacity: enabled ? 1 : 0.55,
-          }}
-        >
-          <Flex
-            align="center"
-            justify="between"
-            style={{ padding: '14px 16px' }}
-          >
-            <Box>
-              <Text size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                {t('workspace.webSearch.providersHeading')}
-              </Text>
-              <Text
-                size="1"
-                style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
-              >
-                {t('workspace.webSearch.providersSubtitle')}
-              </Text>
-            </Box>
-          </Flex>
-           <Box px="4">
-                      <Box style={{ height: 1, background: 'var(--olive-3)' }} />
-                    </Box>
-
-          {isLoading ? (
-            <Flex align="center" justify="center" style={{ padding: '40px 0' }}>
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                {t('workspace.webSearch.loading')}
-              </Text>
-            </Flex>
-          ) : loadFailed ? (
-            <Box style={{ padding: '12px 14px' }}>
-              <Callout.Root color="red" size="1" role="alert">
-                <Callout.Icon>
-                  <MaterialIcon name="error_outline" size={16} color="var(--red-11)" />
-                </Callout.Icon>
-                <Callout.Text>
-                  {t('workspace.webSearch.loadError')}{' '}
-                  <Button variant="ghost" size="1" onClick={() => loadData()} style={{ cursor: 'pointer' }}>
-                    {t('action.tryAgain')}
-                  </Button>
-                </Callout.Text>
-              </Callout.Root>
-            </Box>
-          ) : (
-            <Flex direction="column" gap="2" style={{ padding: '12px 14px' }}>
-              {WEB_SEARCH_PROVIDER_META.map((meta) => {
-                const configured = providerMap.get(meta.type) ?? null;
-                const isDefault = defaultProviderType === meta.type;
-                return (
-                  <WebSearchProviderRow
-                    key={meta.type}
-                    meta={meta}
-                    configured={configured}
-                    isDefault={isDefault}
-                    isSettingDefault={settingDefaultType === meta.type}
-                    anyActionInProgress={anyActionInProgress}
-                    inherited={inherited ?? false}
-                    onSetDefault={() => handleSetDefault(meta.type)}
-                    onConfigure={handleConfigure}
-                    onDelete={() => configured && handleRowDelete(configured)}
-                  />
-                );
-              })}
-            </Flex>
+            </Notice>
           )}
-        </Flex>
 
-        {/* ── Images section ── */}
-        <Flex
-          direction="column"
-          style={{
-            border: '1px solid var(--olive-3)',
-            borderRadius: 'var(--radius-1)',
-            background: 'var(--olive-2)',
-            marginBottom: 'var(--space-5)',
-          }}
-        >
-          <Box style={{ padding: '14px 16px' }}>
-            <Text size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-              {t('workspace.webSearch.imageSettingsTitle')}
-            </Text>
-            <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}>
-              {t('workspace.webSearch.imageSettingsDescription')}
-            </Text>
-          </Box>
-          <Box px="4">
-            <Box style={{ height: 1, background: 'var(--olive-3)' }} />
-          </Box>
-          <Box style={{ padding: '12px 14px' }}>
-            {!isLoading && !imageSettings.hasLoaded && (
-              <Callout.Root color="amber" size="1" role="status" style={{ marginBottom: 'var(--space-3)' }}>
-                <Callout.Icon>
-                  <MaterialIcon name="info" size={16} color="var(--amber-11)" />
-                </Callout.Icon>
-                <Callout.Text>
-                  {t('workspace.webSearch.imageSettingsUnavailable')}{' '}
-                  <Button variant="ghost" size="1" onClick={() => loadData(false)} style={{ cursor: 'pointer' }}>
+          {enabled && isSetUp === false && (
+            <Notice tone="warning" icon="info" role="status" title={t('workspace.webSearch.notSetUp.title')}>
+              {t('workspace.webSearch.notSetUp.description')}
+            </Notice>
+          )}
+
+          <SettingsSection
+            title={t('workspace.webSearch.providersHeading')}
+            description={t('workspace.webSearch.providersSubtitle')}
+          >
+            {loadFailed ? (
+              <Notice
+                tone="danger"
+                role="alert"
+                action={
+                  <Button intent="secondary" size="sm" onClick={() => loadData()}>
                     {t('action.tryAgain')}
                   </Button>
-                </Callout.Text>
-              </Callout.Root>
+                }
+              >
+                {t('workspace.webSearch.loadError')}
+              </Notice>
+            ) : (
+              // Off keeps the providers but they are not used: show them as inactive.
+              <Flex className="enter-fade" direction="column" gap="2" style={{ opacity: enabled ? 1 : 0.55 }}>
+                {WEB_SEARCH_PROVIDER_META.map((meta) => {
+                  const configured = providerMap.get(meta.type) ?? null;
+                  const isDefault = defaultProviderType === meta.type;
+                  return (
+                    <WebSearchProviderRow
+                      key={meta.type}
+                      meta={meta}
+                      configured={configured}
+                      isDefault={isDefault}
+                      isSettingDefault={settingDefaultType === meta.type}
+                      anyActionInProgress={anyActionInProgress}
+                      inherited={inherited ?? false}
+                      onSetDefault={() => handleSetDefault(meta.type)}
+                      onConfigure={handleConfigure}
+                      onDelete={() => configured && handleRowDelete(configured)}
+                    />
+                  );
+                })}
+              </Flex>
+            )}
+          </SettingsSection>
+
+          <SettingsSection
+            title={t('workspace.webSearch.imageSettingsTitle')}
+            description={t('workspace.webSearch.imageSettingsDescription')}
+            gap="4"
+          >
+            {!imageSettings.hasLoaded && (
+              <Notice
+                tone="warning"
+                icon="info"
+                role="status"
+                action={
+                  <Button intent="secondary" size="sm" onClick={() => loadData(false)}>
+                    {t('action.tryAgain')}
+                  </Button>
+                }
+              >
+                {t('workspace.webSearch.imageSettingsUnavailable')}
+              </Notice>
             )}
             <SendImagesRow
               enabled={settings.includeImages}
               maxImages={settings.maxImages}
               onToggle={handleSendImagesToggle}
               onMaxImagesCommit={handleMaxImagesCommit}
-              disabled={isLoading || imageSettings.isSaving || inherited || !imageSettings.hasLoaded}
+              disabled={imageSettings.isSaving || inherited || !imageSettings.hasLoaded}
             />
-          </Box>
-        </Flex>
+          </SettingsSection>
 
+        </Flex>
       </SettingsPageContainer>
 
-      {/* ── Configure side panel ── */}
       <ConfigurePanel
         open={panelOpen}
         provider={panelProvider}
@@ -561,7 +466,6 @@ export default function WebSearchPage() {
         onDeleteSuccess={handleConfigureDeleteSuccess}
       />
 
-      {/* ── Row-level delete confirmation ── */}
       <ConfirmationDialog
         open={!!deleteTarget}
         onOpenChange={(open) => {
@@ -586,44 +490,13 @@ export default function WebSearchPage() {
         message={
           <Flex direction="column" gap="2">
             {isCheckingUsage && (
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                 Checking agent usage…
               </Text>
             )}
-            {!isCheckingUsage && deleteUsageAgents.length > 0 && (
-              <Flex
-                direction="column"
-                gap="1"
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: 'var(--radius-2)',
-                  border: '1px solid var(--red-5)',
-                  backgroundColor: 'var(--red-2)',
-                }}
-              >
-                <Text size="1" weight="medium" style={{ color: 'var(--red-11)' }}>
-                  This provider is currently used by {deleteUsageAgents.length}{' '}
-                  {deleteUsageAgents.length === 1 ? 'agent' : 'agents'}:
-                </Text>
-                <Flex direction="column" gap="1" style={{ paddingLeft: 4 }}>
-                  {deleteUsageAgents.map((agent) => (
-                    <Text key={agent._key} size="1" style={{ color: 'var(--slate-12)' }}>
-                      • <Text weight="medium" size="1">{agent.name}</Text>
-                      {agent.creatorName && (
-                        <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                          {' '}(created by {agent.creatorName})
-                        </Text>
-                      )}
-                    </Text>
-                  ))}
-                </Flex>
-                <Text size="1" style={{ color: 'var(--red-11)', marginTop: 2 }}>
-                  Please remove the web search configuration from these agents before deleting this provider.
-                </Text>
-              </Flex>
-            )}
+            {!isCheckingUsage && deleteUsageAgents.length > 0 && <ProviderInUse agents={deleteUsageAgents} />}
             {!isCheckingUsage && deleteUsageAgents.length === 0 && (
-              <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+              <Text size="2" style={{ color: 'var(--text-primary)' }}>
                 {deleteTarget?.isDefault
                   ? 'This provider is currently the default. Deleting it makes the next search provider you added the default. With none left, web search is turned off for everyone.'
                   : 'This will permanently remove the provider configuration. You can reconfigure it later.'}

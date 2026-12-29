@@ -137,14 +137,14 @@ describe('the Agents index row menu and delete (from the agents sidebar)', () =>
     expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['View agent']);
   });
 
-  // Main's agents sidebar gave its ⋯ `touch-hit` (#4479), as every other row's ⋯ has it: the row opens the chat,
-  // so a near miss on a phone would open the agent instead of its menu.
+  // The row opens the chat, so a near miss on a phone would open the agent instead of its menu: the shared button
+  // widens its own tap area (`.rt-BaseButton::before` under `pointer: coarse` in design-system.css).
   it('grows the ⋯ tap area to 44px on touch screens', async () => {
     agentsApi.getAgents.mockResolvedValue(page([listRecord()]));
     await renderIndex();
 
     const trigger = within(rowOf('Sales helper')).getByRole('button', { name: 'Actions for Sales helper' });
-    expect(trigger.classList.contains('touch-hit')).toBe(true);
+    expect(trigger.classList.contains('rt-BaseButton')).toBe(true);
   });
 
   it('shows no menu on an agent the person can only chat with', async () => {

@@ -2,8 +2,10 @@
 
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Text, Theme } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Text, Theme } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { keepHeldQuestion } from '@/app/(main)/chat/utils/queued-send';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { useSetupRequiredStore, type HeldQuestion, type SetupKind } from '@/lib/store/setup-required-store';
@@ -77,30 +79,21 @@ export function SetupRequiredCard({
       : heldLine || t(`setupRequired.${kind}.body`);
 
   const node = (
-    <Box
+    <Card
+      padding="sm"
       role="status"
+      className="enter-fade"
       style={{
         ...(floating
-          // Above the side panels (9201), where some refused actions are started; below toasts.
-          ? { position: 'fixed', bottom: 'var(--space-5)', left: '50%', transform: 'translateX(-50%)', zIndex: 9300 }
+          // Above the side panels, where some refused actions are started; below toasts.
+          ? { position: 'fixed', bottom: 'var(--space-5)', left: '50%', transform: 'translateX(-50%)', zIndex: 'calc(var(--z-toast) - 1)' }
           : { marginBottom: 'var(--space-2)' }),
         width: floating ? 'min(720px, calc(100vw - var(--space-6)))' : '100%',
-        boxSizing: 'border-box',
-        padding: 'var(--space-3)',
-        background: 'var(--color-panel-solid)',
-        border: '1px solid var(--olive-6)',
-        borderRadius: 'var(--radius-3)',
         boxShadow: 'var(--shadow-4)',
       }}
     >
       <Flex align="center" gap="3" wrap="wrap">
-        <Flex
-          align="center"
-          justify="center"
-          style={{ width: 32, height: 32, flexShrink: 0, borderRadius: 'var(--radius-2)', background: 'var(--olive-3)' }}
-        >
-          <MaterialIcon name={kind ? ICON[kind] : 'check_circle'} size={18} color="var(--accent-11)" />
-        </Flex>
+        <IconTile icon={kind ? ICON[kind] : 'check_circle'} />
         <Flex direction="column" gap="1" style={{ flex: '1 1 240px', minWidth: 0 }}>
           <Text size="2" weight="medium">
             {title}
@@ -111,9 +104,7 @@ export function SetupRequiredCard({
         </Flex>
         <Flex gap="2" wrap="wrap">
           <Button
-            size="3"
-            variant="soft"
-            color="gray"
+            intent="secondary"
             onClick={() => {
               // Dismissing the card is not throwing the question away.
               if (held) keepHeldQuestion(held);
@@ -124,9 +115,8 @@ export function SetupRequiredCard({
           </Button>
           {asking && (!kind || !isAdmin || (isLocked && kind !== 'embedding')) && onAskAgain && (!shownSlotId || shownSlotId === asking.slotId) ? (
             <Button
-              size="3"
-              variant="outline"
-              onClick={() => {
+              intent="secondary"
+                onClick={() => {
                 if (onAskAgain(asking)) dismiss();
               }}
             >
@@ -134,13 +124,13 @@ export function SetupRequiredCard({
             </Button>
           ) : null}
           {opens ? (
-            <Button size="3" onClick={() => openPanel(opens)}>
+            <Button onClick={() => openPanel(opens)}>
               {t(`setupRequired.${opens}.action`)}
             </Button>
           ) : null}
         </Flex>
       </Flex>
-    </Box>
+    </Card>
   );
   if (!floating) return node;
   // The side panels are portalled to the body: inside the app's own stacking context no z-index gets above them.

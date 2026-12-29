@@ -67,7 +67,7 @@ export function RequestJobsView({
   }
   if (view === 'missing') {
     return (
-      <Text as="p" size="2" style={{ color: 'var(--gray-11)', padding: 'var(--space-2)', margin: 0 }}>
+      <Text as="p" size="2" style={{ color: 'var(--text-secondary)', padding: 'var(--space-2)', margin: 0 }}>
         {t('backgroundAgents.requestUnavailable')}
       </Text>
     );
@@ -79,17 +79,17 @@ export function RequestJobsView({
           <GroupLabel as="h3">{t('backgroundAgents.requestAsked')}</GroupLabel>
         </Box>
         <Box style={{ background: 'var(--gray-a2)', border: '1px solid var(--gray-a3)', borderRadius: 'var(--radius-3)', padding: 'var(--space-3)' }}>
-          <Text as="p" size="2" style={{ margin: 0, color: view.ask ? 'var(--gray-12)' : 'var(--gray-11)', lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>
+          <Text as="p" size="2" style={{ margin: 0, color: view.ask ? 'var(--text-primary)' : 'var(--text-secondary)', lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>
             {view.ask ?? t('backgroundAgents.requestErased')}
           </Text>
         </Box>
       </Flex>
       <Flex direction="column" gap="2">
         <Flex align="center" justify="between" gap="2" style={{ paddingInline: 'var(--space-2)' }}>
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {view.ran}
           </Text>
-          <Text size="1" aria-live="polite" data-testid="background-agents-request-progress" style={{ color: 'var(--gray-11)', fontVariantNumeric: 'tabular-nums' }}>
+          <Text size="1" aria-live="polite" data-testid="background-agents-request-progress" style={{ color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
             {view.progress}
           </Text>
         </Flex>

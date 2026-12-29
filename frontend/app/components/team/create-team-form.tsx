@@ -253,8 +253,8 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
     return (
       <Box
         style={{
-          backgroundColor: 'var(--olive-2)',
-          border: '1px solid var(--olive-3)',
+          backgroundColor: 'var(--surface-subtle)',
+          border: '1px solid var(--border-subtle)',
           borderRadius: 'var(--radius-2)',
           padding: 'var(--space-4)',
           display: 'flex',
@@ -306,7 +306,7 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
 
         {/* Add Members: search to add; the people chosen are listed once, below, each with a role */}
         <Flex direction="column" gap="2">
-          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('workspace.teams.create.addUsersLabel', 'Add Members')}
           </Text>
           <SearchableCheckboxDropdown
@@ -330,23 +330,23 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
         {selectedUsersOrdered.length > 0 && (
           <Flex
             direction="column"
-            style={{ border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-2)', overflow: 'hidden' }}
+            style={{ border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-2)', overflow: 'hidden' }}
           >
             {/* One role for everyone, set from the list's own header: it also becomes the role of people added next. */}
             <Flex
               align="center"
               justify="between"
               gap="2"
-              style={{ padding: '6px 8px 6px 12px', backgroundColor: 'var(--olive-3)' }}
+              style={{ padding: '6px 8px 6px 12px', backgroundColor: 'var(--fill-muted)' }}
             >
-              <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
                 {t('workspace.common.selected', {
                   count: selectedUserIds.length,
                   defaultValue: '{{count}} Selected',
                 })}
               </Text>
               <Flex align="center" gap="2">
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.teams.create.applyToAll', 'Apply to all')}
                 </Text>
                 <RoleDropdownMenu
@@ -371,7 +371,7 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
                     gap="2"
                     style={{
                       padding: '8px 8px 8px 12px',
-                      borderTop: i === 0 ? undefined : '1px solid var(--olive-3)',
+                      borderTop: i === 0 ? undefined : '1px solid var(--border-subtle)',
                     }}
                   >
                     <Box style={{ flex: 1, minWidth: 0 }}>

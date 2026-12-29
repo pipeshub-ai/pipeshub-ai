@@ -2,14 +2,13 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { Button, Flex, Heading, Text } from '@radix-ui/themes';
+import { Flex, Heading, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore, GuestGuard, SignInNotices } from '@/config';
 import { toast } from '@/lib/store/toast-store';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
-import { useAuthWideLayout } from '@/lib/hooks/use-breakpoint';
-import AuthHero from '../components/auth-hero';
-import FormPanel from '../components/form-panel';
+import AuthShell from '../components/auth-shell';
 import { SingleProvider, MultipleProviders } from '../forms';
 import { AuthApi, type AuthMethod, type SignInResponse } from '../api';
 import { getOrgExists, invalidateOrgExistsCache } from '@/lib/api/org-exists-public';
@@ -44,19 +43,18 @@ function LoadFailed({ message, onRetry }: { message: string; onRetry: () => void
   const { t } = useTranslation();
   return (
     <Flex direction="column" gap="3" align="center" style={{ textAlign: 'center' }}>
-      <Heading size="4">{t('auth.login.loadFailedTitle')}</Heading>
+      <Heading size="4" weight="medium">{t('auth.login.loadFailedTitle')}</Heading>
       <Text size="2" color="gray">
         {message}
       </Text>
       <Flex gap="2">
-        <Button type="button" size="2" onClick={onRetry}>
+        <Button type="button" onClick={onRetry}>
           {t('auth.login.retry')}
         </Button>
         {isElectron() && (
           <Button
+            intent="accent"
             type="button"
-            size="2"
-            variant="soft"
             onClick={() => requestElectronServerUrlChange()}
           >
             {t('electron.serverUrlSetup.changeServer')}
@@ -69,7 +67,6 @@ function LoadFailed({ message, onRetry }: { message: string; onRetry: () => void
 
 export default function LoginPage() {
   const router = useRouter();
-  const splitLayout = useAuthWideLayout();
   const isHydrated = useAuthStore((s) => s.isHydrated);
   const { t } = useTranslation();
   const [step, setStep] = useState<AuthStep>({ type: 'loading' });
@@ -186,7 +183,6 @@ export default function LoginPage() {
         return <LoadFailed message={step.message} onRetry={retry} />;
 
       case 'loading':
-        // Avoid empty FormPanel (especially with narrow layout / AuthHero hidden === null).
         return <LoadingScreen />;
 
       case 'form': {
@@ -197,18 +193,18 @@ export default function LoginPage() {
         };
         return (
           // Keyed: a new step starts with an empty form, never the last step's password or code.
-          <React.Fragment key={step.number}>
+          <div key={step.number} className="enter">
             {step.allowedMethods.length <= 1 ? (
               <SingleProvider method={step.allowedMethods[0] ?? 'password'} {...shared} />
             ) : (
               <MultipleProviders allowedMethods={step.allowedMethods} {...shared} />
             )}
             {step.number > 0 && (
-              <Button type="button" size="2" variant="ghost" onClick={retry} style={{ marginTop: 'var(--space-5)' }}>
+              <Button intent="link" type="button" onClick={retry} style={{ marginTop: 'var(--space-5)' }}>
                 {t('resetPassword.failure.backToSignIn')}
               </Button>
             )}
-          </React.Fragment>
+          </div>
         );
       }
     }
@@ -216,21 +212,10 @@ export default function LoginPage() {
 
   return (
     <GuestGuard>
-      <Flex
-        direction={splitLayout ? 'row' : 'column'}
-        style={{
-          minHeight: '100dvh',
-          overflow: splitLayout ? 'hidden' : undefined,
-        }}
-      >
-        <AuthHero splitLayout={splitLayout} />
-        <FormPanel splitLayout={splitLayout}>
-          <Flex direction="column" align="center" style={{ width: '100%' }}>
-            <SignInNotices />
-            {renderForm()}
-          </Flex>
-        </FormPanel>
-      </Flex>
+      <AuthShell>
+        <SignInNotices />
+        {renderForm()}
+      </AuthShell>
     </GuestGuard>
   );
 }

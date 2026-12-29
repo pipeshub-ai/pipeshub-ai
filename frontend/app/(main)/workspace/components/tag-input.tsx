@@ -7,10 +7,6 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { pressable } from '@/app/components/ui/pressable';
 import { useFormFieldControl } from './form-field';
 
-// ========================================
-// Types
-// ========================================
-
 export interface TagItem {
   id: string;
   value: string;
@@ -52,10 +48,6 @@ interface TagInputProps {
 /** What ends one address and starts the next. */
 const SEPARATORS = /[\s,;]+/;
 
-// ========================================
-// Component
-// ========================================
-
 export function TagInput({
   tags,
   onTagsChange,
@@ -68,6 +60,7 @@ export function TagInput({
   compact = false,
   freeText = false,
 }: TagInputProps) {
+  const { t } = useTranslation();
   // No-op fallback when disabled or no handler provided
   const handleTagsChange = onTagsChange ?? (() => {});
   const [inputValue, setInputValue] = useState('');
@@ -213,9 +206,7 @@ export function TagInput({
     ? 'var(--red-a8)'
     : isFocused
       ? 'var(--accent-a8)'
-      : 'var(--slate-a5)';
-  const borderWidth = isFocused || hasError ? 2 : 1;
-  const paddingCompensation = isFocused || hasError ? 3 : 4;
+      : 'var(--gray-a6)';
 
   // A note only counts on a tag that is still listed and valid.
   const notes = tags.flatMap((tag) => {
@@ -226,20 +217,20 @@ export function TagInput({
     notes.length === 0 ? undefined : notes.length === 1 ? notes[0] : (warningsSummary ?? notes[0]);
 
   // Build the error message
-  const errorMessage = error || (hasInvalidTags
-    ? 'The email you added is invalid. Please type a valid email.'
-    : undefined);
+  const errorMessage = error || (hasInvalidTags ? t('auth.common.emailInvalid') : undefined);
 
   return (
     <Flex direction="column" gap="1">
       <Box
         ref={containerRef}
         onClick={handleContainerClick}
+        className="eased"
         style={{
-          backgroundColor: disabled ? 'var(--olive-2)' : 'var(--color-surface)',
-          border: `${borderWidth}px solid ${borderColor}`,
+          backgroundColor: disabled ? 'var(--surface-subtle)' : 'var(--color-surface)',
+          border: `1px solid ${borderColor}`,
+          boxShadow: isFocused || hasError ? `0 0 0 1px ${borderColor}` : undefined,
           borderRadius: 'var(--radius-2)',
-          padding: paddingCompensation,
+          padding: 'var(--space-1)',
           // Disabled and empty it keeps a field's height instead of collapsing to its border.
           minHeight: disabled ? 36 : compact ? 40 : 136,
           maxHeight: disabled ? undefined : compact ? 88 : 164,
@@ -300,10 +291,10 @@ export function TagInput({
               border: 'none',
               outline: 'none',
               backgroundColor: 'transparent',
-              fontSize: 14,
+              fontSize: 'var(--font-size-2)',
               lineHeight: '20px',
               fontFamily: 'var(--default-font-family)',
-              color: 'var(--slate-12)',
+              color: 'var(--text-primary)',
               flex: 1,
               minWidth: 120,
               padding: 'var(--space-1)',
@@ -326,10 +317,6 @@ export function TagInput({
     </Flex>
   );
 }
-
-// ========================================
-// TagPill subcomponent
-// ========================================
 
 function TagPill({
   tag,
@@ -358,7 +345,7 @@ function TagPill({
   if (isError) {
     bgColor = 'var(--red-a3)';
     border = 'none';
-    textColor = 'var(--slate-12)';
+    textColor = 'var(--text-primary)';
     iconColor = 'var(--red-11)';
   } else if (isHighlighted) {
     bgColor = 'var(--accent-surface)';

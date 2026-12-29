@@ -97,7 +97,7 @@ export function CreateServiceAccountPanel({
       onSecondaryClick={() => onOpenChange(false)}
     >
       <Flex direction="column" gap="4">
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {t('workspace.serviceAccounts.create.intro')}
         </Text>
 
@@ -115,7 +115,7 @@ export function CreateServiceAccountPanel({
             }}
             onBlur={() => slug.trim() && validateSlug(slug)}
           />
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('workspace.serviceAccounts.create.slugHelp')}
           </Text>
         </FormField>
@@ -143,14 +143,14 @@ export function CreateServiceAccountPanel({
         <Flex
           gap="2"
           style={{
-            backgroundColor: 'var(--olive-2)',
-            border: '1px solid var(--olive-3)',
+            backgroundColor: 'var(--surface-subtle)',
+            border: '1px solid var(--border-subtle)',
             borderRadius: 'var(--radius-2)',
             padding: 'var(--space-3)',
           }}
         >
-          <MaterialIcon name="info" size={16} color="var(--slate-11)" />
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <MaterialIcon name="info" size={16} color="var(--text-secondary)" />
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('workspace.serviceAccounts.create.note')}
           </Text>
         </Flex>

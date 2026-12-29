@@ -2,11 +2,14 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { Box, Button, Callout, DropdownMenu, Flex, IconButton, Text } from '@radix-ui/themes';
+import { Box, DropdownMenu, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { Notice } from '@/app/components/ui/notice';
 import { UserAvatar } from '@/app/components/ui/user-avatar';
 import { ShareSidebar } from '@/app/components/share';
 import { ChatInput } from '@/chat/components/chat-input';
@@ -32,8 +35,6 @@ import { toastApiFailure } from '@/lib/api/error-toast';
 import { isGoneError, isProcessedError } from '@/lib/api/api-error';
 import { DeleteProjectDialog, EditProjectDialog, LeaveProjectDialog } from '@/chat/sidebar/dialogs';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
-import { useCanHover } from '@/lib/hooks/use-can-hover';
-import { touchTarget } from '@/app/components/ui/responsive';
 import { useUserStore } from '@/lib/store/user-store';
 import { Link } from '@/lib/navigation';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
@@ -51,24 +52,6 @@ interface ProjectWorkspaceRedesignedProps {
 
 type SuggestionKey = 'summarise' | 'plan' | 'instructions';
 
-function SuggestionPill({ icon, label, onClick }: { icon: string; label: string; onClick: () => void }) {
-  return (
-    <Button
-      variant="surface"
-      color="gray"
-      size="2"
-      onClick={onClick}
-    >
-      <Flex align="center" gap="2">
-        <MaterialIcon name={icon} size={14} color="var(--slate-11)" />
-        <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
-          {label}
-        </Text>
-      </Flex>
-    </Button>
-  );
-}
-
 /**
  * `/projects?projectId=…` — Claude-style two-column workspace. Left column
  * has a composer hero (`chatContentColumnStyle`, matching `/chat`'s new-chat
@@ -85,7 +68,6 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const stacked = useIsBelowDesktop();
-  const canHover = useCanHover();
   const profile = useUserStore((s) => s.profile);
 
   const bumpProjectsVersion = useChatStore((s) => s.bumpProjectsVersion);
@@ -604,28 +586,34 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
 
   if (loadError === 'gone') {
     return (
-      <Flex direction="column" align="center" gap="3" style={{ width: '100%', padding: 'var(--space-8) var(--space-4)', textAlign: 'center' }}>
-        <MaterialIcon name="folder_off" size={32} color="var(--slate-11)" />
-        <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
-          {t('chat.projects.unavailable')}
-        </Text>
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
-          {t('chat.projects.unavailableBody')}
-        </Text>
-        <Button asChild variant="soft" color="gray">
-          <Link href="/projects/">{t('chat.projects.backToProjects')}</Link>
-        </Button>
-      </Flex>
+      <EmptyState
+        icon={<MaterialIcon name="folder_off" size={32} color="var(--text-secondary)" />}
+        title={t('chat.projects.unavailable')}
+        description={t('chat.projects.unavailableBody')}
+        action={
+          <Button intent="secondary" asChild>
+            <Link href="/projects/">{t('chat.projects.backToProjects')}</Link>
+          </Button>
+        }
+      />
     );
   }
 
   if (loadError || !project) {
     return (
-      <Flex direction="column" align="center" style={{ width: '100%', padding: 'var(--space-6) 0' }}>
-        <Text size="2" style={{ color: 'var(--red-11)' }}>
+      <Box p="5" style={{ width: '100%', maxWidth: 640, marginInline: 'auto' }}>
+        <Notice
+          tone="danger"
+          role="alert"
+          action={
+            <Button intent="secondary" size="sm" onClick={() => void load()}>
+              {t('common.retry')}
+            </Button>
+          }
+        >
           {t('chat.projects.workspace.failedToLoad')}
-        </Text>
-      </Flex>
+        </Notice>
+      </Box>
     );
   }
 
@@ -638,7 +626,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         gap="3"
         style={{
           padding: stacked ? 'var(--space-3) var(--space-4)' : 'var(--space-3) var(--space-6)',
-          borderBottom: '1px solid var(--olive-3)',
+          borderBottom: '1px solid var(--border-subtle)',
           flexShrink: 0,
         }}
       >
@@ -648,18 +636,18 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
             href="/projects/"
             style={{ display: 'flex', alignItems: 'center', gap: 4, textDecoration: 'none', flexShrink: 0 }}
           >
-            <MaterialIcon name="chevron_left" size={18} color="var(--slate-11)" />
-            <Text size="2" style={{ color: 'var(--slate-11)' }}>
+            <MaterialIcon name="chevron_left" size={18} color="var(--text-secondary)" />
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
               {t('projects.pageTitle')}
             </Text>
           </Link>
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             /
           </Text>
           <Text
             size="2"
             weight="medium"
-            style={{ color: 'var(--slate-12)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+            style={{ color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
           >
             {project.name}
           </Text>
@@ -668,26 +656,13 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
           {/* Phones move Share into the menu so the project name keeps room. */}
           {isOwner && !isMobile && (
-            <LoadingButton size="1" variant="soft" color="gray" className="touch-hit" onClick={() => setShareOpen(true)}>
-              <Flex align="center" gap="1">
-                <MaterialIcon name="ios_share" size={14} />
-                {t('chat.projects.workspace.share')}
-              </Flex>
-            </LoadingButton>
+            <Button intent="secondary" size="sm" icon="ios_share" onClick={() => setShareOpen(true)}>
+              {t('chat.projects.workspace.share')}
+            </Button>
           )}
           <DropdownMenu.Root>
             <DropdownMenu.Trigger>
-              <IconButton
-                type="button"
-                className="touch-hit"
-                variant="ghost"
-                color="gray"
-                size="2"
-                aria-label={t('projects.actionsLabel')}
-                style={{ margin: 0, ...touchTarget(!canHover) }}
-              >
-                <MaterialIcon name="more_horiz" size={20} color="var(--slate-11)" />
-              </IconButton>
+              <IconButton type="button" icon="more_horiz" aria-label={t('projects.actionsLabel')} />
             </DropdownMenu.Trigger>
             <DropdownMenu.Content align="end">
               {isOwner && isMobile && (
@@ -775,27 +750,27 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
             }}
           >
             {isArchived && (
-              <Callout.Root color="amber" variant="soft" size="1" role="status" style={{ marginBottom: 'var(--space-4)' }}>
-                <Callout.Icon>
-                  <MaterialIcon name="archive" size={16} />
-                </Callout.Icon>
-                <Flex align="center" justify="between" gap="3" wrap="wrap" style={{ width: '100%' }}>
-                  <Callout.Text size="2">
-                    {isOwner ? t('chat.projects.archivedBanner') : t('chat.projects.archivedBannerMember')}
-                  </Callout.Text>
-                  {isOwner && (
-                    <Button size="1" variant="soft" color="amber" disabled={isMutating} onClick={() => void handleToggleArchive()}>
+              <Notice
+                tone="warning"
+                icon="archive"
+                role="status"
+                mb="4"
+                action={
+                  isOwner && (
+                    <Button intent="secondary" size="sm" disabled={isMutating} onClick={() => void handleToggleArchive()}>
                       {t('chat.projects.unarchiveProject')}
                     </Button>
-                  )}
-                </Flex>
-              </Callout.Root>
+                  )
+                }
+              >
+                {isOwner ? t('chat.projects.archivedBanner') : t('chat.projects.archivedBannerMember')}
+              </Notice>
             )}
             <Flex direction="column" gap="1" style={{ marginBottom: 'var(--space-5)' }}>
-              <Text as="p" size="6" weight="medium" style={{ color: 'var(--slate-12)' }}>
+              <Text as="p" size="6" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {t('chat.projects.workspace.heroTitle', { defaultValue: 'What should we work on?' })}
               </Text>
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                 {t('chat.projects.workspace.heroSubtitle', {
                   defaultValue: "Every chat you start here inherits this project's instructions, files and tools.",
                 })}
@@ -805,7 +780,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
                   as="p"
                   size="2"
                   style={{
-                    color: 'var(--slate-12)',
+                    color: 'var(--text-primary)',
                     whiteSpace: 'pre-wrap',
                     overflowWrap: 'anywhere',
                     marginTop: 'var(--space-2)',
@@ -816,14 +791,13 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               ) : (
                 canEdit && !isArchived && (
                   <Button
-                    size="1"
-                    variant="ghost"
-                    color="gray"
+                    intent="quiet"
+                    size="sm"
+                    icon="add"
                     onClick={() => setEditOpen(true)}
                     // Pulled out by its padding, so the icon starts under the heading's first letter
                     style={{ alignSelf: 'flex-start', margin: 'var(--space-2) 0 0 calc(var(--space-2) * -1)' }}
                   >
-                    <MaterialIcon name="add" size={14} />
                     {t('chat.projects.workspace.addDescription')}
                   </Button>
                 )
@@ -850,26 +824,20 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               inert={isArchived || undefined}
               style={{ marginTop: 'var(--space-3)', ...(isArchived ? { opacity: 0.5 } : {}) }}
             >
-              <SuggestionPill
-                icon="description"
-                label={t('chat.projects.workspace.suggestSummariseDocument', {
+              <Button intent="secondary" size="sm" icon="description" onClick={() => handleSuggestionClick('summarise')}>
+                {t('chat.projects.workspace.suggestSummariseDocument', {
                   defaultValue: 'Summarise a document',
                 })}
-                onClick={() => handleSuggestionClick('summarise')}
-              />
-              <SuggestionPill
-                icon="checklist"
-                label={t('chat.projects.workspace.suggestPlanWork', { defaultValue: 'Plan a piece of work' })}
-                onClick={() => handleSuggestionClick('plan')}
-              />
+              </Button>
+              <Button intent="secondary" size="sm" icon="checklist" onClick={() => handleSuggestionClick('plan')}>
+                {t('chat.projects.workspace.suggestPlanWork', { defaultValue: 'Plan a piece of work' })}
+              </Button>
               {canEdit && (
-                <SuggestionPill
-                  icon="sync_alt"
-                  label={t('chat.projects.workspace.suggestWriteInstructions', {
+                <Button intent="secondary" size="sm" icon="sync_alt" onClick={() => handleSuggestionClick('instructions')}>
+                  {t('chat.projects.workspace.suggestWriteInstructions', {
                     defaultValue: 'Write the project instructions',
                   })}
-                  onClick={() => handleSuggestionClick('instructions')}
-                />
+                </Button>
               )}
             </Flex>
           </Box>

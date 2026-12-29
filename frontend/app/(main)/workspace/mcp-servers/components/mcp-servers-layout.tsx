@@ -1,15 +1,17 @@
 'use client';
 
-import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Heading, Text, TextField } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { EmptyState } from '@/app/components/ui/empty-state';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { SearchField } from '@/app/components/ui/search-field';
 import { lower } from '@/lib/utils/safe';
-import { pagePaddingX } from '@/app/components/ui/responsive';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { CatalogGridSkeleton } from '@/app/(main)/workspace/components/catalog-card';
 import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
+import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { SettingsPageHeader } from '@/app/(main)/workspace/components/settings-page-header';
 import type { McpMyServerEntry, McpServerTemplate } from '../types';
 import { McpCatalogDetails } from './mcp-catalog-details';
 import { McpDiscover } from './mcp-discover';
@@ -19,7 +21,7 @@ import { McpServerList } from './mcp-server-list';
 interface McpServersLayoutProps {
   title: string;
   subtitle: string;
-  /** Add server, Refresh and the like, beside the search. */
+  /** Add server, Refresh and the like, at the end of the header. */
   actions: ReactNode;
   isLoading: boolean;
   searchQuery: string;
@@ -75,7 +77,6 @@ export function McpServersLayout({
   onRetry,
 }: McpServersLayoutProps) {
   const { t } = useTranslation();
-  const isMobile = useIsMobile();
   const q = searchQuery.trim().toLowerCase();
   const [details, setDetails] = useState<McpServerTemplate | null>(null);
 
@@ -85,111 +86,60 @@ export function McpServersLayout({
   );
 
   return (
-    <Flex
-      direction="column"
-      gap="6"
-      style={{
-        width: '100%',
-        height: '100%',
-        paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP,
-        paddingBottom: 64,
-        paddingInline: pagePaddingX(100),
-        overflowY: 'auto',
-        background: 'linear-gradient(to bottom, var(--olive-2), var(--olive-1))',
-      }}
-    >
-      <Flex direction="column" gap="4" style={{ width: '100%' }}>
-        <Flex justify="between" align="start" wrap="wrap" gap="3" style={{ width: '100%' }}>
-          <Flex direction="column" gap="2" style={{ flex: '1 1 240px', minWidth: 0 }}>
-            <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
-              {title}
-            </Heading>
-            <Text size="2" style={{ color: 'var(--gray-11)' }}>
-              {subtitle}
-            </Text>
-          </Flex>
-          <Flex align="center" gap="2" wrap="wrap" style={{ width: isMobile ? '100%' : undefined }}>
-            {instances.length > 0 && (
-              <Box width={{ initial: '100%', sm: '224px' }} flexShrink="0">
-                <TextField.Root
-                  size="2"
-                  placeholder={t('workspace.mcpServers.searchYourServers')}
-                  aria-label={t('workspace.mcpServers.searchYourServers')}
-                  value={searchQuery}
-                  onChange={(e) => onSearchChange(e.target.value)}
-                  style={{ width: '100%' }}
-                >
-                  <TextField.Slot>
-                    <MaterialIcon name="search" size={16} color="var(--gray-11)" />
-                  </TextField.Slot>
-                </TextField.Root>
-              </Box>
+    <SettingsPageContainer>
+      <SettingsPageHeader title={title} subtitle={subtitle} actions={actions} />
+      <Flex direction="column" gap="6">
+        {notice}
+
+        {isLoading ? (
+          <CatalogGridSkeleton label={t('workspace.mcpServers.loading')} />
+        ) : (
+          <>
+            {instances.length > 0 ? (
+              <McpServerList
+                search={
+                  <SearchField
+                    placeholder={t('workspace.mcpServers.searchYourServers')}
+                    value={searchQuery}
+                    onChange={onSearchChange}
+                  />
+                }
+                instances={shownServers}
+                templates={templates}
+                isAdmin={isAdmin}
+                busyInstanceId={busyInstanceId}
+                onOpen={onOpen}
+                onConnect={onConnect}
+                onReconnect={onReconnect}
+                onEdit={onEdit}
+              />
+            ) : listUnavailable ? null : onRetry ? (
+              <LoadFailed onRetry={onRetry} />
+            ) : (
+              <Card padding="none" surface="subtle">
+                <EmptyState
+                  icon={<MaterialIcon name="hub" size={32} color="var(--text-secondary)" />}
+                  title={emptyTitle}
+                  description={emptyDescription}
+                />
+              </Card>
             )}
-            {actions}
-          </Flex>
-        </Flex>
+
+            {catalog.length > 0 && (
+              <McpDiscover
+                catalog={catalog}
+                instances={instances}
+                description={catalogDescription}
+                highlights={<McpPopularRow catalog={catalog} onOpen={setDetails} />}
+                onOpen={setDetails}
+                onAdd={onAdd}
+              />
+            )}
+          </>
+        )}
+
+        {!isLoading && footer}
       </Flex>
-
-      {notice}
-
-      {isLoading ? (
-        <CardGridSkeleton variant="mcp" count={16} minCardWidth={240} gap="3"  label={t('workspace.mcpServers.loading')} />
-      ) : (
-        <>
-          {instances.length === 0 && listUnavailable ? null : instances.length === 0 && onRetry ? (
-            <LoadFailed onRetry={onRetry} />
-          ) : instances.length === 0 ? (
-            <Flex
-              direction="column"
-              align="center"
-              gap="2"
-              style={{
-                width: '100%',
-                padding: 'var(--space-6) var(--space-4)',
-                border: '1px dashed var(--olive-5)',
-                borderRadius: 'var(--radius-3)',
-                textAlign: 'center',
-              }}
-            >
-              <MaterialIcon name="hub" size={36} color="var(--accent-11)" />
-              <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-                {emptyTitle}
-              </Text>
-              <Text size="2" style={{ color: 'var(--gray-11)', maxWidth: 520 }}>
-                {emptyDescription}
-              </Text>
-            </Flex>
-          ) : shownServers.length > 0 ? (
-            <McpServerList
-              instances={shownServers}
-              templates={templates}
-              isAdmin={isAdmin}
-              busyInstanceId={busyInstanceId}
-              onOpen={onOpen}
-              onConnect={onConnect}
-              onReconnect={onReconnect}
-              onEdit={onEdit}
-            />
-          ) : (
-            <Text size="2" align="center" style={{ color: 'var(--gray-11)', padding: 'var(--space-6)' }}>
-              {t('workspace.mcpServers.noResults')}
-            </Text>
-          )}
-
-          {catalog.length > 0 && (
-            <McpDiscover
-              catalog={catalog}
-              instances={instances}
-              description={catalogDescription}
-              highlights={<McpPopularRow catalog={catalog} onOpen={setDetails} />}
-              onOpen={setDetails}
-              onAdd={onAdd}
-            />
-          )}
-        </>
-      )}
-
-      {!isLoading && footer}
 
       <McpCatalogDetails
         template={details}
@@ -201,6 +151,6 @@ export function McpServersLayout({
           onAdd(tpl);
         }}
       />
-    </Flex>
+    </SettingsPageContainer>
   );
 }

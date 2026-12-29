@@ -3,7 +3,8 @@
 import { useTranslation } from 'react-i18next';
 import React from 'react';
 import { Flex, Text, Box } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Button } from '@/app/components/ui/button';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { AvatarCell } from '@/app/(main)/workspace/components/avatar-cell';
 import type { ShareRole } from './types';
 import { RoleDropdownMenu } from './role-dropdown-menu';
@@ -76,7 +77,7 @@ export function ShareableRow({
         role: 'checkbox',
         'aria-checked': isSelected,
         tabIndex: 0,
-        className: 'focus-ring-inset',
+        className: 'focus-ring-inset hover-fill',
         onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
           if (e.key === ' ' || e.key === 'Enter') {
             e.preventDefault();
@@ -85,8 +86,9 @@ export function ShareableRow({
         },
       })}
       style={{
-        padding: '6px 0',
-        minHeight: '40px',
+        padding: '6px 8px',
+        margin: '0 -8px',
+        minHeight: 40,
         borderRadius: 'var(--radius-2)',
         cursor: showRadio ? 'pointer' : 'default',
       }}
@@ -95,25 +97,13 @@ export function ShareableRow({
       {/* Avatar / Team icon + Name + subtitle */}
       {type === 'team' ? (
         <>
-          <Flex
-            align="center"
-            justify="center"
-            style={{
-              width: 24,
-              height: 24,
-              borderRadius: 'var(--radius-2)',
-              backgroundColor: 'var(--slate-3)',
-              flexShrink: 0,
-            }}
-          >
-            <MaterialIcon name="group" size={18} color="var(--slate-11)" />
-          </Flex>
+          <IconTile icon="group" />
           <Flex direction="column" style={{ flex: 1, minWidth: 0 }}>
             <Text
               size="2"
               weight="medium"
               style={{
-                color: 'var(--slate-12)',
+                color: 'var(--text-primary)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -125,7 +115,7 @@ export function ShareableRow({
               <Text
                 size="1"
                 style={{
-                  color: 'var(--slate-11)',
+                  color: 'var(--text-secondary)',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
@@ -152,28 +142,15 @@ export function ShareableRow({
       {showRadio && (
         <Box
           aria-hidden="true"
+          className="eased"
           style={{
             width: 16,
             height: 16,
             borderRadius: '50%',
-            border: `2px solid ${isSelected ? 'var(--accent-9)' : 'var(--slate-7)'}`,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
+            border: isSelected ? '5px solid var(--accent-9)' : '2px solid var(--slate-7)',
             flexShrink: 0,
           }}
-        >
-          {isSelected && (
-            <Box
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: '50%',
-                backgroundColor: 'var(--accent-9)',
-              }}
-            />
-          )}
-        </Box>
+        />
       )}
 
       {showRoleDropdown && role && (
@@ -191,32 +168,23 @@ export function ShareableRow({
       )}
 
       {isOwner && !showRoleDropdown && (
-        <Text size="2" style={{ color: 'var(--slate-11)', flexShrink: 0 }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
           {t('recordView.permissionOwner')}
         </Text>
       )}
 
       {showInvite && (
-        <button
+        <Button
           type="button"
-          className="focus-ring-inset"
-          style={{
-            padding: 0,
-            border: 'none',
-            borderRadius: 'var(--radius-1)',
-            background: 'none',
-            font: 'inherit',
-            color: 'var(--accent-11)',
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
+          intent="link"
+          size="sm"
           onClick={(e) => {
             e.stopPropagation();
             onInvite?.();
           }}
         >
-          <Text size="2">{t('shareSidebar.invite')}</Text>
-        </button>
+          {t('shareSidebar.invite')}
+        </Button>
       )}
     </Flex>
   );

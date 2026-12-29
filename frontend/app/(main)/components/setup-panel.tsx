@@ -4,7 +4,8 @@ import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useSWRConfig } from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Spinner, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Spinner } from '@/app/components/ui/spinner';
 import { toast } from '@/lib/store/toast-store';
 import { WorkspaceRightPanel } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { StepStorage } from '@/app/(main)/onboarding/components/step-storage';
@@ -46,13 +47,13 @@ function ModelChoices({ kind, onSaved }: { kind: 'llm' | 'embedding'; onSaved: (
         <Text size="3" weight="medium">
           {t(`setupChat.card.${step}.question`)}
         </Text>
-        <Text size="1" color="gray">
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t(`setupChat.card.${step}.hint`)}
         </Text>
       </Flex>
       {manager.loadingProviders ? (
         <Flex justify="center" py="3">
-          <Spinner size="2" />
+          <Spinner size={16} />
         </Flex>
       ) : (
         <ChoiceRows
@@ -102,7 +103,7 @@ function MailPanel({ onClose }: { onClose: () => void }) {
         hideFooter
       >
         <Flex justify="center" py="3">
-          <Spinner size="2" />
+          <Spinner size={16} />
         </Flex>
       </WorkspaceRightPanel>
     );

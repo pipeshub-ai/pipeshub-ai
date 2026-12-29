@@ -2,7 +2,8 @@
 
 import React, { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { CHAT_TOP_FADE_HEIGHT_PX, CHAT_TOP_FADE_INSET, ChatFrameTopContext } from './chat-top-bar';
 
 /** The list opens this far above the first tick, so its first row is level with that tick. */
@@ -98,7 +99,6 @@ export function QuestionRail({
   /** The tick the keyboard is on, while focus is in the rail. */
   const [cursor, setCursor] = useState<number | null>(null);
   /** The list row under the pointer. */
-  const [hovered, setHovered] = useState<number | null>(null);
   const ticksRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const closeTimer = useRef(0);
@@ -325,17 +325,14 @@ export function QuestionRail({
             const marked = cursor === i;
             return (
               <Button
+                intent="quiet"
+                size="sm"
                 key={`${m.label}-${i}`}
                 type="button"
-                variant="ghost"
-                color="gray"
-                size="1"
                 // The ticks are the keyboard path; the list is for the pointer.
                 tabIndex={-1}
                 onClick={() => go(m)}
-                onMouseEnter={() => setHovered(i)}
-                onMouseLeave={() => setHovered((h) => (h === i ? null : h))}
-                className="ghost-box"
+                className="hover-fill"
                 data-cursor={marked || undefined}
                 style={{
                   justifyContent: 'flex-start',
@@ -343,11 +340,8 @@ export function QuestionRail({
                   height: 'auto',
                   minHeight: 'calc(var(--space-6) - var(--space-1) / 2)',
                   padding: 'calc(var(--space-1) + var(--space-1) / 2) var(--space-2)',
-                  borderRadius: 'var(--radius-2)',
-                  cursor: 'pointer',
                   minWidth: 0,
-                  flexShrink: 0,
-                  backgroundColor: marked || hovered === i ? 'var(--fill-muted)' : 'transparent',
+                  backgroundColor: marked ? 'var(--fill-muted)' : 'transparent',
                   // The keyboard's row is outlined here: its focus is on the tick beside the list.
                   outline: marked ? '2px solid var(--focus-ring)' : undefined,
                   outlineOffset: marked ? -2 : undefined,

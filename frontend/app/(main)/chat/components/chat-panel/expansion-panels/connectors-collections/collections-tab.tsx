@@ -3,7 +3,9 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { Button } from '@/app/components/ui/button';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { Notice } from '@/app/components/ui/notice';
 import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
 import { ChatApi, type KnowledgeBaseForChat, type ListCollectionsForChatResult } from '@/chat/api';
 import { useChatStore } from '@/chat/store';
@@ -21,7 +23,7 @@ import {
   type KnowledgeTreeNode,
   type KnowledgeTreeRootAppearance,
 } from './knowledge-tree';
-import { PanelSearchInput } from '../panel-search-input';
+import { SearchField } from '@/app/components/ui/search-field';
 import type { ChatKnowledgeFilters } from '@/chat/types';
 
 // ── Types ──
@@ -369,11 +371,11 @@ export function CollectionsTab({
     >
       {/* In a row of its own: straight in this column, its flex: 1 would take a share of the list's height. */}
       <Flex style={{ flexShrink: 0 }}>
-        <PanelSearchInput value={searchQuery} onChange={setSearchQuery} placeholder={searchPlaceholder} />
+        <SearchField style={{ width: '100%' }} value={searchQuery} onChange={setSearchQuery} placeholder={searchPlaceholder} />
       </Flex>
 
       {queryTooShort && (
-        <Text size="1" style={{ color: 'var(--neutral-a11)', padding: '0 var(--space-1)', flexShrink: 0 }}>
+        <Text size="1" style={{ color: 'var(--text-tertiary)', padding: '0 var(--space-1)', flexShrink: 0 }}>
           {t('chat.nodeSearchTooShort', { defaultValue: 'Type at least 2 characters' })}
         </Text>
       )}
@@ -416,11 +418,17 @@ export function CollectionsTab({
         )}
 
         {hasError && !busy && (
-          <Flex align="center" justify="center" style={{ padding: 'var(--space-4)' }}>
-            <Text size="2" style={{ color: 'var(--red-11)' }}>
-              {t('chat.failedToLoadCollections')}
-            </Text>
-          </Flex>
+          <Notice
+            tone="danger"
+            role="alert"
+            action={
+              <Button intent="secondary" size="sm" type="button" onClick={() => void fetchCollections()}>
+                {t('common.retry')}
+              </Button>
+            }
+          >
+            {t('chat.failedToLoadCollections')}
+          </Notice>
         )}
 
         {/* ── Collections mode: flat KB items, no parent container row ── */}
@@ -428,7 +436,7 @@ export function CollectionsTab({
           flatKbItems.length === 0 ? (
             searchingServer ? null : (
             <Flex align="center" justify="center" style={{ padding: 'var(--space-4)' }}>
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                 {searchQuery ? t('message.noCollections') : t('chat.noCollectionsAvailable')}
               </Text>
             </Flex>
@@ -451,7 +459,7 @@ export function CollectionsTab({
         {/* ── Normal mode (connectors / all): time-grouped root rows ── */}
         {filterMode !== 'collections' && !busy && !hasError && !queryTooShort && groupedCollections.length === 0 && !searchingServer && (
           <Flex align="center" justify="center" style={{ padding: 'var(--space-4)' }}>
-            <Text size="2" style={{ color: 'var(--slate-11)' }}>
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
               {searchQuery || collections.length > 0
                 ? t(filterMode === 'connectors' ? 'chat.noConnectorsFound' : 'message.noCollections')
                 : filterMode === 'connectors'
@@ -478,11 +486,11 @@ export function CollectionsTab({
               >
                 <span
                   style={{
-                    fontSize: 12,
+                    fontSize: 'var(--font-size-1)',
                     fontWeight: 400,
                     lineHeight: 'var(--line-height-1)',
                     letterSpacing: '0.04px',
-                    color: 'var(--olive-11)',
+                    color: 'var(--text-secondary)',
                   }}
                 >
                   {label}

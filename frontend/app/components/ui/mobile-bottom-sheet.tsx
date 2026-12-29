@@ -4,11 +4,8 @@ import { useTranslation } from 'react-i18next';
 
 import React, { useLayoutEffect, useRef } from 'react';
 import { Dialog as DialogPrimitive } from 'radix-ui';
-import { Flex, Box, Text, IconButton, Theme } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-
-/** The header's back and close buttons: a phone's 44 px touch target around the same small icon. */
-const SHEET_BUTTON: React.CSSProperties = { margin: 0, flexShrink: 0, minWidth: 44, minHeight: 44 };
+import { Flex, Box, Text, Theme } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 
 interface MobileBottomSheetProps {
   open: boolean;
@@ -90,8 +87,8 @@ export function MobileBottomSheet({
             style={{
               position: 'fixed',
               bottom: 0,
-              left: '4px',
-              right: '4px',
+              left: 0,
+              right: 0,
               zIndex: MOBILE_SHEET_Z_INDEX + 1,
               display: 'flex',
               flexDirection: 'column',
@@ -99,8 +96,8 @@ export function MobileBottomSheet({
               backgroundColor: 'var(--color-panel-solid)',
               border: '1px solid var(--border-subtle)',
               borderBottom: 'none',
-              borderTopLeftRadius: 'var(--radius-1)',
-              borderTopRightRadius: 'var(--radius-1)',
+              borderTopLeftRadius: 'var(--radius-5)',
+              borderTopRightRadius: 'var(--radius-5)',
               maxHeight,
               overflow: 'hidden',
               outline: 'none',
@@ -118,23 +115,18 @@ export function MobileBottomSheet({
           <Flex align="center" gap="1" style={{ flex: 1, minWidth: 0 }}>
             {onBack && (
               <IconButton
-                className="touch-hit"
-                variant="ghost"
-                color="gray"
-                size="2"
+                size="md"
+                icon="chevron_left"
                 onClick={onBack}
                 aria-label={t('common.back')}
-                style={SHEET_BUTTON}
-              >
-                <MaterialIcon name="chevron_left" size={20} color="var(--gray-11)" />
-              </IconButton>
+              />
             )}
             <DialogPrimitive.Title asChild>
             <Text
               size="3"
               weight="medium"
               style={{
-                color: 'var(--gray-12)',
+                color: 'var(--text-primary)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -146,16 +138,11 @@ export function MobileBottomSheet({
           </Flex>
 
           <IconButton
-            className="touch-hit"
-            variant="ghost"
-            color="gray"
-            size="2"
+            size="md"
+            icon="close"
             onClick={() => onOpenChange(false)}
             aria-label={t('common.close')}
-            style={SHEET_BUTTON}
-          >
-            <MaterialIcon name="close" size={18} color="var(--gray-11)" />
-          </IconButton>
+          />
         </Flex>
 
         <Box

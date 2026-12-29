@@ -1,9 +1,9 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon, FilterDropdown, DateRangePicker, type DateFilterType, type FilterOption } from '@/app/components/ui';
-import { pressable } from '@/app/components/ui/pressable';
 import { PersonMark } from '@/app/components/ui/person-mark';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
@@ -460,38 +460,15 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
   const actions = (
     <>
       {isDirty && (
-        <Button
-          type="button"
-          size="1"
-          variant="solid"
-          onClick={applyFilters}
-          style={{
-            height: '26px',
-            minHeight: isMobile ? '44px' : undefined,
-            cursor: 'pointer',
-          }}
-        >
+        <Button size="sm" type="button" onClick={applyFilters}>
           {t('filter.applyFilters')}
         </Button>
       )}
 
-      {/* Clear Filter */}
       {hasAnyFilter && (
-        <Flex
-          align="center"
-          gap="1"
-          {...pressable(resetFilter)}
-          style={{
-            height: 32,
-            padding: '0 8px',
-            cursor: 'pointer',
-          }}
-        >
-          <MaterialIcon name="close" size={14} color="var(--neutral-11)" />
-          <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 400, lineHeight: '20px', whiteSpace: 'nowrap' }}>
-            {t('filter.clearFilter')}
-          </Text>
-        </Flex>
+        <Button intent="quiet" size="sm" type="button" icon="close" onClick={resetFilter}>
+          {t('filter.clearFilter')}
+        </Button>
       )}
     </>
   );
@@ -511,14 +488,14 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
           : {
               minHeight: 0,
               padding: '8px 16px',
-              borderBottom: '1px solid var(--olive-3)',
-              backgroundColor: 'var(--olive-2)',
+              borderBottom: '1px solid var(--border-subtle)',
+              backgroundColor: 'var(--surface-subtle)',
               backdropFilter: 'var(--frost-filter-subtle)',
               flexWrap: 'wrap',
             }
       }
     >
-      {!isMobile && <MaterialIcon name="filter_list" size={16} color="var(--neutral-11)" />}
+      {!isMobile && <MaterialIcon name="filter_list" size={16} color="var(--text-secondary)" />}
 
       {/* Type Filter */}
       <FilterDropdown
@@ -672,8 +649,8 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
       style={{
         minHeight: 0,
         padding: isMobile ? 'var(--space-2)' : '8px 16px',
-        borderBottom: '1px solid var(--olive-3)',
-        backgroundColor: 'var(--olive-2)',
+        borderBottom: '1px solid var(--border-subtle)',
+        backgroundColor: 'var(--surface-subtle)',
         backdropFilter: 'var(--frost-filter-subtle)',
       }}
     >

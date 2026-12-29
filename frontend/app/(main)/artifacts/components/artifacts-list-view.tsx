@@ -1,7 +1,9 @@
 'use client';
 
-import { useState, type KeyboardEvent } from 'react';
-import { Flex, Box, Text, Button, Badge } from '@radix-ui/themes';
+import type { KeyboardEvent } from 'react';
+import { Flex, Box, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FileIcon } from '@/app/components/ui';
 import { formatSize, formatDate } from '@/lib/utils/formatters';
@@ -41,7 +43,7 @@ function HeaderCell({
 }) {
   const cellStyle = { width, flex: flex ? `${flex} 1 0` : undefined, flexShrink: width ? 0 : undefined, minWidth: 0, padding: '0 var(--space-2)', whiteSpace: 'nowrap' as const, overflow: 'hidden', textOverflow: 'ellipsis', boxSizing: 'border-box' as const, display: 'flex', alignItems: 'center' };
   const text = (
-    <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+    <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
       {label}
     </Text>
   );
@@ -56,17 +58,16 @@ function HeaderCell({
   return (
     <Box style={cellStyle}>
       <Button
-        variant="ghost"
-        size="1"
-        color="gray"
+        intent="quiet"
+        size="sm"
         onClick={() => onSort(field)}
         className="table-sort-button"
-        style={{ margin: 0, padding: 0, gap: 2, height: 'auto' }}
+        style={{ padding: 0, gap: 2, height: 'auto' }}
       >
         {text}
         {/* One arrow that rotates for descending; unsorted columns show it faintly on hover */}
         <span aria-hidden="true" className="table-sort-arrow" data-dir={isActive ? sortOrder : 'none'}>
-          <MaterialIcon name="arrow_upward" size={13} color={isActive ? 'var(--slate-12)' : 'var(--slate-11)'} />
+          <MaterialIcon name="arrow_upward" size={13} color={isActive ? 'var(--text-primary)' : 'var(--text-secondary)'} />
         </span>
       </Button>
     </Box>
@@ -86,11 +87,10 @@ function ListRow({
   handlers: ArtifactActionHandlers;
 }) {
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
   const typeLabel = t(`artifacts.types.${item.artifactType}`, { defaultValue: item.artifactType });
   const chatTitle = item.conversationTitle || t('artifacts.untitledChat');
   // border-box: these are inline spans, and padding would otherwise widen the fixed columns past the header's.
-  const muted = { color: 'var(--slate-11)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', boxSizing: 'border-box' } as const;
+  const muted = { color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', boxSizing: 'border-box' } as const;
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.target !== event.currentTarget) return;
@@ -103,36 +103,32 @@ function ListRow({
   return (
     <Flex
       align="center"
+      className="hover-row"
       role="button"
       tabIndex={0}
       aria-label={item.name}
       onClick={() => handlers.onPreview(item)}
       onKeyDown={onKeyDown}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
       style={{
         minHeight: isMobile ? 60 : 48,
         padding: '0 var(--space-4)',
-        borderBottom: '1px solid var(--olive-3)',
-        backgroundColor: isHovered ? 'var(--olive-2)' : 'transparent',
-        cursor: 'pointer',
-        transition: 'background-color 120ms ease',
+        borderBottom: '1px solid var(--border-subtle)',
       }}
     >
       <Flex align="center" gap="3" style={{ flex: '2 1 0', minWidth: 0, padding: '0 var(--space-2)' }}>
         <FileIcon filename={item.name} mimeType={item.mimeType || undefined} size={20} />
         <Flex direction="column" style={{ minWidth: 0 }}>
           <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-            <Text size="2" weight="medium" style={{ ...muted, color: 'var(--slate-12)' }}>
+            <Text size="2" weight="medium" style={{ ...muted, color: 'var(--text-primary)' }}>
               {item.name}
             </Text>
             {item.version > 1 && (
-              <Badge size="1" color="gray" variant="soft" style={{ flexShrink: 0 }}>
+              <Badge style={{ flexShrink: 0 }}>
                 v{item.version}
               </Badge>
             )}
             {item.sourceRemoved && (
-              <Badge size="1" color="gray" variant="soft" style={{ flexShrink: 0 }} title={t('artifacts.sourceRemoved.hint')}>
+              <Badge style={{ flexShrink: 0 }} title={t('artifacts.sourceRemoved.hint')}>
                 {t('artifacts.sourceRemoved.label')}
               </Badge>
             )}
@@ -194,8 +190,8 @@ export function ArtifactsListView({
         style={{
           height: 36,
           padding: '0 var(--space-4)',
-          borderBottom: '1px solid var(--olive-3)',
-          background: 'var(--olive-2)',
+          borderBottom: '1px solid var(--border-subtle)',
+          background: 'var(--surface-subtle)',
           flexShrink: 0,
         }}
       >
@@ -210,7 +206,7 @@ export function ArtifactsListView({
         )}
         <Box style={{ width: COLUMN.actions, flexShrink: 0 }} />
       </Flex>
-      <Box style={{ flex: 1, overflow: 'auto' }}>
+      <Box className="enter-fade" style={{ flex: 1, overflow: 'auto' }}>
         {items.map((item) => (
           <ListRow key={item.artifactId} item={item} isMobile={isMobile} belowDesktop={belowDesktop} handlers={handlers} />
         ))}

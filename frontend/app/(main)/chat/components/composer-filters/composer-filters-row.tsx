@@ -3,7 +3,9 @@
 import React, { useRef } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex, IconButton, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { PersonMark } from '@/app/components/ui/person-mark';
 import {
@@ -88,12 +90,12 @@ export function composerFilterChips(f: ComposerFilters, t: TFunction, locale?: s
 function ChipContent({ chip }: { chip: ChipModel }) {
   return (
     <>
-      <MaterialIcon name={chip.icon} size={14} color="var(--gray-11)" />
-      <Text size="1" weight="medium" style={{ color: 'var(--gray-12)', whiteSpace: 'nowrap' }}>
+      <MaterialIcon name={chip.icon} size={14} color="var(--text-secondary)" />
+      <Text size="1" weight="medium" style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
         {chip.label}
       </Text>
       {chip.op ? (
-        <Text size="1" style={{ color: 'var(--gray-11)', whiteSpace: 'nowrap' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
           {chip.op}
         </Text>
       ) : null}
@@ -101,7 +103,7 @@ function ChipContent({ chip }: { chip: ChipModel }) {
         size="1"
         weight="medium"
         style={{
-          color: 'var(--gray-12)',
+          color: 'var(--text-primary)',
           display: 'inline-flex',
           alignItems: 'center',
           gap: 'var(--space-1)',
@@ -167,27 +169,24 @@ export function ComposerFiltersRow({ onOpenFilters, onEmptied }: ComposerFilters
       aria-label={t('chat.composerFilters.title')}
       style={{ width: '100%', boxSizing: 'border-box', padding: 'var(--space-2) var(--space-3) 0' }}
     >
-      <Text size="1" style={{ color: 'var(--gray-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {t('chat.composerFilters.title')}
       </Text>
       {chips.map((chip) => (
         <Flex key={chip.field} align="center" style={{ flexShrink: 0, maxWidth: '100%' }}>
           <Button
+            intent={chip.field === 'date' && dateRefused ? 'dangerQuiet' : 'secondary'}
+            size="sm"
             type="button"
-            className="touch-hit"
-            size="1"
-            variant="soft"
-            color="gray"
             title={chip.text}
             aria-label={chip.text}
-            {...(chip.field === 'date' && dateRefused ? { color: 'red' as const, 'aria-invalid': true, 'aria-describedby': 'composer-filter-date-refused' } : {})}
+            {...(chip.field === 'date' && dateRefused ? { 'aria-invalid': true, 'aria-describedby': 'composer-filter-date-refused' } : {})}
             // The chip opens the filters on its own kind, so editing a filter is one press.
             onClick={() => {
               requestFiltersView(viewForChipField(chip.field));
               onOpenFilters();
             }}
             style={{
-              cursor: 'pointer',
               gap: 'var(--space-1)',
               borderTopRightRadius: 0,
               borderBottomRightRadius: 0,
@@ -197,23 +196,18 @@ export function ComposerFiltersRow({ onOpenFilters, onEmptied }: ComposerFilters
             <ChipContent chip={chip} />
           </Button>
           <IconButton
+            intent="secondary"
+            icon="close"
             type="button"
-            className="touch-hit"
-            size="1"
-            variant="soft"
-            color="gray"
             data-composer-filter-clear=""
             aria-label={t('filterDropdown.clear', { label: chip.label })}
             onClick={() => clear(chip.field)}
             style={{
-              cursor: 'pointer',
               borderTopLeftRadius: 0,
               borderBottomLeftRadius: 0,
               marginLeft: 'calc(var(--space-1) / 4)',      // the seam between the chip and its clear button: a quarter of space-1
             }}
-          >
-            <MaterialIcon name="close" size={14} color="currentColor" />
-          </IconButton>
+           />
         </Flex>
       ))}
       {dateRefused && (
@@ -242,7 +236,7 @@ export function SentComposerFilters({ filters }: { filters: ComposerFilters }) {
           data-testid="sent-composer-filter"
           style={{
             backgroundColor: 'var(--olive-a2)',
-            border: 'calc(var(--space-1) / 4) solid var(--slate-4)',      // a hairline: a quarter of space-1
+            border: 'calc(var(--space-1) / 4) solid var(--border-default)',      // a hairline: a quarter of space-1
             borderRadius: 'var(--radius-full)',
             padding: 'calc(var(--space-1) / 2) var(--space-2)',
             maxWidth: '100%',

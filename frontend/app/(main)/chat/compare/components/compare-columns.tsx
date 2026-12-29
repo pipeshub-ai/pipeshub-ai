@@ -2,7 +2,8 @@
 
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Grid, Spinner, Text } from '@radix-ui/themes';
+import { Box, Flex, Grid, Spinner, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { ChatResponse } from '../../components/message-area/chat-response';
 import { RenderSlotContext } from '../../components/message-area/render-slot';
 import { StatusMessageComponent } from '../../components/message-area/status-message';
@@ -59,17 +60,17 @@ function ColumnShell({ label, status, thinking, onStop, stopDisabled, onRetry, o
       style={{
         minWidth: 0,
         padding: 'var(--space-3)',
-        border: '1px solid var(--olive-4)',
+        border: '1px solid var(--border-default)',
         borderRadius: 'var(--radius-2)',
-        backgroundColor: 'var(--olive-2)',
+        backgroundColor: 'var(--surface-subtle)',
       }}
     >
       <section aria-label={t('chat.compare.columnLabel', { model: label })} style={{ minWidth: 0 }}>
         <Flex align="center" justify="between" gap="2" style={{ marginBottom: 'var(--space-2)' }}>
-          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {label}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }} aria-live="polite">
+          <Text size="1" style={{ color: 'var(--text-secondary)' }} aria-live="polite">
             {t(STATUS_KEYS[status])}
           </Text>
         </Flex>
@@ -85,17 +86,17 @@ function ColumnShell({ label, status, thinking, onStop, stopDisabled, onRetry, o
         </Box>
         <Flex gap="2" wrap="wrap" align="center" style={{ marginTop: 'var(--space-2)' }}>
           {onStop && !stopDisabled && (
-            <Button size="1" variant="soft" color="gray" onClick={onStop}>
+            <Button intent="secondary" size="sm" onClick={onStop}>
               {t('chat.compare.stop')}
             </Button>
           )}
           {onRetry && (
-            <Button size="1" variant="soft" color="gray" onClick={onRetry}>
+            <Button intent="secondary" size="sm" onClick={onRetry}>
               {t('chat.compare.retry')}
             </Button>
           )}
           {onChoose && (
-            <Button size="1" onClick={onChoose} aria-label={t('chat.compare.useAnswerLabel', { model: label })}>
+            <Button size="sm" onClick={onChoose} aria-label={t('chat.compare.useAnswerLabel', { model: label })}>
               {t('chat.compare.useAnswer')}
             </Button>
           )}
@@ -108,7 +109,7 @@ function ColumnShell({ label, status, thinking, onStop, stopDisabled, onRetry, o
 function FailedLine() {
   const { t } = useTranslation();
   return (
-    <Text size="2" role="alert" style={{ color: 'var(--slate-11)' }}>
+    <Text size="2" role="alert" style={{ color: 'var(--text-secondary)' }}>
       {t('chat.compare.failed')}
     </Text>
   );
@@ -117,7 +118,7 @@ function FailedLine() {
 function PendingLine() {
   const { t } = useTranslation();
   return (
-    <Flex align="center" gap="2" style={{ color: 'var(--slate-11)' }}>
+    <Flex align="center" gap="2" style={{ color: 'var(--text-secondary)' }}>
       <Spinner size="1" />
       <Text size="2">{t('chat.compare.starting')}</Text>
     </Flex>

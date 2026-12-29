@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Code, Flex, IconButton, Text, Tooltip } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Code, Flex, Text, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { SettingsRow, SettingsSection } from '@/app/(main)/workspace/components';
 import { toastApiFailure } from '@/lib/api';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -78,11 +78,14 @@ export function WorkspaceVersionSection() {
                 )}
               </Text>
             </Flex>
-            <Tooltip content={t('workspace.general.version.copy')}>
-              <IconButton size="2" variant="soft" color="gray" onClick={() => void copy()} aria-label={t('workspace.general.version.copy')} className="touch-hit">
-                <MaterialIcon name="content_copy" size={16} />
-              </IconButton>
-            </Tooltip>
+            <IconButton
+              intent="secondary"
+              size="md"
+              icon="content_copy"
+              tooltip
+              onClick={() => void copy()}
+              aria-label={t('workspace.general.version.copy')}
+            />
           </Flex>
         </SettingsRow>
       </SettingsSection>

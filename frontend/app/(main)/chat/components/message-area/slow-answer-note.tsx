@@ -29,7 +29,7 @@ export function SlowAnswerNote({ content, parts, status }: SlowAnswerNoteProps) 
     // As the status line: the list does not follow it.
     <div role="status" {...(slow ? { 'data-status-line': '' } : {})}>
       {slow ? (
-        <Text as="p" size="1" style={{ margin: 0, marginBottom: 'var(--space-2)', color: 'var(--slate-11)' }}>
+        <Text as="p" size="1" style={{ margin: 0, marginBottom: 'var(--space-2)', color: 'var(--text-secondary)' }}>
           {t('chatStream.takingLonger')}
         </Text>
       ) : null}

@@ -318,13 +318,13 @@ function AutoLocalSvg({
 /** Shared `color` defaults for agent-builder surfaces (spread onto `ThemeableAssetIcon`). Icons render flat (no tile). */
 export const themeableAssetIconPresets = {
   agentBuilderSidebar: {
-    color: 'var(--olive-11)',
+    color: 'var(--text-secondary)',
   },
   agentBuilderCategoryRow: {
-    color: 'var(--slate-11)',
+    color: 'var(--text-secondary)',
   },
   flowNodeHeader: {
-    color: 'var(--slate-11)',
+    color: 'var(--text-secondary)',
   },
   flowNodeWell: {
     color: 'var(--agent-flow-text-muted)',

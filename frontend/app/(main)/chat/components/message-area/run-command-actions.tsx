@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
@@ -104,17 +105,17 @@ export function RunCommandActions({ question, answer, run }: { question: string;
   return (
     <Flex direction="column" gap="1" data-testid="run-command-actions">
       <Flex gap="2" wrap="wrap" align="center">
-        <Button size="1" variant="soft" style={{ minHeight: height }} onClick={() => void ask()}>
+        <Button intent="accent" size="sm" style={{ minHeight: height }} onClick={() => void ask()}>
           {t('slashCommands.result.run.ask')}
         </Button>
         {changed ? (
-          <Button size="1" variant="soft" color="gray" style={{ minHeight: height }} onClick={undo}>
+          <Button intent="secondary" size="sm" style={{ minHeight: height }} onClick={undo}>
             {t('slashCommands.result.run.undo')}
           </Button>
         ) : null}
         <Button
-          size="1"
-          variant="ghost"
+          intent="link"
+          size="sm"
           style={{ minHeight: height }}
           onClick={() => useActivityPanelStore.getState().openRun(run, isMobile, 'commands')}
         >

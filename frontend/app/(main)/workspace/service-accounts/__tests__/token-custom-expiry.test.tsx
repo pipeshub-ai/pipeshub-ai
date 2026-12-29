@@ -81,7 +81,7 @@ async function openMintForm() {
   fireEvent.change(screen.getByPlaceholderText(tokens.namePlaceholder), {
     target: { value: 'Release digest job' },
   });
-  fireEvent.click(await screen.findByRole('checkbox'));
+  fireEvent.click(await screen.findByRole('checkbox', { name: /kb:read/ }));
 }
 
 function chooseCustom(days: string) {
@@ -219,7 +219,7 @@ describe('closing while a token is created', () => {
     fireEvent.change(screen.getByPlaceholderText(tokens.namePlaceholder), {
       target: { value: 'Release digest job' },
     });
-    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /kb:read/ }));
     const closeButton = () =>
       screen.getByRole('button', { name: en.common.close }) as HTMLButtonElement;
 

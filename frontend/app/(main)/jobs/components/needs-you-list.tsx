@@ -27,7 +27,7 @@ function Group({ title, items, jobs, now }: { title: string; items: InboxItem[];
   if (items.length === 0) return null;
   return (
     <section aria-labelledby={headingId} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-      <h2 id={headingId} style={{ margin: 0, fontSize: 'var(--font-size-2)', fontWeight: 'var(--font-weight-medium)', color: 'var(--slate-12)' }}>
+      <h2 id={headingId} style={{ margin: 0, fontSize: 'var(--font-size-2)', fontWeight: 'var(--font-weight-medium)', color: 'var(--text-primary)' }}>
         {title}
       </h2>
       <Flex role="list" direction="column" gap="2">
@@ -87,10 +87,10 @@ export function NeedsYouList({ extra }: { extra: NeedsYouExtra }) {
     );
 
   return (
-    <Flex direction="column" gap="5">
+    <Flex direction="column" gap="5" className="enter-fade">
       {extra.section}
       {partial.length > 0 && (
-        <Text size="1" color="gray" role="note">
+        <Text size="1" role="note" style={{ color: 'var(--text-secondary)' }}>
           {t('needsYou.partial')}
         </Text>
       )}

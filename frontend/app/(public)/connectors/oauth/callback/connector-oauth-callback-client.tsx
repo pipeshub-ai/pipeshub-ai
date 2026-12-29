@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import NextLink from 'next/link';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Button } from '@/app/components/ui/button';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ConnectorsApi } from '@/app/(main)/workspace/connectors/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
@@ -169,7 +170,7 @@ export function ConnectorOAuthCallbackClient() {
     minHeight: '100vh',
     width: '100%',
     padding: 'var(--space-5)',
-    background: 'linear-gradient(180deg, var(--olive-2) 0%, var(--olive-1) 100%)',
+    background: 'linear-gradient(180deg, var(--surface-subtle) 0%, var(--surface-raised) 100%)',
   } as const;
 
   const columnStyle = {
@@ -183,13 +184,9 @@ export function ConnectorOAuthCallbackClient() {
     const ok = !linkResult.error;
     statusPanel = (
       <Flex direction="column" align="center" gap="4">
-        <MaterialIcon
-          name={ok ? 'check' : 'error_outline'}
-          size={21}
-          color={ok ? 'var(--accent-11)' : 'var(--red-11)'}
-        />
+        <IconTile size="lg" tone={ok ? 'success' : 'danger'} icon={ok ? 'check' : 'error_outline'} />
         {ok ? (
-          <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-12)', lineHeight: '24px' }}>
+          <Text as="p" size="3" style={{ margin: 0, color: 'var(--text-primary)', lineHeight: '24px' }}>
             {linkResult.name
               ? t('workspace.connectors.userAccess.link.done', { name: linkResult.name })
               : t('workspace.connectors.userAccess.link.doneUnnamed')}
@@ -199,15 +196,15 @@ export function ConnectorOAuthCallbackClient() {
             <Text as="p" size="4" weight="medium" style={{ margin: 0, color: 'var(--red-11)' }}>
               {t('workspace.connectors.userAccess.link.failedTitle')}
             </Text>
-            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-11)', wordBreak: 'break-word' }}>
+            <Text as="p" size="3" style={{ margin: 0, color: 'var(--text-secondary)', wordBreak: 'break-word' }}>
               {linkResult.error}
             </Text>
-            <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-11)' }}>
+            <Text as="p" size="3" style={{ margin: 0, color: 'var(--text-secondary)' }}>
               {t('workspace.connectors.userAccess.link.failedRetry')}
             </Text>
           </>
         )}
-        <Button asChild size="2" variant={ok ? 'solid' : 'outline'} color={ok ? undefined : 'gray'} style={{ minHeight: 44 }}>
+        <Button asChild intent={ok ? 'primary' : 'secondary'}>
           <NextLink href="/">{t('workspace.connectors.userAccess.link.openApp')}</NextLink>
         </Button>
       </Flex>
@@ -224,7 +221,7 @@ export function ConnectorOAuthCallbackClient() {
               as="p"
               size="4"
               weight="medium"
-              style={{ margin: 0, color: 'var(--gray-12)', letterSpacing: '-0.04px', lineHeight: '26px' }}
+              style={{ margin: 0, color: 'var(--text-primary)', letterSpacing: '-0.04px', lineHeight: '26px' }}
             >
               Completing sign-in…
             </Text>
@@ -233,7 +230,7 @@ export function ConnectorOAuthCallbackClient() {
               size="3"
               style={{
                 margin: 0,
-                color: 'var(--gray-11)',
+                color: 'var(--text-secondary)',
                 lineHeight: '24px',
                 maxWidth: 432,
               }}
@@ -247,19 +244,7 @@ export function ConnectorOAuthCallbackClient() {
     case 'success':
       statusPanel = (
         <Flex direction="column" align="center" gap="5">
-          <Box
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '5.333px',
-              borderRadius: '5.333px',
-              backgroundColor: 'var(--accent-a2)',
-              flexShrink: 0,
-            }}
-          >
-            <MaterialIcon name="check" size={21} color="var(--accent-11)" />
-          </Box>
+          <IconTile size="lg" tone="success" icon="check" />
           <Text
             as="p"
             size="4"
@@ -273,7 +258,7 @@ export function ConnectorOAuthCallbackClient() {
           >
             Connected
           </Text>
-          <Text as="p" size="3" style={{ margin: 0, color: 'var(--gray-11)', lineHeight: '24px' }}>
+          <Text as="p" size="3" style={{ margin: 0, color: 'var(--text-secondary)', lineHeight: '24px' }}>
             {message}
           </Text>
         </Flex>
@@ -282,19 +267,7 @@ export function ConnectorOAuthCallbackClient() {
     case 'error':
       statusPanel = (
         <Flex direction="column" align="center" gap="5">
-          <Box
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '5.333px',
-              borderRadius: '5.333px',
-              backgroundColor: 'var(--red-a2)',
-              flexShrink: 0,
-            }}
-          >
-            <MaterialIcon name="error_outline" size={21} color="var(--red-11)" />
-          </Box>
+          <IconTile size="lg" tone="danger" icon="error_outline" />
           <Flex direction="column" align="center" gap="1">
             <Text
               as="p"
@@ -314,7 +287,7 @@ export function ConnectorOAuthCallbackClient() {
               size="3"
               style={{
                 margin: 0,
-                color: 'var(--gray-11)',
+                color: 'var(--text-secondary)',
                 lineHeight: '24px',
                 wordBreak: 'break-word',
               }}
@@ -322,18 +295,8 @@ export function ConnectorOAuthCallbackClient() {
               {error}
             </Text>
           </Flex>
-          <Button size="2" variant="outline" color="gray" onClick={closeWindow}>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 'var(--space-2)',
-              }}
-            >
-              <MaterialIcon name="close" size={16} color="var(--gray-11)" />
-              Close
-            </span>
+          <Button intent="secondary" icon="close" onClick={closeWindow}>
+            Close
           </Button>
         </Flex>
       );

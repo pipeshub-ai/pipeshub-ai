@@ -3,7 +3,9 @@
 import React, { useCallback, useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useReactFlow } from '@xyflow/react';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
 import { ModelAccountsApi } from '@/app/(main)/workspace/ai-accounts/api';
@@ -19,13 +21,13 @@ const K = 'aiAccounts.codingEngine';
 type EnginesLoad = { status: 'loading' } | { status: 'ready'; engines: CodingEngineOption[] } | { status: 'unavailable' };
 
 const selectStyle: React.CSSProperties = {
-  backgroundColor: 'var(--gray-2)',
-  color: 'var(--gray-12)',
-  border: '1px solid var(--gray-5)',
+  backgroundColor: 'var(--surface-subtle)',
+  color: 'var(--text-primary)',
+  border: '1px solid var(--border-strong)',
   borderRadius: 'var(--radius-2)',
   padding: '0 4px',
   height: 24,
-  fontSize: 12,
+  fontSize: 'var(--font-size-1)',
   maxWidth: 170,
   outline: 'none',
 };
@@ -121,12 +123,17 @@ export function AgentCodingEngine({
   return (
     <Section title={t(`${K}.label`)} icon="terminal" titleId={titleId} aside={aside}>
       {load.status === 'unavailable' && !readOnly ? (
-        <Flex direction="column" gap="2" align="start" role="alert">
-          <Text size="1">{t(`${K}.unavailable`)}</Text>
-          <Button className="nodrag nopan" type="button" size="1" variant="soft" color="gray" onClick={() => void read()}>
-            {t('aiAccounts.common.tryAgain')}
-          </Button>
-        </Flex>
+        <Notice
+          tone="danger"
+          role="alert"
+          action={
+            <Button intent="secondary" size="sm" className="nodrag nopan" type="button" onClick={() => void read()}>
+              {t('aiAccounts.common.tryAgain')}
+            </Button>
+          }
+        >
+          {t(`${K}.unavailable`)}
+        </Notice>
       ) : null}
       <Flex align="end" justify="between" gap="2">
         <Text id={helperId} size="1" style={{ color: 'var(--agent-flow-text-muted)' }}>
@@ -134,17 +141,15 @@ export function AgentCodingEngine({
         </Text>
         {engineProfile ? (
           <Button
+            intent="quiet"
+            size="sm"
+            icon={settingsOpen ? 'expand_more' : 'chevron_right'}
             className="nodrag nopan"
             type="button"
-            size="1"
-            variant="ghost"
-            color="gray"
             aria-expanded={settingsOpen}
             aria-controls={settingsId}
             onClick={() => setSettingsOpen((open) => !open)}
-            style={{ flexShrink: 0 }}
           >
-            <MaterialIcon name={settingsOpen ? 'expand_more' : 'chevron_right'} size={14} />
             {t(`${K}.engineSettings`)}
           </Button>
         ) : null}

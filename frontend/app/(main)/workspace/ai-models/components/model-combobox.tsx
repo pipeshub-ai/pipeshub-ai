@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Badge, Flex, Popover, Text } from '@radix-ui/themes';
+import { Flex, Popover, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
@@ -190,9 +191,9 @@ export function ModelCombobox({
               opacity: disabled ? 0.6 : 1,
             }}
           >
-            <MaterialIcon name="widgets" size={16} color="var(--gray-11)" />
+            <MaterialIcon name="widgets" size={16} color="var(--text-secondary)" />
             {value.map((id) => (
-              <Badge key={id} variant="soft" color="gray" size="2" style={{ maxWidth: '100%' }}>
+              <Badge size="md" key={id} style={{ maxWidth: '100%' }}>
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {byId.get(id)?.displayName && byId.get(id)?.displayName !== id
                     ? `${byId.get(id)?.displayName} · ${id}`
@@ -208,6 +209,7 @@ export function ModelCombobox({
                     event.preventDefault();
                   }}
                   onClick={() => remove(id)}
+                  className="eased"
                   style={{
                     display: 'inline-flex',
                     border: 'none',
@@ -247,12 +249,12 @@ export function ModelCombobox({
                 border: 'none',
                 outline: 'none',
                 background: 'transparent',
-                color: 'var(--gray-12)',
-                fontSize: 14,
+                color: 'var(--text-primary)',
+                fontSize: 'var(--font-size-2)',
                 height: 24,
               }}
             />
-            {loading ? <Spinner size={14} /> : <MaterialIcon name="expand_more" size={18} color="var(--gray-11)" />}
+            {loading ? <Spinner size={14} /> : <MaterialIcon name="expand_more" size={18} color="var(--text-secondary)" />}
           </div>
         </Popover.Trigger>
         <Popover.Content
@@ -282,12 +284,12 @@ export function ModelCombobox({
             onMouseDown={(event) => event.preventDefault()}
           >
             {loading && models.length === 0 ? (
-              <Text as="div" size="2" style={{ padding: '8px 10px', color: 'var(--gray-11)' }}>
+              <Text as="div" size="2" style={{ padding: '8px 10px', color: 'var(--text-secondary)' }}>
                 {t('workspace.aiModels.fetchingModels')}
               </Text>
             ) : null}
             {!loading && options.length === 0 ? (
-              <Text as="div" size="2" style={{ padding: '8px 10px', color: 'var(--gray-11)' }}>
+              <Text as="div" size="2" style={{ padding: '8px 10px', color: 'var(--text-secondary)' }}>
                 {models.length === 0
                   ? t('workspace.aiModels.modelComboboxTypeHint')
                   : t('workspace.aiModels.modelPickerEmpty')}
@@ -300,7 +302,7 @@ export function ModelCombobox({
                     as="div"
                     size="1"
                     weight="medium"
-                    style={{ padding: '8px 10px 4px', color: 'var(--gray-11)' }}
+                    style={{ padding: '8px 10px 4px', color: 'var(--text-secondary)' }}
                   >
                     {t('workspace.aiModels.modelComboboxOtherGroup')}
                   </Text>
@@ -335,7 +337,7 @@ export function ModelCombobox({
                           {option.model.displayName || option.id}
                         </Text>
                         {option.model.displayName && option.model.displayName !== option.id ? (
-                          <Text size="1" truncate style={{ color: 'var(--gray-11)' }}>
+                          <Text size="1" truncate style={{ color: 'var(--text-secondary)' }}>
                             {option.id}
                           </Text>
                         ) : null}
@@ -350,7 +352,7 @@ export function ModelCombobox({
         </Popover.Content>
       </Popover.Root>
       {hint ? (
-        <Text size="1" style={{ color: hintTone === 'red' ? 'var(--red-11)' : 'var(--gray-11)' }}>
+        <Text size="1" style={{ color: hintTone === 'red' ? 'var(--red-11)' : 'var(--text-secondary)' }}>
           {hint}
         </Text>
       ) : null}
@@ -372,7 +374,7 @@ function ModelMeta({ model }: { model: DiscoveredModel }) {
   ].filter(Boolean);
   if (parts.length === 0) return null;
   return (
-    <Text size="1" style={{ color: 'var(--gray-11)', flexShrink: 0, whiteSpace: 'nowrap' }}>
+    <Text size="1" style={{ color: 'var(--text-secondary)', flexShrink: 0, whiteSpace: 'nowrap' }}>
       {parts.join(' · ')}
     </Text>
   );

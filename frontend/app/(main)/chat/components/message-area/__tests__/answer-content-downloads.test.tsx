@@ -109,10 +109,10 @@ describe('downloading a table as CSV', () => {
   });
 
   it('keeps the expand button first, so it stays the first button on the table', () => {
-    const { container } = renderAnswer(GFM_TABLE);
+    renderAnswer(GFM_TABLE);
 
-    const titled = Array.from(container.querySelectorAll<HTMLButtonElement>('button[title]'));
-    expect(titled.map((b) => b.title)).toEqual(['Expand table', 'Download as CSV']);
+    const named = screen.getAllByRole('button').map((b) => b.getAttribute('aria-label'));
+    expect(named).toEqual(['Expand table', 'Download as CSV']);
   });
 });
 

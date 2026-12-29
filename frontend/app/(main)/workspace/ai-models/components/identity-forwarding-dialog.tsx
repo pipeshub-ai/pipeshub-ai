@@ -1,7 +1,13 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Button, Code, Dialog, Flex, Select, Switch, Text, TextArea } from '@radix-ui/themes';
+import { Code, Flex, Select, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
+import { Fold } from '@/app/components/ui/fold';
+import { Notice } from '@/app/components/ui/notice';
+import { FormField, FormFieldSelectTrigger, FormFieldTextArea } from '../../components/form-field';
+import { SwitchRow } from '../../components/settings-row';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
@@ -149,130 +155,135 @@ export function IdentityForwardingDialog({ model, onClose, onSaved }: IdentityFo
   };
 
   return (
-    <Dialog.Root open={Boolean(model)} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <Dialog.Content style={{ maxWidth: 560 }}>
-        <Dialog.Title>{t('workspace.aiModels.identity.title')}</Dialog.Title>
-        <Flex direction="column" gap="4">
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
-            {t('workspace.aiModels.identity.hint')}
-          </Text>
+    <AppDialog
+      open={Boolean(model)}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={t('workspace.aiModels.identity.title')}
+      description={t('workspace.aiModels.identity.hint')}
+      width="lg"
+      footer={
+        <>
+          <Button
+            intent="quiet"
+            type="button"
+            loading={previewing}
+            disabled={saving}
+            onClick={() => void runPreview()}
+            style={{ marginRight: 'auto' }}
+          >
+            {t('workspace.aiModels.identity.preview')}
+          </Button>
+          <Button intent="secondary" type="button" onClick={onClose}>
+            {t('workspace.aiModels.cancel')}
+          </Button>
+          <Button type="button" loading={saving} onClick={() => void save()}>
+            {t('workspace.aiModels.identity.save')}
+          </Button>
+        </>
+      }
+    >
+      <Flex direction="column" gap="4">
+        <SwitchRow label={t('workspace.aiModels.identity.enabled')} checked={enabled} onChange={setEnabled} />
 
-          <Flex align="center" justify="between" gap="3">
-            <Text size="2" weight="medium">{t('workspace.aiModels.identity.enabled')}</Text>
-            <Switch checked={enabled} onCheckedChange={setEnabled} />
-          </Flex>
+        <Fold open={enabled}>
+          <Flex direction="column" gap="4">
+            <FormField label={t('workspace.aiModels.identity.format')}>
+              <Select.Root value={mode} onValueChange={(value) => setMode(value as IdentityForwardingMode)}>
+                <FormFieldSelectTrigger />
+                <Select.Content>
+                  <Select.Item value="headers">{t('workspace.aiModels.identity.formatHeaders')}</Select.Item>
+                  <Select.Item value="template">{t('workspace.aiModels.identity.formatTemplate')}</Select.Item>
+                  {mode === 'signedJwt' ? (
+                    <Select.Item value="signedJwt">{t('workspace.aiModels.identity.formatSignedJwt')}</Select.Item>
+                  ) : null}
+                </Select.Content>
+              </Select.Root>
+            </FormField>
 
-          {enabled ? (
-            <>
-              <Flex direction="column" gap="1">
-                <Text size="2" weight="medium">{t('workspace.aiModels.identity.format')}</Text>
-                <Select.Root value={mode} onValueChange={(value) => setMode(value as IdentityForwardingMode)}>
-                  <Select.Trigger />
+            {useTemplate && (
+              <FormField label={t('workspace.aiModels.identity.preset')}>
+                <Select.Root value={preset} onValueChange={(value) => setPreset(value as IdentityForwardingPreset)}>
+                  <FormFieldSelectTrigger />
                   <Select.Content>
-                    <Select.Item value="headers">{t('workspace.aiModels.identity.formatHeaders')}</Select.Item>
-                    <Select.Item value="template">{t('workspace.aiModels.identity.formatTemplate')}</Select.Item>
-                    {mode === 'signedJwt' ? (
-                      <Select.Item value="signedJwt">{t('workspace.aiModels.identity.formatSignedJwt')}</Select.Item>
-                    ) : null}
+                    {PRESETS.map((item) => (
+                      <Select.Item key={item.value} value={item.value}>
+                        {item.labelKey ? t(item.labelKey) : item.label}
+                      </Select.Item>
+                    ))}
                   </Select.Content>
                 </Select.Root>
-              </Flex>
+              </FormField>
+            )}
 
-              {useTemplate ? (
-                <Flex direction="column" gap="1">
-                  <Text size="2" weight="medium">{t('workspace.aiModels.identity.preset')}</Text>
-                  <Select.Root value={preset} onValueChange={(value) => setPreset(value as IdentityForwardingPreset)}>
-                    <Select.Trigger />
-                    <Select.Content>
-                      {PRESETS.map((item) => (
-                        <Select.Item key={item.value} value={item.value}>
-                          {item.labelKey ? t(item.labelKey) : item.label}
-                        </Select.Item>
-                      ))}
-                    </Select.Content>
-                  </Select.Root>
-                </Flex>
-              ) : null}
-
-              {needsTemplates ? (
-                <Flex direction="column" gap="1">
-                  <Text size="2" weight="medium">{t('workspace.aiModels.identity.templates')}</Text>
-                  <TextArea
-                    value={templates}
-                    rows={4}
-                    placeholder="x-end-user: {{SUBJECT}}"
-                    onChange={(event) => setTemplates(event.target.value)}
-                  />
-                  <Text size="1" style={{ color: 'var(--gray-11)' }}>
-                    {t('workspace.aiModels.identity.templatesHint', { placeholders: TEMPLATE_PLACEHOLDERS })}
-                  </Text>
-                </Flex>
-              ) : null}
-
-              <Flex direction="column" gap="1">
-                <Text size="2" weight="medium">{t('workspace.aiModels.identity.serviceKey')}</Text>
-                <SecretTextField
-                  value={serviceKey}
-                  disabled={clearServiceKey}
-                  placeholder={
-                    hasSavedKey
-                      ? t('workspace.aiModels.identity.serviceKeySaved')
-                      : t('workspace.aiModels.identity.serviceKeyPlaceholder')
-                  }
-                  onChange={(event) => setServiceKey(event.target.value)}
+            {needsTemplates && (
+              <FormField
+                label={t('workspace.aiModels.identity.templates')}
+                description={t('workspace.aiModels.identity.templatesHint', { placeholders: TEMPLATE_PLACEHOLDERS })}
+              >
+                <FormFieldTextArea
+                  value={templates}
+                  rows={4}
+                  placeholder="x-end-user: {{SUBJECT}}"
+                  onChange={(event) => setTemplates(event.target.value)}
                 />
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
-                  {t('workspace.aiModels.identity.serviceKeyHint')}
-                </Text>
-                {hasSavedKey ? (
-                  <Flex align="center" gap="2">
-                    <Switch size="1" checked={clearServiceKey} onCheckedChange={setClearServiceKey} />
-                    <Text size="1">{t('workspace.aiModels.identity.serviceKeyRemove')}</Text>
-                  </Flex>
-                ) : null}
-              </Flex>
-            </>
-          ) : null}
+              </FormField>
+            )}
 
-          {preview ? (
-            <Flex direction="column" gap="2">
-              <Text size="2" weight="medium">{t('workspace.aiModels.identity.previewTitle')}</Text>
-              {preview.headers && Object.keys(preview.headers).length > 0 ? (
-                <Flex direction="column" gap="1">
-                  {Object.entries(preview.headers).map(([name, value]) => (
-                    <Text key={name} size="1" style={{ wordBreak: 'break-all' }}>
-                      <Code>{name}</Code>: {value}
-                    </Text>
-                  ))}
-                </Flex>
-              ) : (
-                <Text size="2" style={{ color: 'var(--gray-11)' }}>
-                  {t('workspace.aiModels.identity.previewNone')}
-                </Text>
-              )}
-              {preview.notes.map((note) => (
-                <Text key={note} size="1" style={{ color: 'var(--amber-11)' }}>{note}</Text>
-              ))}
-            </Flex>
-          ) : null}
-
-          {error ? <Text size="2" style={{ color: 'var(--red-11)' }}>{error}</Text> : null}
-
-          <Flex justify="between" gap="2">
-            <Button type="button" variant="soft" disabled={previewing || saving} onClick={() => void runPreview()}>
-              {t('workspace.aiModels.identity.preview')}
-            </Button>
-            <Flex gap="2">
-              <Button type="button" variant="outline" color="gray" onClick={onClose}>
-                {t('workspace.aiModels.cancel')}
-              </Button>
-              <Button type="button" disabled={saving} onClick={() => void save()}>
-                {t('workspace.aiModels.identity.save')}
-              </Button>
-            </Flex>
+            <FormField
+              label={t('workspace.aiModels.identity.serviceKey')}
+              description={t('workspace.aiModels.identity.serviceKeyHint')}
+            >
+              <SecretTextField
+                value={serviceKey}
+                disabled={clearServiceKey}
+                placeholder={
+                  hasSavedKey
+                    ? t('workspace.aiModels.identity.serviceKeySaved')
+                    : t('workspace.aiModels.identity.serviceKeyPlaceholder')
+                }
+                onChange={(event) => setServiceKey(event.target.value)}
+              />
+            </FormField>
+            {hasSavedKey && (
+              <SwitchRow
+                label={t('workspace.aiModels.identity.serviceKeyRemove')}
+                checked={clearServiceKey}
+                onChange={setClearServiceKey}
+              />
+            )}
           </Flex>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+        </Fold>
+
+        {preview ? (
+          <Flex direction="column" gap="2">
+            <Text size="2" weight="medium">{t('workspace.aiModels.identity.previewTitle')}</Text>
+            {preview.headers && Object.keys(preview.headers).length > 0 ? (
+              <Flex direction="column" gap="1">
+                {Object.entries(preview.headers).map(([name, value]) => (
+                  <Text key={name} size="1" style={{ wordBreak: 'break-all' }}>
+                    <Code>{name}</Code>: {value}
+                  </Text>
+                ))}
+              </Flex>
+            ) : (
+              <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+                {t('workspace.aiModels.identity.previewNone')}
+              </Text>
+            )}
+            {preview.notes.map((note) => (
+              <Text key={note} size="1" style={{ color: 'var(--amber-11)' }}>{note}</Text>
+            ))}
+          </Flex>
+        ) : null}
+
+        {error && (
+          <Notice tone="danger" role="alert">
+            {error}
+          </Notice>
+        )}
+      </Flex>
+    </AppDialog>
   );
 }

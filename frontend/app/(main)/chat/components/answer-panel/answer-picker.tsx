@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Box, Button, DropdownMenu, Flex, Text } from '@radix-ui/themes';
+import { Box, DropdownMenu, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
 export interface PickerAnswer {
@@ -57,9 +58,8 @@ export function AnswerPicker({
     <DropdownMenu.Root modal={false}>
       <DropdownMenu.Trigger>
         <Button
-          variant="ghost"
-          color="gray"
-          size="1"
+          intent="quiet"
+          size="sm"
           title={question}
           data-testid="answer-picker"
           style={{
@@ -70,7 +70,6 @@ export function AnswerPicker({
             paddingBlock: 0,
             justifyContent: 'flex-start',
             overflow: 'hidden',
-            margin: 0,
             marginInlineStart: 'calc(var(--space-1) * -1.5)',
             marginInlineEnd: 'var(--space-2)',
             paddingInline: 'calc(var(--space-1) * 1.5)',

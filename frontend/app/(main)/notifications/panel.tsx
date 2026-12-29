@@ -8,11 +8,13 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { SidebarLoadMoreButton } from '@/app/(main)/knowledge-base/sidebar/sidebar-load-more-button';
 import { createPortal } from 'react-dom';
-import { Theme, Flex, Text, Box, IconButton, Tooltip } from '@radix-ui/themes';
+import { Theme, Flex, Text, Box, Tooltip } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { Spinner } from '@/app/components/ui/spinner';
+import { Notice } from '@/app/components/ui/notice';
 import { NotificationsApi, type NotificationListFilter, type NotificationListItem } from './api';
 import { useNotificationStore, getVisibleNotifications } from './store';
 import { NotificationRow, chatConversationIdFromHref, type NotificationRowAction } from './notification-row';
@@ -171,7 +173,6 @@ export function NotificationsPanel() {
   const panelRef = useRef<HTMLDivElement>(null);
   const widthRef = useRef(panelWidth);
   const [isResizingPanel, setIsResizingPanel] = useState(false);
-  const [resizeHandleHovered, setResizeHandleHovered] = useState(false);
 
   useEffect(() => {
     widthRef.current = panelWidth;
@@ -523,14 +524,14 @@ export function NotificationsPanel() {
         }
         [data-ph-notifications-filter-menu],
         [data-ph-notifications-filter-menu] .rt-PopperContent {
-          z-index: 9200 !important;
+          z-index: calc(var(--z-overlay) + 1) !important;
         }
         .rt-TooltipContent.${NOTIFICATIONS_PANEL_TOOLTIP_CLASS} {
-          z-index: 9200 !important;
+          z-index: calc(var(--z-overlay) + 1) !important;
           pointer-events: none;
         }
         .rt-BaseDialogOverlay:has([${CONNECT_DIALOG_ATTR}]) {
-          z-index: 9200;
+          z-index: calc(var(--z-overlay) + 1);
         }
         [data-ph-notifications-header-actions] > * {
           position: relative;
@@ -616,6 +617,9 @@ export function NotificationsPanel() {
             pointer-events: none;
           }
         }
+        [data-ph-notification-row-actions] [data-removes]:hover {
+          color: var(--red-11);
+        }
         [data-ph-notification-row] [data-ph-notification-row-title-link] {
           text-decoration: none;
         }
@@ -637,16 +641,13 @@ export function NotificationsPanel() {
           bottom: 0,
           width: isMobile ? '100%' : `${panelWidth}px`,
           maxWidth: `calc(100vw - ${leftOffset}px)`,
-          zIndex: 9100,
+          zIndex: 'var(--z-overlay)',
           display: 'flex',
           flexDirection: 'column',
           outline: 'none',
-          // Glass over the page, as the other floating chrome; a phone sheet fills the
+          // Solid: it lies over the chat, whose text showed through the rows. A phone sheet fills the
           // screen with no edge or corner.
-          // Frosted like the other side panels (shared frost tokens in globals.css)
-          background: 'var(--frost-bg)',
-          backdropFilter: 'var(--frost-filter)',
-          WebkitBackdropFilter: 'var(--frost-filter)',
+          background: 'var(--surface-raised)',
           border: isMobile ? 'none' : '1px solid var(--border-subtle)',
           borderLeft: 'none',
           borderRadius: isMobile ? 0 : PANEL_RADIUS,
@@ -658,8 +659,7 @@ export function NotificationsPanel() {
         {!isMobile && (
         <Box
           onPointerDown={handleResizePointerDown}
-          onMouseEnter={() => setResizeHandleHovered(true)}
-          onMouseLeave={() => setResizeHandleHovered(false)}
+          className="hover-host"
           aria-hidden
           style={{
             position: 'absolute',
@@ -669,19 +669,18 @@ export function NotificationsPanel() {
             height: '100%',
             cursor: 'col-resize',
             touchAction: 'none',
-            zIndex: 20,
+            zIndex: 2,
           }}
         >
           <Box
+            className="hover-show"
             style={{
               position: 'absolute',
               top: 0,
               left: 1,
               width: 2,
               height: '100%',
-              borderRadius: 1,
-              transition: 'opacity var(--motion-micro) var(--motion-ease)',
-              opacity: resizeHandleHovered || isResizingPanel ? 1 : 0,
+              opacity: isResizingPanel ? 1 : undefined,
               backgroundColor: 'var(--olive-8)',
             }}
           />
@@ -720,41 +719,24 @@ export function NotificationsPanel() {
                 side="bottom"
               >
                 <IconButton
-                  variant="ghost"
                   className="touch-size"
-                  size="1"
-                  color="gray"
-                  disabled={unreadCount === 0 || markingAllRead}
+                  icon="done_all"
+                  loading={markingAllRead}
+                  disabled={unreadCount === 0}
                   aria-label={t('notifications.markAllRead')}
                   onClick={() => void onMarkAllRead()}
-                  style={{
-                    // Radix trims a ghost button with negative margins; without them the
-                    // three buttons sit 4px apart.
-                    margin: 0,
-                    cursor: unreadCount === 0 || markingAllRead ? 'not-allowed' : 'pointer',
-                    pointerEvents: unreadCount === 0 || markingAllRead ? 'auto' : undefined,
-                  }}
-                >
-                  {markingAllRead ? (
-                    <Spinner size={16} />
-                  ) : (
-                    <MaterialIcon name="done_all" size={16} color="var(--text-secondary)" />
-                  )}
-                </IconButton>
+                  // A disabled button still answers what it is on hover.
+                  style={{ pointerEvents: 'auto' }}
+                />
               </Tooltip>
             </Box>
             <NotificationFilterMenu value={listFilter} onChange={handleFilterChange} />
             <IconButton
-              variant="ghost"
               className="touch-size"
-              size="1"
-              color="gray"
+              icon="close"
               aria-label={t('notifications.close')}
               onClick={closePanel}
-              style={{ margin: 0 }}
-            >
-              <MaterialIcon name="close" size={16} color="var(--text-secondary)" />
-            </IconButton>
+            />
           </Flex>
         </Flex>
 
@@ -770,16 +752,9 @@ export function NotificationsPanel() {
           }}
         >
           {error && (
-            <Text
-              size="1"
-              style={{
-                color: 'var(--red-11)',
-                padding: 'var(--space-2) var(--space-4)',
-                display: 'block',
-              }}
-            >
+            <Notice tone="danger" role="alert" mx="4" my="3" style={{ flexShrink: 0 }}>
               {error}
-            </Text>
+            </Notice>
           )}
 
           {listFilter !== 'archived' && rowExtension.top}
@@ -795,36 +770,19 @@ export function NotificationsPanel() {
               style={{ paddingTop: 'var(--space-3)', paddingInline: 'var(--space-1)', boxSizing: 'border-box' }}
             />
           ) : displayNotifications.length === 0 ? (
-            <Flex
-              direction="column"
-              align="center"
-              justify="center"
-              gap="1"
-              style={{
-                flex: 1,
-                minHeight: 200,
-                padding: 'var(--space-7) var(--space-5)',
-                textAlign: 'center',
-              }}
-            >
-              <Box style={{ marginBottom: 'var(--space-2)', lineHeight: 0 }}>
-                <MaterialIcon name="inbox" size={22} color="var(--text-placeholder)" />
-              </Box>
-              <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
-                {listFilter === 'unread'
+            <EmptyState
+              icon={<MaterialIcon name="inbox" size={24} color="var(--text-placeholder)" />}
+              title={
+                listFilter === 'unread'
                   ? t('notifications.emptyUnread')
                   : listFilter === 'archived'
                   ? t('notifications.emptyArchived')
-                  : t('notifications.empty')}
-              </Text>
-              {listFilter === 'all' && (
-                <Text size="2" style={{ color: 'var(--text-secondary)', maxWidth: 300 }}>
-                  {t('notifications.emptyBody')}
-                </Text>
-              )}
-            </Flex>
+                  : t('notifications.empty')
+              }
+              description={listFilter === 'all' && t('notifications.emptyBody')}
+            />
           ) : (
-            <Flex direction="column">
+            <Flex direction="column" className="enter-fade">
               {displayNotifications.filter((n) => !rowExtension.hidden?.(n)).map((n) => (
                 <NotificationRow
                   key={n._id}
@@ -848,22 +806,15 @@ export function NotificationsPanel() {
               ))}
               {hasMore && (
                 <Flex justify="center" style={{ padding: 'var(--space-3) var(--space-4)' }}>
-                  <Box
-                    style={{
-                      display: 'inline-flex',
-                      border: '1px solid var(--olive-5)',
-                      borderRadius: 'var(--radius-2)',
-                      padding: 'var(--space-1) var(--space-3)',
-                      backgroundColor: 'var(--olive-2)',
-                    }}
+                  <Button
+                    intent="secondary"
+                    size="sm"
+                    loading={isLoadingMore}
+                    loadingLabel={t('agentBuilder.loadingMore')}
+                    onClick={() => void loadMore()}
                   >
-                    <SidebarLoadMoreButton
-                      onClick={() => void loadMore()}
-                      loading={isLoadingMore}
-                      disabled={isLoadingMore}
-                      flexStyle={{ padding: 0, justifyContent: 'center', width: 'auto' }}
-                    />
-                  </Box>
+                    {t('agentBuilder.loadMore')}
+                  </Button>
                 </Flex>
               )}
             </Flex>

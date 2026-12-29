@@ -35,7 +35,7 @@ export function NeedsYouBadge({ count }: { count: number }) {
         justifyContent: 'center',
         backgroundColor: 'var(--amber-9)',
         color: 'var(--amber-contrast)',
-        fontSize: 12,
+        fontSize: 'var(--font-size-1)',
         fontWeight: 500,
         lineHeight: 1,
       }}
@@ -54,7 +54,7 @@ export function WorkingJobsCount({ count }: { count: number }) {
       role="img"
       data-testid="working-jobs-count"
       aria-label={t('nav.jobsWorkingAria', { count })}
-      style={{ flexShrink: 0, color: 'var(--neutral-11)', fontSize: 12, fontWeight: 400, lineHeight: 1 }}
+      style={{ flexShrink: 0, color: 'var(--text-secondary)', fontSize: 'var(--font-size-1)', fontWeight: 400, lineHeight: 1 }}
     >
       {count > 99 ? '99+' : count}
     </span>

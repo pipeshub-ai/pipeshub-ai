@@ -45,11 +45,11 @@ export function NotFoundNotice({ fact }: { fact: NotFound }) {
           {title}
         </Text>
       </Flex>
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {detail}
       </Text>
       {fact.near.length > 0 ? (
-        <Text size="1" data-testid="not-found-near" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" data-testid="not-found-near" style={{ color: 'var(--text-secondary)' }}>
           {t('chat.notFound.near', { names: fact.near.join(', ') })}
         </Text>
       ) : null}

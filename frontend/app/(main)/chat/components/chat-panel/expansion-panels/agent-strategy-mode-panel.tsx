@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React from 'react';
 import { Flex, Box, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -61,7 +61,6 @@ interface StrategyModeRowProps {
 }
 
 function StrategyModeRow({ id, isActive, onSelect }: StrategyModeRowProps) {
-  const [isHovered, setIsHovered] = useState(false);
   const { t } = useTranslation();
 
   return (
@@ -69,15 +68,12 @@ function StrategyModeRow({ id, isActive, onSelect }: StrategyModeRowProps) {
       align="center"
       justify="between"
       {...pressable(() => onSelect(id))} aria-pressed={isActive}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      className="hover-fill"
       style={{
         padding: 'var(--space-3) var(--space-4)',
-        borderRadius: 'var(--radius-1)',
+        borderRadius: 'var(--radius-2)',
         border: '1px solid var(--border-subtle)',
-        backgroundColor: isHovered ? 'var(--fill-muted)' : 'var(--surface-subtle)',
-        cursor: 'pointer',
-        transition: 'background-color var(--motion-micro) var(--motion-ease)',
+        backgroundColor: 'var(--surface-subtle)',
       }}
     >
       <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>

@@ -30,7 +30,7 @@ export function SidebarBackHeader({ title, onBack, backgroundColor, actions }: S
         height: '100%',
         borderRadius: 'var(--radius-2)',
         padding: SECTION_HEADER_PADDING,
-        backgroundColor: backgroundColor || 'var(--olive-1)',
+        backgroundColor: backgroundColor || 'var(--surface-raised)',
       }}
     >
       <Flex
@@ -38,14 +38,14 @@ export function SidebarBackHeader({ title, onBack, backgroundColor, actions }: S
         {...pressable(onBack)}
         style={{ flex: 1, minWidth: 0, height: '100%', cursor: 'pointer', borderRadius: 'var(--radius-2)' }}
       >
-        <MaterialIcon name="chevron_left" size={24} color="var(--slate-11)" />
+        <MaterialIcon name="chevron_left" size={24} color="var(--text-secondary)" />
         {/* One line: a long app or collection name ends in "…", and shows whole on hover. */}
         <Text
           size="2"
           weight="medium"
           truncate
           title={typeof title === 'string' ? title : undefined}
-          style={{ flex: 1, minWidth: 0, color: 'var(--slate-12)' }}
+          style={{ flex: 1, minWidth: 0, color: 'var(--text-primary)' }}
         >
           {title}
         </Text>

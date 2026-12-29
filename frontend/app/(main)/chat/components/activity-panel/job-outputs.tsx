@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useId } from 'react';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { splitChangedFiles } from '@/lib/harness-jobs/job-files';
@@ -73,12 +74,12 @@ export function JobOutputs({ outputs, files, live, phone, onMachine, runId }: Jo
               border: 0,
               padding: 0,
               cursor: 'pointer',
-              color: 'var(--gray-12)',
+              color: 'var(--text-primary)',
               font: 'inherit',
               textAlign: 'left',
             }}
           >
-            <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={16} color="var(--gray-11)" />
+            <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={16} color="var(--text-secondary)" />
             <Text size="2" weight="medium">
               {t('jobPanel.workingFiles', { count: working.length })}
             </Text>
@@ -95,7 +96,7 @@ export function JobOutputs({ outputs, files, live, phone, onMachine, runId }: Jo
       ) : null}
       {onMachine && !empty ? (
         <Flex>
-          <Button size="1" variant="ghost" onClick={onMachine} data-testid="job-outputs-machine" style={phone ? { minHeight: TOUCH_HEIGHT } : undefined}>
+          <Button intent="link" size="sm" onClick={onMachine} data-testid="job-outputs-machine" style={phone ? { minHeight: TOUCH_HEIGHT } : undefined}>
             <span aria-hidden="true" style={{ display: 'inline-flex' }}>
               <MaterialIcon name="folder_open" size={14} />
             </span>

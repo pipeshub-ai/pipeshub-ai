@@ -41,6 +41,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 
 import WorkspaceSidebar from '../index';
+import { SIDEBAR_ROW_TINT_CLASS } from '@/app/components/sidebar/sidebar-focus-style';
 
 afterEach(() => {
   cleanup();
@@ -88,14 +89,13 @@ describe('WorkspaceSidebar — one selected row', () => {
     renderSidebar();
     const general = document.querySelector<HTMLElement>('a[href="/workspace/general"]')!;
     const profile = document.querySelector<HTMLElement>('a[href="/workspace/profile"]')!;
-    fireEvent.mouseEnter(profile);
-    expect(profile.style.backgroundColor).toBe('var(--surface-subtle)');
+    // The class paints the subtle fill under the pointer (sidebar-focus-style.tsx); no inline fill may beat it.
+    expect(profile.classList.contains(SIDEBAR_ROW_TINT_CLASS)).toBe(true);
+    expect(profile.style.backgroundColor).toBe('');
     expect(profile.style.border).toBe('1px solid transparent');
     expect(general.style.border).toBe('1px solid var(--border-default)');
     expect(general.style.backgroundColor).toBe('var(--fill-muted)');
     expect(current()).toHaveLength(1);
-    fireEvent.mouseLeave(profile);
-    expect(profile.style.backgroundColor).toBe('transparent');
   });
 
   it('never paints the People header as selected, even collapsed over the current page', () => {
@@ -104,7 +104,7 @@ describe('WorkspaceSidebar — one selected row', () => {
     const people = peopleHeader();
     fireEvent.click(people);
     expect(people.getAttribute('aria-expanded')).toBe('false');
-    expect(people.style.backgroundColor).toBe('transparent');
+    expect(people.style.backgroundColor).toBe('');
     expect(people.style.border).toBe('1px solid transparent');
   });
 

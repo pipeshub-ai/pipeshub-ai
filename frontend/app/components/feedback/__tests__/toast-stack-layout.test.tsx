@@ -251,8 +251,6 @@ describe('toast host', () => {
     const close = screen.getByRole('button', { name: 'Close' });
     // Reachable by keyboard, and focus on it holds the toast.
     expect(close.tabIndex).toBe(0);
-    // A 44px tap area on touch screens.
-    expect(close.classList.contains('touch-hit')).toBe(true);
     act(() => close.focus());
     expect(useToastStore.getState().isHovered).toBe(true);
     fireEvent.click(close);

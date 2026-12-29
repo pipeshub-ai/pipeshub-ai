@@ -3,8 +3,8 @@
 import { ProfileSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Text, Heading } from '@radix-ui/themes';
-import { ConfirmationDialog, SettingsSaveBar } from '../components';
+import { Box } from '@radix-ui/themes';
+import { ConfirmationDialog, SettingsPageHeader, SettingsSaveBar } from '../components';
 import {
   ChangePasswordDialog,
   ChangeEmailDialog,
@@ -82,15 +82,7 @@ export default function ProfilePage() {
 
       {/* Page content */}
       <SettingsPageContainer>
-        {/* ── Page header ── */}
-        <Box style={{ marginBottom: 'var(--space-6)' }}>
-          <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
-            {t('workspace.profile.title')}
-          </Heading>
-          <Text size="2" style={{ color: 'var(--gray-11)', marginTop: 'var(--space-1)', display: 'block' }}>
-            {t('workspace.profile.subtitle')}
-          </Text>
-        </Box>
+        <SettingsPageHeader title={t('workspace.profile.title')} subtitle={t('workspace.profile.subtitle')} />
 
         {/* ── General section ── */}
         <Box style={{ marginBottom: 'var(--space-5)' }}>

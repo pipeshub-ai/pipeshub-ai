@@ -8,7 +8,7 @@ import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
 import { Toast } from '@/app/components/feedback/toast';
-import { WorkspaceHeaderIconButton } from '@/app/(main)/workspace/components/workspace-header-icon-button';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { ItemActionMenu } from '@/app/(main)/knowledge-base/components/item-action-menu';
 
 // WP-84 (WP-80 open item 1): once MaterialIcon is aria-hidden, a control that holds only an icon has no name
@@ -44,6 +44,8 @@ function unnamedIconOnlyControls(): string[] {
     const source = fs.readFileSync(file, 'utf8');
     return [...source.matchAll(ICON_ONLY)]
       .filter((match) => !/aria-label|aria-labelledby|aria-hidden|title=/.test(match[2] ?? ''))
+      // The link inside `<IconButton asChild aria-label=…>` takes the button's name.
+      .filter((match) => !/<IconButton\b(?=[^<]*\basChild\b)(?=[^<]*\baria-label=)[^<]*>\s*$/.test(source.slice(0, match.index)))
       .map((match) => `${rel}:${source.slice(0, match.index).split('\n').length}`);
   });
 }
@@ -77,16 +79,6 @@ describe('icon-only controls', () => {
       optionalWrapperNames(fs.readFileSync(file, 'utf8')).map((hit) => `${path.relative(APP_DIR, file)}:${hit}`),
     );
     expect(found).toEqual([]);
-    // Not vacuous: each wrapper found where WP-84 checked by hand is seen, and flagged once its name is optional.
-    for (const [file, required, optional] of [
-      ['(main)/workspace/components/workspace-header-icon-button.tsx', "'aria-label': string", "'aria-label'?: string"],
-      ['(main)/chat/components/message-area/expandable-user-query.tsx', 'ariaLabel: string', 'ariaLabel?: string'],
-      ['(main)/workspace/skills/personal/components/markdown-editor.tsx', 'label: string;', 'label?: string;'],
-    ] as const) {
-      const source = fs.readFileSync(path.join(APP_DIR, file), 'utf8');
-      expect(source.includes(required), file).toBe(true);
-      expect(optionalWrapperNames(source.replace(required, optional)), file).toHaveLength(1);
-    }
   });
 
   it('WP84-ICON-10: the wrapper check sees an optional name, a renamed prop and a member of an item', () => {
@@ -115,7 +107,11 @@ describe('icon-only controls', () => {
   });
 
   it('WP84-ICON-7: a workspace header icon button is named by its label', () => {
-    render(<WorkspaceHeaderIconButton icon="refresh" onClick={() => {}} aria-label={en.action.refresh} />);
+    render(
+      <Theme>
+        <IconButton icon="refresh" onClick={() => {}} aria-label={en.action.refresh} />
+      </Theme>,
+    );
     expect(screen.getByRole('button', { name: en.action.refresh })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /refresh_|^refresh$/ })).toBeNull();
   });

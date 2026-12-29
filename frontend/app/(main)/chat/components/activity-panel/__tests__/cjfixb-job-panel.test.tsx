@@ -216,12 +216,12 @@ describe('F10: a loop sub-agent’s panel', () => {
 });
 
 describe('F5: Answer in chat', () => {
-  it('is the high-contrast amber button', async () => {
+  it('is the amber button', async () => {
     api.jobEvents = [started, { event: 'CUSTOM', data: { type: 'CUSTOM', name: 'approval_requested', runId: 'job-1', value: { interactionId: 'i1', toolName: 'create_ticket' } }, id: '2' }];
     api.activityEvents = [{ event: 'snapshot', data: view() }];
     renderPanel();
     const answer = await screen.findByRole('button', { name: 'Answer in chat' });
     expect(answer.getAttribute('data-accent-color')).toBe('amber');
-    expect(answer.className).toContain('rt-high-contrast');
+    expect(answer.getAttribute('data-intent')).toBe('caution');
   });
 });

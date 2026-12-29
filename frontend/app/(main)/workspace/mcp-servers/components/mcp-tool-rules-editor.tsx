@@ -2,7 +2,11 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Flex, SegmentedControl, Text, TextField, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, SegmentedControl, Text, Tooltip } from '@radix-ui/themes';
+import type { Tone } from '@/app/components/ui/design-config';
+import { Notice } from '@/app/components/ui/notice';
+import { SearchField } from '@/app/components/ui/search-field';
+import { Badge } from '@/app/components/ui/badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { toast } from '@/lib/store/toast-store';
@@ -14,7 +18,7 @@ import type { McpToolKind, McpToolRule, McpToolRules } from '../types';
 
 const RULES: McpToolRule[] = ['allow', 'ask', 'block'];
 // A rule someone can only look at: what the call will do, at a glance.
-const RULE_COLORS = { allow: 'green', ask: 'amber', block: 'red' } as const satisfies Record<McpToolRule, string>;
+const RULE_TONES: Record<McpToolRule, Tone> = { allow: 'success', ask: 'warning', block: 'danger' };
 type GroupId = McpToolKind | 'notOffered';
 const GROUPS: Array<{ id: GroupId; hint?: string }> = [
   { id: 'destructive', hint: 'workspace.mcpServers.toolRules.groupHint.destructive' },
@@ -159,28 +163,12 @@ function useSearch(rows: McpRuleTool[]) {
   return { query, setQuery, shown, searchable: rows.length > SEARCH_FROM };
 }
 
-function SearchField({ query, onChange }: { query: string; onChange: (value: string) => void }) {
+function NoMatch() {
   const { t } = useTranslation();
   return (
-    <TextField.Root size="2" placeholder={t('workspace.mcpServers.toolRules.search')} value={query} onChange={(e) => onChange(e.target.value)}>
-      <TextField.Slot>
-        <MaterialIcon name="search" size={16} color="var(--gray-11)" />
-      </TextField.Slot>
-    </TextField.Root>
-  );
-}
-
-function NoMatch({ onClear }: { onClear: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <Flex direction="column" align="center" gap="2" style={{ padding: 'var(--space-4)' }}>
-      <Text size="2" style={{ color: 'var(--gray-11)' }}>
-        {t('workspace.mcpServers.toolRules.noMatch')}
-      </Text>
-      <Button type="button" size="1" variant="ghost" onClick={onClear}>
-        {t('workspace.mcpServers.toolRules.clearSearch')}
-      </Button>
-    </Flex>
+    <Text as="div" size="2" align="center" style={{ padding: 'var(--space-4)', color: 'var(--text-secondary)' }}>
+      {t('workspace.mcpServers.toolRules.noMatch')}
+    </Text>
   );
 }
 
@@ -205,7 +193,7 @@ function Groups({
         return (
           <Flex key={group.id} direction="column" gap="1" data-testid={`tool-group-${group.id}`}>
             <Flex align="baseline" gap="2" mb="1">
-              <Text size="1" weight="medium" style={{ color: 'var(--gray-12)' }}>
+              <Text size="1" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {t(
                   toolsUnknown && group.id === 'notOffered'
                     ? 'workspace.mcpServers.toolRules.group.byName'
@@ -214,7 +202,7 @@ function Groups({
                 · {members.length}
               </Text>
               {group.hint && (
-                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t(group.hint)}
                 </Text>
               )}
@@ -227,7 +215,6 @@ function Groups({
   );
 }
 
-/** A tool's name, kind and description. Where the kind came from is a tooltip, not more text. */
 /** A tool's row: its name (the server's id on hover), and how sure the group it sits in is. The
  * group heading says what it does to data; a row only adds why, when the server didn't say. */
 function ToolSummary({ row }: { row: McpRuleTool }) {
@@ -236,13 +223,13 @@ function ToolSummary({ row }: { row: McpRuleTool }) {
   return (
     <Box style={{ minWidth: 0, flex: '1 1 12rem' }}>
       <Flex align="center" gap="1">
-        <Text size="2" weight="medium" title={row.name} style={{ color: 'var(--gray-12)', overflowWrap: 'anywhere' }}>
+        <Text size="2" weight="medium" title={row.name} style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
           {toolDisplayName(row.name, row.title)}
         </Text>
         {guessed && (
           <Tooltip content={t(`workspace.mcpServers.toolRules.kindSource.${row.kindSource}`)}>
             <span role="img" aria-label={t(`workspace.mcpServers.toolRules.kindSource.${row.kindSource}`)} style={{ display: 'inline-flex' }}>
-              <MaterialIcon name="info" size={14} color="var(--gray-11)" />
+              <MaterialIcon name="info" size={14} color="var(--text-secondary)" />
             </span>
           </Tooltip>
         )}
@@ -252,7 +239,7 @@ function ToolSummary({ row }: { row: McpRuleTool }) {
           as="p"
           size="1"
           style={{
-            color: 'var(--gray-11)',
+            color: 'var(--text-secondary)',
             overflow: 'hidden',
             display: '-webkit-box',
             WebkitLineClamp: 2,
@@ -267,7 +254,7 @@ function ToolSummary({ row }: { row: McpRuleTool }) {
   );
 }
 
-const ROW_STYLE = { padding: 'var(--space-2) var(--space-3)', borderRadius: 'var(--radius-2)', backgroundColor: 'var(--gray-a2)' };
+const ROW_STYLE = { padding: 'var(--space-2) var(--space-3)', borderRadius: 'var(--radius-2)', backgroundColor: 'var(--surface-subtle)' };
 
 interface McpToolRulesListProps {
   editor: McpToolRulesEditor;
@@ -289,14 +276,14 @@ export function McpToolRulesList({ editor, maxListHeight, toolsUnknown = false }
   }
   if (editor.loadError) {
     return (
-      <Text as="p" size="2" role="alert" style={{ color: 'var(--red-11)' }}>
+      <Notice tone="danger" role="alert">
         {editor.loadError}
-      </Text>
+      </Notice>
     );
   }
   if (editor.rows.length === 0) {
     return (
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)' }}>
         {t('workspace.mcpServers.toolRules.empty')}
       </Text>
     );
@@ -304,9 +291,9 @@ export function McpToolRulesList({ editor, maxListHeight, toolsUnknown = false }
 
   return (
     <Flex direction="column" gap="3">
-      {searchable && <SearchField query={query} onChange={setQuery} />}
+      {searchable && <SearchField placeholder={t('workspace.mcpServers.toolRules.search')} value={query} onChange={setQuery} />}
       {shown.length === 0 ? (
-        <NoMatch onClear={() => setQuery('')} />
+        <NoMatch />
       ) : (
         <Groups
           rows={shown}
@@ -339,9 +326,7 @@ export function McpToolRulesList({ editor, maxListHeight, toolsUnknown = false }
                   ))}
                 </SegmentedControl.Root>
               ) : (
-                <Badge size="2" variant="soft" color={RULE_COLORS[editor.rule(row)]}>
-                  {t(`workspace.mcpServers.toolRules.rule.${editor.rule(row)}`)}
-                </Badge>
+                <Badge tone={RULE_TONES[editor.rule(row)]}>{t(`workspace.mcpServers.toolRules.rule.${editor.rule(row)}`)}</Badge>
               )}
             </Flex>
           )}
@@ -357,16 +342,16 @@ export function McpToolList({ tools, maxListHeight }: { tools: McpRuleTool[]; ma
   const { query, setQuery, shown, searchable } = useSearch(tools);
   if (tools.length === 0) {
     return (
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)' }}>
         {t('workspace.mcpServers.toolRules.noTools')}
       </Text>
     );
   }
   return (
     <Flex direction="column" gap="3" data-testid="mcp-tool-list">
-      {searchable && <SearchField query={query} onChange={setQuery} />}
+      {searchable && <SearchField placeholder={t('workspace.mcpServers.toolRules.search')} value={query} onChange={setQuery} />}
       {shown.length === 0 ? (
-        <NoMatch onClear={() => setQuery('')} />
+        <NoMatch />
       ) : (
         <Groups
           rows={shown}

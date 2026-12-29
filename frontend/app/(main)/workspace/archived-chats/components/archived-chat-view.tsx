@@ -5,6 +5,7 @@ import { Flex, Box, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { ChatResponse, buildCitationMapsFromApi } from '@/chat/components';
 import { ConversationSkeleton } from '@/app/(main)/chat/components/message-area/conversation-skeleton';
+import { Notice } from '@/app/components/ui/notice';
 import { ChatPixelIcon } from '@/app/components/ui/chat-pixel-icon';
 import type { ConversationMessage } from '../types';
 
@@ -60,7 +61,7 @@ function EmptyState() {
         size={72}
         style={{ opacity: 0.55, color: 'var(--accent-11)' }}
       />
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)' }}>
         {t('workspace.archivedChats.selectPrompt')}
       </Text>
     </Flex>
@@ -93,8 +94,6 @@ export function ArchivedChatView({
   isLoading,
   error,
 }: ArchivedChatViewProps) {
-  const { t } = useTranslation();
-
   const messagePairs = useMemo(() => buildMessagePairs(messages), [messages]);
 
   // ── Render ─────────────────────────────────────────────────────────
@@ -111,9 +110,7 @@ export function ArchivedChatView({
         role="alert"
         style={{ height: '100%', width: '100%' }}
       >
-        <Text size="2" style={{ color: 'var(--red-11)' }}>
-          {error}
-        </Text>
+        <Notice tone="danger">{error}</Notice>
       </Flex>
     );
   }

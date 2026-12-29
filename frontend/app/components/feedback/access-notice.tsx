@@ -22,10 +22,10 @@ export function AccessNotices({ notices }: { notices?: AccessNotice[] }) {
   const { t } = useTranslation();
   if (!notices?.length) return null;
   return (
-    <Flex direction="column" gap="1" role="status" data-testid="access-notices" style={{ marginBottom: 'var(--space-3)', color: 'var(--slate-11)' }}>
+    <Flex direction="column" gap="1" role="status" data-testid="access-notices" style={{ marginBottom: 'var(--space-3)', color: 'var(--text-secondary)' }}>
       {notices.map((n) => (
         <Flex key={`${n.code}-${n.connectorId ?? ''}`} align="start" gap="1">
-          <MaterialIcon name="info" size={14} color="var(--slate-11)" />
+          <MaterialIcon name="info" size={14} color="var(--text-secondary)" />
           <Text size="1">
             {t(`accessNotice.${n.code}${n.code === 'connector_syncing' && !n.connectorName ? '_unnamed' : ''}`, { name: n.connectorName })}
           </Text>

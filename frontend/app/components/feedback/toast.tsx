@@ -1,16 +1,13 @@
 'use client';
 
-import React, { useState } from 'react';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  Flex,
-  Box,
-  Text,
-  IconButton,
-  Badge,
-  Button,
-  Card,
-} from '@radix-ui/themes';
+import { Flex, Box, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
+import type { Tone } from '@/app/components/ui/design-config';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LapTimerIcon } from '@/app/components/ui/lap-timer-icon';
@@ -24,16 +21,15 @@ import { Link } from '@/lib/navigation';
 
 interface VariantConfig {
   icon: string;
-  /** The glyph tile is a soft Radix Badge: accent for success, red for an error, gray otherwise. */
-  badgeColor: 'gray' | 'red' | 'orange' | undefined;
+  tone: Tone;
 }
 
 const VARIANT_CONFIG: Record<ToastVariant, VariantConfig> = {
-  loading: { icon: 'timer', badgeColor: 'gray' },
-  success: { icon: 'check', badgeColor: undefined },
-  error: { icon: 'error_outline', badgeColor: 'red' },
-  info: { icon: 'info', badgeColor: 'gray' },
-  warning: { icon: 'warning', badgeColor: 'orange' },
+  loading: { icon: 'timer', tone: 'neutral' },
+  success: { icon: 'check', tone: 'success' },
+  error: { icon: 'error_outline', tone: 'danger' },
+  info: { icon: 'info', tone: 'neutral' },
+  warning: { icon: 'warning', tone: 'warning' },
 };
 
 /** 360px: five of the largest space step plus one step-7, the toast width used across the product. */
@@ -66,13 +62,12 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
 
   return (
     <Card
-      size="1"
+      padding="sm"
       style={{
         width: TOAST_WIDTH,
         maxWidth: 'calc(100vw - 2 * var(--space-4))',
         // Never taller than the screen less --space-9 and --space-6 (96px) of edge.
         maxHeight: 'min(72dvh, calc(100dvh - var(--space-9) - var(--space-6)))',
-        boxSizing: 'border-box',
         boxShadow: 'var(--shadow-5)',
         opacity: toast.isExiting ? 0 : 1,
         transform: toast.isExiting ? 'translateX(var(--space-5))' : 'none',
@@ -85,13 +80,7 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
     >
       <Flex align="start" gap="2" style={{ minWidth: 0 }}>
         {/* Glyph tile: decorative, the title says what happened. */}
-        <Badge
-          size="1"
-          variant="soft"
-          color={config.badgeColor}
-          aria-hidden="true"
-          style={{ padding: 'var(--space-1)', flexShrink: 0 }}
-        >
+        <IconTile size="sm" tone={config.tone}>
           {isLoading && !toast.icon ? (
             <LottieLoader variant="loader" size={16} decorative />
           ) : toast.icon === 'lap_timer' ? (
@@ -104,7 +93,7 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
               color="currentColor"
             />
           )}
-        </Badge>
+        </IconTile>
 
         {/* Content */}
         <Flex direction="column" align="start" gap="1" style={{ flex: 1, minWidth: 0 }}>
@@ -145,7 +134,6 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
                 <Text
                   as="p"
                   size="1"
-                  weight="light"
                   style={{
                     color: 'var(--text-secondary)',
                     overflowWrap: 'anywhere',
@@ -189,10 +177,10 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
             ) : (
               // The toast's one control: the house secondary (bordered gray), not accent text.
               <Button
+                intent="secondary"
+                size="sm"
                 type="button"
-                size="1"
-                variant="outline"
-                color="gray"
+                icon={toast.action.icon}
                 mt="2"
                 // The action is the toast's last word: run it, then close the toast, so a toast
                 // waiting behind it comes up at once. Closing is a no-op when onClick already did.
@@ -205,7 +193,6 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
                   if (isToastActive(toast.id)) onDismiss(toast.id, 'action');
                 }}
               >
-                {toast.action.icon && <MaterialIcon name={toast.action.icon} size={14} />}
                 {toast.action.label}
               </Button>
             )
@@ -215,22 +202,13 @@ export function Toast({ toast, onDismiss, style }: ToastProps) {
         {toast.showCloseButton && (
           <IconButton
             type="button"
-            variant="ghost"
-            color="gray"
-            size="1"
-            // 24px here; a 44px tap area on touch screens, without growing the button.
-            className="touch-hit"
             aria-label={t('common.close')}
             onClick={(e) => {
               e.stopPropagation();
               onDismiss(toast.id);
             }}
-            style={{ flexShrink: 0 }}
-          >
-            <span aria-hidden="true" style={{ display: 'contents' }}>
-              <MaterialIcon name="close" size={16} />
-            </span>
-          </IconButton>
+            icon="close"
+          />
         )}
       </Flex>
     </Card>

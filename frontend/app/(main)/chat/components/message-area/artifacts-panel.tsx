@@ -1,7 +1,10 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Badge, Box, Button, Flex, Text, IconButton, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Text, Tooltip } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { KnowledgeBaseApi } from '@/app/(main)/knowledge-base/api';
 import { Spinner } from '@/app/components/ui/spinner';
@@ -132,9 +135,7 @@ export function ArtifactsPanel({
   return (
     <Box style={{ marginTop: 'var(--space-3)' }}>
       <Button
-        variant="ghost"
-        color="gray"
-        size="2"
+        intent="quiet"
         aria-expanded={!collapsed}
         onClick={() => setCollapsed((v) => !v)}
         style={{ marginBottom: collapsed ? 0 : 'var(--space-2)' }}
@@ -189,13 +190,13 @@ function ArtifactUnavailableCard() {
         padding: 'var(--space-2) var(--space-3)',
         borderRadius: 'var(--radius-2)',
         border: '1px dashed var(--slate-6)',
-        backgroundColor: 'var(--slate-2)',
+        backgroundColor: 'var(--surface-subtle)',
       }}
     >
-      <span className="material-icons-outlined" style={{ fontSize: 20, color: 'var(--slate-11)' }}>
+      <span className="material-icons-outlined" style={{ fontSize: 'var(--font-size-5)', color: 'var(--text-secondary)' }}>
         lock
       </span>
-      <Text size="2" style={{ color: 'var(--slate-11)' }}>
+      <Text size="2" style={{ color: 'var(--text-secondary)' }}>
         {t('chat.artifactUnavailable')}
       </Text>
     </Flex>
@@ -407,13 +408,13 @@ export function ArtifactCard({
           justify="center"
           style={{ width: 40, height: 40, borderRadius: 'var(--radius-1)', backgroundColor: 'var(--fill-muted)', flexShrink: 0 }}
         >
-          <MaterialIcon name="hide_source" size={20} color="var(--slate-11)" />
+          <MaterialIcon name="hide_source" size={20} color="var(--text-secondary)" />
         </Flex>
         <Flex direction="column" style={{ flex: 1, minWidth: 0 }}>
-          <Text size="2" weight="medium" style={{ color: 'var(--slate-11)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {artifact.fileName}
           </Text>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('chat.artifactsPanel.unavailable')}
           </Text>
         </Flex>
@@ -484,7 +485,7 @@ export function ArtifactCard({
             </Text>
           )}
           {artifact.lifecycle === 'draft' && (
-            <Badge size="1" color="amber" variant="soft" style={{ flexShrink: 0 }}>
+            <Badge tone="warning" style={{ flexShrink: 0 }}>
               {t('codeTaskCard.draft')}
             </Badge>
           )}
@@ -503,13 +504,13 @@ export function ArtifactCard({
       <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
         {onViewSource && artifact.derivedFromCodeArtifactId && !sourceGone && (
           <IconButton
-            size={touch ? '3' : '1'}
-            variant="ghost"
+            intent="link"
+            size={touch ? 'lg' : 'sm'}
             onClick={runViewSource}
             disabled={isViewingSource}
             aria-label={isViewingSource ? t('chat.artifactsPanel.loadingSource') : t('chat.artifactsPanel.viewSource')}
             title={t('chat.artifactsPanel.viewSourceTitle')}
-            style={{ ...ACTION_BUTTON_STYLE, cursor: isViewingSource ? 'wait' : 'pointer', ...tap }}
+            style={{ ...ACTION_BUTTON_STYLE, ...tap }}
           >
             {isViewingSource ? (
               <Spinner size={16} />
@@ -520,11 +521,10 @@ export function ArtifactCard({
         )}
         {onPreview && (
           <Button
-            size="1"
+            size="sm"
             onClick={runPreview}
             loading={isPreviewing}
             aria-label={t('chat.artifactsPanel.previewFile', { name: artifact.fileName })}
-            style={{ cursor: 'pointer' }}
           >
             {t('chat.artifactsPanel.previewButton')}
           </Button>
@@ -533,16 +533,14 @@ export function ArtifactCard({
         {(artifact.recordId || artifact.downloadUrl) && (
           <Tooltip content={t('chat.artifactsPanel.downloadFile', { name: artifact.fileName })}>
             <IconButton
-              size={touch ? '3' : '1'}
-              variant="soft"
-              color="gray"
+              intent="secondary"
+              size={touch ? 'lg' : 'sm'}
+              icon="download"
               onClick={runDownload}
               loading={isDownloading}
               aria-label={t('chat.artifactsPanel.downloadFile', { name: artifact.fileName })}
-              style={{ cursor: 'pointer', ...tap }}
-            >
-              <MaterialIcon name="download" size={16} />
-            </IconButton>
+              style={{ ...tap }}
+             />
           </Tooltip>
         )}
       </Flex>

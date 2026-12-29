@@ -1,12 +1,15 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import React, { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Box, Button, Flex, Heading, Text, IconButton } from '@radix-ui/themes';
+import { Box, Flex, Heading, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { ICON_SIZES } from '@/lib/constants/icon-sizes';
+import { IconSwap } from '@/app/components/ui/icon-swap';
+import { useCopyText } from '@/lib/hooks/use-copy-text';
 import { selectSkillsEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useSkillsStore } from '@/workspace/skills/personal/store';
 import {
@@ -139,39 +142,12 @@ function withLinks(text: string, keyPrefix: string): React.ReactNode[] {
   return out;
 }
 
-function ActionIconButton({
-  ariaLabel,
-  icon,
-  visible,
-  onClick,
-  color = 'var(--text-secondary)',
-}: {
-  ariaLabel: string;
-  icon: string;
-  visible: boolean;
-  onClick: () => void;
-  color?: string;
-}) {
-  return (
-    <IconButton
-      variant="ghost"
-      color="gray"
-      size="1"
-      className="touch-hit"
-      onClick={onClick}
-      aria-label={ariaLabel}
-      style={{
-        cursor: 'pointer',
-        flexShrink: 0,
-        opacity: visible ? 1 : 0,
-        transition: 'opacity var(--motion-micro) var(--motion-ease)',
-        pointerEvents: visible ? 'auto' : 'none',
-      }}
-    >
-      <MaterialIcon name={icon} size={ICON_SIZES.PRIMARY} color={color} />
-    </IconButton>
-  );
-}
+/** Hidden until the question is hovered or holds the focus; its place is always kept. */
+const revealed = (visible: boolean): React.CSSProperties => ({
+  opacity: visible ? 1 : 0,
+  transition: 'opacity var(--motion-micro) var(--motion-ease)',
+  pointerEvents: visible ? 'auto' : 'none',
+});
 
 const SKILLS_PAGE = '/workspace/skills/personal';
 
@@ -184,19 +160,15 @@ function SaveAsCommandButton({ text, visible }: { text: string; visible: boolean
   const label = t('slashCommands.saveAsCommand');
   return (
     <IconButton
-      asChild
-      variant="ghost"
-      color="gray"
-      size="1"
-      style={{ flexShrink: 0, opacity: visible ? 1 : 0, transition: 'opacity 0.15s ease', pointerEvents: visible ? 'auto' : 'none' }}
+      asChild aria-label={label}
+      style={revealed(visible)}
     >
       <Link
         href={SKILLS_PAGE}
-        aria-label={label}
         title={label}
         onClick={() => useSkillsStore.getState().openEditorPanel(null, { prefillBody: text, prefillCommand: true })}
       >
-        <MaterialIcon name="bookmark_add" size={ICON_SIZES.PRIMARY} color="var(--slate-11)" />
+        <MaterialIcon name="bookmark_add" size={16} />
       </Link>
     </IconButton>
   );
@@ -214,28 +186,14 @@ function ToggleButton({
   const { t } = useTranslation();
   return (
     <Button
+      intent="secondary"
+      size="sm"
+      iconEnd={expanded ? 'keyboard_arrow_up' : 'keyboard_arrow_down'}
       ref={ref}
-      color="gray"
-      size="2"
       aria-expanded={expanded}
       onClick={onToggle}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '2px',
-        cursor: 'pointer',
-        color: 'var(--text-secondary)',
-        background: 'none',
-        padding: 0,
-        fontFamily: 'inherit',
-        height: 'auto',
-      }}
     >
       {expanded ? t('chat.question.showLess') : t('chat.question.showMore')}
-      <MaterialIcon
-        name={expanded ? 'keyboard_arrow_up' : 'keyboard_arrow_down'}
-        size={ICON_SIZES.PRIMARY}
-      />
     </Button>
   );
 }
@@ -260,22 +218,10 @@ export function QueryActions({
   reserveEdit?: boolean;
 }) {
   const { t } = useTranslation();
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyText();
   // The two 28 px buttons sit apart with a pointer, and on touch, where each tap area grows to 44 px,
   // spread until those areas meet; neither pair overlaps.
   const canHover = useCanHover();
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
-
-  const handleCopy = useCallback(() => {
-    void navigator.clipboard.writeText(readableQuotedSelection(chatExtension.question.toPlainText(question))).then(() => {
-      setCopied(true);
-    }).catch(() => {});
-  }, [question]);
 
   const holdEditPlace = reserveEdit && !(showEdit && onEdit);
   if (!question.trim() && !showEdit && !holdEditPlace) return null;
@@ -283,22 +229,16 @@ export function QueryActions({
   return (
     <Flex align="center" gap={canHover ? '2' : '5'} style={{ flexShrink: 0 }}>
       {question.trim() ? (
-        <ActionIconButton
-          ariaLabel={copied ? t('chat.question.copied') : t('chat.copy')}
-          icon={copied ? 'check' : 'content_copy'}
-          visible={visible}
-          onClick={handleCopy}
-          // Inside a gray Radix control, so the brand green is named directly.
-          color={copied ? 'var(--emerald-11)' : 'var(--text-secondary)'}
-        />
+        <IconButton
+          aria-label={copied ? t('chat.question.copied') : t('chat.copy')}
+          onClick={() => void copy(readableQuotedSelection(chatExtension.question.toPlainText(question)))}
+          style={revealed(visible)}
+        >
+          <IconSwap from="content_copy" to="check" swapped={copied} />
+        </IconButton>
       ) : null}
       {showEdit && onEdit ? (
-        <ActionIconButton
-          ariaLabel={t('chat.question.edit')}
-          icon="edit"
-          visible={visible}
-          onClick={onEdit}
-        />
+        <IconButton icon="edit" aria-label={t('chat.question.edit')} onClick={onEdit} style={revealed(visible)} />
       ) : holdEditPlace ? (
         <span
           data-testid="user-query-edit-placeholder"
@@ -306,7 +246,7 @@ export function QueryActions({
           inert
           style={{ display: 'inline-flex', flexShrink: 0, visibility: 'hidden' }}
         >
-          <ActionIconButton ariaLabel={t('chat.question.edit')} icon="edit" visible={false} onClick={() => {}} />
+          <IconButton icon="edit" aria-label={t('chat.question.edit')} />
         </span>
       ) : null}
       {saveAsCommand && question.trim() ? <SaveAsCommandButton text={question} visible={visible} /> : null}
@@ -366,7 +306,7 @@ function CommandQuery({ command }: { command: SentCommand }) {
           /{command.name}
         </Text>
         {args ? (
-          <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)', lineHeight: 1.3, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+          <Heading size="5" weight="medium" style={{ color: 'var(--text-primary)', lineHeight: 1.3, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
             {args}
           </Heading>
         ) : null}
@@ -379,17 +319,17 @@ function CommandQuery({ command }: { command: SentCommand }) {
       {command.expanded !== undefined ? (
         <Box style={{ marginTop: 'var(--space-2)' }}>
           <Button
+            intent="quiet"
+            size="sm"
+            iconEnd={open ? 'keyboard_arrow_up' : 'keyboard_arrow_down'}
             type="button"
-            variant="ghost"
-            color="gray"
-            size="1"
             aria-expanded={open}
             aria-controls={detailsId}
             onClick={() => setOpen((v) => !v)}
             data-testid="user-command-what-was-sent"
           >
             {t('slashCommands.whatWasSent')}
-            <MaterialIcon name={open ? 'keyboard_arrow_up' : 'keyboard_arrow_down'} size={ICON_SIZES.PRIMARY} />
+            
           </Button>
           {open ? (
             <Box
@@ -397,7 +337,7 @@ function CommandQuery({ command }: { command: SentCommand }) {
               data-testid="user-command-sent-text"
               style={{
                 marginTop: 'var(--space-2)',
-                backgroundColor: 'var(--slate-3)',
+                backgroundColor: 'var(--fill-muted)',
                 border: '1px solid var(--slate-a4)',
                 borderRadius: 'var(--radius-3)',
                 padding: 'var(--space-3)',
@@ -502,9 +442,9 @@ export function ExpandableUserQuery({
         marginBottom: quoted.question.trim() ? 'var(--space-2)' : 0,
         padding: 'var(--space-2) var(--space-3)',
         borderRadius: 'var(--radius-2)',
-        backgroundColor: 'var(--olive-3)',
+        backgroundColor: 'var(--fill-muted)',
         borderLeft: '3px solid var(--olive-8)',
-        color: 'var(--slate-11)',
+        color: 'var(--text-secondary)',
         whiteSpace: 'pre-wrap',
         wordBreak: 'break-word',
         fontSize: 'var(--font-size-2)',
@@ -533,7 +473,7 @@ export function ExpandableUserQuery({
         <Box
           data-testid="user-query-bubble"
           style={{
-            backgroundColor: 'var(--slate-3)',
+            backgroundColor: 'var(--fill-muted)',
             border: '1px solid var(--slate-a4)',
             borderRadius: 'var(--radius-3)',
             overflow: 'hidden',
@@ -566,7 +506,7 @@ export function ExpandableUserQuery({
             style={{
               padding: 'var(--space-2) var(--space-3)',
               borderTop: '1px solid var(--slate-a4)',
-              backgroundColor: 'var(--slate-2)',
+              backgroundColor: 'var(--surface-subtle)',
             }}
           >
             <ToggleButton expanded onToggle={toggle} ref={toggleRef} />

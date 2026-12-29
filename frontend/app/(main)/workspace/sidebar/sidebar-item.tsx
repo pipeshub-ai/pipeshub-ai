@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
 import { Link } from '@/lib/navigation';
 import { ELEMENT_HEIGHT } from '@/app/components/sidebar';
-import { SIDEBAR_FOCUS_CLASS } from '@/app/components/sidebar/sidebar-focus-style';
+import { SIDEBAR_FOCUS_CLASS, SIDEBAR_ROW_TINT_CLASS } from '@/app/components/sidebar/sidebar-focus-style';
+
+const ROW_CLASS = `${SIDEBAR_FOCUS_CLASS} ${SIDEBAR_ROW_TINT_CLASS}`;
 
 interface WorkspaceSidebarItemProps {
   /** Optional left icon (MaterialIcon, Image, any ReactNode) */
@@ -38,8 +39,6 @@ export function WorkspaceSidebarItem({
   isActive = false,
   paddingLeft = 12,
 }: WorkspaceSidebarItemProps) {
-  const [isHovered, setIsHovered] = useState(false);
-
   const sharedStyle: React.CSSProperties = {
     appearance: 'none',
     margin: 0,
@@ -56,15 +55,10 @@ export function WorkspaceSidebarItem({
     boxSizing: 'border-box',
     flexShrink: 0,
     borderRadius: 'var(--radius-1)',
-    backgroundColor: isActive ? 'var(--fill-muted)' : isHovered ? 'var(--surface-subtle)' : 'transparent',
+    backgroundColor: isActive ? 'var(--fill-muted)' : undefined,
     border: isActive ? '1px solid var(--border-default)' : '1px solid transparent',
     transition: 'background-color var(--motion-micro) var(--motion-ease)',
     cursor: (onClick || href) ? 'pointer' : 'default',
-  };
-
-  const hoverHandlers = {
-    onMouseEnter: () => setIsHovered(true),
-    onMouseLeave: () => setIsHovered(false),
   };
 
   const content = (
@@ -73,7 +67,7 @@ export function WorkspaceSidebarItem({
       <span
         style={{
           flex: 1,
-          fontSize: 14,
+          fontSize: 'var(--font-size-2)',
           fontWeight: isActive ? 500 : 400,
           lineHeight: '20px',
           color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)',
@@ -100,9 +94,8 @@ export function WorkspaceSidebarItem({
         href={href}
         onClick={handleLinkClick}
         aria-current={isActive ? 'page' : undefined}
-        className={SIDEBAR_FOCUS_CLASS}
+        className={ROW_CLASS}
         style={sharedStyle}
-        {...hoverHandlers}
       >
         {content}
       </Link>
@@ -110,7 +103,7 @@ export function WorkspaceSidebarItem({
   }
 
   return (
-    <button type="button" onClick={onClick} className={SIDEBAR_FOCUS_CLASS} style={sharedStyle} {...hoverHandlers}>
+    <button type="button" onClick={onClick} className={ROW_CLASS} style={sharedStyle}>
       {content}
     </button>
   );

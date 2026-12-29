@@ -2,15 +2,17 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
+import { StatusPage } from '@/app/components/feedback/status-page';
 import { useTranslation } from 'react-i18next';
 
 import { apiClient } from '@/lib/api';
 import { apiErrorCode, oauthErrorMessage } from '@/lib/api/caught-api-error';
 import { useAuthStore } from '@/config';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { DecisionPage } from '../../components/decision-page';
 
 const SLACK_LINK_PATH = '/slack/link';
 const INSPECT_API = '/api/v1/configurationManager/slack-bot/identity-links/requests/inspect';
@@ -86,52 +88,26 @@ export function SlackLinkView() {
 
   if (!isHydrated || !isAuthenticated) return <LoadingScreen />;
 
-  const page = (children: React.ReactNode) => (
-    <Flex
-      align="center"
-      justify="center"
-      direction="column"
-      gap="3"
-      style={{ minHeight: '100vh', padding: 'var(--space-5)' }}
-    >
-      <Box style={{ width: '100%', maxWidth: 480 }}>{children}</Box>
-    </Flex>
-  );
-
   if (done) {
-    return page(
-      <>
-        <Text size="5" weight="bold">
-          {done === 'approve' ? t('slackLink.doneTitle') : t('slackLink.deniedTitle')}
-        </Text>
-        <Text as="p" size="2" color="gray" mt="2">
-          {done === 'approve' ? t('slackLink.doneLine') : t('slackLink.deniedLine')}
-        </Text>
-      </>,
+    const approved = done === 'approve';
+    return (
+      <StatusPage
+        icon={approved ? 'check' : 'block'}
+        tone={approved ? 'success' : 'neutral'}
+        title={t(approved ? 'slackLink.doneTitle' : 'slackLink.deniedTitle')}
+      >
+        {t(approved ? 'slackLink.doneLine' : 'slackLink.deniedLine')}
+      </StatusPage>
     );
   }
 
-  if (loading) {
-    return page(
-      <Flex align="center" direction="column" gap="3">
-        <LottieLoader variant="loader" size={64} />
-        <Text size="2" color="gray">
-          {t('slackLink.loading')}
-        </Text>
-      </Flex>,
-    );
-  }
+  if (loading) return <StatusPage loading title={t('slackLink.loading')} />;
 
   if (!context) {
-    return page(
-      <>
-        <Text size="5" weight="bold">
-          {t('slackLink.title')}
-        </Text>
-        <Text as="p" size="2" color="red" mt="2" data-testid="slack-link-error">
-          {error}
-        </Text>
-      </>,
+    return (
+      <StatusPage icon="link_off" tone="danger" title={t('slackLink.title')}>
+        <span data-testid="slack-link-error">{error}</span>
+      </StatusPage>
     );
   }
 
@@ -142,38 +118,32 @@ export function SlackLinkView() {
     ? `${context.account.fullName} (${context.account.email})`
     : context.account.email;
 
-  return page(
-    <>
-      <Text size="5" weight="bold">
-        {t('slackLink.title')}
-      </Text>
-      <Text as="p" size="2" mt="3" data-testid="slack-link-summary">
-        {t('slackLink.summary', { slackPerson, workspace: context.slack.teamId, account })}
-      </Text>
-      <Text as="p" size="2" color="gray" mt="2">
-        {t('slackLink.effect')}
-      </Text>
-      {context.linkedToAnotherAccount ? (
-        <Text as="p" size="2" color="amber" mt="2">
-          {t('slackLink.replacesOther')}
+  return (
+    <DecisionPage
+      title={t('slackLink.title')}
+      actions={
+        <>
+          <Button size="lg" intent="secondary" disabled={submitting} onClick={() => decide('deny')}>
+            {t('slackLink.deny')}
+          </Button>
+          <Button size="lg" loading={submitting} onClick={() => decide('approve')}>
+            {t('slackLink.approve')}
+          </Button>
+        </>
+      }
+    >
+      <Flex direction="column" gap="2">
+        <Text as="p" size="2" data-testid="slack-link-summary" style={{ overflowWrap: 'anywhere' }}>
+          {t('slackLink.summary', { slackPerson, workspace: context.slack.teamId, account })}
         </Text>
-      ) : null}
-      <Text as="p" size="2" color="amber" mt="2">
-        {t('slackLink.onlyIfYou')}
-      </Text>
-      {error ? (
-        <Text as="p" size="2" color="red" mt="2">
-          {error}
+        <Text as="p" size="2" style={{ color: 'var(--text-secondary)' }}>
+          {t('slackLink.effect')}
         </Text>
-      ) : null}
-      <Flex gap="3" mt="4">
-        <Button variant="soft" color="gray" disabled={submitting} onClick={() => decide('deny')}>
-          {t('slackLink.deny')}
-        </Button>
-        <LoadingButton loading={submitting} onClick={() => decide('approve')}>
-          {t('slackLink.approve')}
-        </LoadingButton>
       </Flex>
-    </>,
+      <Notice tone="warning" title={context.linkedToAnotherAccount ? t('slackLink.replacesOther') : undefined}>
+        {t('slackLink.onlyIfYou')}
+      </Notice>
+      {error && <Notice tone="danger" role="alert">{error}</Notice>}
+    </DecisionPage>
   );
 }

@@ -2,7 +2,8 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Box, Text, Button } from '@radix-ui/themes';
+import { Flex, Box, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SettingsSection } from './settings-section';
 
@@ -47,17 +48,17 @@ export function PasswordSecuritySection({
               width: 36,
               height: 36,
               borderRadius: 'var(--radius-2)',
-              backgroundColor: 'var(--gray-4)',
+              backgroundColor: 'var(--fill-hover)',
               flexShrink: 0,
             }}
           >
-            <MaterialIcon name="lock" size={18} color="var(--gray-11)" />
+            <MaterialIcon name="lock" size={18} color="var(--text-secondary)" />
           </Flex>
           <Box>
             <Text
               size="2"
               weight="medium"
-              style={{ color: 'var(--gray-12)', display: 'block' }}
+              style={{ color: 'var(--text-primary)', display: 'block' }}
             >
               {t('workspace.profile.passwordSecurity.accountPassword')}
             </Text>
@@ -65,11 +66,9 @@ export function PasswordSecuritySection({
               <Text
                 size="1"
                 style={{
-                  color: 'var(--gray-11)',
+                  color: 'var(--text-secondary)',
                   display: 'block',
                   marginTop: 2,
-                  lineHeight: '16px',
-                  fontWeight: 300,
                 }}
               >
                 {t('workspace.profile.passwordSecurity.setPasswordDescription')}
@@ -79,17 +78,15 @@ export function PasswordSecuritySection({
         </Flex>
 
         {hasPassword === null && statusFailed && (
-          <Button type="button" variant="soft" color="gray" size="2" onClick={onRetryStatus}>
+          <Button intent="secondary" type="button" onClick={onRetryStatus}>
             {t('message.tryAgain')}
           </Button>
         )}
         {hasPassword !== null && (
         <Button
+          intent="secondary"
           type="button"
           onClick={hasPassword ? onChangePasswordClick : onSetPasswordClick}
-          variant="soft"
-          color="gray"
-          size="2"
         >
           {t(
             hasPassword

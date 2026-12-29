@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { Avatar, Badge, Box, Flex, IconButton, Text } from '@radix-ui/themes';
+import { Avatar, Box, Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { getInitials } from '@/app/components/ui/user-avatar';
 import { pressable } from '@/app/components/ui/pressable';
@@ -271,16 +273,18 @@ export function SearchableCheckboxDropdown({
       {/* Trigger */}
       <Box
         onClick={handleTriggerClick}
+        className="eased"
         style={{
           display: 'flex',
           alignItems: 'flex-start',
           gap: 'var(--space-1)',
           width: '100%',
-          // 32px like the text fields beside it (1px border + 3px + a 24px row); the 2px focus border eats 1px of padding.
-          minHeight: 'var(--space-6)',
-          padding: isOpen ? '2px 9px 2px 3px' : '3px 10px 3px 4px',
+          // The height of the text fields beside it: 1px border + 3px + a 24px row.
+          minHeight: 'var(--control-md)',
+          padding: '3px 10px 3px 4px',
           backgroundColor: 'var(--color-surface)',
-          border: `${isOpen ? 2 : 1}px solid ${isOpen ? 'var(--accent-8)' : 'var(--slate-a5)'}`,
+          border: `1px solid ${isOpen ? 'var(--accent-8)' : 'var(--gray-a6)'}`,
+          boxShadow: isOpen ? '0 0 0 1px var(--accent-8)' : undefined,
           borderRadius: 'var(--radius-2)',
           cursor: disabled ? 'not-allowed' : 'pointer',
           boxSizing: 'border-box',
@@ -306,7 +310,7 @@ export function SearchableCheckboxDropdown({
               align="center"
               gap="1"
               style={{
-                backgroundColor: 'var(--slate-a3)',
+                backgroundColor: 'var(--fill-ghost-hover)',
                 borderRadius: 'var(--radius-2)',
                 padding: '2px 8px',
                 flexShrink: 0,
@@ -316,7 +320,7 @@ export function SearchableCheckboxDropdown({
               <Text
                 size="2"
                 weight="medium"
-                style={{ color: 'var(--slate-12)' }}
+                style={{ color: 'var(--text-primary)' }}
               >
                 {opt.label}
               </Text>
@@ -324,7 +328,7 @@ export function SearchableCheckboxDropdown({
                 // Kept on the chip as well as in the list. Once the list is
                 // closed the chips are all that is left, and a machine
                 // identity should not read as a colleague there either.
-                <Badge color="gray" size="1" style={{ flexShrink: 0 }}>
+                <Badge style={{ flexShrink: 0 }}>
                   {opt.badge}
                 </Badge>
               )}
@@ -344,7 +348,7 @@ export function SearchableCheckboxDropdown({
                 <MaterialIcon
                   name="close"
                   size={14}
-                  color="var(--slate-11)"
+                  color="var(--text-secondary)"
                 />
               </Box>
             </Flex>
@@ -362,10 +366,10 @@ export function SearchableCheckboxDropdown({
                 border: 'none',
                 outline: 'none',
                 backgroundColor: 'transparent',
-                fontSize: 14,
+                fontSize: 'var(--font-size-2)',
                 lineHeight: '20px',
                 fontFamily: 'var(--default-font-family)',
-                color: 'var(--slate-12)',
+                color: 'var(--text-primary)',
                 flex: 1,
                 minWidth: 80,
                 padding: '2px 4px',
@@ -376,7 +380,7 @@ export function SearchableCheckboxDropdown({
               <Text
                 size="2"
                 style={{
-                  color: 'var(--slate-a11)',
+                  color: 'var(--text-tertiary)',
                   padding: '2px 4px',
                 }}
               >
@@ -390,9 +394,6 @@ export function SearchableCheckboxDropdown({
         <IconButton
           ref={chevronRef}
           type="button"
-          variant="ghost"
-          color="gray"
-          size="1"
           disabled={disabled}
           onClick={(e) => {
             e.stopPropagation();
@@ -401,12 +402,12 @@ export function SearchableCheckboxDropdown({
           }}
           aria-label={placeholder}
           aria-expanded={isOpen}
-          style={{ flexShrink: 0, width: 16, height: 24, padding: 0, margin: 0 }}
+          style={{ width: 16, height: 24, padding: 0 }}
         >
           <MaterialIcon
             name={isOpen ? 'expand_less' : 'expand_more'}
             size={16}
-            color="var(--slate-11)"
+            color="var(--text-secondary)"
           />
         </IconButton>
       </Box>
@@ -427,11 +428,11 @@ export function SearchableCheckboxDropdown({
             right: 0,
             maxHeight: 216,
             overflowY: 'auto',
-            backgroundColor: 'var(--olive-2)',
-            border: '1px solid var(--olive-3)',
-            borderRadius: 'var(--radius-2)',
+            backgroundColor: 'var(--color-panel-solid)',
+            border: '1px solid var(--border-default)',
+            borderRadius: 'var(--radius-4)',
             boxShadow: 'var(--shadow-popover)',
-            zIndex: 100,
+            zIndex: 'var(--z-panel)',
           }}
         >
           {filteredOptions.length === 0 && !isLoadingMore ? (
@@ -439,7 +440,7 @@ export function SearchableCheckboxDropdown({
               <ListSkeleton variant="menu-row" count={4} style={{ padding: 'var(--space-2)' }} />
             ) : (
               <Flex align="center" justify="center" style={{ padding: 'var(--space-4)' }}>
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                   {emptyText}
                 </Text>
               </Flex>
@@ -456,14 +457,7 @@ export function SearchableCheckboxDropdown({
                   {...pressable(() => toggleOption(option.id))}
                   role="checkbox"
                   aria-checked={isChecked}
-                  onMouseEnter={(e) => {
-                    (e.currentTarget as HTMLElement).style.backgroundColor =
-                      'var(--slate-a3)';
-                  }}
-                  onMouseLeave={(e) => {
-                    (e.currentTarget as HTMLElement).style.backgroundColor =
-                      'transparent';
-                  }}
+                  className="hover-fill"
                   style={{
                     padding: 'var(--space-2) var(--space-4)',
                     cursor: 'pointer',
@@ -479,9 +473,9 @@ export function SearchableCheckboxDropdown({
                       borderRadius: 'var(--radius-1)',
                       border: isChecked
                         ? 'none'
-                        : '1px solid var(--slate-a7)',
+                        : '1px solid var(--gray-a7)',
                       backgroundColor: isChecked
-                        ? 'var(--emerald-9)'
+                        ? 'var(--accent-9)'
                         : 'transparent',
                       display: 'flex',
                       alignItems: 'center',
@@ -518,7 +512,7 @@ export function SearchableCheckboxDropdown({
                             size="2"
                             weight="medium"
                             style={{
-                              color: 'var(--slate-12)',
+                              color: 'var(--text-primary)',
                               whiteSpace: 'nowrap',
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
@@ -527,7 +521,7 @@ export function SearchableCheckboxDropdown({
                             {option.label}
                           </Text>
                           {option.badge && (
-                            <Badge color="gray" size="1" style={{ flexShrink: 0 }}>
+                            <Badge style={{ flexShrink: 0 }}>
                               {option.badge}
                             </Badge>
                           )}
@@ -536,7 +530,7 @@ export function SearchableCheckboxDropdown({
                           <Text
                             size="1"
                             style={{
-                              color: 'var(--slate-11)',
+                              color: 'var(--text-secondary)',
                               whiteSpace: 'nowrap',
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
@@ -550,7 +544,7 @@ export function SearchableCheckboxDropdown({
                   ) : (
                     <Text
                       size="2"
-                      style={{ color: 'var(--slate-12)' }}
+                      style={{ color: 'var(--text-primary)' }}
                     >
                       {option.label}
                     </Text>

@@ -1,10 +1,12 @@
 'use client';
 
 import React, { useState, useCallback, useEffect, useId, useRef } from 'react';
-import { Box, Button, Callout, Dialog, Flex, Text, TextArea, TextField, VisuallyHidden } from '@radix-ui/themes';
+import { Flex, TextArea, TextField } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { useShake } from '@/app/components/ui/use-shake';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ProjectApi } from '@/chat/project-api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import type { ProjectDetail } from '@/chat/project-types';
@@ -31,6 +33,8 @@ export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreatePro
   const [error, setError] = useState<string | null>(null);
   const [nameError, setNameError] = useState(false);
   const createRef = useRef(false);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const { ref: nameFieldRef, shake: shakeName } = useShake();
   const fieldId = useId();
   const nameId = `${fieldId}-name`;
   const nameErrorId = `${fieldId}-name-error`;
@@ -52,19 +56,13 @@ export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreatePro
     }
   }, [open]);
 
-  const handleOpenChange = useCallback(
-    (next: boolean) => {
-      if (!next && creating) return;
-      onOpenChange(next);
-    },
-    [creating, onOpenChange],
-  );
-
   const handleCreate = useCallback(async () => {
     if (createRef.current) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
       setNameError(true);
+      nameInputRef.current?.focus();
+      shakeName();
       return;
     }
     setNameError(false);
@@ -86,41 +84,34 @@ export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreatePro
     } finally {
       setCreating(false);
     }
-  }, [name, description, instructions, onCreated, onOpenChange, t]);
+  }, [name, description, instructions, onCreated, onOpenChange, shakeName, t]);
 
   return (
-    <Dialog.Root open={open} onOpenChange={handleOpenChange}>
-      <Dialog.Content
-        style={{ maxWidth: '28rem', width: '100%', padding: 'var(--space-5)' }}
-        onInteractOutside={(e) => e.preventDefault()}
-      >
-        <VisuallyHidden>
-          <Dialog.Title>{t('chat.projects.createDialog.title')}</Dialog.Title>
-        </VisuallyHidden>
-
-        <Flex direction="column" gap="4">
-          <Flex align="center" gap="3">
-            <Box
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 'var(--radius-2)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                background: 'var(--accent-3)',
-                border: '1px solid var(--accent-6)',
-                flexShrink: 0,
-              }}
-            >
-              <MaterialIcon name="folder" size={20} style={{ color: 'var(--accent-11)' }} />
-            </Box>
-            <Text size="4" weight="bold" style={{ color: 'var(--olive-12)' }}>
-              {t('chat.projects.createDialog.title')}
-            </Text>
-          </Flex>
-
-          <Flex data-tour="project-form" direction="column" gap="4">
+    <AppDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('chat.projects.createDialog.title')}
+      busy={creating}
+      onInteractOutside={(e) => e.preventDefault()}
+      footer={
+        <>
+          <Button intent="secondary" type="button" onClick={() => onOpenChange(false)} disabled={creating}>
+            {t('action.cancel')}
+          </Button>
+          <Button
+            type="button"
+            onClick={() => void handleCreate()}
+            loading={creating}
+            loadingLabel={t('chat.projects.createDialog.creating')}
+          >
+            {t('chat.projects.createDialog.create')}
+          </Button>
+        </>
+      }
+    >
+      <Flex direction="column" gap="4">
+        <Flex data-tour="project-form" direction="column" gap="4">
+          <div ref={nameFieldRef}>
             <LabeledField
               id={nameId}
               label={t('chat.projects.createDialog.nameLabel')}
@@ -141,85 +132,60 @@ export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreatePro
                 autoFocus
                 required
                 maxLength={PROJECT_NAME_MAX}
+                ref={nameInputRef}
+                color={nameError ? 'red' : undefined}
                 aria-invalid={nameError || undefined}
                 aria-describedby={`${nameErrorId} ${nameCountId}`}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) void handleCreate();
                 }}
-                style={nameError ? { outline: '2px solid var(--red-8)' } : {}}
               />
             </LabeledField>
-
-            <LabeledField
-              id={descriptionId}
-              label={t('chat.projects.createDialog.descriptionLabel')}
-              counter={<CharCount id={descriptionCountId} length={description.length} max={PROJECT_DESCRIPTION_MAX} />}
-            >
-              <TextArea
-                id={descriptionId}
-                placeholder={t('chat.projects.createDialog.descriptionPlaceholder')}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                disabled={creating}
-                rows={2}
-                maxLength={PROJECT_DESCRIPTION_MAX}
-                aria-describedby={descriptionCountId}
-                style={{ resize: 'vertical' }}
-              />
-            </LabeledField>
-          </Flex>
+          </div>
 
           <LabeledField
-            id={instructionsId}
-            label={t('chat.projects.createDialog.instructionsLabel')}
-            counter={<CharCount id={instructionsCountId} length={instructions.length} max={PROJECT_INSTRUCTIONS_MAX} />}
+            id={descriptionId}
+            label={t('chat.projects.createDialog.descriptionLabel')}
+            counter={<CharCount id={descriptionCountId} length={description.length} max={PROJECT_DESCRIPTION_MAX} />}
           >
             <TextArea
-              id={instructionsId}
-              placeholder={t('chat.projects.createDialog.instructionsPlaceholder')}
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
+              id={descriptionId}
+              placeholder={t('chat.projects.createDialog.descriptionPlaceholder')}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
               disabled={creating}
-              rows={4}
-              maxLength={PROJECT_INSTRUCTIONS_MAX}
-              aria-describedby={instructionsCountId}
+              rows={2}
+              maxLength={PROJECT_DESCRIPTION_MAX}
+              aria-describedby={descriptionCountId}
               style={{ resize: 'vertical' }}
             />
           </LabeledField>
-
-          {error && (
-            <Callout.Root color="red" variant="soft" size="2">
-              <Callout.Icon>
-                <MaterialIcon name="error" size={16} />
-              </Callout.Icon>
-              <Callout.Text size="2">{error}</Callout.Text>
-            </Callout.Root>
-          )}
-
-          <Flex gap="2" justify="end">
-            <Button
-              type="button"
-              variant="outline"
-              color="gray"
-              size="2"
-              onClick={() => onOpenChange(false)}
-              disabled={creating}
-            >
-              {t('action.cancel')}
-            </Button>
-            <LoadingButton
-              type="button"
-              size="2"
-              color="jade"
-              onClick={() => void handleCreate()}
-              loading={creating}
-              loadingLabel={t('chat.projects.createDialog.creating')}
-            >
-              {t('chat.projects.createDialog.create')}
-            </LoadingButton>
-          </Flex>
         </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+
+        <LabeledField
+          id={instructionsId}
+          label={t('chat.projects.createDialog.instructionsLabel')}
+          counter={<CharCount id={instructionsCountId} length={instructions.length} max={PROJECT_INSTRUCTIONS_MAX} />}
+        >
+          <TextArea
+            id={instructionsId}
+            placeholder={t('chat.projects.createDialog.instructionsPlaceholder')}
+            value={instructions}
+            onChange={(e) => setInstructions(e.target.value)}
+            disabled={creating}
+            rows={4}
+            maxLength={PROJECT_INSTRUCTIONS_MAX}
+            aria-describedby={instructionsCountId}
+            style={{ resize: 'vertical' }}
+          />
+        </LabeledField>
+
+        {error && (
+          <Notice tone="danger" role="alert">
+            {error}
+          </Notice>
+        )}
+      </Flex>
+    </AppDialog>
   );
 }

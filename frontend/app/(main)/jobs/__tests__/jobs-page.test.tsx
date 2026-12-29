@@ -391,8 +391,9 @@ describe('the Jobs tab', () => {
     api.personJobs.mockResolvedValue({ runs: [run()], nextCursor: null });
     renderPage();
     const stop = await screen.findByRole('button', { name: /^Stop job: / });
-    expect(stop.style.minHeight).toBe('44px');
-    expect(within(rowOf('job-1') as HTMLElement).getByRole('link').style.minHeight).toBe('44px');
+    // The kit's buttons get their 44 px touch area from app/design-system.css.
+    expect(stop.classList.contains('rt-BaseButton')).toBe(true);
+    expect(within(rowOf('job-1') as HTMLElement).getByRole('link').classList.contains('rt-BaseButton')).toBe(true);
     expect(rowOf('job-1')?.style.minHeight).toBe('44px');
   });
 

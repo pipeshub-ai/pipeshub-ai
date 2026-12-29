@@ -2,7 +2,8 @@
 
 import React, { useRef, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Text, Button } from '@radix-ui/themes';
+import { Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { WorkspaceRightPanel } from '../../components/workspace-right-panel';
 import type { ConfigurableMethod } from '../types';
 import ProviderConfigForm from './forms/provider-config-form';
@@ -69,13 +70,12 @@ export function ConfigurePanel({ open, method, onClose, onSaveSuccess }: Configu
 
   const docButton = (
     <Button
-      variant="outline"
-      color="gray"
-      size="1"
+      intent="secondary"
+      size="sm"
       onClick={() => window.open(METHOD_DOC_URLS[method], '_blank')}
-      style={{ cursor: 'pointer', gap: 'var(--space-1)' }}
+      style={{ gap: 'var(--space-1)' }}
     >
-      <span className="material-icons-outlined" style={{ fontSize: 14 }}>open_in_new</span>
+      <span className="material-icons-outlined" style={{ fontSize: 'var(--font-size-2)' }}>open_in_new</span>
       <Text size="1">{t('workspaceMenu.documentation')}</Text>
     </Button>
   );

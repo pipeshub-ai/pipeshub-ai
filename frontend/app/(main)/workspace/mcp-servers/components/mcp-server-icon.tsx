@@ -20,7 +20,7 @@ interface McpServerIconProps {
  * finds it (by catalog type, else by name). A custom server we have no logo for keeps the MCP
  * mark instead of a stock database icon.
  */
-export function McpServerIcon({ instanceId, typeId, name, size = 16, color = 'var(--gray-11)' }: McpServerIconProps) {
+export function McpServerIcon({ instanceId, typeId, name, size = 16, color = 'var(--text-secondary)' }: McpServerIconProps) {
   const logo = useMcpServerLogo(instanceId);
   if (logo) return <McpLogoImage src={logo} size={size} />;
   const type = resolveConnectorType(typeId || name);

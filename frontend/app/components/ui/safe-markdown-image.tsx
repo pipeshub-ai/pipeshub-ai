@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -55,21 +56,20 @@ export function SafeMarkdownImage({ src, alt, style, width, height }: SafeMarkdo
         padding: 'var(--space-4)',
         border: '1px dashed var(--slate-7)',
         borderRadius: 'var(--radius-2)',
-        backgroundColor: 'var(--slate-2)',
+        backgroundColor: 'var(--surface-subtle)',
       }}
     >
-      <MaterialIcon name="image_not_supported" size={24} color="var(--slate-11)" />
-      <Text size="1" as="span" style={{ color: 'var(--slate-11)' }}>
+      <MaterialIcon name="image_not_supported" size={24} color="var(--text-secondary)" />
+      <Text size="1" as="span" style={{ color: 'var(--text-secondary)' }}>
         {t('chatStream.remoteImageBlocked')}
       </Text>
-      <Text size="1" as="span" style={{ color: 'var(--slate-11)', wordBreak: 'break-all' }}>
+      <Text size="1" as="span" style={{ color: 'var(--text-secondary)', wordBreak: 'break-all' }}>
         {t('chatStream.remoteImageFrom', { host: decision.host })}
       </Text>
       <Button
+        intent="secondary"
+        size="sm"
         type="button"
-        size="1"
-        variant="soft"
-        color="gray"
         style={isMobile ? { minWidth: 44, minHeight: 44 } : undefined}
         onClick={() => setUserApproved(true)}
       >

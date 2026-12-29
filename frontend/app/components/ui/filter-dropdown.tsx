@@ -3,8 +3,12 @@
 import { useTranslation } from 'react-i18next';
 
 import React, { useState, useMemo, useRef, useCallback, useEffect, useId } from 'react';
-import { Flex, Box, Text, Badge, Button, Popover, Checkbox, RadioGroup, TextField } from '@radix-ui/themes';
+import { Flex, Box, Text, Popover, Checkbox, RadioGroup } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
+import { FilterChip } from '@/app/components/ui/filter-chip';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SearchField } from '@/app/components/ui/search-field';
 import { Spinner } from '@/app/components/ui/spinner';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { MOBILE_SHEET_Z_INDEX } from '@/app/components/ui/mobile-bottom-sheet';
@@ -316,15 +320,38 @@ export function FilterDropdown({
 
   const clearSelectionButton = () => (
     <Button
+      intent="quiet"
+      size="sm"
       type="button"
-      variant="ghost"
-      color="gray"
-      size="1"
-      style={{ cursor: 'pointer', flexShrink: 0 }}
       onClick={clearSelection}
     >
       {t('common.clear')}
     </Button>
+  );
+
+  const optionRow = (option: FilterOption) => ({
+    title: option.description,
+    align: 'center' as const,
+    gap: '2' as const,
+    className: 'hover-fill',
+    onClick: () => selectOption(option.value),
+    style: {
+      padding: '6px 8px',
+      minHeight: isMobile ? 44 : 32,
+      borderRadius: 'var(--radius-2)',
+      cursor: 'pointer',
+      backgroundColor: selectedValues.includes(option.value) ? 'var(--fill-ghost-hover)' : undefined,
+    },
+  });
+
+  const optionLabel = (option: FilterOption) => (
+    <>
+      {option.customIcon ??
+        (option.icon && <MaterialIcon name={option.icon} size={16} color={option.iconColor || 'var(--text-secondary)'} />)}
+      <Text size="2" style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
+        {option.label}
+      </Text>
+    </>
   );
 
   return (
@@ -343,53 +370,27 @@ export function FilterDropdown({
         <Flex direction="column" gap="2" style={{ width: '100%', minWidth: 0 }}>
           <Popover.Trigger>
             <Button
-              variant="outline"
-              color="gray"
-              size="2"
+              type="button"
+              intent="secondary"
+              className="field-trigger"
+              icon={icon}
+              iconEnd="expand_more"
               disabled={disabled}
               title={triggerTitle ?? label}
               aria-label={triggerTitle ?? label}
-              style={{
-                minHeight: 32,
-                width: '100%',
-                minWidth: 0,
-                maxWidth: '100%',
-                gap: 8,
-                cursor: disabled ? 'not-allowed' : 'pointer',
-                borderRadius: 'var(--radius-2)',
-                opacity: disabled ? 0.5 : 1,
-                justifyContent: 'flex-start',
-                alignItems: 'center',
-              }}
             >
-              {icon && (
-                <MaterialIcon name={icon} size={16} color="var(--slate-11)" style={{ flexShrink: 0 }} />
-              )}
-              <Box style={{ minWidth: 0, flex: 1, overflow: 'hidden', textAlign: 'left' }}>
-                <Text
-                  size="2"
-                  style={{
-                    color: 'var(--gray-12)',
-                    display: 'block',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {label}
-                </Text>
-              </Box>
+              <Text truncate style={{ flex: 1, textAlign: 'left' }}>
+                {label}
+              </Text>
               {!summaryBelowTrigger && hasSelection ? (
-                <Badge color="jade" variant="soft" size="1" radius="full" style={{ flexShrink: 0 }}>
-                  {t('filterDropdown.selectedCount', { count: selectedValues.length })}
-                </Badge>
+                <Badge tone="accent">{t('filterDropdown.selectedCount', { count: selectedValues.length })}</Badge>
               ) : null}
             </Button>
           </Popover.Trigger>
           {summaryBelowTrigger && hasSelection ? (
             <Flex direction="column" gap="2">
               <Flex align="center" gap="2" wrap="wrap" justify="between">
-                <Badge color="jade" variant="soft" size="1" radius="full">
+                <Badge tone="accent">
                   {t('filterDropdown.selectedCount', { count: selectedValues.length })}
                 </Badge>
                 {clearSelectionButton()}
@@ -399,10 +400,8 @@ export function FilterDropdown({
                   const text = optionLabelByValue.get(val) ?? val;
                   return (
                     <Badge
+                      tone="accent"
                       key={val}
-                      color="jade"
-                      variant="soft"
-                      size="1"
                       title={text}
                       style={{
                         maxWidth: '100%',
@@ -422,170 +421,38 @@ export function FilterDropdown({
           ) : null}
         </Flex>
       ) : hasSelection ? (
-        <Flex align="center" style={{ flexShrink: 0 }}>
-          <Popover.Trigger>
-            {/* A real button: keyboard reachable, and aria-haspopup / aria-expanded are allowed on it. */}
-            <button
-              type="button"
-              className="touch-hit"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                cursor: 'pointer',
-                padding: 0,
-                margin: 0,
-                border: 'none',
-                background: 'none',
-                font: 'inherit',
-                color: 'inherit',
-              }}
-            >
-              <Flex
-                align="center"
-                gap="1"
-                style={{
-                  height: 28,
-                  padding: '0 10px',
-                  backgroundColor: 'var(--gray-a3)',
-                  border: '1px solid var(--gray-a7)',
-                  borderRadius: 'var(--radius-2) 0 0 var(--radius-2)',
-                  boxSizing: 'border-box',
-                }}
-              >
-                {icon && <MaterialIcon name={icon} size={14} color="var(--neutral-11)" />}
-                <Text size="1" weight="medium" style={{ color: 'var(--neutral-11)', lineHeight: '18px', whiteSpace: 'nowrap' }}>
-                  {label}
-                </Text>
-              </Flex>
-              <Flex
-                align="center"
-                justify="center"
-                style={{
-                  height: 28,
-                  padding: '0 10px',
-                  backgroundColor: 'var(--gray-a3)',
-                  borderTop: '1px solid var(--gray-a7)',
-                  borderBottom: '1px solid var(--gray-a7)',
-                  borderRight: '1px solid var(--gray-a7)',
-                  boxSizing: 'border-box',
-                }}
-              >
-                <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400, lineHeight: '18px', whiteSpace: 'nowrap' }}>
-                  {selectionVerb}
-                </Text>
-              </Flex>
-              <Flex
-                align="center"
-                gap="2"
-                style={{
-                  height: 28,
-                  padding: '0 10px',
-                  backgroundColor: 'var(--gray-a3)',
-                  borderTop: '1px solid var(--gray-a7)',
-                  borderBottom: '1px solid var(--gray-a7)',
-                  boxSizing: 'border-box',
-                }}
-              >
-                {onlyValue !== null ? (
-                  <>
-                    {onlyOption?.customIcon}
-                    <Text
-                      size="1"
-                      weight="medium"
-                      style={{
-                        color: 'var(--neutral-11)',
-                        lineHeight: '18px',
-                        whiteSpace: 'nowrap',
-                        maxWidth: 180,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {optionLabelByValue.get(onlyValue) ?? onlyValue}
-                    </Text>
-                  </>
-                ) : (
-                  <>
-                    <Flex
-                      align="center"
-                      justify="center"
-                      style={{
-                        minWidth: 16,
-                        height: 16,
-                        padding: '0 5px',
-                        borderRadius: 'var(--radius-2)',
-                        backgroundColor: 'var(--accent-a3)',
-                      }}
-                    >
-                      <Text size="1" weight="medium" style={{ color: 'var(--accent-a11)', lineHeight: '16px' }}>
-                        {selectedValues.length}
-                      </Text>
-                    </Flex>
-                    <Text size="1" weight="medium" style={{ color: 'var(--neutral-11)', lineHeight: '18px', whiteSpace: 'nowrap' }}>
-                      {pluralLabel}
-                    </Text>
-                  </>
-                )}
-              </Flex>
-            </button>
-          </Popover.Trigger>
-          {/* A real button, so Tab reaches it and Enter or Space clear the filter. */}
-          <button
-            type="button"
-            className="touch-size"
-            aria-label={t('filterDropdown.clear', { label, defaultValue: 'Clear {{label}} filter' })}
-            onClick={clearFromChip}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: 28,
-              height: 28,
-              padding: 0,
-              margin: 0,
-              font: 'inherit',
-              color: 'inherit',
-              backgroundColor: 'var(--gray-a3)',
-              border: '1px solid var(--gray-a7)',
-              borderRadius: '0 var(--radius-2) var(--radius-2) 0',
-              cursor: 'pointer',
-              boxSizing: 'border-box',
-              flexShrink: 0,
-            }}
-          >
-            <MaterialIcon name="close" size={14} color="var(--neutral-11)" />
-          </button>
-        </Flex>
+        <FilterChip
+          icon={icon}
+          label={label}
+          verb={selectionVerb}
+          clearLabel={t('filterDropdown.clear', { label, defaultValue: 'Clear {{label}} filter' })}
+          onClear={clearFromChip}
+        >
+          {onlyValue !== null ? (
+            <>
+              {onlyOption?.customIcon}
+              <Text truncate style={{ maxWidth: 180 }}>
+                {optionLabelByValue.get(onlyValue) ?? onlyValue}
+              </Text>
+            </>
+          ) : (
+            <>
+              <span className="figures">{selectedValues.length}</span> <span>{pluralLabel}</span>
+            </>
+          )}
+        </FilterChip>
       ) : (
         <Popover.Trigger>
           <Button
+            type="button"
+            intent="secondary"
+            size="sm"
+            icon={icon}
+            iconEnd="expand_more"
             ref={unsetTriggerRef}
-            className="touch-hit"
-            variant="outline"
-            size="1"
-            radius="medium"
-            color="gray"
             disabled={disabled}
-            style={{
-              height: 28,
-              padding: '0 6px 0 10px',
-              gap: 6,
-              cursor: disabled ? 'not-allowed' : 'pointer',
-              borderRadius: 'var(--radius-2)',
-              border: '1px solid var(--olive-4)',
-              boxShadow: 'none',
-              opacity: disabled ? 0.5 : 1,
-            }}
           >
-            {icon && (
-              <MaterialIcon
-                name={icon}
-                size={14}
-                color="var(--neutral-11)"
-              />
-            )}
-            <Text size="1" style={{ fontWeight: 400, lineHeight: '18px', color: 'var(--neutral-11)' }}>{label}</Text>
-            <MaterialIcon name="expand_more" size={14} color="var(--neutral-11)" />
+            {label}
           </Button>
         </Popover.Trigger>
       )}
@@ -598,38 +465,18 @@ export function FilterDropdown({
         sideOffset={4}
         container={portalContainer ?? undefined}
         style={{
-          padding: '8px',
-          minWidth: '180px',
-          maxWidth: '240px',
-          // Frosted like the action menus (shared frost tokens in globals.css)
-          backgroundColor: 'var(--frost-bg-strong)',
-          backdropFilter: 'var(--frost-filter)',
-          WebkitBackdropFilter: 'var(--frost-filter)',
-          border: '1px solid var(--olive-3)',
-          borderRadius: 'var(--radius-1)',
-          boxShadow:
-            '0 12px 32px -16px var(--slate-a5, rgba(217, 237, 254, 0.15)), 0 12px 60px 0 var(--black-a3, rgba(0, 0, 0, 0.15))',
+          padding: 'var(--space-2)',
+          minWidth: 180,
+          maxWidth: 240,
           // On a phone the list may open from inside a bottom sheet: it stacks above it, or it opens unreachable behind it.
-          // It is opaque there: the frost would show the sheet's own text through the options.
-          ...(isMobile
-            ? { zIndex: MOBILE_SHEET_Z_INDEX + 1, backgroundColor: 'var(--color-panel-solid)', backdropFilter: 'none', WebkitBackdropFilter: 'none' }
-            : {}),
+          ...(isMobile ? { zIndex: MOBILE_SHEET_Z_INDEX + 1 } : {}),
           ...popoverContentStyle,
         }}
       >
         {/* Search input */}
         {searchable && (
           <Box style={{ marginBottom: '8px' }}>
-            <TextField.Root
-              size="1"
-              placeholder={t('form.search')}
-              value={searchQuery}
-              onChange={(e) => handleSearchChange(e.target.value)}
-            >
-              <TextField.Slot>
-                <MaterialIcon name="search" size={14} color="var(--slate-11)" />
-              </TextField.Slot>
-            </TextField.Root>
+            <SearchField size="sm" placeholder={t('form.search')} value={searchQuery} onChange={handleSearchChange} />
           </Box>
         )}
 
@@ -649,15 +496,10 @@ export function FilterDropdown({
             <Flex
               align="center"
               gap="2"
-              style={{
-                padding: '8px 10px',
-                marginBottom: 4,
-                borderRadius: 'var(--radius-1)',
-                backgroundColor: 'var(--gray-a3)',
-              }}
+              style={{ padding: '6px 8px' }}
             >
               <Spinner size={12} />
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('filterDropdown.refreshingOptions')}
               </Text>
             </Flex>
@@ -671,40 +513,14 @@ export function FilterDropdown({
               }}
             >
               {filteredOptions.map((option) => (
-                <Flex
-                  key={option.value}
-                  title={option.description}
-                  align="center"
-                  gap="2"
-                  onClick={() => selectOption(option.value)}
-                  style={{
-                    padding: '6px 8px',
-                    minHeight: isMobile ? 44 : undefined,
-                    borderRadius: 'var(--radius-1)',
-                    cursor: 'pointer',
-                    backgroundColor: selectedValues.includes(option.value)
-                      ? 'var(--gray-a3)'
-                      : 'transparent',
-                  }}
-                >
+                <Flex key={option.value} {...optionRow(option)}>
                   <RadioGroup.Item
                     value={option.value}
                     aria-label={option.label}
                     onClick={(e) => e.stopPropagation()}
                     style={{ cursor: 'pointer', flexShrink: 0 }}
                   />
-                  {option.customIcon ? (
-                    option.customIcon
-                  ) : option.icon ? (
-                    <MaterialIcon
-                      name={option.icon}
-                      size={16}
-                      color={option.iconColor || 'var(--slate-11)'}
-                    />
-                  ) : null}
-                  <Text size="2" style={{ color: 'var(--slate-12)' }}>
-                    {option.label}
-                  </Text>
+                  {optionLabel(option)}
                 </Flex>
               ))}
             </RadioGroup.Root>
@@ -723,21 +539,7 @@ export function FilterDropdown({
                   )}
                 </Box>
               )}
-              <Flex
-                title={option.description}
-                align="center"
-                gap="2"
-                onClick={() => selectOption(option.value)}
-                style={{
-                  padding: '6px 8px',
-                  minHeight: isMobile ? 44 : undefined,
-                  borderRadius: 'var(--radius-1)',
-                  cursor: 'pointer',
-                  backgroundColor: selectedValues.includes(option.value)
-                    ? 'var(--gray-a3)'
-                    : 'transparent',
-                }}
-              >
+              <Flex {...optionRow(option)}>
                 <Checkbox
                   size="1"
                   aria-label={option.label}
@@ -748,18 +550,7 @@ export function FilterDropdown({
                   onClick={(e) => e.stopPropagation()}
                   style={{ cursor: 'pointer' }}
                 />
-                {option.customIcon ? (
-                  option.customIcon
-                ) : option.icon ? (
-                  <MaterialIcon
-                    name={option.icon}
-                    size={16}
-                    color={option.iconColor || 'var(--slate-11)'}
-                  />
-                ) : null}
-                <Text size="2" style={{ color: 'var(--slate-12)' }}>
-                  {option.label}
-                </Text>
+                {optionLabel(option)}
               </Flex>
               </React.Fragment>
             ))
@@ -767,25 +558,25 @@ export function FilterDropdown({
           {isLoadingMore && (
             <Flex align="center" justify="center" gap="2" style={{ padding: '8px' }}>
               <Spinner size={12} />
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('filterDropdown.loadingMore')}
               </Text>
             </Flex>
           )}
           {filteredOptions.length === 0 && !isLoadingMore && !isLoadingOptions && (
-            <Text size="2" style={{ color: 'var(--slate-11)', padding: '8px' }}>
+            <Text size="2" style={{ color: 'var(--text-secondary)', padding: '8px' }}>
               {hasMore && onLoadMore ? t('filterDropdown.nothingYet') : emptyMessage || t('message.noResults')}
             </Text>
           )}
           {listNote && filteredOptions.length > 0 && !isLoadingOptions && (
-            <Text as="p" size="1" style={{ color: 'var(--slate-11)', padding: 'var(--space-1) var(--space-2)' }}>
+            <Text as="p" size="1" style={{ color: 'var(--text-secondary)', padding: 'var(--space-1) var(--space-2)' }}>
               {listNote}
             </Text>
           )}
           {/* Always offered while more remain: a list that does not scroll (empty or short) never fires the scroll handler. */}
           {hasMore && onLoadMore && !isLoadingMore && !isLoadingOptions && (
             <Flex justify="center" style={{ padding: '0 8px 8px' }}>
-              <Button size="1" variant="soft" className="touch-hit" onClick={onLoadMore}>
+              <Button intent="quiet" size="sm" onClick={onLoadMore}>
                 {t('filterDropdown.loadMore')}
               </Button>
             </Flex>

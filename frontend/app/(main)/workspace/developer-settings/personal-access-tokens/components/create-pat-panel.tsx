@@ -1,11 +1,11 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { touchTarget } from '@/app/components/ui/responsive';
-import { Box, Button, Checkbox, Flex, IconButton, Text, TextField } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { CopyButton } from '@/app/components/ui/copy-button';
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
-import type { CheckedState } from '@radix-ui/react-checkbox';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import {
   KnowledgeLimitChoice,
@@ -14,9 +14,12 @@ import {
   type KnowledgeLimitValue,
 } from '@/app/components/knowledge-limit';
 import {
+  CopyField,
   FormField,
   LabeledTextField,
+  ScopePicker,
   WorkspaceRightPanel,
+  useCopyFailedToast,
   useFormValidation,
 } from '../../../components';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -26,7 +29,6 @@ import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { PatApi } from '../api';
 import type { PatExpiryOption, PatScopeItem } from '../types';
 import { defaultPatScopes } from '../default-scopes';
-import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
 // ========================================
 // Constants
@@ -42,17 +44,6 @@ const EXPIRY_OPTIONS: { value: PatExpiryOption; labelKey: string }[] = [
 // Not the longest — a token minted without a second thought shouldn't
 // default to the widest blast radius.
 const DEFAULT_EXPIRY_DAYS: PatExpiryOption = 30;
-
-const CARD_STYLE: React.CSSProperties = {
-  backgroundColor: 'var(--olive-2)',
-  border: '1px solid var(--olive-3)',
-  borderRadius: 'var(--radius-2)',
-  padding: 'var(--space-4)',
-};
-
-const CREDENTIAL_MONO: React.CSSProperties = {
-  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-};
 
 // ========================================
 // Props
@@ -70,7 +61,7 @@ export interface CreatePatPanelProps {
 
 export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanelProps) {
   const { t } = useTranslation();
-  const isMobile = useIsMobile();
+  const onCopied = useCopyFailedToast();
   const addToast = useToastStore((s) => s.addToast);
 
   const [name, setName] = useState('');
@@ -91,7 +82,6 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
   const [selectedScopes, setSelectedScopes] = useState<Set<string>>(() => new Set());
 
   const [isCreating, setIsCreating] = useState(false);
-  const [showToken, setShowToken] = useState(false);
   const [createdToken, setCreatedToken] = useState<{
     accessToken: string;
     pasteBlock: string;
@@ -107,17 +97,6 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
     }
     return Array.from(byCategory.entries()).sort(([a], [b]) => a.localeCompare(b));
   }, [scopes]);
-
-  const totalScopeCount = scopes?.length ?? 0;
-  const allScopesSelected = totalScopeCount > 0 && selectedScopes.size === totalScopeCount;
-
-  const toggleSelectAllScopes = useCallback(() => {
-    if (allScopesSelected) {
-      setSelectedScopes(new Set());
-    } else {
-      setSelectedScopes(new Set((scopes ?? []).map((s) => s.name)));
-    }
-  }, [allScopesSelected, scopes]);
 
   const loadScopes = useCallback(async () => {
     setScopesLoading(true);
@@ -143,7 +122,6 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
       setScopesFailure(null);
       setSelectedScopes(new Set());
       setIsCreating(false);
-      setShowToken(false);
       setCreatedToken(null);
       return;
     }
@@ -153,48 +131,6 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
   const handleClose = useCallback(() => {
     onOpenChange(false);
   }, [onOpenChange]);
-
-  const copyToClipboard = useCallback(
-    async (text: string) => {
-      try {
-        await navigator.clipboard.writeText(text);
-        addToast({
-          variant: 'success',
-          title: t('workspace.personalAccessTokens.create.copySuccessTitle'),
-          duration: 2500,
-        });
-      } catch {
-        // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
-        addToast({
-          variant: 'error',
-          title: t('workspace.personalAccessTokens.create.copyErrorTitle'),
-          duration: 4000,
-        });
-      }
-    },
-    [addToast, t]
-  );
-
-  const toggleScope = useCallback((scopeName: string, checked: boolean) => {
-    setSelectedScopes((prev) => {
-      const next = new Set(prev);
-      if (checked) next.add(scopeName);
-      else next.delete(scopeName);
-      return next;
-    });
-  }, []);
-
-  const toggleCategory = useCallback((items: PatScopeItem[], checked: CheckedState) => {
-    setSelectedScopes((prev) => {
-      const next = new Set(prev);
-      if (checked === true) {
-        items.forEach((i) => next.add(i.name));
-      } else {
-        items.forEach((i) => next.delete(i.name));
-      }
-      return next;
-    });
-  }, []);
 
   const handleCreate = useCallback(async () => {
     const trimmedName = name.trim();
@@ -255,7 +191,7 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
           ? t('workspace.personalAccessTokens.create.successPanelTitle')
           : t('workspace.personalAccessTokens.create.panelTitle')
       }
-      icon={<MaterialIcon name="vpn_key" size={20} color="var(--slate-12)" />}
+      icon={<MaterialIcon name="vpn_key" size={20} color="var(--text-primary)" />}
       primaryLabel={
         createdToken
           ? t('workspace.personalAccessTokens.create.doneButton')
@@ -270,125 +206,55 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
       onSecondaryClick={createdToken ? undefined : handleClose}
     >
       {createdToken ? (
-        <Box style={CARD_STYLE}>
-          <Flex direction="column" gap="4">
-            <Flex align="start" gap="3">
-              <Box
-                style={{
-                  width: 40,
-                  height: 40,
-                  borderRadius: 'var(--radius-2)',
-                  backgroundColor: 'var(--accent-9)',
-                  flexShrink: 0,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <MaterialIcon name="check" size={22} color="white" />
-              </Box>
-              <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-                <Text size="4" weight="bold" style={{ color: 'var(--slate-12)' }}>
-                  {t('workspace.personalAccessTokens.create.successScreenTitle')}
-                </Text>
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                  {t('workspace.personalAccessTokens.create.successScreenSubtitle')}
-                </Text>
-              </Flex>
-            </Flex>
-
-            <Flex direction="column" gap="2">
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                {t('workspace.personalAccessTokens.create.tokenLabel')}
-              </Text>
-              <Flex align="center" gap="2" style={{ width: '100%' }}>
-                <SecretTextField
-                  size="2"
-                  readOnly
-                  masked={!showToken}
-                  value={createdToken.accessToken}
-                  style={{ flex: 1, minWidth: 0, ...CREDENTIAL_MONO }}
-                />
-                <IconButton
-                  type="button"
-                  variant="soft"
-                  color="gray"
-                  size="2"
-                  aria-label={
-                    showToken
-                      ? t('workspace.personalAccessTokens.create.hideTokenAria')
-                      : t('workspace.personalAccessTokens.create.showTokenAria')
-                  }
-                  onClick={() => setShowToken((v) => !v)}
-                  style={{ flexShrink: 0, cursor: 'pointer' }}
-                >
-                  <MaterialIcon
-                    name={showToken ? 'visibility_off' : 'visibility'}
-                    size={18}
-                    color="var(--slate-11)"
-                  />
-                </IconButton>
-                <IconButton
-                  type="button"
-                  variant="soft"
-                  color="gray"
-                  size="2"
-                  aria-label={t('workspace.personalAccessTokens.create.copyTokenAria')}
-                  onClick={() => void copyToClipboard(createdToken.accessToken)}
-                  style={{ flexShrink: 0, cursor: 'pointer' }}
-                >
-                  <MaterialIcon name="content_copy" size={18} color="var(--slate-11)" />
-                </IconButton>
-              </Flex>
-              <Text size="1" style={{ color: 'var(--amber-11)' }}>
-                {t('workspace.personalAccessTokens.create.tokenShownOnceWarning')}
-              </Text>
-            </Flex>
-
-            <Flex direction="column" gap="2">
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                {t('workspace.personalAccessTokens.create.pasteBlockLabel')}
-              </Text>
-              <Box
-                style={{
-                  position: 'relative',
-                  backgroundColor: 'var(--gray-2)',
-                  border: '1px solid var(--slate-a5)',
-                  borderRadius: 'var(--radius-2)',
-                  padding: 'var(--space-3)',
-                }}
-              >
+        <Flex direction="column" gap="4">
+          <Notice tone="success" title={t('workspace.personalAccessTokens.create.successScreenTitle')}>
+            {t('workspace.personalAccessTokens.create.successScreenSubtitle')}
+          </Notice>
+          <FormField
+            label={t('workspace.personalAccessTokens.create.tokenLabel')}
+            description={t('workspace.personalAccessTokens.create.tokenShownOnceWarning')}
+          >
+            <CopyField
+              value={createdToken.accessToken}
+              copyLabel={t('workspace.personalAccessTokens.create.copyTokenAria')}
+              reveal={{
+                showLabel: t('workspace.personalAccessTokens.create.showTokenAria'),
+                hideLabel: t('workspace.personalAccessTokens.create.hideTokenAria'),
+              }}
+            />
+          </FormField>
+          <Flex direction="column" gap="1">
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+              {t('workspace.personalAccessTokens.create.pasteBlockLabel')}
+            </Text>
+            <Card padding="sm" surface="subtle">
+              <Flex align="start" gap="2">
                 <pre
                   style={{
+                    flex: 1,
+                    minWidth: 0,
                     margin: 0,
                     whiteSpace: 'pre-wrap',
                     wordBreak: 'break-all',
-                    fontSize: 12,
-                    paddingRight: 44,
-                    ...CREDENTIAL_MONO,
-                    color: 'var(--slate-12)',
+                    fontSize: 'var(--font-size-1)',
+                    fontFamily: 'var(--code-font-family)',
                   }}
                 >
                   {createdToken.pasteBlock}
                 </pre>
-                <IconButton
+                <CopyButton
                   type="button"
-                  variant="soft"
-                  color="gray"
-                  size="1"
-                  aria-label={t('workspace.personalAccessTokens.create.copyPasteBlockAria')}
-                  onClick={() => void copyToClipboard(createdToken.pasteBlock)}
-                  style={{ position: 'absolute', top: 8, right: 8, cursor: 'pointer', ...touchTarget(isMobile) }}
-                >
-                  <MaterialIcon name="content_copy" size={16} color="var(--slate-11)" />
-                </IconButton>
-              </Box>
-            </Flex>
+                  text={createdToken.pasteBlock}
+                  label={t('workspace.personalAccessTokens.create.copyPasteBlockAria')}
+                  onCopied={onCopied}
+                />
+              </Flex>
+            </Card>
           </Flex>
-        </Box>
+        </Flex>
       ) : (
         <Flex direction="column" gap="4">
-          <Box style={CARD_STYLE}>
+          <Card surface="subtle">
             <FormField
               label={t('workspace.personalAccessTokens.create.nameLabel')}
               required
@@ -403,10 +269,10 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
                 style={{ width: '100%' }}
               />
             </FormField>
-          </Box>
+          </Card>
 
-          <Box style={CARD_STYLE}>
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+          <Card surface="subtle">
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('workspace.personalAccessTokens.create.expiryHeading')}
             </Text>
             <Flex wrap="wrap" gap="3" style={{ marginTop: 'var(--space-2)' }}>
@@ -420,130 +286,41 @@ export function CreatePatPanel({ open, onOpenChange, onCreated }: CreatePatPanel
                     id={`pat-expiry-${opt.value}`}
                   />
                   <label htmlFor={`pat-expiry-${opt.value}`}>
-                    <Text size="2" style={{ color: 'var(--slate-12)' }}>
+                    <Text size="2" style={{ color: 'var(--text-primary)' }}>
                       {t(opt.labelKey)}
                     </Text>
                   </label>
                 </Flex>
               ))}
             </Flex>
-          </Box>
+          </Card>
 
-          <Box style={CARD_STYLE}>
+          <Card surface="subtle">
             <KnowledgeLimitChoice
               appName={t('knowledgeLimit.thisToken')}
               value={knowledgeLimit}
               onChange={setKnowledgeLimit}
               idPrefix="pat"
             />
-            <Text as="p" size="1" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-3)' }}>
+            <Text as="p" size="1" style={{ color: 'var(--text-secondary)', marginTop: 'var(--space-3)' }}>
               {t('workspace.personalAccessTokens.create.knowledgeLimitLaterHint')}
             </Text>
-          </Box>
+          </Card>
 
-          <Flex align="start" justify="between" gap="3" wrap="wrap">
-            <Flex direction="column" gap="1" style={{ minWidth: 0, flex: 1 }}>
-              <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                {t('workspace.personalAccessTokens.create.permissionsHeading')}
-              </Text>
-              {selectedScopes.size === 0 && !scopesLoading && (
-                <Text size="2" style={{ color: 'var(--amber-11)', marginTop: 4 }}>
-                  {t('workspace.personalAccessTokens.create.errorScopeRequired')}
-                </Text>
-              )}
-            </Flex>
-            <Button
-              type="button"
-              variant="outline"
-              color="gray"
-              size="2"
-              onClick={toggleSelectAllScopes}
-              disabled={totalScopeCount === 0 || scopesLoading}
-              style={{ flexShrink: 0, cursor: 'pointer' }}
-            >
-              {allScopesSelected
-                ? t('workspace.personalAccessTokens.create.clearAllScopes')
-                : t('workspace.personalAccessTokens.create.selectAllScopes')}
-            </Button>
-          </Flex>
-
-          {scopesLoading && (
-            <Text size="2" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.personalAccessTokens.create.scopesLoading')}
-            </Text>
-          )}
-
-          {scopesFailure && !scopesLoading && (
-            <Flex direction="column" gap="2" align="start">
-              <Text size="2" style={{ color: 'var(--red-11)' }}>
-                {loadFailureText(t('workspace.personalAccessTokens.create.scopesLoadError'), scopesFailure.error)}
-              </Text>
-              <Button size="2" variant="soft" onClick={() => void loadScopes()}>
-                {t('workspace.personalAccessTokens.create.scopesRetry')}
-              </Button>
-            </Flex>
-          )}
-
-          {!scopesLoading &&
-            !scopesFailure &&
-            sortedScopesByCategory.map(([category, items]) => {
-              const selectedInCat = items.filter((i) => selectedScopes.has(i.name)).length;
-              const totalInCat = items.length;
-              const groupChecked: CheckedState =
-                selectedInCat === totalInCat ? true : selectedInCat === 0 ? false : 'indeterminate';
-
-              return (
-                <Box key={category} style={{ ...CARD_STYLE, padding: 'var(--space-3)' }}>
-                  <Flex align="center" justify="between" gap="3" wrap="wrap">
-                    <Flex align="center" gap="2" style={{ minWidth: 0 }} asChild>
-                      <label style={{ cursor: 'pointer' }}>
-                        <Checkbox
-                          checked={groupChecked}
-                          onCheckedChange={(c) => toggleCategory(items, c as CheckedState)}
-                        />
-                        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                          {category}
-                        </Text>
-                      </label>
-                    </Flex>
-                    <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                      {selectedInCat}/{totalInCat}
-                    </Text>
-                  </Flex>
-                  <Flex direction="column" gap="2" style={{ marginTop: 'var(--space-3)' }}>
-                    {items.map((scope) => (
-                      <Flex
-                        key={scope.name}
-                        align="start"
-                        gap="2"
-                        style={{
-                          padding: 'var(--space-2)',
-                          borderRadius: 'var(--radius-2)',
-                          border: '1px solid var(--olive-4)',
-                        }}
-                        asChild
-                      >
-                        <label style={{ cursor: 'pointer' }}>
-                          <Checkbox
-                            checked={selectedScopes.has(scope.name)}
-                            onCheckedChange={(c) => toggleScope(scope.name, Boolean(c))}
-                            style={{ marginTop: 2 }}
-                          />
-                          <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-                            <Text size="2" weight="medium" style={{ ...CREDENTIAL_MONO, color: 'var(--slate-12)' }}>
-                              {scope.name}
-                            </Text>
-                            <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                              {scope.description}
-                            </Text>
-                          </Flex>
-                        </label>
-                      </Flex>
-                    ))}
-                  </Flex>
-                </Box>
-              );
-            })}
+          <ScopePicker
+            heading={t('workspace.personalAccessTokens.create.permissionsHeading')}
+            emptyWarning={t('workspace.personalAccessTokens.create.errorScopeRequired')}
+            groups={sortedScopesByCategory}
+            selected={selectedScopes}
+            onChange={setSelectedScopes}
+            loading={scopesLoading}
+            loadingLabel={t('workspace.personalAccessTokens.create.scopesLoading')}
+            error={
+              scopesFailure &&
+              loadFailureText(t('workspace.personalAccessTokens.create.scopesLoadError'), scopesFailure.error)
+            }
+            onRetry={() => void loadScopes()}
+          />
         </Flex>
       )}
     </WorkspaceRightPanel>

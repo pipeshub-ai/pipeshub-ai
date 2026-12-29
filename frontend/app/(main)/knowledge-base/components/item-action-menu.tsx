@@ -2,9 +2,11 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { DropdownMenu, IconButton, Flex, Text } from '@radix-ui/themes';
+import { DropdownMenu, Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
+import type { ControlSize } from '@/app/components/ui/design-config';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { PermissionLockIcon } from '@/config';
 
@@ -47,8 +49,8 @@ export interface ItemActionMenuProps {
   onOpenChange?: (open: boolean) => void;
   /** Accessible name of the trigger button, e.g. "More options for report.csv". */
   triggerLabel?: string;
-  /** Trigger size; ghost buttons size by padding, so '4' is the one that reaches a 40px touch target. */
-  triggerSize?: '1' | '2' | '3' | '4';
+  /** Default: `sm`; phones use `md`. */
+  triggerSize?: ControlSize;
 }
 
 // ========================================
@@ -69,7 +71,7 @@ function isEditableElement(el: Element | null): boolean {
   return el instanceof HTMLElement && el.isContentEditable;
 }
 
-export function ItemActionMenu({ actions, open, onOpenChange, triggerLabel, triggerSize = '1' }: ItemActionMenuProps) {
+export function ItemActionMenu({ actions, open, onOpenChange, triggerLabel, triggerSize = 'sm' }: ItemActionMenuProps) {
   const { t } = useTranslation();
   const visibleActions = actions.filter(Boolean) as MenuAction[];
   // Phones get 44px rows, as the workspace row menus do.
@@ -84,21 +86,11 @@ export function ItemActionMenu({ actions, open, onOpenChange, triggerLabel, trig
     <DropdownMenu.Root open={open} onOpenChange={onOpenChange}>
       <DropdownMenu.Trigger>
         <IconButton
-          className="touch-hit"
-          variant="ghost"
           size={triggerSize}
-          color="gray"
+          icon="more_horiz"
           aria-label={triggerLabel ?? t('common.moreOptions')}
           onClick={(e) => e.stopPropagation()}
-          style={{
-            cursor: 'pointer',
-            ...(triggerSize === '1' && { width: 24, height: 24, minWidth: 24, padding: 0 }),
-            margin: 0,
-            borderRadius: 'var(--radius-1)',
-          }}
-        >
-          <MaterialIcon name="more_horiz" size={16} color="var(--neutral-11)" />
-        </IconButton>
+        />
       </DropdownMenu.Trigger>
       <DropdownMenu.Content
         size="1"
@@ -109,7 +101,7 @@ export function ItemActionMenu({ actions, open, onOpenChange, triggerLabel, trig
           // The viewport already pads 4px (globals.css); a second 4 here doubles it.
           padding: 0,
           // Frosted surface comes from the shared .rt-BaseMenuContent rule in globals.css
-          border: '1px solid var(--olive-3)',
+          border: '1px solid var(--border-subtle)',
           borderRadius: 'var(--radius-1)',
           backdropFilter: 'var(--frost-filter)',
           WebkitBackdropFilter: 'var(--frost-filter)',
@@ -182,7 +174,7 @@ export function ItemActionMenu({ actions, open, onOpenChange, triggerLabel, trig
                       fontWeight: 400,
                       letterSpacing: '0.04px',
                       lineHeight: '16px',
-                      color: action.color === 'red' ? 'var(--red-11)' : 'var(--slate-11)',
+                      color: action.color === 'red' ? 'var(--red-11)' : 'var(--text-secondary)',
                     }}
                   >
                     {action.label}

@@ -1,23 +1,14 @@
 'use client';
 
 import React from 'react';
-import { Flex, Text, Separator, Callout } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Flex, Text, Separator } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { Button } from '@/app/components/ui/button';
 import { AuthCard } from './auth-card';
 import { useConnectorsStore } from '../store';
 import { isConnectorInstanceAuthenticatedForUi } from '../utils/auth-helpers';
 import type { AuthCardState } from '../types';
-
-/** Same shell as `SyncSettingsSection` / Authenticate olive cards. */
-const sectionCardStyle = {
-  padding: 16,
-  backgroundColor: 'var(--olive-2)',
-  borderRadius: 'var(--radius-2)',
-  border: '1px solid var(--olive-3)',
-  width: '100%' as const,
-  boxSizing: 'border-box' as const,
-};
 
 export type AuthorizeTabProps = {
   startOAuthPopup: () => void | Promise<void>;
@@ -60,89 +51,60 @@ export function AuthorizeTab({ startOAuthPopup, isAuthenticating }: AuthorizeTab
   return (
     <Flex direction="column" gap="6" style={{ padding: '4px 0', width: '100%', minWidth: 0 }}>
       {!authed ? (
-        <Flex direction="column" gap="4" style={sectionCardStyle}>
-          <Flex direction="column" gap="1">
-            <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-              Sign in with your provider
-            </Text>
-            <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
+        <SettingsSection
+          title="Sign in with your provider"
+          description={
+            <>
               Open your identity provider&apos;s sign-in window and approve access. When sign-in
               succeeds, choose <Text weight="medium">Continue to configuration</Text> in the footer
               to set up sync, filters, and records.
-            </Text>
-          </Flex>
-
+            </>
+          }
+        >
           <AuthCard
-            embedded
             state={cardState}
             connectorName={panelConnector.name}
             onAuthenticate={() => void startOAuthPopup()}
             onRetry={() => void startOAuthPopup()}
             loading={consentOauthBusy}
           />
-        </Flex>
+        </SettingsSection>
       ) : (
-        <Flex direction="column" gap="4" style={sectionCardStyle}>
-          <Flex direction="column" gap="1">
-            <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-              Authorization status
-            </Text>
-            <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
-              This instance can access your data at the provider. Continue to configure sync and
-              indexing, or sign in again if you revoked access or rotated credentials.
-            </Text>
-          </Flex>
-
-          <Callout.Root color="green" variant="surface" size="1">
-            <Callout.Icon>
-              <MaterialIcon name="check_circle" size={16} color="var(--green-11)" />
-            </Callout.Icon>
-            <Callout.Text size="2" weight="medium" style={{ color: 'var(--green-12)' }}>
-              Connected — you can continue to Configure records
-            </Callout.Text>
-          </Callout.Root>
+        <SettingsSection
+          title="Authorization status"
+          description="This instance can access your data at the provider. Continue to configure sync and indexing, or sign in again if you revoked access or rotated credentials."
+          gap="4"
+        >
+          <Notice tone="success">Connected — you can continue to Configure records</Notice>
 
           {reauthFailed ? (
-            <Callout.Root color="red" variant="surface" size="1">
-              <Callout.Icon>
-                <MaterialIcon name="error_outline" size={16} color="var(--red-11)" />
-              </Callout.Icon>
-              <Callout.Text size="2" style={{ color: 'var(--red-11)', lineHeight: 1.5 }}>
-                Sign-in did not complete. Try again, or check your identity provider settings.
-              </Callout.Text>
-            </Callout.Root>
+            <Notice tone="danger" role="alert">
+              Sign-in did not complete. Try again, or check your identity provider settings.
+            </Notice>
           ) : null}
 
-          <Separator size="4" style={{ width: '100%', maxWidth: '100%' }} />
+          <Separator size="4" />
 
           <Flex direction="column" gap="2">
-            <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               Refresh access
             </Text>
-            <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.55 }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: 1.55 }}>
               Same as the legacy Reauthenticate action when tokens need to be renewed.
             </Text>
-            <LoadingButton
+            <Button
+              intent="secondary"
+              icon="sync_lock"
               type="button"
-              variant="soft"
-              size="2"
               loading={reauthOauthBusy}
               loadingLabel="Authenticating…"
-              style={{
-                alignSelf: 'flex-start',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 8,
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
+              style={{ alignSelf: 'flex-start' }}
               onClick={() => void startOAuthPopup()}
             >
-              <MaterialIcon name="sync_lock" size={16} />
               Re-authenticate with provider
-            </LoadingButton>
+            </Button>
           </Flex>
-        </Flex>
+        </SettingsSection>
       )}
     </Flex>
   );

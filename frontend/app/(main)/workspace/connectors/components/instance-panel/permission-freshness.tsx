@@ -3,8 +3,9 @@
 import { useId, useState } from 'react';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Button, Callout, Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Text } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/app/components/ui/Select';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { ConnectorsApi } from '../../api';
@@ -28,19 +29,10 @@ const ATTENTION_KEY: Record<string, string> = {
   sweep_failing: 'sweep',
 };
 
-/** The icon font renders its name as text, so it is hidden from screen readers: the sentence beside it carries the meaning. */
-function Icon({ name, color }: { name: string; color: string }) {
-  return (
-    <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-      <MaterialIcon name={name} size={16} color={color} />
-    </span>
-  );
-}
-
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <Flex direction="column" gap="1">
-      <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>{label}</Text>
+      <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>{label}</Text>
       {children}
     </Flex>
   );
@@ -81,10 +73,7 @@ export function PermissionFreshness({ instance }: { instance: ConnectorInstance 
   const shown = showAll ? warnings : warnings.slice(0, MAX_WARNINGS);
 
   return (
-    <Callout.Root color="amber" variant="surface" size="1" data-testid="permission-freshness" aria-label={k('refresh.label')} role="region">
-      <Callout.Icon>
-        <Icon name="lock_clock" color="var(--amber-11)" />
-      </Callout.Icon>
+    <Notice tone="warning" icon="lock_clock" data-testid="permission-freshness" aria-label={k('refresh.label')} role="region">
       <Flex direction="column" gap="3" style={{ minWidth: 0 }}>
         {refreshFailed && <Text size="2">{k('refresh.failed')}</Text>}
         {!pendingFine && (
@@ -116,14 +105,14 @@ export function PermissionFreshness({ instance }: { instance: ConnectorInstance 
               </ul>
             </Flex>
             {warnings.length > MAX_WARNINGS && !showAll && (
-              <Button size="1" variant="ghost" style={{ alignSelf: 'start', minHeight: 44 }} onClick={() => setShowAll(true)}>
+              <Button intent="link" size="sm" style={{ alignSelf: 'start' }} onClick={() => setShowAll(true)}>
                 {k('attention.showAll', { count: warnings.length - MAX_WARNINGS })}
               </Button>
             )}
           </Row>
         )}
       </Flex>
-    </Callout.Root>
+    </Notice>
   );
 }
 
@@ -175,9 +164,9 @@ export function PermissionFilterSetting({ instance }: { instance: ConnectorInsta
 
   return (
     <Flex direction="column" gap="2" data-testid="permission-filter-setting">
-      <Text size="2" weight="medium" id={filterLabelId} style={{ color: 'var(--gray-12)' }}>{k('filter.label')}</Text>
+      <Text size="2" weight="medium" id={filterLabelId} style={{ color: 'var(--text-primary)' }}>{k('filter.label')}</Text>
       <Select value={filter.mode} onValueChange={(v) => void chooseMode(v as PermissionFilterMode)} disabled={savingMode}>
-        <SelectTrigger aria-labelledby={filterLabelId} aria-describedby={filterHelpId} aria-busy={savingMode} style={{ minHeight: 44, alignSelf: 'start' }} />
+        <SelectTrigger aria-labelledby={filterLabelId} aria-describedby={filterHelpId} aria-busy={savingMode} style={{ alignSelf: 'start' }} />
         <SelectContent>
           {FILTER_MODES.map((mode) => (
             <SelectItem key={mode} value={mode} disabled={mode === 'scopes' && blocked && filter.mode !== 'scopes'}>
@@ -187,16 +176,16 @@ export function PermissionFilterSetting({ instance }: { instance: ConnectorInsta
         </SelectContent>
       </Select>
       <Flex direction="column" gap="1" id={filterHelpId}>
-        <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>{k(`filter.effective.${filter.effective}`, { connector: instance.name })}</Text>
+        <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>{k(`filter.effective.${filter.effective}`, { connector: instance.name })}</Text>
         {filter.blockers.map((code) => (
-          <Text size="1" key={code} style={{ color: 'var(--gray-11)' }}>{k(`filter.blocker.${code}`)}</Text>
+          <Text size="1" key={code} style={{ color: 'var(--text-secondary)' }}>{k(`filter.blocker.${code}`)}</Text>
         ))}
         {filter.effective !== 'scopes' && (saved === 'scopes' || (!blocked && filter.mode === 'scopes')) && (
-          <Text size="1" role={saved === 'scopes' ? 'status' : undefined} style={{ color: 'var(--gray-11)' }}>
+          <Text size="1" role={saved === 'scopes' ? 'status' : undefined} style={{ color: 'var(--text-secondary)' }}>
             {k('filter.waiting', { connector: instance.name })}
           </Text>
         )}
-        {saved && saved !== 'scopes' && <Text size="1" role="status" style={{ color: 'var(--gray-11)' }}>{k('filter.applies')}</Text>}
+        {saved && saved !== 'scopes' && <Text size="1" role="status" style={{ color: 'var(--text-secondary)' }}>{k('filter.applies')}</Text>}
         {saveFailed && (
           <Flex direction="column" gap="1" role="alert">
             {refused

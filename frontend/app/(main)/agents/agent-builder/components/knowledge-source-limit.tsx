@@ -3,7 +3,8 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useReactFlow, type Node } from '@xyflow/react';
-import { Box, Flex, IconButton, Text, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Text, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import {
   KnowledgeSourceLimitDialog,
@@ -76,9 +77,7 @@ export function KnowledgeSourceLimitButton({ nodeId, data }: { nodeId: string; d
   return (
     <>
       <Tooltip content={title}>
-        <IconButton size="1" variant="ghost" color="gray" onClick={() => setOpen(true)} aria-label={title}>
-          <MaterialIcon name="filter_list" size={18} color="var(--agent-flow-text)" />
-        </IconButton>
+        <IconButton icon="filter_list" onClick={() => setOpen(true)} aria-label={title} />
       </Tooltip>
       <KnowledgeSourceLimitDialog
         source={open ? source : null}

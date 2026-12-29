@@ -100,7 +100,7 @@ function ToastRegion({ role, toast, placement, stacked, pointerAt, onHoverChange
         right: TOAST_RIGHT,
         width: TOAST_WIDTH,
         maxWidth: `calc(100vw - 2 * ${TOAST_EDGE})`,
-        zIndex: 9999,
+        zIndex: 'var(--z-toast)',
         pointerEvents: 'none',
         display: 'flex',
         justifyContent: 'flex-end',

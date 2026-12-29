@@ -1,20 +1,31 @@
 'use client';
 
-import { CardGridSkeleton, ShimmerBar } from '@/app/components/data-display/page-skeletons';
-import { lower } from '@/lib/utils/safe';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Callout, Flex, Grid, Heading, SegmentedControl, Text, TextField } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { EmptyState, NoResults } from '@/app/components/ui/empty-state';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { WorkspaceHeaderIconButton } from '../../../components';
+import { Notice } from '@/app/components/ui/notice';
+import { SearchField } from '@/app/components/ui/search-field';
+import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { lower } from '@/lib/utils/safe';
+import {
+  CatalogGrid,
+  CatalogGridSkeleton,
+  CatalogToolbar,
+} from '@/app/(main)/workspace/components/catalog-card';
+import { HeaderOverflowMenu } from '@/app/(main)/workspace/components/header-overflow-menu';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
+import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { SettingsPageHeader } from '@/app/(main)/workspace/components/settings-page-header';
+import { WorkspaceDocsButton } from '@/app/(main)/workspace/components/workspace-docs-button';
 import type { SkillMetadata } from '../types';
 import type { SkillsPageAction } from './skills-page-extras';
 import { SkillCard, isSharedWithMe } from './skill-card';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { pagePaddingX } from '@/app/components/ui/responsive';
-import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
-import { HeaderOverflowMenu } from '@/app/(main)/workspace/components/header-overflow-menu';
-import { WorkspaceDocsButton } from '@/app/(main)/workspace/components/workspace-docs-button';
 
 // ========================================
 // Props
@@ -56,7 +67,6 @@ export function SkillPageLayout({
   onShare,
 }: SkillPageLayoutProps) {
   const isMobile = useIsMobile();
-  const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
   const [sharedOnly, setSharedOnly] = useState(false);
@@ -75,34 +85,12 @@ export function SkillPageLayout({
   }, [skills, query, sharedOnly]);
 
   return (
-    <Flex
-      direction="column"
-      gap="5"
-      style={{
-        width: '100%',
-        height: '100%',
-        paddingTop: pagePaddingTop,
-        paddingBottom: 64,
-        paddingInline: pagePaddingX(100),
-        overflowY: 'auto',
-        background: 'linear-gradient(to bottom, var(--olive-2), var(--olive-1))',
-      }}
-    >
-      {/* ── Header ── */}
-      <Flex justify="between" align="start" wrap="wrap" gap="3" style={{ width: '100%' }}>
-        <Flex direction="column" gap="2" style={{ flex: '1 1 240px', minWidth: 0 }}>
-          <Flex align="center" gap="2">
-            <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
-              {t('workspace.skills.title')}
-            </Heading>
-          </Flex>
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
-            {t('workspace.skills.subtitle')}
-          </Text>
-        </Flex>
-
-        <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
-          {isMobile ? (
+    <SettingsPageContainer>
+      <SettingsPageHeader
+        title={t('workspace.skills.title')}
+        subtitle={t('workspace.skills.subtitle')}
+        actions={
+          isMobile ? (
             <>
               <CreateSkillButton onClick={onCreateSkill} />
               <HeaderOverflowMenu
@@ -125,180 +113,133 @@ export function SkillPageLayout({
             </>
           ) : (
             <>
-              <CandidatesButton count={pendingCandidateCount} onClick={onOpenCandidates} />
+              <WorkspaceDocsButton href="https://docs.pipeshub.com/agents/skills" />
+              <IconButton
+                intent="secondary"
+                size="md"
+                icon="refresh"
+                tooltip
+                aria-label={t('action.refresh')}
+                onClick={onRefresh}
+              />
+              {pendingCandidateCount > 0 && (
+                <CountButton
+                  icon="auto_awesome"
+                  label={t('workspace.skills.reviewCandidates')}
+                  count={pendingCandidateCount}
+                  onClick={onOpenCandidates}
+                />
+              )}
               {extraAction && extraAction.badge > 0 && (
-                <PillButton icon={extraAction.icon} label={extraAction.label} onClick={extraAction.onSelect} badge={extraAction.badge} />
+                <CountButton icon={extraAction.icon} label={extraAction.label} count={extraAction.badge} onClick={extraAction.onSelect} />
               )}
               <ImportButton onClick={onImportSkill} />
               <CreateSkillButton onClick={onCreateSkill} />
-              <WorkspaceHeaderIconButton icon="refresh" onClick={onRefresh} aria-label={t('action.refresh')} />
-              <WorkspaceDocsButton href="https://docs.pipeshub.com/agents/skills" />
             </>
-          )}
-        </Flex>
-      </Flex>
+          )
+        }
+      />
 
-      {/* ── Search ── */}
-      {skills.length > 0 && (
-        <Flex align="center" gap="3" wrap="wrap">
-          <Box width={{ initial: '100%', sm: '224px' }} flexShrink="0">
-            <TextField.Root
-              size="2"
-              placeholder={t('workspace.skills.searchPlaceholder')}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              style={{ width: '100%' }}
-            >
-              <TextField.Slot>
-                <MaterialIcon name="search" size={16} color="var(--gray-11)" />
-              </TextField.Slot>
-            </TextField.Root>
-          </Box>
-          {(anyShared || sharedOnly) && (
-            <SegmentedControl.Root
-              size="1"
-              value={sharedOnly ? 'shared' : 'all'}
-              onValueChange={(value) => setSharedOnly(value === 'shared')}
-              data-testid="skill-shared-filter"
-            >
-              <SegmentedControl.Item value="all">{t('workspace.skills.sharing.filterAll')}</SegmentedControl.Item>
-              <SegmentedControl.Item value="shared">{t('workspace.skills.sharing.filterShared')}</SegmentedControl.Item>
-            </SegmentedControl.Root>
-          )}
-        </Flex>
-      )}
+      <Flex direction="column" gap="5">
+        {skills.length > 0 && (
+          <CatalogToolbar
+            tabs={
+              (anyShared || sharedOnly) && (
+                <SegmentedTabs
+                  value={sharedOnly ? 'shared' : 'all'}
+                  onValueChange={(value) => setSharedOnly(value === 'shared')}
+                  items={[
+                    { value: 'all', label: t('workspace.skills.sharing.filterAll') },
+                    { value: 'shared', label: t('workspace.skills.sharing.filterShared') },
+                  ]}
+                />
+              )
+            }
+            search={
+              <SearchField placeholder={t('workspace.skills.searchPlaceholder')} value={query} onChange={setQuery} />
+            }
+          />
+        )}
 
-      {/* A failed refresh keeps the cards it already had; say so instead of showing stale data silently. */}
-      {!isLoading && error && skills.length > 0 && (
-        <Callout.Root color="red" variant="surface" size="1" style={{ width: '100%' }}>
-          <Callout.Icon>
-            <MaterialIcon name="error_outline" size={16} />
-          </Callout.Icon>
-          <Flex align="center" justify="between" gap="3" wrap="wrap">
-            <Callout.Text>{error}</Callout.Text>
-            <Button size="1" variant="soft" color="red" onClick={onRefresh}>
-              {t('action.tryAgain')}
-            </Button>
-          </Flex>
-        </Callout.Root>
-      )}
-
-      {/* ── Content ── */}
-      {/* A refresh keeps the skills already shown; the skeleton is only for a page with none yet. */}
-      {isLoading && skills.length === 0 ? (
-        <Flex direction="column" gap="5" style={{ width: '100%' }}><ShimmerBar width={224} height={32} radius="var(--radius-2)" /><CardGridSkeleton variant="skill" columns={{ initial: '1', sm: '2', md: '3', lg: '4' }}  label={t('workspace.skills.loading')} /></Flex>
-      ) : error && skills.length === 0 ? (
-        <Flex direction="column" align="center" justify="center" gap="3" style={{ width: '100%', flex: 1, paddingTop: 80 }}>
-          <MaterialIcon name="error_outline" size={48} color="var(--gray-11)" />
-          <Text size="2" style={{ color: 'var(--red-11)', textAlign: 'center' }}>
+        {/* A failed refresh keeps the cards it already had; say so instead of showing stale data silently. */}
+        {!isLoading && error && skills.length > 0 && (
+          <Notice
+            tone="danger"
+            role="alert"
+            action={
+              <Button intent="secondary" size="sm" onClick={onRefresh}>
+                {t('action.tryAgain')}
+              </Button>
+            }
+          >
             {error}
-          </Text>
-          <Button size="2" variant="soft" color="gray" onClick={onRefresh}>
-            {t('action.tryAgain')}
-          </Button>
-        </Flex>
-      ) : skills.length === 0 ? (
-        <EmptyState onCreate={onCreateSkill} onImport={onImportSkill} />
-      ) : filtered.length === 0 ? (
-        <Flex align="center" justify="center" style={{ width: '100%', flex: 1 }}>
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.noResults')}</Text>
-        </Flex>
-      ) : (
-        <Grid columns={{ initial: '1', sm: '2', md: '3', lg: '4' }} gap="4" style={{ width: '100%' }}>
-          {filtered.map((skill) => (
-            <SkillCard
-              key={skill.name}
-              skill={skill}
-              onManage={() => onManage(skill.name)}
-              onToggleAvailability={onToggleAvailability}
-              onShare={onShare}
-            />
-          ))}
-        </Grid>
-      )}
-    </Flex>
+          </Notice>
+        )}
+
+        {/* A refresh keeps the skills already shown; the skeleton is only for a page with none yet. */}
+        {isLoading && skills.length === 0 ? (
+          <CatalogGridSkeleton label={t('workspace.skills.loading')} />
+        ) : error && skills.length === 0 ? (
+          <LoadFailed title={error} onRetry={onRefresh} />
+        ) : skills.length === 0 ? (
+          <EmptyState
+            icon={<MaterialIcon name="psychology" size={32} color="var(--text-secondary)" />}
+            title={t('workspace.skills.emptyTitle')}
+            description={t('workspace.skills.emptyDescription')}
+            action={
+              <Flex gap="2" wrap="wrap" justify="center">
+                <ImportButton onClick={onImportSkill} />
+                <CreateSkillButton onClick={onCreateSkill} />
+              </Flex>
+            }
+          />
+        ) : (
+          <CatalogGrid
+            empty={
+              <NoResults title={t('workspace.skills.noResults')} description={t('workspace.users.noFilterResultsHint')} />
+            }
+          >
+            {filtered.map((skill) => (
+              <SkillCard
+                key={skill.name}
+                skill={skill}
+                onManage={() => onManage(skill.name)}
+                onToggleAvailability={onToggleAvailability}
+                onShare={onShare}
+              />
+            ))}
+          </CatalogGrid>
+        )}
+      </Flex>
+    </SettingsPageContainer>
   );
 }
 
-// ========================================
-// Sub-components
-// ========================================
-
-function PillButton({
-  icon,
-  label,
-  onClick,
-  badge,
-}: {
-  icon: string;
-  label: string;
-  onClick: () => void;
-  badge?: number;
-}) {
+function CountButton({ icon, label, count, onClick }: { icon: string; label: string; count: number; onClick: () => void }) {
   return (
-    <Button type="button" size="2" variant="outline" color="gray" className="touch-hit" onClick={onClick}>
-      <MaterialIcon name={icon} size={16} color="currentColor" />
+    <Button intent="secondary" icon={icon} type="button" onClick={onClick}>
       {label}
-      {!!badge && (
-        <span
-          style={{
-            marginLeft: 2,
-            minWidth: 18,
-            height: 18,
-            borderRadius: 9,
-            padding: '0 5px',
-            backgroundColor: 'var(--amber-9)',
-            color: 'white',
-            fontSize: 12,
-            fontWeight: 600,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          {badge}
-        </span>
-      )}
+      <Badge tone="warning" className="pop-in">
+        {count}
+      </Badge>
     </Button>
   );
 }
 
-function CandidatesButton({ count, onClick }: { count: number; onClick: () => void }) {
-  const { t } = useTranslation();
-  if (count === 0) return null;
-  return <PillButton icon="auto_awesome" label={t('workspace.skills.reviewCandidates')} onClick={onClick} badge={count} />;
-}
-
 function ImportButton({ onClick }: { onClick: () => void }) {
   const { t } = useTranslation();
-  return <PillButton icon="download" label={t('workspace.skills.importSkill')} onClick={onClick} />;
+  return (
+    <Button intent="secondary" icon="download" type="button" onClick={onClick}>
+      {t('workspace.skills.importSkill')}
+    </Button>
+  );
 }
 
 function CreateSkillButton({ onClick }: { onClick: () => void }) {
   const { t } = useTranslation();
   return (
-    <Button type="button" size="2" className="touch-hit" onClick={onClick}>
-      <MaterialIcon name="add" size={16} color="currentColor" />
+    <Button icon="add" type="button" onClick={onClick}>
       {t('workspace.skills.createSkill')}
     </Button>
-  );
-}
-
-function EmptyState({ onCreate, onImport }: { onCreate: () => void; onImport: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <Flex direction="column" align="center" justify="center" gap="3" style={{ width: '100%', flex: 1, paddingTop: 80 }}>
-      <MaterialIcon name="psychology" size={48} color="var(--gray-11)" />
-      <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-        {t('workspace.skills.emptyTitle')}
-      </Text>
-      <Text size="2" style={{ color: 'var(--gray-11)' }}>
-        {t('workspace.skills.emptyDescription')}
-      </Text>
-      <Flex gap="2" style={{ marginTop: 'var(--space-2)' }}>
-        <CreateSkillButton onClick={onCreate} />
-        <ImportButton onClick={onImport} />
-      </Flex>
-    </Flex>
   );
 }

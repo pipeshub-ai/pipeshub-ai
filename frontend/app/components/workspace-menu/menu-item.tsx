@@ -1,7 +1,8 @@
 'use client';
 
 import { Link } from '@/lib/navigation';
-import { Button, Flex, Separator, Text } from '@radix-ui/themes';
+import { Flex, Separator, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { ITEM_HEIGHT } from './types';
 import { SIDEBAR_FOCUS_CLASS, SidebarFocusStyle } from '@/app/components/sidebar/sidebar-focus-style';
 
@@ -91,24 +92,18 @@ export function MenuItem({
   );
 
   const buttonProps = {
-    variant: 'ghost' as const,
-    color: destructive ? ('red' as const) : ('gray' as const),
-    size: '2' as const,
+    intent: destructive ? ('dangerGhost' as const) : ('quiet' as const),
     // One ring for every row: Radix would paint Log out's ring red and the rest gray.
     className: SIDEBAR_FOCUS_CLASS,
     'data-active': isActive ? 'true' : undefined,
     'data-opens-panel': opensPanel,
     style: {
-      margin: 0,
       width: '100%',
-      // Radix sizes a ghost button content-box (height plus its vertical padding);
-      // border-box keeps the row at the menu's 32px.
-      boxSizing: 'border-box',
       height,
       paddingInline,
       justifyContent: 'space-between',
       gap: 'var(--space-2)',
-      borderRadius: 'var(--radius-1)',
+      borderRadius: 'var(--radius-2)',
       flexShrink: 0,
       backgroundColor: isActive ? 'var(--fill-ghost-hover)' : undefined,
     } satisfies React.CSSProperties,

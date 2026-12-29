@@ -5,7 +5,6 @@ export {
   COMPOSER_POPOVER_FITS_VIEWPORT,
   PlusMenuButton,
   PlusMenuSheet,
-  PlusMenuTriggerIcon,
   hasNonDefaultSearchCapabilities,
 } from './plus-menu-button';
 export {
@@ -13,5 +12,4 @@ export {
   AgentStrategyModePanel,
   ConnectorsCollectionsPanel,
   CollectionsTab,
-  CollectionRow,
 } from './expansion-panels';

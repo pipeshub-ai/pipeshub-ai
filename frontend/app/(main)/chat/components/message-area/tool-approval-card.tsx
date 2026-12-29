@@ -2,7 +2,9 @@
 
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Checkbox, Flex, Text } from '@radix-ui/themes';
+import { Box, Checkbox, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { streamMessageForSlot } from '../../streaming';
 import { buildStreamChatRequestForSlot } from '../../runtime';
@@ -133,12 +135,12 @@ export function ToolApprovalCard({ approval, isLatest, rowId, readOnlyFor, held,
             <Text as="p" size="1" style={{ fontFamily: 'var(--code-font-family)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
               {approval.argumentsPreview}
             </Text>
-            <Text as="p" size="1" mt="1" style={{ color: 'var(--slate-11)' }}>
+            <Text as="p" size="1" mt="1" style={{ color: 'var(--text-secondary)' }}>
               {t('chat.toolApproval.partial')}
             </Text>
           </>
         ) : lines.length === 0 ? (
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('chat.toolApproval.noArguments')}
           </Text>
         ) : (
@@ -157,7 +159,7 @@ export function ToolApprovalCard({ approval, isLatest, rowId, readOnlyFor, held,
         )}
       </Box>
       {!restricted && (anyCut || showAll) && (
-        <Button size="1" variant="ghost" mt="2" onClick={() => setShowAll((value) => !value)}>
+        <Button intent="link" size="sm" mt="2" onClick={() => setShowAll((value) => !value)}>
           {showAll ? t('chat.toolApproval.showLess') : t('chat.toolApproval.showAll')}
         </Button>
       )}
@@ -194,9 +196,9 @@ export function ToolApprovalCard({ approval, isLatest, rowId, readOnlyFor, held,
             >
               {tool}
             </Text>
-            {server !== null && <Badge size="1" variant="soft" color="gray">{server}</Badge>}
+            {server !== null && <Badge>{server}</Badge>}
             {approval.kind === 'destructive' && (
-              <Badge size="1" variant="soft" color="red">
+              <Badge tone="danger">
                 {t('chat.toolApproval.cantBeUndone')}
               </Badge>
             )}
@@ -243,14 +245,13 @@ export function ToolApprovalCard({ approval, isLatest, rowId, readOnlyFor, held,
       <Flex mt="3" align="center" gap="4" wrap="wrap">
         <Flex gap="2">
           <Button
-            size="2"
-            color={approval.kind === 'destructive' ? 'red' : undefined}
+            intent={approval.kind === 'destructive' ? 'danger' : 'primary'}
             disabled={Boolean(held)}
             onClick={() => answer('allow')}
           >
             {t('chat.toolApproval.allow')}
           </Button>
-          <Button size="2" variant="soft" color="gray" disabled={Boolean(held)} onClick={() => answer('deny')}>
+          <Button intent="secondary" disabled={Boolean(held)} onClick={() => answer('deny')}>
             {t('chat.toolApproval.deny')}
           </Button>
         </Flex>
@@ -276,8 +277,8 @@ const RECEIPT_ICON: Record<SettledToolApproval['answer'], { name: string; color:
   allowed: { name: 'check_circle', color: 'var(--green-11)' },
   allowedNotRun: { name: 'block', color: 'var(--amber-11)' },
   accessLost: { name: 'block', color: 'var(--amber-11)' },
-  declined: { name: 'block', color: 'var(--slate-11)' },
-  expired: { name: 'timer_off', color: 'var(--slate-11)' },
+  declined: { name: 'block', color: 'var(--text-secondary)' },
+  expired: { name: 'timer_off', color: 'var(--text-secondary)' },
 };
 
 const STUB_NOTICE: Record<ApprovalStubStatus, { key: string; icon: string }> = {
@@ -328,7 +329,7 @@ export function ToolApprovalReceipts({ items }: { items: SettledToolApproval[] }
               ? t(`chat.toolApproval.schedule.receipt.${item.schedule}.${item.answer}`)
               : t(`chat.toolApproval.receipt.${item.answer}`, { tool: item.toolKey ? t(item.toolKey) : item.tool })}
           </Text>
-          {item.server && !item.schedule && <Badge size="1" variant="soft" color="gray">{item.server}</Badge>}
+          {item.server && !item.schedule && <Badge>{item.server}</Badge>}
         </Flex>
       ))}
     </Flex>

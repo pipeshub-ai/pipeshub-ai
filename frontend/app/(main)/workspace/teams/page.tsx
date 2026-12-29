@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useEffect, useMemo, useCallback, useRef, useState, Suspense } from 'react';
-import { pagePaddingX } from '@/app/components/ui/responsive';
+import { PAGE_INSET } from '@/app/components/ui/responsive';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { Flex, Text, Badge } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/config';
 import { useToastStore } from '@/lib/store/toast-store';
@@ -11,14 +12,14 @@ import { toastApiFailure } from '@/lib/api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { apiErrorStatus } from '@/lib/api/caught-api-error';
 import { useNewestRequest } from '@/lib/hooks/use-newest-request';
-import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
+import { useUserStore, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { formatDate } from '@/lib/utils/formatters';
 import { FilterDropdown, DateRangePicker } from '@/app/components/ui';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import {
   EntityPageHeader,
   EntityFilterBar,
   EntityDataTable,
+  EntityTableFrame,
   EntityPagination,
   EntityEmptyState,
   EntityRowActionMenu,
@@ -26,6 +27,7 @@ import {
   ConfirmationDialog,
 } from '../components';
 import { LoadFailed } from '../components/load-failed';
+import { NoResults } from '@/app/components/ui/empty-state';
 import type { ColumnConfig } from '../components';
 import type { FilterChipConfig } from '../components/entity-filter-bar';
 import type { RowAction } from '../components/entity-row-action-menu';
@@ -57,7 +59,6 @@ function TeamsPageContent() {
   const addToast = useToastStore((s) => s.addToast);
   const router = useRouter();
   const searchParams = useSearchParams();
-  const isAdmin = useUserStore(selectIsAdmin);
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
 
   const {
@@ -398,7 +399,7 @@ function TeamsPageContent() {
           <Text
             size="2"
             style={{
-              color: 'var(--slate-11)',
+              color: 'var(--text-secondary)',
               whiteSpace: 'nowrap',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -413,7 +414,7 @@ function TeamsPageContent() {
         label: t('workspace.teams.columns.users'),
         width: '80px',
         render: (team) => (
-          <Badge variant="soft" color="gray" size="1">
+          <Badge>
             {team.memberCount ?? team.members?.length ?? 0}
           </Badge>
         ),
@@ -427,7 +428,7 @@ function TeamsPageContent() {
         render: (team) => {
           const creator = team.createdByUser;
           if (!creator) {
-            return <Text size="2" style={{ color: 'var(--slate-11)' }}>—</Text>;
+            return <Text size="2" style={{ color: 'var(--text-secondary)' }}>—</Text>;
           }
           const currentUserId = (profile?.userId ?? currentUser?.id ?? '').trim();
           return (
@@ -446,7 +447,7 @@ function TeamsPageContent() {
         label: t('workspace.teams.columns.createdOn'),
         width: '140px',
         render: (team) => (
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {team.createdAtTimestamp ? formatDate(team.createdAtTimestamp) : '—'}
           </Text>
         ),
@@ -525,7 +526,7 @@ function TeamsPageContent() {
       style={{
         height: '100%',
         width: '100%',
-        paddingInline: pagePaddingX(40),
+        paddingInline: PAGE_INSET,
         // Same gap below the table frame as above the page title
         paddingBottom: PAGE_PADDING_TOP,
         boxSizing: 'border-box',
@@ -561,37 +562,17 @@ function TeamsPageContent() {
             onCtaClick={navigateToCreatePanel}
           />
         ) : (
-          <Flex
-            direction="column"
-            style={{
-              flex: 1,
-              overflow: 'hidden',
-              border: '1px solid var(--olive-3)',
-              borderRadius: 'var(--radius-1)',
-              backgroundColor: 'var(--olive-1)',
-            }}
-          >
+          <EntityTableFrame>
             {/* Filter bar */}
             <EntityFilterBar filters={filterChips} renderFilter={renderFilter} />
 
             {loadFailed ? (
               <LoadFailed onRetry={() => void fetchTeams()} />
             ) : isEmptyFiltered ? (
-              <Flex
-                direction="column"
-                align="center"
-                justify="center"
-                gap="2"
-                style={{ flex: 1, padding: 'var(--space-6)' }}
-              >
-                <MaterialIcon name="filter_list_off" size={32} color="var(--slate-11)" />
-                <Text size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
-                  {t('workspace.teams.noFilterResults', 'No teams match the applied filters')}
-                </Text>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                  {t('workspace.teams.noFilterResultsHint', 'Try adjusting or clearing the filters above')}
-                </Text>
-              </Flex>
+              <NoResults
+                title={t('workspace.teams.noFilterResults')}
+                description={t('workspace.teams.noFilterResultsHint')}
+              />
             ) : (
               <>
                 {/* Data table */}
@@ -617,7 +598,7 @@ function TeamsPageContent() {
                 />
               </>
             )}
-          </Flex>
+          </EntityTableFrame>
         )}
       </Flex>
 

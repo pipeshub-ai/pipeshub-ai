@@ -3,7 +3,8 @@
 import { useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, Heading, Button } from '@radix-ui/themes';
+import { Flex, Text, Heading } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import {
@@ -85,7 +86,7 @@ function BackendUnavailableScreen() {
       className="viewport-height"
       style={{
         width: '100%',
-        backgroundColor: 'var(--olive-2)',
+        backgroundColor: 'var(--surface-subtle)',
       }}
     >
       <Flex
@@ -107,26 +108,24 @@ function BackendUnavailableScreen() {
           <MaterialIcon name="cloud_off" size={32} color="var(--amber-11)" />
         </Flex>
 
-        <Heading size="5" style={{ color: 'var(--slate-12)' }}>
+        <Heading size="5" style={{ color: 'var(--text-primary)' }}>
           {t('healthGate.title')}
         </Heading>
 
-        <Text size="2" style={{ color: 'var(--slate-11)', lineHeight: 1.6 }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)', lineHeight: 1.6 }}>
           {t('healthGate.description')}
         </Text>
 
-        <Text size="2" style={{ color: 'var(--slate-11)', lineHeight: 1.6 }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)', lineHeight: 1.6 }}>
           {t('healthGate.contactAdmin')}
         </Text>
 
         <LottieLoader variant="loader" size={48} />
 
         <Button
+          intent="accent"
           type="button"
-          size="2"
-          variant="soft"
           onClick={leaveUnreachableServer}
-          style={{ cursor: 'pointer' }}
         >
           {electron ? t('electron.serverUrlSetup.changeServer') : t('workspaceMenu.logOut')}
         </Button>

@@ -2,8 +2,8 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, IconButton, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import type { SetupLine } from './transcript';
 
 const LINE_GAP_MS = 400;
@@ -25,19 +25,15 @@ export function SetupConversation({ lines, onClose }: { lines: readonly SetupLin
   return (
     <Flex direction="column" gap="3" style={{ width: '100%' }} aria-live="polite">
       <Flex align="center" justify="between" gap="2">
-        <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+        <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('setupChat.title')}
         </Text>
         <IconButton
-          variant="ghost"
-          color="gray"
-          size="2"
-          className="touch-hit"
+          size="md"
+          icon="close"
           aria-label={t('setupChat.close')}
           onClick={onClose}
-        >
-          <MaterialIcon name="close" size={18} color="var(--slate-11)" />
-        </IconButton>
+        />
       </Flex>
       {lines.map((line) => {
         const isNew = !shownAtMount.has(line.id);
@@ -48,7 +44,7 @@ export function SetupConversation({ lines, onClose }: { lines: readonly SetupLin
             justify={you ? 'end' : 'start'}
             style={
               isNew
-                ? { animation: `conversationIn 300ms ease-out ${arriving++ * LINE_GAP_MS}ms both` }
+                ? { animation: `conversationIn var(--motion-page) var(--motion-ease-settle) ${arriving++ * LINE_GAP_MS}ms both` }
                 : undefined
             }
           >
@@ -57,11 +53,11 @@ export function SetupConversation({ lines, onClose }: { lines: readonly SetupLin
                 maxWidth: '88%',
                 padding: 'var(--space-2) var(--space-3)',
                 borderRadius: 'var(--radius-3)',
-                background: you ? 'var(--accent-3)' : 'var(--olive-2)',
-                border: you ? undefined : '1px solid var(--olive-4)',
+                background: you ? 'var(--accent-3)' : 'var(--surface-subtle)',
+                border: you ? undefined : '1px solid var(--border-default)',
               }}
             >
-              <Text size="2" style={{ color: 'var(--slate-12)', whiteSpace: 'pre-line' }}>
+              <Text size="2" style={{ color: 'var(--text-primary)', whiteSpace: 'pre-line' }}>
                 {t(line.key)}
               </Text>
             </Box>

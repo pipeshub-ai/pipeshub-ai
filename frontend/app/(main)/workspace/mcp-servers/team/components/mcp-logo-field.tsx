@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FormField } from '../../../components';
 import { useFormFieldControl } from '../../../components/form-field';
@@ -77,34 +79,21 @@ function LogoControls({ logo, onPick, onRemove }: { logo: string | null; onPick:
   const inputRef = useRef<HTMLInputElement>(null);
 
   return (
-    <Flex align="center" gap="3">
-      <Flex
-        align="center"
-        justify="center"
-        style={{
-          width: 40,
-          height: 40,
-          borderRadius: 'var(--radius-2)',
-          backgroundColor: 'var(--gray-a3)',
-          flexShrink: 0,
-        }}
-      >
-        {logo ? <McpLogoImage src={logo} size={24} /> : <MaterialIcon name="image" size={20} color="var(--gray-11)" />}
-      </Flex>
+    <Flex align="center" gap="3" wrap="wrap">
+      <IconTile size="lg">
+        {logo ? <McpLogoImage src={logo} size={24} /> : <MaterialIcon name="image" size={22} />}
+      </IconTile>
       <Button
+        intent="secondary"
+        icon="upload"
         {...control}
         type="button"
-        variant="soft"
-        color="gray"
-        size="2"
-        className="touch-hit"
         onClick={() => inputRef.current?.click()}
       >
-        <MaterialIcon name="upload" size={16} />
         {logo ? t('workspace.mcpServers.form.logoChange') : t('workspace.mcpServers.form.logoUpload')}
       </Button>
       {logo && (
-        <Button type="button" variant="ghost" color="red" size="2" className="touch-hit" onClick={onRemove}>
+        <Button intent="dangerGhost" type="button" onClick={onRemove}>
           {t('workspace.mcpServers.form.logoRemove')}
         </Button>
       )}

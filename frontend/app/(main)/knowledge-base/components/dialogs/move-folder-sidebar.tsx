@@ -1,21 +1,18 @@
 'use client';
 
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { sidePanelFrame } from '@/app/components/ui/responsive';
-import { Fold } from '@/app/components/ui/fold';
-import { pressable } from '@/app/components/ui/pressable';
-import { useTranslation } from 'react-i18next';
-
 import React, { useState, useMemo } from 'react';
-import { Flex, Box, Text, Button, IconButton, TextField, Dialog, VisuallyHidden } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Box, Text } from '@radix-ui/themes';
+import { useTranslation } from 'react-i18next';
 import { FolderIcon } from '@/app/components/ui';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { Fold } from '@/app/components/ui/fold';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
+import { SearchField } from '@/app/components/ui/search-field';
+import { WorkspaceRightPanel } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { renderTreeLines } from '@/app/(main)/knowledge-base/sidebar/section-element';
-import {
-  TREE_INDENT_PER_LEVEL,
-  TREE_BASE_PADDING,
-} from '@/app/components/sidebar';
+import { TreeChevron } from '@/app/(main)/knowledge-base/sidebar/section-element/tree-chevron';
+import { TREE_INDENT_PER_LEVEL, TREE_BASE_PADDING } from '@/app/components/sidebar';
 import type { FolderTreeNode } from '../../types';
 
 /** Collect all descendant IDs from a tree node */
@@ -26,6 +23,66 @@ function collectDescendantIds(node: FolderTreeNode): Set<string> {
     collectDescendantIds(child).forEach((id) => ids.add(id));
   }
   return ids;
+}
+
+interface FolderRowProps {
+  name: string;
+  icon: React.ReactNode;
+  depth: number;
+  isSelected: boolean;
+  /** Where the item is now: said on the row, which cannot be picked. */
+  isCurrent: boolean;
+  isDisabled?: boolean;
+  isExpanded: boolean;
+  isLoading?: boolean;
+  onSelect: () => void;
+  onToggle?: () => void;
+}
+
+function FolderRow({ name, icon, depth, isSelected, isCurrent, isDisabled, isExpanded, isLoading, onSelect, onToggle }: FolderRowProps) {
+  const { t } = useTranslation();
+  const canPick = !isCurrent && !isDisabled;
+  const color = isCurrent ? 'var(--accent-11)' : 'var(--text-primary)';
+
+  return (
+    // position: relative for renderTreeLines' absolute lines; startDepth 1 skips the root's own line.
+    <Box style={{ position: 'relative', height: 'var(--control-md)' }}>
+      {renderTreeLines(depth, 1)}
+      <Flex
+        align="center"
+        gap="2"
+        className={canPick ? 'sidebar-row-hoverable' : undefined}
+        onClick={canPick ? onSelect : undefined}
+        style={{
+          height: '100%',
+          paddingLeft: TREE_BASE_PADDING + depth * TREE_INDENT_PER_LEVEL,
+          paddingRight: 'var(--space-3)',
+          cursor: canPick ? 'pointer' : 'default',
+          borderRadius: 'var(--radius-2)',
+          backgroundColor: isSelected ? 'var(--fill-muted)' : undefined,
+          opacity: isDisabled ? 0.5 : undefined,
+        }}
+      >
+        <TreeChevron name={name} open={isExpanded} loading={isLoading} onToggle={onToggle} color={isCurrent ? color : undefined} />
+        {icon}
+        <Text
+          size="2"
+          truncate
+          title={name}
+          // The row takes the click; the name is what the keyboard reaches.
+          {...(canPick && { ...pressable(onSelect), 'aria-pressed': isSelected })}
+          style={{ flex: '0 1 auto', color, fontWeight: isCurrent ? 500 : 400 }}
+        >
+          {name}
+        </Text>
+        {isCurrent && (
+          <Text size="1" style={{ marginLeft: 'auto', flexShrink: 0, color: 'var(--accent-11)' }}>
+            {t('common.current')}
+          </Text>
+        )}
+      </Flex>
+    </Box>
+  );
 }
 
 interface FolderTreeItemProps {
@@ -41,165 +98,41 @@ interface FolderTreeItemProps {
   loadingNodeIds?: Set<string>;
 }
 
-function FolderTreeItem({
-  node,
-  depth,
-  selectedFolderId,
-  currentFolderId,
-  disabledIds,
-  onSelect,
-  onToggle,
-  expandedFolders,
-  onExpand,
-  loadingNodeIds,
-}: FolderTreeItemProps) {
-  const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
+function FolderTreeItem({ node, depth, ...tree }: FolderTreeItemProps) {
+  const { selectedFolderId, currentFolderId, disabledIds, onSelect, onToggle, expandedFolders, onExpand, loadingNodeIds } = tree;
   const isExpanded = !!expandedFolders[node.id];
   const hasChildren = node.children.length > 0 || !!node.hasChildren;
-  const isLoading = loadingNodeIds?.has(node.id) ?? false;
-  const indent = depth * TREE_INDENT_PER_LEVEL;
-  const isSelected = selectedFolderId === node.id;
-  const isCurrent = currentFolderId === node.id;
   const isDisabled = disabledIds.has(node.id);
 
-  const getIconColor = () => {
-    if (isDisabled) return 'var(--slate-8)';
-    if (isCurrent) return 'var(--accent-11)';
-    return 'var(--slate-11)';
-  };
-
-  const getTextColor = () => {
-    if (isDisabled) return 'var(--slate-8)';
-    if (isCurrent) return 'var(--accent-11)';
-    return 'var(--slate-11)';
+  const handleToggle = () => {
+    // If children not yet loaded, trigger lazy load first, then toggle
+    if (node.children.length === 0 && onExpand) {
+      onExpand(node.id).then(() => {
+        onToggle(node.id);
+      });
+    } else {
+      // Children already loaded, just toggle
+      onToggle(node.id);
+    }
   };
 
   return (
     <>
-      {/* position: relative required for renderTreeLines absolute-positioned lines */}
-      <Box style={{ position: 'relative', height: '32px' }}>
-        {/* Render vertical tree connector lines; startDepth=1 to skip root-level line */}
-        {renderTreeLines(depth, 1)}
-        <Flex
-          align="center"
-          justify="between"
-          onMouseEnter={() => setIsHovered(true)}
-          onMouseLeave={() => setIsHovered(false)}
-          onClick={() => {
-            if (!isCurrent && !isDisabled) onSelect(node.id);
-          }}
-          style={{
-            width: '100%',
-            height: '32px',
-            paddingLeft: `${TREE_BASE_PADDING + indent}px`,
-            paddingRight: 'var(--space-3)',
-            cursor: isCurrent || isDisabled ? 'default' : 'pointer',
-            borderRadius: 'var(--radius-2)',
-            backgroundColor: isSelected ? 'var(--olive-3)' : isHovered && !isCurrent && !isDisabled ? 'var(--slate-3)' : 'transparent',
-          }}
-        >
-          <Flex align="center" gap="2">
-            {/* Expand/Collapse icon */}
-            <Box
-              style={{
-                width: '16px',
-                height: '16px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: hasChildren ? 'pointer' : 'default',
-              }}
-              {...(hasChildren && {
-                ...pressable((e) => {
-                  e.stopPropagation();
-                  // If children not yet loaded, trigger lazy load first, then toggle
-                  if (node.children.length === 0 && onExpand) {
-                    onExpand(node.id).then(() => {
-                      onToggle(node.id);
-                    });
-                  } else {
-                    // Children already loaded, just toggle
-                    onToggle(node.id);
-                  }
-                }),
-                'aria-expanded': isExpanded,
-                'aria-label': `${t(isExpanded ? 'common.collapse' : 'common.expand')} ${node.name}`,
-              })}
-            >
-              {hasChildren && (
-                isLoading ? (
-                  <MaterialIcon
-                    name="refresh"
-                    size={16}
-                    color={getIconColor()}
-                    style={{ animation: 'spin 1s linear infinite' }}
-                  />
-                ) : (
-                  <MaterialIcon
-                    name={isExpanded ? 'expand_more' : 'chevron_right'}
-                    size={16}
-                    color={getIconColor()}
-                  />
-                )
-              )}
-            </Box>
-
-            {/* Folder icon */}
-            <FolderIcon
-              variant="default"
-              size={16}
-              color={isDisabled ? 'var(--slate-8)' : 'var(--emerald-11)'}
-            />
-
-            {/* Folder name */}
-            <Text
-              size="2"
-              // The row takes the click; the name is what the keyboard reaches.
-              {...(!isCurrent && !isDisabled && { ...pressable(() => onSelect(node.id)), 'aria-pressed': isSelected })}
-              style={{
-                color: getTextColor(),
-                fontWeight: isCurrent ? 500 : 400,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {node.name}
-            </Text>
-          </Flex>
-
-          {/* Current label */}
-          {isCurrent && (
-            <Text
-              size="1"
-              style={{
-                color: 'var(--accent-a11)',
-                fontWeight: 400,
-              }}
-            >
-              {t('common.current')}
-            </Text>
-          )}
-        </Flex>
-      </Box>
-
-      {/* Children */}
-      <Fold open={Boolean(isExpanded)}>
+      <FolderRow
+        name={node.name}
+        icon={<FolderIcon variant="default" size={16} color={isDisabled ? 'var(--slate-8)' : 'var(--emerald-11)'} />}
+        depth={depth}
+        isSelected={selectedFolderId === node.id}
+        isCurrent={currentFolderId === node.id}
+        isDisabled={isDisabled}
+        isExpanded={isExpanded}
+        isLoading={loadingNodeIds?.has(node.id)}
+        onSelect={() => onSelect(node.id)}
+        onToggle={hasChildren ? handleToggle : undefined}
+      />
+      <Fold open={isExpanded}>
         {node.children.map((child) => (
-          <FolderTreeItem
-            key={child.id}
-            node={child}
-            depth={depth + 1}
-            selectedFolderId={selectedFolderId}
-            currentFolderId={currentFolderId}
-            disabledIds={disabledIds}
-            onSelect={onSelect}
-            onToggle={onToggle}
-            expandedFolders={expandedFolders}
-            onExpand={onExpand}
-            loadingNodeIds={loadingNodeIds}
-          />
+          <FolderTreeItem key={child.id} node={child} depth={depth + 1} {...tree} />
         ))}
       </Fold>
     </>
@@ -234,7 +167,6 @@ export function MoveFolderSidebar({
   onExpand,
   loadingNodeIds,
 }: MoveFolderSidebarProps) {
-  const isMobile = useIsMobile();
   const { t } = useTranslation();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
@@ -341,7 +273,6 @@ export function MoveFolderSidebar({
   // At the top of a collection the page's current folder is the collection itself
   const isRootCurrent = currentFolderId === null || currentFolderId === collectionTree?.id;
   const isRootExpanded = !!expandedFolders['__collection_root__'];
-  const [isRootHovered, setIsRootHovered] = useState(false);
 
   // Reset state when dialog closes
   const handleOpenChange = (isOpen: boolean) => {
@@ -354,168 +285,39 @@ export function MoveFolderSidebar({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={handleOpenChange}>
-      <Dialog.Content
-        className="side-panel-slide"
-        style={{
-          ...sidePanelFrame(isMobile),
-          padding: 0,
-          margin: 0,
-          background: 'var(--frost-bg)',
-          border: '1px solid var(--olive-3)',
-          borderRadius: isMobile ? 0 : 'var(--radius-2)',
-          backdropFilter: 'var(--frost-filter)',
-          boxShadow: '0 20px 48px 0 rgba(0, 0, 0, 0.25)',
-          overflow: 'hidden',
-          display: 'flex',
-          flexDirection: 'column',
-          transform: 'none',
-        }}
-      >
-        <VisuallyHidden>
-          <Dialog.Title>{t('dialog.moveFolderLocation')}</Dialog.Title>
-        </VisuallyHidden>
-        {/* Header */}
-        <Flex
-          align="center"
-          justify="between"
-          style={{
-            padding: '8px 8px 8px 16px',
-            borderBottom: '1px solid var(--olive-3)',
-          }}
-        >
-          <Flex align="center" gap="2">
-            <MaterialIcon
-              name="drive_file_move"
-              size={24}
-              color="var(--slate-11)"
+    <WorkspaceRightPanel
+      open={open}
+      onOpenChange={handleOpenChange}
+      title={t('dialog.moveFolderLocation')}
+      icon="drive_file_move"
+      secondaryLabel={t('action.cancel')}
+      primaryLabel={isMoving ? t('moveFolder.moving') : t('action.move')}
+      primaryDisabled={!selectedFolderId}
+      primaryLoading={isMoving}
+      onPrimaryClick={handleMove}
+    >
+      <Flex direction="column" gap="3">
+        <SearchField value={searchQuery} onChange={setSearchQuery} placeholder={t('form.search')} />
+        {collectionTree && showRoot ? (
+          <div>
+            <FolderRow
+              name={collectionTree.name}
+              icon={
+                <MaterialIcon
+                  name="folder_special"
+                  size={16}
+                  color={isRootCurrent ? 'var(--accent-11)' : 'var(--emerald-11)'}
+                />
+              }
+              depth={0}
+              isSelected={isRootSelected}
+              isCurrent={isRootCurrent}
+              isExpanded={isRootExpanded}
+              onSelect={handleSelectRoot}
+              onToggle={filteredChildren.length > 0 ? () => handleToggle('__collection_root__') : undefined}
             />
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('dialog.moveFolderLocation')}
-            </Text>
-          </Flex>
-          <IconButton
-            aria-label={t('common.close')}
-            variant="ghost"
-            // Radix ghost buttons pull out by their padding; keep the header's own inset
-            style={{ margin: 0 }}
-            color="gray"
-            size="2"
-            onClick={() => handleOpenChange(false)}
-          >
-            <MaterialIcon name="close" size={16} color="var(--slate-11)" />
-          </IconButton>
-        </Flex>
-
-        {/* Search */}
-        <Box style={{ padding: '16px 16px 0' }}>
-          <TextField.Root
-            size="2"
-            placeholder={t('form.search')}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          >
-            <TextField.Slot>
-              <MaterialIcon name="search" size={16} color="var(--slate-11)" />
-            </TextField.Slot>
-          </TextField.Root>
-        </Box>
-
-        {/* Folder tree */}
-        <Box
-          className="no-scrollbar"
-          style={{
-            padding: 'var(--space-4)',
-            flex: 1,
-            overflowY: 'auto',
-          }}
-        >
-          {collectionTree && showRoot ? (
-            <Flex direction="column">
-              {/* Collection root node — rendered as part of the tree with expand/collapse chevron */}
-              <Box style={{ position: 'relative', height: '32px' }}>
-                <Flex
-                  align="center"
-                  justify="between"
-                  onMouseEnter={() => setIsRootHovered(true)}
-                  onMouseLeave={() => setIsRootHovered(false)}
-                  onClick={() => {
-                    if (!isRootCurrent) handleSelectRoot();
-                  }}
-                  style={{
-                    width: '100%',
-                    height: '32px',
-                    paddingLeft: `${TREE_BASE_PADDING}px`,
-                    paddingRight: 'var(--space-3)',
-                    cursor: isRootCurrent ? 'default' : 'pointer',
-                    borderRadius: 'var(--radius-2)',
-                    backgroundColor: isRootSelected ? 'var(--olive-3)' : isRootHovered && !isRootCurrent ? 'var(--slate-3)' : 'transparent',
-                  }}
-                >
-                  <Flex align="center" gap="2">
-                    {/* Expand/collapse chevron for root — toggles children visibility */}
-                    <Box
-                      style={{
-                        width: '16px',
-                        height: '16px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        cursor: filteredChildren.length > 0 ? 'pointer' : 'default',
-                      }}
-                      {...(filteredChildren.length > 0 && {
-                        ...pressable((e) => {
-                          e.stopPropagation();
-                          handleToggle('__collection_root__');
-                        }),
-                        'aria-expanded': isRootExpanded,
-                        'aria-label': `${t(isRootExpanded ? 'common.collapse' : 'common.expand')} ${collectionTree.name}`,
-                      })}
-                    >
-                      {filteredChildren.length > 0 && (
-                        <MaterialIcon
-                          name={isRootExpanded ? 'expand_more' : 'chevron_right'}
-                          size={16}
-                          color={isRootCurrent ? 'var(--accent-11)' : 'var(--slate-11)'}
-                        />
-                      )}
-                    </Box>
-                    <MaterialIcon
-                      name="folder_special"
-                      size={16}
-                      color={isRootCurrent ? 'var(--accent-11)' : 'var(--emerald-11)'}
-                    />
-                    <Text
-                      size="2"
-                      {...(!isRootCurrent && { ...pressable(handleSelectRoot), 'aria-pressed': isRootSelected })}
-                      style={{
-                        color: isRootCurrent ? 'var(--accent-11)' : 'var(--slate-12)',
-                        fontWeight: 500,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {collectionTree.name}
-                    </Text>
-                  </Flex>
-
-                  {isRootCurrent && (
-                    <Text
-                      size="1"
-                      style={{
-                        color: 'var(--accent-11)',
-                        fontWeight: 400,
-                      }}
-                    >
-                      {t('common.current')}
-                    </Text>
-                  )}
-                </Flex>
-              </Box>
-
-              {/* Folder children — only rendered when root is expanded */}
-              {isRootExpanded && filteredChildren.map((folder) => (
+            <Fold open={isRootExpanded}>
+              {filteredChildren.map((folder) => (
                 <FolderTreeItem
                   key={folder.id}
                   node={folder}
@@ -530,42 +332,12 @@ export function MoveFolderSidebar({
                   loadingNodeIds={loadingNodeIds}
                 />
               ))}
-            </Flex>
-          ) : (
-              <Flex align="center" justify="center" style={{ padding: 'var(--space-8)' }}>
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                {searchQuery ? t('moveFolder.noFolders') : t('sidebar.noCollectionSelected')}
-              </Text>
-            </Flex>
-          )}
-        </Box>
-
-        {/* Footer */}
-        <Flex
-          align="center"
-          justify="end"
-          gap="2"
-          style={{
-            padding: '8px 16px',
-            borderTop: '1px solid var(--olive-3)',
-          }}
-        >
-          <LoadingButton
-            variant="solid"
-            size="2"
-            disabled={!selectedFolderId}
-            loading={isMoving}
-            loadingLabel={t('moveFolder.moving')}
-            onClick={handleMove}
-          >
-            <MaterialIcon
-              name="drive_file_move"
-              size={16}
-            />
-            {t('action.move')}
-          </LoadingButton>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+            </Fold>
+          </div>
+        ) : (
+          <EmptyState title={searchQuery ? t('moveFolder.noFolders') : t('sidebar.noCollectionSelected')} />
+        )}
+      </Flex>
+    </WorkspaceRightPanel>
   );
 }

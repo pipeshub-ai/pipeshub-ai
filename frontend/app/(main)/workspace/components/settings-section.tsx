@@ -1,53 +1,95 @@
 'use client';
 
 import React from 'react';
-import { Flex, Box, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
 
 export interface SettingsSectionProps {
   title?: React.ReactNode;
-  description?: string;
+  description?: React.ReactNode;
   rightAction?: React.ReactNode;
-  children: React.ReactNode;
+  /** Space between the rows. Default 5; 2 for a list of `SettingsItem` cards. */
+  gap?: '2' | '3' | '4' | '5';
+  children?: React.ReactNode;
 }
 
-export function SettingsSection({ title, description, rightAction, children }: SettingsSectionProps) {
+/** A titled group of settings on the settings ground, with a rule under its head. */
+export function SettingsSection({ title, description, rightAction, gap = '5', children }: SettingsSectionProps) {
   return (
-    <Flex
-      direction="column"
-      gap="4"
-      data-testid="settings-section"
-      style={{
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-1)',
-        padding: 'var(--space-4)',
-        backdropFilter: 'var(--frost-filter)',
-        background: 'var(--olive-2)',
-      }}
-    >
-      {/* Section header — only rendered when title is provided */}
+    <Card surface="subtle" data-testid="settings-section">
       {title && (
-        <>
-          <Flex align="center" justify="between" wrap="wrap" gap="3">
-            <Flex direction="column" gap="1" style={{ flex: '1 1 240px', minWidth: 0 }}>
-              <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-                {title}
+        <Flex
+          align="center"
+          justify="between"
+          wrap="wrap"
+          gap="3"
+          pb={children ? '4' : undefined}
+          mb={children ? '4' : undefined}
+          style={children ? { borderBottom: '1px solid var(--border-subtle)' } : undefined}
+        >
+          <Flex direction="column" gap="1" style={{ flex: '1 1 240px', minWidth: 0 }}>
+            <Text asChild size="3" weight="medium" style={{ color: 'var(--text-primary)', margin: 0 }}>
+              <h2>{title}</h2>
+            </Text>
+            {description && (
+              <Text size="1" style={{ color: 'var(--text-secondary)', textWrap: 'pretty' }}>
+                {description}
               </Text>
-              {description && (
-                <Text size="1" style={{ color: 'var(--slate-11)', fontWeight: 300, lineHeight: '16px' }}>
-                  {description}
-                </Text>
-              )}
-            </Flex>
-            {rightAction}
+            )}
           </Flex>
-          {/* Divider */}
-          <Box style={{ height: 1, backgroundColor: 'var(--gray-5)', width: '100%' }} />
-        </>
+          {rightAction}
+        </Flex>
       )}
-      {/* Content rows with gap */}
-      <Flex direction="column" gap="5">
-        {children}
+      {children && (
+        <Flex direction="column" gap={gap}>
+          {children}
+        </Flex>
+      )}
+    </Card>
+  );
+}
+
+export interface SettingsItemProps {
+  /** A Material icon in a tile, or the mark itself. */
+  icon?: React.ReactNode;
+  title: React.ReactNode;
+  /** The id of the row's switch: the title is then its label. */
+  htmlFor?: string;
+  description?: React.ReactNode;
+  /** State and controls at the end of the row; under the text when the row is too narrow for both. */
+  children?: React.ReactNode;
+}
+
+/** One thing a section lists (a service, a sign-in method, a mail server): mark, name, line, then its state and controls. */
+export function SettingsItem({ icon, title, htmlFor, description, children }: SettingsItemProps) {
+  return (
+    <Card padding="sm">
+      <Flex align="center" gap="3" wrap="wrap">
+        <Flex align="center" gap="3" style={{ flex: '1 1 200px', minWidth: 0 }}>
+          {icon}
+          <Box style={{ flex: 1, minWidth: 0 }}>
+            <Text as="div" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+              {htmlFor ? (
+                <label htmlFor={htmlFor} style={{ cursor: 'pointer' }}>
+                  {title}
+                </label>
+              ) : (
+                title
+              )}
+            </Text>
+            {description && (
+              <Text as="div" size="1" mt="1" style={{ color: 'var(--text-secondary)', textWrap: 'pretty' }}>
+                {description}
+              </Text>
+            )}
+          </Box>
+        </Flex>
+        {children && (
+          <Flex align="center" gap="2" ml="auto" style={{ flexShrink: 0 }}>
+            {children}
+          </Flex>
+        )}
       </Flex>
-    </Flex>
+    </Card>
   );
 }

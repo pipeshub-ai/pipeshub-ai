@@ -2,20 +2,10 @@
 
 import React from 'react';
 import { useRouter } from 'next/navigation';
-import {
-  Avatar,
-  Badge,
-  Box,
-  Flex,
-  Text,
-  TextField,
-  Button,
-  Switch,
-  IconButton,
-  Separator,
-  Tooltip,
-  DropdownMenu,
-} from '@radix-ui/themes';
+import { Avatar, Box, Flex, Text, TextField, Switch, Separator, Tooltip, DropdownMenu } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { PermissionLockIcon } from '@/config';
@@ -25,7 +15,6 @@ import { AgentVersionStatus } from './agent-version-status';
 import { useUserDirectoryEntry } from '@/lib/hooks/use-user-directory-entry';
 import { userDisplayName } from '@/lib/utils/formatters';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { touchTarget } from '@/app/components/ui/responsive';
 import { ServiceAgentIdentityControl } from './service-agent-identity-control';
 
 export function AgentBuilderHeader(props: {
@@ -162,7 +151,37 @@ export function AgentBuilderHeader(props: {
   const convertDisabled = saving || loading || serviceAccountPermissionDenied;
   const showAgentMenu = showDeleteOption || showExportOption || showShareInMenu || showConvertInMenu;
 
-  const showMeta = Boolean(nameFieldExtra || creatorName);
+  const meta = nameFieldExtra || creatorName ? (
+    <Flex align="center" gap="3" wrap="wrap" style={{ minWidth: 0, paddingLeft: 2 }}>
+      {nameFieldExtra}
+      {creatorName ? (
+        <Flex align="center" gap="1" style={{ minWidth: 0 }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+            {t('agentBuilder.createdBy')}
+          </Text>
+          <Avatar
+            size="1"
+            fallback={creatorName.charAt(0).toUpperCase()}
+            src={creatorAvatarUrl}
+            radius="full"
+            style={{ width: 16, height: 16, flexShrink: 0 }}
+          />
+          <Text
+            size="1"
+            style={{
+              color: 'var(--text-secondary)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              maxWidth: 160,
+            }}
+          >
+            {creatorName}
+          </Text>
+        </Flex>
+      ) : null}
+    </Flex>
+  ) : null;
 
   return (
     <Flex
@@ -175,22 +194,19 @@ export function AgentBuilderHeader(props: {
       style={{
         flexShrink: 0,
         minHeight: 60,
-        borderBottom: '1px solid var(--olive-4)',
+        borderBottom: '1px solid var(--border-default)',
         background: 'var(--color-panel)',
       }}
     >
-      <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
+      {/* Asks for room for the name, so on a narrow screen a long row of actions wraps below instead of covering it. */}
+      <Flex align="center" gap="2" style={{ minWidth: 0, flex: '1 1 200px' }}>
         <IconButton
+          size="md"
+          icon="arrow_back"
           type="button"
-          variant="ghost"
-          color="gray"
-          size="2"
           onClick={() => (onGoBack ? onGoBack() : router.push('/agents/'))}
           aria-label={t('agentBuilder.goBack')}
-          style={{ margin: 0, flexShrink: 0 }}
-        >
-          <MaterialIcon name="arrow_back" size={20} color="var(--olive-11)" />
-        </IconButton>
+        />
         {/* The name is the page title: no label above it; the meta line (handle, creator) sits under it. */}
         <Flex direction="column" gap="1" style={isMobile ? { minWidth: 0, flex: 1 } : { minWidth: 0 }}>
           <Flex align="center" gap="2" wrap="wrap">
@@ -220,67 +236,21 @@ export function AgentBuilderHeader(props: {
             ) : null}
             {isServiceAccount ? (
               <Tooltip content={t('agentBuilder.serviceAgentBadgeTooltip')}>
-                <Badge
-                  size="1"
-                  color="jade"
-                  variant="soft"
-                  style={{
-                    flexShrink: 0,
-                    cursor: 'default',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  <MaterialIcon name="admin_panel_settings" size={14} style={{ color: 'var(--accent-11)' }} />
+                <Badge tone="accent" icon="admin_panel_settings" style={{ flexShrink: 0, cursor: 'default' }}>
                   {t('agentBuilder.serviceAgentBadge')}
                 </Badge>
               </Tooltip>
             ) : null}
           </Flex>
-          {showMeta ? (
-            <Flex align="center" gap="3" wrap="wrap" style={{ minWidth: 0, paddingLeft: 2 }}>
-              {nameFieldExtra}
-              {creatorName ? (
-                <Flex align="center" gap="1" style={{ minWidth: 0 }}>
-                  <Text size="1" style={{ color: 'var(--olive-11)', whiteSpace: 'nowrap' }}>
-                    {t('agentBuilder.createdBy')}
-                  </Text>
-                  <Avatar
-                    size="1"
-                    fallback={creatorName.charAt(0).toUpperCase()}
-                    src={creatorAvatarUrl}
-                    radius="full"
-                    style={{ width: 16, height: 16, flexShrink: 0 }}
-                  />
-                  <Text
-                    size="1"
-                    style={{
-                      color: 'var(--olive-11)',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      maxWidth: 160,
-                    }}
-                  >
-                    {creatorName}
-                  </Text>
-                </Flex>
-              ) : null}
-            </Flex>
-          ) : null}
+          {isMobile ? null : meta}
         </Flex>
       </Flex>
       <Flex align="center" gap="2" wrap="wrap" style={{ flexShrink: 0, maxWidth: '100%', marginLeft: 'auto' }}>
         {onOpenInChat ? (
           isMobile ? (
-            <IconButton type="button" variant="soft" color="gray" size="2" aria-label={t('agentBuilder.openInChat')} onClick={onOpenInChat}>
-              <MaterialIcon name="chat" size={18} />
-            </IconButton>
+            <IconButton intent="secondary" size="md" icon="chat" type="button" aria-label={t('agentBuilder.openInChat')} onClick={onOpenInChat} />
           ) : (
-            <Button type="button" variant="soft" color="gray" size="2" onClick={onOpenInChat}>
-              <MaterialIcon name="chat" size={16} />
+            <Button intent="secondary" icon="chat" type="button" onClick={onOpenInChat}>
               {t('agentBuilder.openInChat')}
             </Button>
           )
@@ -289,17 +259,13 @@ export function AgentBuilderHeader(props: {
           <DropdownMenu.Root modal={false}>
             <DropdownMenu.Trigger>
               <IconButton
+                intent="secondary"
+                size="md"
+                icon="more_horiz"
                 type="button"
-                variant="soft"
-                color="gray"
-                size="2"
                 aria-label={t('agentBuilder.agentActionsMenuAria')}
                 onClick={(e) => e.stopPropagation()}
-                className="touch-hit"
-                style={{ flexShrink: 0 }}
-              >
-                <MaterialIcon name="more_horiz" size={18} />
-              </IconButton>
+              />
             </DropdownMenu.Trigger>
             <DropdownMenu.Content side="bottom" align="end" sideOffset={4} style={{ minWidth: 140 }}>
               {showExportOption ? (
@@ -310,7 +276,7 @@ export function AgentBuilderHeader(props: {
                   }}
                 >
                   <Flex align="center" gap="2">
-                    <MaterialIcon name="file_download" size={16} color="var(--slate-11)" />
+                    <MaterialIcon name="file_download" size={16} color="var(--text-secondary)" />
                     <Text size="2">{t('agentTransfer.export.menuItem')}</Text>
                   </Flex>
                 </DropdownMenu.Item>
@@ -387,20 +353,16 @@ export function AgentBuilderHeader(props: {
         ) : null}
         {!hideShareControls && !isMobile && (onShare ? (
           <Button
-            variant="outline"
-            size="2"
+            intent="secondary"
+            icon="ios_share"
             disabled={sharePermissionDenied}
             onClick={() => {
               if (sharePermissionDenied) return;
               onShare();
             }}
-            style={{ cursor: sharePermissionDenied ? 'not-allowed' : 'pointer' }}
           >
-            <Flex align="center" gap="2">
-              <MaterialIcon name="ios_share" size={16} />
-              <Text size="2">{t('agentBuilder.share')}</Text>
-              {sharePermissionDenied && <PermissionLockIcon />}
-            </Flex>
+            {t('agentBuilder.share')}
+            {sharePermissionDenied && <PermissionLockIcon />}
           </Button>
         ) : (
           <Tooltip
@@ -416,16 +378,15 @@ export function AgentBuilderHeader(props: {
               align="center"
               gap="2"
               px="2"
-              py="1"
               style={{
+                height: 'var(--control-md)',
                 borderRadius: 'var(--radius-2)',
-                border: '1px solid var(--gray-5)',
-                background: 'var(--gray-2)',
+                border: '1px solid var(--border-strong)',
               }}
             >
               <label>
-                <MaterialIcon name="groups" size={18} color="var(--olive-11)" />
-                <Text size="2" style={{ color: 'var(--olive-12)' }}>
+                <MaterialIcon name="groups" size={16} color="var(--text-secondary)" />
+                <Text size="2" style={{ color: 'var(--text-primary)' }}>
                   {t('agentBuilder.shareWithOrg')}
                 </Text>
                 <Switch
@@ -447,7 +408,7 @@ export function AgentBuilderHeader(props: {
             }
           />
         ) : null}
-        {!hideShareControls || (isServiceAccount && onServiceAccountUserIdChange) ? (
+        {!isMobile && (!hideShareControls || (isServiceAccount && onServiceAccountUserIdChange)) ? (
           <Separator orientation="vertical" size="1" style={{ height: 20, marginInline: 2 }} />
         ) : null}
         {(() => {
@@ -463,39 +424,61 @@ export function AgentBuilderHeader(props: {
             );
 
           if (!editing) {
-            const createLabel = saving ? t('agentBuilder.saving') : t('agentBuilder.createAgent');
+            const createLabel = t('agentBuilder.createAgent');
+            const disabled = loading || !canPersist || blocked;
             return withBlockedTooltip(
-              <Button
-                size="2"
-                onClick={onSave}
-                disabled={saving || loading || !canPersist || blocked}
-                aria-label={isMobile ? createLabel : undefined}
-                style={isMobile ? touchTarget(true) : { minWidth: 132 }}
-              >
-                <Flex align="center" gap="2">
-                  <MaterialIcon name={saving ? 'hourglass_empty' : 'save'} size={18} />
-                  {isMobile ? null : createLabel}
-                </Flex>
-              </Button>,
+              isMobile ? (
+                <IconButton
+                  intent="primary"
+                  size="md"
+                  icon="save"
+                  aria-label={saving ? t('agentBuilder.saving') : createLabel}
+                  loading={saving}
+                  disabled={disabled}
+                  onClick={onSave}
+                />
+              ) : (
+                <Button
+                  icon="save"
+                  loading={saving}
+                  loadingLabel={t('agentBuilder.saving')}
+                  disabled={disabled}
+                  onClick={onSave}
+                  style={{ minWidth: 132 }}
+                >
+                  {createLabel}
+                </Button>
+              ),
               'create',
             );
           }
 
           if (!versioned) {
-            const saveLabel = saving ? t('agentBuilder.saving') : t('agentBuilder.saveChanges');
+            const saveLabel = t('agentBuilder.saveChanges');
+            const disabled = loading || !canPersist || blocked || !isDirty;
             return withBlockedTooltip(
-              <Button
-                size="2"
-                onClick={onSaveDraft}
-                disabled={saving || loading || !canPersist || blocked || !isDirty}
-                aria-label={isMobile ? saveLabel : undefined}
-                style={isMobile ? touchTarget(true) : { minWidth: 132 }}
-              >
-                <Flex align="center" gap="2">
-                  <MaterialIcon name={saving ? 'hourglass_empty' : 'save'} size={18} />
-                  {isMobile ? null : saveLabel}
-                </Flex>
-              </Button>,
+              isMobile ? (
+                <IconButton
+                  intent="primary"
+                  size="md"
+                  icon="save"
+                  aria-label={saving ? t('agentBuilder.saving') : saveLabel}
+                  loading={saving}
+                  disabled={disabled}
+                  onClick={onSaveDraft}
+                />
+              ) : (
+                <Button
+                  icon="save"
+                  loading={saving}
+                  loadingLabel={t('agentBuilder.saving')}
+                  disabled={disabled}
+                  onClick={onSaveDraft}
+                  style={{ minWidth: 132 }}
+                >
+                  {saveLabel}
+                </Button>
+              ),
               'save',
             );
           }
@@ -504,42 +487,35 @@ export function AgentBuilderHeader(props: {
           return (
             <>
               <Tooltip content={t('agentVersions.versionsTooltip')}>
-                <Button type="button" variant="outline" color="gray" size="2" onClick={onOpenVersions}>
-                  <Flex align="center" gap="2">
-                    <MaterialIcon name="history" size={18} />
-                    {t('agentVersions.versions')}
-                  </Flex>
+                <Button intent="secondary" icon="history" type="button" onClick={onOpenVersions}>
+                  {t('agentVersions.versions')}
                 </Button>
               </Tooltip>
               {withBlockedTooltip(
                 <Button
+                  intent="accent"
+                  icon="save"
                   type="button"
-                  variant="soft"
-                  size="2"
                   onClick={onSaveDraft}
                   disabled={saving || loading || !canPersist || blocked || !isDirty}
                   title={t('agentVersions.saveDraftTooltip')}
                 >
-                  <Flex align="center" gap="2">
-                    <MaterialIcon name="save" size={18} />
-                    {t('agentVersions.saveDraft')}
-                  </Flex>
+                  {t('agentVersions.saveDraft')}
                 </Button>,
                 'draft',
               )}
               {withBlockedTooltip(
                 <Button
+                  icon="publish"
                   type="button"
-                  size="2"
                   onClick={onPublish}
-                  disabled={saving || loading || !canPersist || blocked || !canPublish}
+                  loading={saving}
+                  loadingLabel={t('agentBuilder.saving')}
+                  disabled={loading || !canPersist || blocked || !canPublish}
                   title={canPublish ? t('agentVersions.publishTooltip') : t('agentVersions.nothingToPublish')}
                   style={{ minWidth: 112 }}
                 >
-                  <Flex align="center" gap="2">
-                    <MaterialIcon name={saving ? 'hourglass_empty' : 'publish'} size={18} />
-                    {saving ? t('agentBuilder.saving') : t('agentVersions.publish')}
-                  </Flex>
+                  {t('agentVersions.publish')}
                 </Button>,
                 'publish',
               )}
@@ -547,6 +523,7 @@ export function AgentBuilderHeader(props: {
           );
         })()}
       </Flex>
+      {isMobile && meta ? <Box style={{ flex: '1 0 100%', minWidth: 0, paddingInline: 'var(--space-2)' }}>{meta}</Box> : null}
     </Flex>
   );
 }

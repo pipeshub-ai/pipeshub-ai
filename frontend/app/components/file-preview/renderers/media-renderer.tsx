@@ -1,6 +1,7 @@
 'use client';
 
-import { Box, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex } from '@radix-ui/themes';
+import { PreviewError } from '../preview-error';
 
 interface MediaRendererProps {
   fileUrl: string;
@@ -14,14 +15,7 @@ export function MediaRenderer({ fileUrl, fileName: _fileName, fileType }: MediaR
 
   if (!fileUrl || fileUrl.trim() === '') {
     return (
-      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--slate-11)' }}>
-          {isVideo ? 'movie' : 'audio_file'}
-        </span>
-        <Text size="3" weight="medium" color="gray">
-          {isVideo ? 'Video' : 'Audio'} file URL not available
-        </Text>
-      </Flex>
+      <PreviewError icon={isVideo ? 'movie' : 'audio_file'} title={`${isVideo ? 'Video' : 'Audio'} file URL not available`} />
     );
   }
 
@@ -33,7 +27,7 @@ export function MediaRenderer({ fileUrl, fileName: _fileName, fileType }: MediaR
         width: '100%',
         height: '100%',
         padding: 'var(--space-4)',
-        backgroundColor: 'var(--slate-2)',
+        backgroundColor: 'var(--surface-subtle)',
       }}
     >
       <Box

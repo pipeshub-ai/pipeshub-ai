@@ -1,9 +1,9 @@
 'use client';
 
 import React from 'react';
-import { Callout, Flex, Text, TextField } from '@radix-ui/themes';
+import { Flex, Text, TextField } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 
 /** The most the server accepts for either key (`configuration.rateLimit`). */
 export const RATE_LIMIT_MAX = 1_000_000_000;
@@ -87,7 +87,7 @@ export function RateLimitFields({ value, onChange, disabled }: RateLimitFieldsPr
 
   const input = (key: (typeof KEYS)[number], label: string, parsed: { ok: boolean }) => (
     <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
-      <Text as="label" size="2" weight="medium" htmlFor={`rate-limit-${key}`} style={{ color: 'var(--slate-12)' }}>
+      <Text as="label" size="2" weight="medium" htmlFor={`rate-limit-${key}`} style={{ color: 'var(--text-primary)' }}>
         {label}
       </Text>
       <TextField.Root
@@ -105,10 +105,10 @@ export function RateLimitFields({ value, onChange, disabled }: RateLimitFieldsPr
 
   return (
     <Flex direction="column" gap="2" data-testid="ai-model-rate-limit">
-      <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+      <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
         {t('workspace.aiModels.rateLimitTitle')}
       </Text>
-      <Text size="1" style={{ color: 'var(--gray-11)' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {t('workspace.aiModels.rateLimitHelp')}
       </Text>
       <Flex gap="3" direction={{ initial: 'column', sm: 'row' }}>
@@ -121,22 +121,17 @@ export function RateLimitFields({ value, onChange, disabled }: RateLimitFieldsPr
         </Text>
       ) : null}
       {lowRequests || lowTokens ? (
-        <Callout.Root color="amber" size="1" variant="surface" role="status" data-testid="ai-model-rate-limit-warning">
-          <Callout.Icon>
-            <MaterialIcon name="warning" size={16} />
-          </Callout.Icon>
-          <Callout.Text>
-            {lowRequests ? (
-              <>{t('workspace.aiModels.rateLimitLowRpm', { floor: LOW_REQUESTS_PER_MINUTE })} </>
-            ) : null}
-            {lowTokens && tokens.value !== null
-              ? t('workspace.aiModels.rateLimitLowTpm', {
-                  floor: format(LOW_TOKENS_PER_MINUTE),
-                  chunk: format(largestChunkTokens(tokens.value)),
-                })
-              : null}
-          </Callout.Text>
-        </Callout.Root>
+        <Notice tone="warning" role="status" data-testid="ai-model-rate-limit-warning">
+          {lowRequests ? (
+            <>{t('workspace.aiModels.rateLimitLowRpm', { floor: LOW_REQUESTS_PER_MINUTE })} </>
+          ) : null}
+          {lowTokens && tokens.value !== null
+            ? t('workspace.aiModels.rateLimitLowTpm', {
+                floor: format(LOW_TOKENS_PER_MINUTE),
+                chunk: format(largestChunkTokens(tokens.value)),
+              })
+            : null}
+        </Notice>
       ) : null}
     </Flex>
   );

@@ -2,9 +2,8 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Dialog, Flex, IconButton, Text, VisuallyHidden } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { ICON_SIZES } from '@/lib/constants/icon-sizes';
+import { Box, Dialog, Flex, Text, VisuallyHidden } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 
 interface TableFullscreenWrapperProps {
   children: React.ReactNode;
@@ -41,28 +40,20 @@ export function TableFullscreenWrapper({ children, onDownloadCsv }: TableFullscr
         align="center"
         style={{ marginBottom: '2px' }}
       >
-        <IconButton className="touch-hit"
-          size="1"
-          variant="ghost"
-          color="gray"
-          title={t('chat.expandTable')}
-          style={{ cursor: 'pointer', color: 'var(--slate-11)' }}
+        <IconButton
+          icon="open_in_full"
+          tooltip
+          aria-label={t('chat.expandTable')}
           onClick={() => setOpen(true)}
-        >
-          <MaterialIcon name="open_in_full" size={ICON_SIZES.SECONDARY} />
-        </IconButton>
+        />
         {onDownloadCsv && (
-          <IconButton className="touch-hit"
-            size="1"
-            variant="ghost"
-            color="gray"
-            title={t('chat.downloadCsv')}
+          <IconButton
+            icon="download"
+            tooltip
             aria-label={t('chat.downloadCsv')}
-            style={{ cursor: 'pointer', color: 'var(--slate-11)', marginLeft: 'var(--space-1)' }}
+            style={{ marginLeft: 'var(--space-1)' }}
             onClick={onDownloadCsv}
-          >
-            <MaterialIcon name="download" size={ICON_SIZES.SECONDARY} />
-          </IconButton>
+          />
         )}
       </Flex>
 
@@ -72,18 +63,11 @@ export function TableFullscreenWrapper({ children, onDownloadCsv }: TableFullscr
       {/* ── Fullscreen dialog ── */}
       <Dialog.Root open={open} onOpenChange={setOpen}>
         <Dialog.Content
-          style={{
-            // Solid, not the shared dialog frost: a viewer needs its content fully readable
-            backgroundColor: 'var(--color-panel-solid)',
-            maxWidth: '92vw',
-            width: '92vw',
-            // No fixed height: a short table gets a short dialog; the scroller below takes over at the max.
-            maxHeight: '88vh',
-            padding: 0,
-            overflow: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-          }}
+          className="app-dialog"
+          // The panel itself: focus on the first tool would open its tooltip.
+          onOpenAutoFocus={(event) => { event.preventDefault(); (event.currentTarget as HTMLElement).focus(); }}
+          // No fixed height: a short table gets a short dialog; the scroller below takes over at the max.
+          style={{ maxWidth: '92vw', width: '92vw', maxHeight: '88vh', backgroundColor: 'var(--color-panel-solid)' }}
         >
           <VisuallyHidden>
             <Dialog.Title>{t('chat.fullTableView')}</Dialog.Title>
@@ -95,37 +79,27 @@ export function TableFullscreenWrapper({ children, onDownloadCsv }: TableFullscr
             justify="between"
             style={{
               padding: 'var(--space-3) var(--space-4)',
-              borderBottom: '1px solid var(--slate-6)',
+              borderBottom: '1px solid var(--border-subtle)',
               flexShrink: 0,
             }}
           >
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-secondary)' }}>
               {t('chat.fullTableView')}
             </Text>
             <Flex className="touch-row" align="center" gap="1">
               {onDownloadCsv && (
-                <IconButton className="touch-hit"
-                  size="1"
-                  variant="ghost"
-                  color="gray"
-                  title={t('chat.downloadCsv')}
+                <IconButton
+                  icon="download"
+                  tooltip
                   aria-label={t('chat.downloadCsv')}
-                  style={{ cursor: 'pointer' }}
                   onClick={onDownloadCsv}
-                >
-                  <MaterialIcon name="download" size={ICON_SIZES.SECONDARY} />
-                </IconButton>
+                 />
               )}
               <Dialog.Close>
-                <IconButton className="touch-hit"
+                <IconButton
+                  icon="close"
                   aria-label={t('common.close')}
-                  size="1"
-                  variant="ghost"
-                  color="gray"
-                  style={{ cursor: 'pointer' }}
-                >
-                  <MaterialIcon name="close" size={ICON_SIZES.SECONDARY} />
-                </IconButton>
+                 />
               </Dialog.Close>
             </Flex>
           </Flex>

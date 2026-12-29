@@ -25,11 +25,11 @@ export function SectionHeader({ title }: SectionHeaderProps) {
     >
       <span
         style={{
-          fontSize: 12,
+          fontSize: 'var(--font-size-1)',
           fontWeight: 400,
           lineHeight: '16px',
           letterSpacing: '0.04px',
-          color: 'var(--slate-11)',
+          color: 'var(--text-secondary)',
         }}
       >
         {title}

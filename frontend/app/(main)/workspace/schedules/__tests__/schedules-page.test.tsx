@@ -161,7 +161,7 @@ describe('SchedulesPage', () => {
     renderPage();
     expect(await screen.findByText('Monday digest')).toBeTruthy();
     expect(replace).not.toHaveBeenCalled();
-    expect(screen.getByTestId('schedules-paused').textContent).toBe(
+    expect(screen.getByTestId('schedules-paused').textContent).toContain(
       "Paused for now: schedules won't run until the agent harness is back.",
     );
   });

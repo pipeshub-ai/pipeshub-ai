@@ -28,7 +28,6 @@ vi.mock('@/lib/store/user-store', () => {
 });
 const serverPage = vi.hoisted(() => ({ props: [] as unknown[] }));
 vi.mock('../../components', () => ({
-  McpAddServerButton: () => null,
   McpAuthDialog: () => null,
   McpServersLayout: () => null,
   McpServerPage: (props: unknown) => {

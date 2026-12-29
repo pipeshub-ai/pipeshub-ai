@@ -34,14 +34,14 @@ export function SkillFindings({ findings }: { findings: SkillFinding[] }) {
       <Text size="1" weight="medium" style={{ color: 'var(--amber-11)' }}>
         {t('workspace.skills.scan.findingsTitle')}
       </Text>
-      <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.scan.findingsHint')}</Text>
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>{t('workspace.skills.scan.findingsHint')}</Text>
       {findings.map((finding, index) => (
         <Flex key={`${finding.path}:${finding.line}:${finding.code}:${index}`} direction="column" gap="0">
           <Flex align="center" gap="1">
             <MaterialIcon name="warning" size={14} color="var(--amber-11)" />
-            <Text size="1" weight="medium" style={{ color: 'var(--slate-12)' }}>{findingLabel(t, finding.code)}</Text>
+            <Text size="1" weight="medium" style={{ color: 'var(--text-primary)' }}>{findingLabel(t, finding.code)}</Text>
           </Flex>
-          <Text size="1" style={{ color: 'var(--gray-11)', paddingLeft: 'var(--space-4)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', paddingLeft: 'var(--space-4)' }}>
             {finding.line > 0
               ? t('workspace.skills.scan.at', { path: finding.path, line: finding.line })
               : finding.path}

@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Flex, Text, Badge } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 
@@ -43,10 +44,10 @@ export function EntityFilterBar({ filters, renderFilter }: EntityFilterBarProps)
         minHeight: 52,
         flexShrink: 0,
         padding: '0 var(--space-3)',
-        borderBottom: '1px solid var(--olive-3)',
+        borderBottom: '1px solid var(--border-subtle)',
       }}
     >
-      <MaterialIcon name="filter_list" size={16} color="var(--olive-11)" />
+      <MaterialIcon name="filter_list" size={16} color="var(--text-secondary)" />
 
       {filters.map((filter) =>
         renderFilter ? (
@@ -65,22 +66,8 @@ export function EntityFilterBar({ filters, renderFilter }: EntityFilterBarProps)
  */
 function DefaultFilterChip({ filter }: { filter: FilterChipConfig }) {
   return (
-    <Badge
-      variant="outline"
-      color="gray"
-      size="1"
-      style={{
-        cursor: 'pointer',
-        padding: '4px 10px',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 'var(--space-1)',
-      }}
-    >
-      <MaterialIcon name={filter.icon} size={12} color="var(--slate-11)" />
-      <Text size="1" style={{ color: 'var(--slate-11)' }}>
-        {filter.label}
-      </Text>
+    <Badge size="md" icon={filter.icon}>
+      {filter.label}
     </Badge>
   );
 }

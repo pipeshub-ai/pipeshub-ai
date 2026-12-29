@@ -1,7 +1,9 @@
 'use client';
 
 import { useState, useEffect, useRef, useLayoutEffect } from 'react';
-import { Box, Flex, Text } from '@radix-ui/themes';
+import { Box } from '@radix-ui/themes';
+import { PreviewError } from '../preview-error';
+import { PreviewLoader } from '../preview-loader';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -195,24 +197,13 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
 
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <Text size="2" color="gray">
-          Loading markdown...
-        </Text>
-      </Flex>
+      <PreviewLoader label="Loading markdown…" />
     );
   }
 
   if (error) {
     return (
-      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-11)' }}>
-          error_outline
-        </span>
-        <Text size="3" weight="medium" color="red">
-          {error}
-        </Text>
-      </Flex>
+      <PreviewError title={error} />
     );
   }
 
@@ -222,14 +213,14 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
         width: '100%',
         height: '100%',
         overflow: 'auto',
-        backgroundColor: 'var(--slate-2)',
+        backgroundColor: 'var(--surface-subtle)',
         padding: 'var(--space-4)',
       }}
       className="file-preview-scroll-area keep-scrollbar"
     >
       <Box
         style={{
-          backgroundColor: isDark ? 'var(--slate-2)' : 'white',
+          backgroundColor: isDark ? 'var(--surface-subtle)' : 'white',
           borderRadius: 'var(--radius-3)',
           border: `1px solid ${isDark ? 'var(--slate-4)' : 'var(--slate-6)'}`,
           boxShadow: '0px 12px 32px -16px rgba(0, 0, 0, 0.06), 0px 8px 40px 0px rgba(0, 0, 0, 0.05)',
@@ -245,16 +236,16 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
           urlTransform={markdownUrlTransform}
           components={{
             h1: ({ node: _node, ...props }) => (
-              <h1 style={{ fontSize: '32px', fontWeight: 700, marginBottom: 'var(--space-4)', color: 'var(--slate-12)' }} {...props} />
+              <h1 style={{ fontSize: '32px', fontWeight: 700, marginBottom: 'var(--space-4)', color: 'var(--text-primary)' }} {...props} />
             ),
             h2: ({ node: _node, ...props }) => (
-              <h2 style={{ fontSize: '24px', fontWeight: 600, marginTop: 'var(--space-5)', marginBottom: 'var(--space-3)', color: 'var(--slate-12)' }} {...props} />
+              <h2 style={{ fontSize: '24px', fontWeight: 600, marginTop: 'var(--space-5)', marginBottom: 'var(--space-3)', color: 'var(--text-primary)' }} {...props} />
             ),
             h3: ({ node: _node, ...props }) => (
-              <h3 style={{ fontSize: '20px', fontWeight: 600, marginTop: 'var(--space-4)', marginBottom: 'var(--space-2)', color: 'var(--slate-12)' }} {...props} />
+              <h3 style={{ fontSize: '20px', fontWeight: 600, marginTop: 'var(--space-4)', marginBottom: 'var(--space-2)', color: 'var(--text-primary)' }} {...props} />
             ),
             p: ({ node: _node, ...props }) => (
-              <p style={{ marginBottom: 'var(--space-3)', lineHeight: 1.6, color: 'var(--slate-11)' }} {...props} />
+              <p style={{ marginBottom: 'var(--space-3)', lineHeight: 1.6, color: 'var(--text-secondary)' }} {...props} />
             ),
             a: ({ node: _node, href, target, rel, ...props }) => (
               <a
@@ -267,9 +258,9 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
             ),
             code: ({ node: _node, inline, ...props }: React.ComponentPropsWithoutRef<'code'> & { node?: unknown; inline?: boolean }) =>
               inline ? (
-                <code style={{ backgroundColor: 'var(--slate-3)', padding: '2px 6px', borderRadius: 'var(--radius-1)', fontFamily: 'monospace', fontSize: '14px' }} {...props} />
+                <code style={{ backgroundColor: 'var(--fill-muted)', padding: '2px 6px', borderRadius: 'var(--radius-1)', fontFamily: 'monospace', fontSize: '14px' }} {...props} />
               ) : (
-                <code style={{ display: 'block', backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', fontFamily: 'monospace', fontSize: '14px', overflow: 'auto' }} {...props} className={`keep-scrollbar ${props.className ?? ''}`} />
+                <code style={{ display: 'block', backgroundColor: 'var(--fill-muted)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', fontFamily: 'monospace', fontSize: '14px', overflow: 'auto' }} {...props} className={`keep-scrollbar ${props.className ?? ''}`} />
               ),
             ul: ({ node: _node, ...props }) => (
               <ul style={{ marginLeft: 'var(--space-5)', marginBottom: 'var(--space-3)', lineHeight: 1.6 }} {...props} />
@@ -278,7 +269,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
               <ol style={{ marginLeft: 'var(--space-5)', marginBottom: 'var(--space-3)', lineHeight: 1.6 }} {...props} />
             ),
             blockquote: ({ node: _node, ...props }) => (
-              <blockquote style={{ borderLeft: '4px solid var(--slate-6)', paddingLeft: 'var(--space-3)', marginLeft: 0, marginBottom: 'var(--space-3)', color: 'var(--slate-11)', fontStyle: 'italic' }} {...props} />
+              <blockquote style={{ borderLeft: '4px solid var(--slate-6)', paddingLeft: 'var(--space-3)', marginLeft: 0, marginBottom: 'var(--space-3)', color: 'var(--text-secondary)', fontStyle: 'italic' }} {...props} />
             ),
             table: ({ node: _node, ...props }) => (
               <div className="keep-scrollbar" style={{ overflowX: 'auto', marginBottom: 'var(--space-3)' }}>
@@ -286,7 +277,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
               </div>
             ),
             th: ({ node: _node, ...props }) => (
-              <th style={{ backgroundColor: 'var(--slate-2)', padding: 'var(--space-2)', border: '1px solid var(--slate-6)', textAlign: 'left', fontWeight: 600 }} {...props} />
+              <th style={{ backgroundColor: 'var(--surface-subtle)', padding: 'var(--space-2)', border: '1px solid var(--slate-6)', textAlign: 'left', fontWeight: 600 }} {...props} />
             ),
             td: ({ node: _node, ...props }) => (
               <td style={{ padding: 'var(--space-2)', border: '1px solid var(--slate-6)' }} {...props} />
@@ -301,7 +292,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
               />
             ),
             pre: ({ node: _node, ...props }) => (
-              <pre style={{ backgroundColor: 'var(--slate-3)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', overflow: 'auto', marginBottom: 'var(--space-3)' }} {...props} className="keep-scrollbar" />
+              <pre style={{ backgroundColor: 'var(--fill-muted)', padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', overflow: 'auto', marginBottom: 'var(--space-3)' }} {...props} className="keep-scrollbar" />
             ),
           }}
         >

@@ -1,7 +1,9 @@
 'use client';
 
 import React from 'react';
-import { Badge, Box, Button, Flex, Separator, Tabs, Text } from '@radix-ui/themes';
+import { Box, Flex, Separator, Tabs, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -163,7 +165,7 @@ export function JobTabs({ run, view, connection, tools, job, engine, timeline, v
               // The tab's name is its visible text ("Outputs 1"): the space keeps the count a word of its own.
               <>
                 {' '}
-                  <Badge size="1" color="gray" variant="soft" radius="full" data-testid="job-tab-outputs-count">
+                  <Badge data-testid="job-tab-outputs-count">
                   {job.outputs.length}
                 </Badge>
               </>
@@ -207,7 +209,7 @@ export function JobTabs({ run, view, connection, tools, job, engine, timeline, v
                   <Text size="1" color="gray">
                     {t('jobPanel.ranCommandsMachine', { count: commandCount })}
                   </Text>
-                  <Button size="1" variant="ghost" onClick={() => jumpTo('machine')} style={phone ? { minHeight: TOUCH_HEIGHT } : undefined}>
+                  <Button intent="link" size="sm" onClick={() => jumpTo('machine')} style={phone ? { minHeight: TOUCH_HEIGHT } : undefined}>
                     {t('jobPanel.showMachine')}
                   </Button>
                 </Flex>
@@ -220,7 +222,7 @@ export function JobTabs({ run, view, connection, tools, job, engine, timeline, v
       </Pane>
       {follow.hasNew && !follow.following && current === 'activity' ? (
         <Flex justify="center" style={{ position: 'relative', height: 0 }}>
-          <Button size="1" onClick={follow.jumpToLatest} style={{ position: 'absolute', bottom: 'var(--space-3)' }}>
+          <Button size="sm" onClick={follow.jumpToLatest} style={{ position: 'absolute', bottom: 'var(--space-3)' }}>
             <span aria-hidden="true" style={{ display: 'inline-flex' }}>
               <MaterialIcon name="arrow_downward" size={14} />
             </span>
@@ -249,7 +251,7 @@ export function JobTabs({ run, view, connection, tools, job, engine, timeline, v
             <Flex direction="column" gap="2" data-testid="activity-section-commands">
               <Flex align="center" gap="2">
                 <span aria-hidden="true" style={{ display: 'inline-flex' }}>
-                  <MaterialIcon name="terminal" size={16} color="var(--gray-11)" />
+                  <MaterialIcon name="terminal" size={16} color="var(--text-secondary)" />
                 </span>
                 <Text size="2" weight="medium" style={{ flex: 1 }}>
                   {t('jobPanel.terminal')}

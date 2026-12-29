@@ -1,6 +1,7 @@
 'use client';
 
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { SharedByInfo } from '../types';
@@ -28,20 +29,20 @@ export function SharedReadOnlyNote({ ownerName, onNewChat }: { ownerName: string
         style={{
           maxWidth: '100%',
           padding: 'var(--space-2) var(--space-3)',
-          backgroundColor: 'var(--olive-2)',
-          border: '1px solid var(--olive-4)',
+          backgroundColor: 'var(--surface-subtle)',
+          border: '1px solid var(--border-default)',
           borderRadius: 'var(--radius-3)',
         }}
       >
         <Flex align="center" gap="2">
           <span aria-hidden style={{ display: 'inline-flex', flexShrink: 0 }}>
-            <MaterialIcon name="lock" size={14} color="var(--slate-11)" />
+            <MaterialIcon name="lock" size={14} color="var(--text-secondary)" />
           </span>
-          <Text role="status" size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text role="status" size="1" style={{ color: 'var(--text-secondary)' }}>
             {ownerName ? t('chat.sharedReadOnlyBy', { name: ownerName }) : t('chat.sharedReadOnly')}
           </Text>
         </Flex>
-        <Button size="1" variant="soft" color="gray" className="touch-size" onClick={onNewChat}>
+        <Button intent="secondary" size="sm" className="touch-size" onClick={onNewChat}>
           {t('chat.newChat')}
         </Button>
       </Flex>

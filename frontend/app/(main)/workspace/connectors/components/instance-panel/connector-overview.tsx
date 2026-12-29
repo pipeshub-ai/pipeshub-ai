@@ -1,7 +1,10 @@
 'use client';
 
 import { useId, useState } from 'react';
-import { Box, Button, Flex, Grid, Heading, Text } from '@radix-ui/themes';
+import { Box, Flex, Grid, Heading, Text } from '@radix-ui/themes';
+import { Fold } from '@/app/components/ui/fold';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -72,7 +75,7 @@ function Section({ title, action, children }: { title: string; action?: React.Re
       <section aria-labelledby={headingId}>
         <Flex direction="column" gap="3">
           <Flex align="center" justify="between" gap="2" wrap="wrap">
-            <Heading as="h3" id={headingId} size="3">{title}</Heading>
+            <Heading as="h3" id={headingId} size="3" weight="medium">{title}</Heading>
             {action}
           </Flex>
           {children}
@@ -83,7 +86,7 @@ function Section({ title, action, children }: { title: string; action?: React.Re
 }
 
 function SubLabel({ children }: { children: React.ReactNode }) {
-  return <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>{children}</Text>;
+  return <Text size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>{children}</Text>;
 }
 
 function Stat({
@@ -102,11 +105,11 @@ function Stat({
   const body = (
     <Flex asChild direction="column" gap="1" align="start">
       <span>
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>{label}</Text>
-        <Text size="4" weight="medium" style={{ color: valueColor ?? 'var(--gray-12)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>{label}</Text>
+        <Text size="4" weight="medium" style={{ color: valueColor ?? 'var(--text-primary)' }}>
           {typeof value === 'number' ? value.toLocaleString() : value}
         </Text>
-        {sub ? <Text size="1" style={{ color: 'var(--gray-11)' }}>{sub}</Text> : null}
+        {sub ? <Text size="1" style={{ color: 'var(--text-secondary)' }}>{sub}</Text> : null}
       </span>
     </Flex>
   );
@@ -115,20 +118,9 @@ function Stat({
     <button
       type="button"
       onClick={onClick}
-      style={{
-        appearance: 'none',
-        background: 'none',
-        border: 'none',
-        padding: 0,
-        margin: 0,
-        font: 'inherit',
-        color: 'inherit',
-        textAlign: 'left',
-        cursor: 'pointer',
-        minHeight: 44,
-        // A cell with a second line makes the row taller; the others must still start at the top, not centre.
-        alignSelf: 'start',
-      }}
+      className="title-link"
+      // A cell with a second line makes the row taller; the others must still start at the top, not centre.
+      style={{ alignSelf: 'start' }}
     >
       {body}
     </button>
@@ -138,10 +130,10 @@ function Stat({
 /** One line of a list: what it is on the left, its count and action on the right. */
 function ListRow({ text, count, action }: { text: string; count?: number; action?: React.ReactNode }) {
   return (
-    <Flex justify="between" align="center" gap="3" style={{ padding: 'var(--space-2) 0', borderTop: '1px solid var(--gray-a3)' }}>
-      <Text size="2" style={{ color: 'var(--gray-12)', minWidth: 0 }}>{text}</Text>
+    <Flex justify="between" align="center" gap="3" style={{ padding: 'var(--space-2) 0', borderTop: '1px solid var(--border-subtle)' }}>
+      <Text size="2" style={{ color: 'var(--text-primary)', minWidth: 0 }}>{text}</Text>
       <Flex align="center" gap="3" style={{ flexShrink: 0 }}>
-        {count != null ? <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }}>{count.toLocaleString()}</Text> : null}
+        {count != null ? <Text size="2" weight="medium" style={{ color: 'var(--text-secondary)' }}>{count.toLocaleString()}</Text> : null}
         {action}
       </Flex>
     </Flex>
@@ -157,24 +149,24 @@ function durationLabel(t: TFunction, run: SyncRun): string | null {
 function RunRow({ run, source, details = [] }: { run: SyncRun; source: string; details?: string[] }) {
   const { t } = useTranslation();
   const icon =
-    run.outcome === 'succeeded' ? { name: 'check_circle', color: 'var(--jade-11)' }
+    run.outcome === 'succeeded' ? { name: 'check_circle', color: 'var(--green-11)' }
       : run.outcome === 'failed' ? { name: 'error', color: 'var(--red-11)' }
         : run.outcome === 'partial' ? { name: 'warning', color: 'var(--amber-11)' }
-          : { name: 'remove_circle_outline', color: 'var(--gray-11)' };
+          : { name: 'remove_circle_outline', color: 'var(--text-secondary)' };
   const duration = durationLabel(t, run);
   const changed = run.counts.new + run.counts.changed;
   return (
-    <Flex gap="2" align="start" style={{ padding: 'var(--space-2) 0', borderTop: '1px solid var(--gray-a3)' }}>
+    <Flex gap="2" align="start" style={{ padding: 'var(--space-2) 0', borderTop: '1px solid var(--border-subtle)' }}>
       <MaterialIcon name={icon.name} size={16} color={icon.color} />
       <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
-        <Text size="2" style={{ color: 'var(--gray-12)' }}>
+        <Text size="2" style={{ color: 'var(--text-primary)' }}>
           {t(`${K}.history.line`, {
             kind: t(run.full ? `${K}.history.full` : `${K}.history.quick`),
             trigger: t(`${K}.trigger.${run.trigger}`),
             time: formatRelativeTime(run.startedAt),
           })}
         </Text>
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {[
             run.outcome ? t(`workspace.connectors.overview.lastRun.outcome.${run.outcome}`) : null,
             duration,
@@ -187,7 +179,7 @@ function RunRow({ run, source, details = [] }: { run: SyncRun; source: string; d
           ].filter(Boolean).join(' · ')}
         </Text>
         {details.map((line) => (
-          <Text key={line} size="1" style={{ color: 'var(--gray-11)' }}>{line}</Text>
+          <Text key={line} size="1" style={{ color: 'var(--text-secondary)' }}>{line}</Text>
         ))}
       </Flex>
     </Flex>
@@ -280,7 +272,7 @@ export function ConnectorOverview({
         : view.lastRun?.outcome === 'partial' ? (view.lastRun.error ?? { code: 'incomplete' })
           : null;
   // A partial sync did its work and tries the rest again by itself: a warning, not an error.
-  const failureColor = view?.lastRun?.outcome === 'partial' ? 'amber' : 'red';
+  const failureTone = view?.lastRun?.outcome === 'partial' ? 'warning' : 'danger';
   const liveRun = view?.run;
   const runs = view?.recentRuns ?? [];
   const shownRuns = allRuns ? runs : runs.slice(0, ROWS_SHOWN);
@@ -290,7 +282,7 @@ export function ConnectorOverview({
 
   const viewButton = (statuses: IndexingStatus[], expected: number) =>
     onViewRecords ? (
-      <Button size="1" variant="ghost" onClick={() => onViewRecords(statuses, expected)} style={{ flexShrink: 0 }}>
+      <Button intent="link" size="sm" onClick={() => onViewRecords(statuses, expected)}>
         {t(`${K}.viewRecords`)}
       </Button>
     ) : null;
@@ -318,17 +310,14 @@ export function ConnectorOverview({
       <Flex direction="column" gap="3">
         {lineView ? <ConnectorProgressLine view={lineView} source={source} /> : null}
         {failure ? (
-          <Box style={{ padding: 'var(--space-3)', borderRadius: 'var(--radius-3)', backgroundColor: `var(--${failureColor}-a2)`, border: `1px solid var(--${failureColor}-a5)` }}>
-            <Flex direction="column" gap="1">
-              <Text size="2" weight="medium" style={{ color: `var(--${failureColor}-11)` }}>{errorTitle(t, failure.code, source)}</Text>
-              <Text size="2" style={{ color: 'var(--gray-12)' }}>{errorAction(t, failure.code, source)}</Text>
-              {failure.detail ? (
-                <Text size="1" style={{ color: 'var(--gray-11)', wordBreak: 'break-word' }}>
-                  {t(`${K}.error.detail`, { detail: failure.detail })}
-                </Text>
-              ) : null}
-            </Flex>
-          </Box>
+          <Notice tone={failureTone} title={errorTitle(t, failure.code, source)}>
+            {errorAction(t, failure.code, source)}
+            {failure.detail ? (
+              <Text as="div" size="1" mt="1" style={{ color: 'var(--text-secondary)', wordBreak: 'break-word' }}>
+                {t(`${K}.error.detail`, { detail: failure.detail })}
+              </Text>
+            ) : null}
+          </Notice>
         ) : null}
         {/* Nothing to break down until something is found: the line says what the sync is doing. */}
         {liveRun && (liveRun.approximate || liveRun.counts.found > 0 || liveRun.counts.filtered > 0 || (liveRun.counts.removedCounted ?? 0) > 0) ? (
@@ -354,7 +343,7 @@ export function ConnectorOverview({
               ) : null}
               {liveRun.counts.filtered && !liveRun.approximate ? <Stat label={t(`${K}.count.filtered`)} value={liveRun.counts.filtered} /> : null}
             </Grid>
-            {liveRun.approximate ? <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.approximate`)}</Text> : null}
+            {liveRun.approximate ? <Text size="1" style={{ color: 'var(--text-secondary)' }}>{t(`${K}.approximate`)}</Text> : null}
           </Flex>
         ) : null}
         {notices}
@@ -418,11 +407,11 @@ export function ConnectorOverview({
               ))}
               {problems.length > ROWS_SHOWN ? (
                 <Button
-                  size="1"
-                  variant="ghost"
+                  intent="link"
+                  size="sm"
                   aria-expanded={allProblems}
                   onClick={() => setAllProblems((v) => !v)}
-                  style={{ alignSelf: 'start', minHeight: 44 }}
+                  style={{ alignSelf: 'start' }}
                 >
                   {allProblems ? t(`${K}.list.showFewer`) : t(`${K}.list.showAll`, { n: problems.length })}
                 </Button>
@@ -442,7 +431,7 @@ export function ConnectorOverview({
                 label={t(`${K}.actions.manualIndex`, { n: records.autoIndexOff })}
                 icon="touch_app"
                 color="gray"
-                iconColor="var(--gray-11)"
+                iconColor="var(--text-secondary)"
                 onClick={actions.onManualIndex}
                 disabled={indexActionsBusy}
                 loading={busy?.manualIndex}
@@ -450,7 +439,7 @@ export function ConnectorOverview({
               />
             ) : null}
             {onViewRecords && records && records.total > 0 ? (
-              <Button size="1" variant="ghost" onClick={() => onViewRecords(undefined, records.total)}>{t(`${K}.records.viewAll`)}</Button>
+              <Button intent="link" size="sm" onClick={() => onViewRecords(undefined, records.total)}>{t(`${K}.records.viewAll`)}</Button>
             ) : null}
           </Flex>
         }
@@ -487,23 +476,23 @@ export function ConnectorOverview({
           </Grid>
         ) : null}
         {indexingShown?.waitingInLine ? (
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.indexing.inLineHelp`)}</Text>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>{t(`${K}.indexing.inLineHelp`)}</Text>
         ) : null}
 
         {recordsExtra}
         {hasDetails ? (
           <Button
-            size="1"
-            variant="ghost"
+            intent="link"
+            size="sm"
             aria-expanded={details}
             onClick={() => setDetails((v) => !v)}
-            style={{ alignSelf: 'start', minHeight: 44 }}
+            style={{ alignSelf: 'start' }}
           >
             {details ? t(`${K}.records.hideDetails`) : t(`${K}.records.showDetails`)}
           </Button>
         ) : null}
-        {details ? (
-          <>
+        <Fold open={details}>
+          <Flex direction="column" gap="3">
             {notIndexedGroups.length ? (
               <Flex direction="column" gap="1">
                 <SubLabel>{t(`${K}.notIndexed.title`)}</SubLabel>
@@ -545,8 +534,8 @@ export function ConnectorOverview({
                 </Flex>
               </Flex>
             ) : null}
-          </>
-        ) : null}
+          </Flex>
+        </Fold>
       </Section>
       ) : null}
 
@@ -559,11 +548,11 @@ export function ConnectorOverview({
               ))}
               {runs.length > ROWS_SHOWN ? (
                 <Button
-                  size="1"
-                  variant="ghost"
+                  intent="link"
+                  size="sm"
                   aria-expanded={allRuns}
                   onClick={() => setAllRuns((v) => !v)}
-                  style={{ alignSelf: 'start', minHeight: 44 }}
+                  style={{ alignSelf: 'start' }}
                 >
                   {allRuns ? t(`${K}.list.showFewer`) : t(`${K}.list.showAll`, { n: runs.length })}
                 </Button>

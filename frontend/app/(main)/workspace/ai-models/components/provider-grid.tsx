@@ -1,16 +1,22 @@
 'use client';
 
+import { PAGE_INSET } from '@/app/components/ui/responsive';
 import React, { useCallback, useMemo } from 'react';
 import type { TFunction } from 'i18next';
-import { Box, Button, Flex, Grid, Heading, IconButton, Tabs, Text, TextField } from '@radix-ui/themes';
+import { Box, Flex, Grid, Tabs } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Badge } from '@/app/components/ui/badge';
+import { NoResults } from '@/app/components/ui/empty-state';
+import { SearchField } from '@/app/components/ui/search-field';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ModelRowsSkeleton } from './model-rows-skeleton';
 import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 import { EXTERNAL_LINKS } from '@/lib/constants/external-links';
 import { useBrand } from '@/lib/branding';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { SettingsPageHeader } from '@/app/(main)/workspace/components/settings-page-header';
+import { WorkspaceDocsButton } from '@/app/(main)/workspace/components/workspace-docs-button';
 import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import type { AIModelProvider, ConfiguredModel } from '../types';
 import type { CapabilitySection } from '../types';
@@ -138,48 +144,27 @@ export function ProviderGrid({
     return total;
   }, [configuredModels, capabilitySection]);
 
-  const pageSearchFieldStyle: React.CSSProperties = {
-    width: '100%',
-    minWidth: 0,
-    maxWidth: 720,
-    flex: '1 1 260px',
-    boxSizing: 'border-box',
-  };
-
   const searchField = (
-    <TextField.Root
-      size="2"
-      placeholder={t('workspace.aiModels.searchPlaceholder')}
-      value={searchQuery}
-      onChange={(e) => onSearchChange(e.target.value)}
-      style={
-        isEmbedded
-          ? { width: '100%', maxWidth: 320, minWidth: 160, flex: '1 1 200px', boxSizing: 'border-box' }
-          : showPageHeader
-            ? pageSearchFieldStyle
-            : { width: 320, minWidth: 200, flexShrink: 0, boxSizing: 'border-box' }
-      }
-    >
-      <TextField.Slot>
-        <MaterialIcon name="search" size={16} color="var(--gray-11)" />
-      </TextField.Slot>
-    </TextField.Root>
+    <Box flexGrow="1" minWidth="0" maxWidth={{ sm: '360px' }}>
+      <SearchField
+        placeholder={t('workspace.aiModels.searchPlaceholder')}
+        value={searchQuery}
+        onChange={onSearchChange}
+      />
+    </Box>
   );
 
   const refreshButton = (
     <IconButton
-      variant="outline"
-      color="gray"
-      size="2"
-      title={t('workspace.aiModels.refreshTitle')}
-      style={{ cursor: 'pointer' }}
+      intent="secondary"
+      icon="refresh"
+      size="md"
+      tooltip
+      aria-label={t('workspace.aiModels.refreshTitle')}
       onClick={onRefresh}
-    >
-      <MaterialIcon name="refresh" size={18} color="var(--gray-11)" />
-    </IconButton>
+    />
   );
 
-  const pagePaddingX = 'clamp(var(--space-4), 4vw, 100px)';
   const pagePaddingY = 'clamp(var(--space-6), 3vw, 64px)';
 
   /** Page: one outer scroll (workspace shell). Embedded: fill panel and scroll inside. */
@@ -198,20 +183,9 @@ export function ProviderGrid({
         hideCapabilityBadges={hideCapabilityBadges}
       />
     ) : searchFilteredProviders.length === 0 ? (
-      <Flex
-        direction="column"
-        align="center"
-        justify="center"
-        gap="2"
-        style={{ width: '100%', paddingTop: 80 }}
-      >
-        <MaterialIcon name="smart_toy" size={48} color="var(--gray-11)" />
-        <Text size="2" style={{ color: 'var(--gray-11)' }}>
-          {t('workspace.aiModels.emptyProviders')}
-        </Text>
-      </Flex>
+      <NoResults title={t('workspace.aiModels.emptyProviders')} description={null} />
     ) : (
-      <Grid columns={{ initial: '1', md: '2' }} gap="4" style={{ width: '100%' }}>
+      <Grid columns={{ initial: '1', md: '2' }} gap="4" className="stagger" style={{ width: '100%' }}>
         {searchFilteredProviders.map((provider) => (
           <ProviderRow
             key={provider.providerId}
@@ -257,39 +231,25 @@ export function ProviderGrid({
           : {
             paddingTop: isDrawerLayout ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP,
             paddingBottom: pagePaddingY,
-            paddingLeft: pagePaddingX,
-            paddingRight: pagePaddingX,
+            paddingInline: PAGE_INSET,
           }),
       }}
     >
       {showPageHeader ? (
-        <Flex justify="between" align="start" gap="4" style={{ width: '100%', flexWrap: 'wrap', flexShrink: 0 }}>
-          <Flex direction="column" gap="2" style={{ flex: 1, minWidth: 200 }}>
-            <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
-              {t('workspace.aiModels.title')}
-            </Heading>
-            <Text size="2" style={{ color: 'var(--gray-11)' }}>
-              {t('workspace.aiModels.subtitle')}
-            </Text>
-          </Flex>
-
-          <Flex align="center" gap="3" wrap="wrap" justify="end">
-            {headerActions}
-            <Button
-              variant="outline"
-              color="gray"
-              size="2"
-              style={{ cursor: 'pointer', gap: 6 }}
-              onClick={() =>
-                window.open(docsOverviewUrl, '_blank', 'noopener,noreferrer')
-              }
-            >
-              <MaterialIcon name="open_in_new" size={16} color="var(--gray-11)" />
-              {t('workspace.aiModels.documentation')}
-            </Button>
-            {refreshButton}
-          </Flex>
-        </Flex>
+        // The header's own margin is the gap below it.
+        <Box mb="-5">
+          <SettingsPageHeader
+            title={t('workspace.aiModels.title')}
+            subtitle={t('workspace.aiModels.subtitle')}
+            actions={
+              <>
+                {refreshButton}
+                <WorkspaceDocsButton href={docsOverviewUrl} label={t('workspace.aiModels.documentation')} />
+                {headerActions}
+              </>
+            }
+          />
+        </Box>
       ) : null}
 
       {belowHeader}
@@ -315,49 +275,22 @@ export function ProviderGrid({
                 label: t('workspace.aiModels.mainSectionConfigured'),
                 badge:
                   configuredCount > 0 ? (
-                    <Text
-                      as="span"
-                      size="1"
-                      weight="medium"
-                      style={{
-                        flexShrink: 0,
-                        padding: '0 6px',
-                        borderRadius: 999,
-                        backgroundColor: 'var(--gray-a4)',
-                        color: 'var(--gray-12)',
-                        lineHeight: '16px',
-                      }}
-                    >
-                      {configuredCount}
-                    </Text>
+                    <Badge className="figures">{configuredCount}</Badge>
                   ) : undefined,
               },
             ]}
           />
         </Box>
-        {showPageHeader ? (
-          <Flex
-            align="center"
-            gap="3"
-            wrap="wrap"
-            justify={{ initial: 'start', sm: 'end' }}
-            // Basis 240px in the row layout: below that the search drops under the tabs instead of shrinking.
-            style={{ flex: isMobile ? 1 : '1 1 240px', minWidth: 0, width: '100%', alignSelf: 'stretch' }}
-          >
-            {searchField}
-          </Flex>
-        ) : (
-          <Flex
-            align="center"
-            gap="3"
-            wrap="wrap"
-            justify={{ initial: 'start', sm: 'end' }}
-            style={{ flex: 1, minWidth: 0, width: '100%', alignSelf: 'stretch' }}
-          >
-            {refreshButton}
-            {searchField}
-          </Flex>
-        )}
+        <Flex
+          align="center"
+          gap="3"
+          justify={{ initial: 'start', sm: 'end' }}
+          // Basis 240px in the row layout: below that the search drops under the tabs instead of shrinking.
+          style={{ flex: isMobile ? 1 : '1 1 240px', minWidth: 0 }}
+        >
+          {!showPageHeader && refreshButton}
+          {searchField}
+        </Flex>
       </Flex>
 
       {capabilityTabs === 'all' ? (

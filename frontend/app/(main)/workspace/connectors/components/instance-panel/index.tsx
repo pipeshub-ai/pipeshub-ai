@@ -4,7 +4,9 @@ import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 import React, { useState, useCallback, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { AlertDialog, Flex, Text, Tabs, Button, DropdownMenu } from '@radix-ui/themes';
+import { Flex, Text, Tabs, DropdownMenu } from '@radix-ui/themes';
+import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
 import {
@@ -53,7 +55,6 @@ export function InstanceManagementPanel() {
   } = useConnectorsStore();
 
   const [statsLoading, setStatsLoading] = useState(false);
-  const [triggerHovered, setTriggerHovered] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -199,8 +200,8 @@ export function InstanceManagementPanel() {
 
   const headerActions = lastSyncedLabel ? (
     <Flex align="center" gap="1">
-      <MaterialIcon name="sync" size={14} color="var(--gray-11)" />
-      <Text size="1" style={{ color: 'var(--gray-11)' }}>
+      <MaterialIcon name="sync" size={14} color="var(--text-secondary)" />
+      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
         {lastSyncedLabel}
       </Text>
     </Flex>
@@ -222,27 +223,9 @@ export function InstanceManagementPanel() {
     instances.length > 1 ? (
       <DropdownMenu.Root>
         <DropdownMenu.Trigger>
-          <button
-            onMouseEnter={() => setTriggerHovered(true)}
-            onMouseLeave={() => setTriggerHovered(false)}
-            style={{
-              appearance: 'none',
-              border: 'none',
-              background: triggerHovered ? 'var(--slate-a3)' : 'transparent',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 4,
-              padding: '2px 6px 2px 4px',
-              borderRadius: 'var(--radius-2)',
-              transition: 'background 0.15s',
-            }}
-          >
-            <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {selectedInstance.name}
-            </Text>
-            <MaterialIcon name="expand_more" size={16} color="var(--slate-11)" />
-          </button>
+          <Button intent="quiet" iconEnd="expand_more" style={{ fontSize: 'var(--font-size-3)', color: 'var(--text-primary)', minWidth: 0 }}>
+            <Text truncate>{selectedInstance.name}</Text>
+          </Button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Content
           sideOffset={4}
@@ -291,7 +274,7 @@ export function InstanceManagementPanel() {
             wrap="wrap"
             style={{
               width: '100%',
-              borderBottom: '1px solid var(--gray-a6)',
+              borderBottom: '1px solid var(--border-subtle)',
               marginBottom: 16,
             }}
           >
@@ -313,21 +296,15 @@ export function InstanceManagementPanel() {
               </Tabs.Trigger>
             </AnimatedTabsList>
             <Button
+              intent="secondary"
+              size="sm"
               type="button"
-              variant="outline"
-              color="gray"
-              size="1"
               disabled={manageConfigDisabled}
               aria-label={t('workspace.connectors.instancePanel.manageConfig')}
               onClick={handleManageConfiguration}
-              style={{
-                flexShrink: 0,
-                cursor: manageConfigDisabled ? 'not-allowed' : 'pointer',
-                gap: 'var(--space-1)',
-              }}
+              icon="settings"
             >
-              <MaterialIcon name="settings" size={14} color="var(--gray-11)" />
-              <Text size="1">{t('workspace.connectors.instancePanel.manageConfig')}</Text>
+              {t('workspace.connectors.instancePanel.manageConfig')}
               {!canConfigureConnector && <PermissionLockIcon />}
             </Button>
           </Flex>
@@ -378,35 +355,24 @@ export function InstanceManagementPanel() {
           />
 
           {/* Regular delete confirmation — shown when the connector is already disabled */}
-          <AlertDialog.Root
+          <ConfirmationDialog
             open={deleteOpen}
             onOpenChange={(open) => {
               if (!open && deleteBusy) return;
               setDeleteOpen(open);
               if (!open) setPendingDeleteId(null);
             }}
-          >
-            <AlertDialog.Content container={nestedModalHost} style={{ maxWidth: 440 }}>
-              <AlertDialog.Title>
-                {t('workspace.connectors.removeInstanceDialog.title')}
-              </AlertDialog.Title>
-              <AlertDialog.Description size="2">
-                {t('workspace.connectors.removeInstanceDialog.description', {
-                  name: `"${instancePendingDelete.name}"`,
-                })}
-              </AlertDialog.Description>
-              <Flex gap="3" justify="end" mt="4">
-                <AlertDialog.Cancel>
-                  <Button variant="outline" color="gray" disabled={deleteBusy}>
-                    {t('workspace.connectors.removeInstanceDialog.cancel')}
-                  </Button>
-                </AlertDialog.Cancel>
-                <Button color="red" loading={deleteBusy} onClick={() => void confirmRemoveConnector()}>
-                  {t('workspace.connectors.removeInstanceDialog.confirm')}
-                </Button>
-              </Flex>
-            </AlertDialog.Content>
-          </AlertDialog.Root>
+            container={nestedModalHost}
+            title={t('workspace.connectors.removeInstanceDialog.title')}
+            message={t('workspace.connectors.removeInstanceDialog.description', {
+              name: `"${instancePendingDelete.name}"`,
+            })}
+            cancelLabel={t('workspace.connectors.removeInstanceDialog.cancel')}
+            confirmLabel={t('workspace.connectors.removeInstanceDialog.confirm')}
+            confirmLoadingLabel={t('workspace.connectors.removeInstanceDialog.confirm')}
+            isLoading={deleteBusy}
+            onConfirm={() => void confirmRemoveConnector()}
+          />
         </>
       ) : null}
     </>

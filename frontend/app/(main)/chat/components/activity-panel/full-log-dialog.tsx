@@ -1,7 +1,10 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
+import { Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useTranslation } from 'react-i18next';
 import { ChatApi } from '../../api';
@@ -53,36 +56,40 @@ export function FullLogDialog({
   }, [state]);
 
   return (
-    <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
-      <Dialog.Content maxWidth="960px" aria-describedby={undefined}>
-        <Dialog.Title size="3">{t('activityPanel.log.title')}</Dialog.Title>
-        <Text as="p" size="1" color="gray" style={{ fontFamily: 'monospace', marginBottom: 'var(--space-3)', wordBreak: 'break-all' }}>
-          $ {command.command}
-        </Text>
-        {state.status === 'loading' ? (
-          <ListSkeleton variant="text" count={8} statusLabel={t('activityPanel.log.loading')} />
-        ) : null}
-        {state.status === 'failed' ? (
-          <Text size="2" color="red" role="alert">
-            {t('activityPanel.log.failed')}
-          </Text>
-        ) : null}
-        {state.status === 'ready' ? (
-          <TerminalOutput lines={lines} label={t('activityPanel.log.label', { command: command.command })} maxHeight={480} />
-        ) : null}
-        <Flex justify="end" gap="2" style={{ marginTop: 'var(--space-3)' }}>
+    <AppDialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      width="xl"
+      title={t('activityPanel.log.title')}
+      footer={
+        <>
+          <Button intent="secondary" onClick={onClose}>
+            {t('common.close')}
+          </Button>
           {state.status === 'ready' ? (
-            <Button variant="soft" onClick={() => download(state.text, commandId)}>
+            <Button icon="download" onClick={() => download(state.text, commandId)}>
               {t('activityPanel.log.download')}
             </Button>
           ) : null}
-          <Dialog.Close>
-            <Button variant="soft" color="gray">
-              {t('common.close')}
-            </Button>
-          </Dialog.Close>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+        </>
+      }
+    >
+      <Text as="p" size="1" style={{ color: 'var(--text-secondary)', fontFamily: 'monospace', marginBottom: 'var(--space-3)', wordBreak: 'break-all' }}>
+        $ {command.command}
+      </Text>
+      {state.status === 'loading' ? (
+        <ListSkeleton variant="text" count={8} statusLabel={t('activityPanel.log.loading')} />
+      ) : null}
+      {state.status === 'failed' ? (
+        <Notice tone="danger" role="alert">
+          {t('activityPanel.log.failed')}
+        </Notice>
+      ) : null}
+      {state.status === 'ready' ? (
+        <div className="enter-fade">
+          <TerminalOutput lines={lines} label={t('activityPanel.log.label', { command: command.command })} maxHeight={480} />
+        </div>
+      ) : null}
+    </AppDialog>
   );
 }

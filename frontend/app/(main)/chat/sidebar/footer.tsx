@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, useRef, useMemo, useEffect } from 'react';
-import { Flex, Box, Text, Button, VisuallyHidden } from '@radix-ui/themes';
+import { Flex, Box, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { UserAvatar } from '@/app/components/ui/user-avatar';
@@ -62,10 +63,9 @@ export function ChatSidebarFooter() {
         trigger={
           // A real button, so the menu opens from the keyboard and focus comes back to it.
           <Button
+            intent="secondary"
+            size="lg"
             type="button"
-            variant="soft"
-            color="gray"
-            size="3"
             className={SIDEBAR_FOCUS_CLASS}
             style={{
               width: '100%',
@@ -74,7 +74,6 @@ export function ChatSidebarFooter() {
               // The 32px avatar sits 4px from the 40px button's edge on every side.
               paddingLeft: 'var(--space-1)',
               paddingRight: 'var(--space-2)',
-              borderRadius: 'var(--radius-1)',
               boxShadow: 'inset 0 0 0 1px var(--border-subtle)',
             }}
           >

@@ -1,8 +1,8 @@
 'use client';
 
-import { Dialog, Flex, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 
 interface DeleteProjectDialogProps {
   open: boolean;
@@ -28,60 +28,32 @@ export function DeleteProjectDialog({
   const { t } = useTranslation();
 
   return (
-    <Dialog.Root open={open} onOpenChange={(v) => !isDeleting && onOpenChange(v)}>
-      <Dialog.Content style={{ maxWidth: '26rem', width: '100%', padding: 'var(--space-5)' }}>
-        <VisuallyHidden>
-          <Dialog.Title>{t('chat.projects.deleteDialog.title')}</Dialog.Title>
-        </VisuallyHidden>
-        <Flex direction="column" gap="4">
-          <Flex direction="column" gap="1">
-            <Text size="4" weight="bold" style={{ color: 'var(--olive-12)' }}>
-              {t('chat.projects.deleteDialog.title')}
+    <ConfirmationDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t('chat.projects.deleteDialog.title')}
+      message={
+        <Flex direction="column" gap="3">
+          {projectName ? (
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
+              {projectName}
             </Text>
-            {projectName ? (
-              <Text size="2" weight="medium" style={{ color: 'var(--olive-12)', overflowWrap: 'anywhere' }}>
-                {projectName}
-              </Text>
-            ) : null}
-          </Flex>
-          <Text as="p" size="2" style={{ color: 'var(--slate-11)' }}>
+          ) : null}
+          <Text as="p" size="2">
             {t('chat.projects.deleteDialog.description')}
           </Text>
-          <ul style={{ margin: 0, paddingLeft: 'var(--space-5)', color: 'var(--slate-11)' }}>
-            <li>
-              <Text size="2">{t('chat.projects.deleteDialog.filesDeleted')}</Text>
-            </li>
-            <li>
-              <Text size="2">{t('chat.projects.deleteDialog.membersLoseAccess')}</Text>
-            </li>
-            <li>
-              <Text size="2">{t('chat.projects.deleteDialog.chatsDeleted')}</Text>
-            </li>
+          <ul style={{ margin: 0, paddingLeft: 'var(--space-5)' }}>
+            <li>{t('chat.projects.deleteDialog.filesDeleted')}</li>
+            <li>{t('chat.projects.deleteDialog.membersLoseAccess')}</li>
+            <li>{t('chat.projects.deleteDialog.chatsDeleted')}</li>
           </ul>
-          <Flex gap="2" justify="end">
-            <LoadingButton
-              type="button"
-              variant="outline"
-              color="gray"
-              size="2"
-              onClick={() => onOpenChange(false)}
-              disabled={isDeleting}
-            >
-              {t('action.cancel')}
-            </LoadingButton>
-            <LoadingButton
-              type="button"
-              color="red"
-              size="2"
-              onClick={() => void onConfirm()}
-              loading={isDeleting}
-              loadingLabel={t('chat.projects.deleteDialog.deleting')}
-            >
-              {t('chat.projects.deleteDialog.confirm')}
-            </LoadingButton>
-          </Flex>
         </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+      }
+      confirmLabel={t('chat.projects.deleteDialog.confirm')}
+      cancelLabel={t('action.cancel')}
+      confirmLoadingLabel={t('chat.projects.deleteDialog.deleting')}
+      isLoading={isDeleting}
+      onConfirm={() => void onConfirm()}
+    />
   );
 }

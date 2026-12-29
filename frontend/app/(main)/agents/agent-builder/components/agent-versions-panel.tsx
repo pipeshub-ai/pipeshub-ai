@@ -1,8 +1,13 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Badge, Box, Button, Callout, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
+import { Card } from '@/app/components/ui/card';
+import { Notice } from '@/app/components/ui/notice';
 import { useTranslation } from 'react-i18next';
+import { EmptyState } from '@/app/components/ui/empty-state';
 import { Fold } from '@/app/components/ui/fold';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -63,26 +68,21 @@ function VersionDetails({ agentKey, version }: { agentKey: string; version: numb
   return (
     <Box mt="1">
       <Button
+        intent="quiet"
+        size="sm"
+        icon={open ? 'expand_less' : 'expand_more'}
         type="button"
-        variant="ghost"
-        color="gray"
-        size="1"
         aria-expanded={open}
         onClick={toggle}
-        // A ghost button's negative margin pulled its hover box and focus ring over the card's edge and the line above.
-        style={{ minHeight: 32, margin: 0 }}
       >
-        <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={16} />
         {t('agentVersions.details')}
       </Button>
       <Fold open={open && load !== null}>
         <Box mt="1" pl="2">
           {load === null ? null : load.state === 'loading' ? (
-            <Text size="1" color="gray">
-              {t('agentVersions.detailsLoading')}
-            </Text>
+            <ListSkeleton variant="text" count={2} statusLabel={t('agentVersions.detailsLoading')} />
           ) : load.state === 'error' ? (
-            <Text size="1" color="red">
+            <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
               {load.message}
             </Text>
           ) : (
@@ -118,39 +118,28 @@ function VersionRow({
   const { t, i18n } = useTranslation();
   const when = formatDateTime(item.publishedAtTimestamp, i18n.language);
   return (
-    <Box
-      role="listitem"
-      data-testid="agent-version-row"
-      data-version={item.version}
-      style={{
-        border: `1px solid ${live ? 'var(--accent-8)' : 'var(--olive-4)'}`,
-        boxShadow: live ? 'inset 3px 0 0 var(--accent-9)' : undefined,
-        borderRadius: 'var(--radius-3)',
-        padding: 'var(--space-2) var(--space-3)',
-        background: 'var(--color-panel-solid)',
-      }}
-    >
+    <Card role="listitem" padding="sm" selected={live} data-testid="agent-version-row" data-version={item.version}>
       <Flex align="center" gap="2" wrap="wrap">
-        <Text size="2" weight="bold">
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('agentVersions.versionLabel', { version: item.version })}
         </Text>
         {live ? (
-          <Badge size="1" color="green" variant="soft">
+          <Badge tone="success">
             {t('agentVersions.live')}
           </Badge>
         ) : null}
         {item.source === 'rollback' && item.rolledBackFrom ? (
-          <Badge size="1" color="blue" variant="soft">
+          <Badge tone="info">
             {t('agentVersions.rolledBackFrom', { version: item.rolledBackFrom })}
           </Badge>
         ) : null}
         {item.source === 'migration' ? (
-          <Badge size="1" color="gray" variant="soft">
+          <Badge>
             {t('agentVersions.beforeVersions')}
           </Badge>
         ) : null}
       </Flex>
-      <Text as="p" size="1" color="gray" mt="1">
+      <Text as="p" size="1" mt="1" style={{ color: 'var(--text-secondary)' }}>
         {item.source === 'migration'
           ? t('agentVersions.migrationMeta', { when })
           : t('agentVersions.publishedMeta', { who, when })}
@@ -163,13 +152,12 @@ function VersionRow({
       <VersionDetails agentKey={agentKey} version={item.version} />
       {canRollBack && !live ? (
         <Flex mt="1">
-          <Button type="button" variant="ghost" size="1" onClick={onRollBack} style={{ minHeight: 32 }}>
-            <MaterialIcon name="history" size={16} />
+          <Button intent="link" size="sm" icon="history" type="button" onClick={onRollBack}>
             {t('agentVersions.rollback')}
           </Button>
         </Flex>
       ) : null}
-    </Box>
+    </Card>
   );
 }
 
@@ -278,51 +266,53 @@ export function AgentVersionsPanel({
       >
         <Flex direction="column" gap="3" p="4" data-testid="agent-versions-panel">
           {outcome ? (
-            <Callout.Root color="green" variant="surface" size="1" role="status" data-testid="agent-rollback-outcome">
-              <Callout.Text>
-                {outcome.result.created
-                  ? t('agentVersions.rolledBack', { from: outcome.from, version: outcome.result.version.version })
-                  : t('agentVersions.rolledBackUnchanged', {
-                      from: outcome.from,
-                      version: outcome.result.version.version,
-                    })}
-                {outcome.discarded ? ` ${t('agentVersions.discarded')}` : ''}
-              </Callout.Text>
-            </Callout.Root>
+            <Notice tone="success" role="status" data-testid="agent-rollback-outcome">
+              {outcome.result.created
+                ? t('agentVersions.rolledBack', { from: outcome.from, version: outcome.result.version.version })
+                : t('agentVersions.rolledBackUnchanged', {
+                    from: outcome.from,
+                    version: outcome.result.version.version,
+                  })}
+              {outcome.discarded ? ` ${t('agentVersions.discarded')}` : ''}
+            </Notice>
           ) : null}
 
           {list && unpublished ? (
-            <Callout.Root color="amber" variant="surface" size="1" data-testid="agent-versions-unpublished">
-              <Flex direction="column" gap="2" align="start">
-                <Callout.Text>{t('agentVersions.unpublishedCallout')}</Callout.Text>
-                {canEdit ? (
-                  <Button type="button" size="1" variant="soft" color="amber" onClick={onRequestPublish} style={{ minHeight: 32 }}>
-                    {next
-                      ? t('agentVersions.publishAs', { version: next })
-                      : t('agentVersions.publish')}
+            <Notice
+              tone="warning"
+              data-testid="agent-versions-unpublished"
+              action={
+                canEdit ? (
+                  <Button intent="secondary" size="sm" type="button" onClick={onRequestPublish}>
+                    {next ? t('agentVersions.publishAs', { version: next }) : t('agentVersions.publish')}
                   </Button>
-                ) : null}
-              </Flex>
-            </Callout.Root>
+                ) : null
+              }
+            >
+              {t('agentVersions.unpublishedCallout')}
+            </Notice>
           ) : null}
 
           {load.state === 'loading' ? (
             <ListSkeleton variant="two-line" count={4} statusLabel={t('agentVersions.loading')} />
           ) : load.state === 'error' ? (
-            <Callout.Root color="red" variant="surface" size="1" role="alert">
-              <Flex direction="column" gap="2" align="start">
-                <Callout.Text>{load.message}</Callout.Text>
-                <Button type="button" size="1" variant="soft" color="gray" onClick={() => void reload()}>
+            <Notice
+              tone="danger"
+              role="alert"
+              action={
+                <Button intent="secondary" size="sm" type="button" onClick={() => void reload()}>
                   {t('agentVersions.retry')}
                 </Button>
-              </Flex>
-            </Callout.Root>
+              }
+            >
+              {load.message}
+            </Notice>
           ) : load.value.versions.length === 0 ? (
-            <Text size="2" color="gray" data-testid="agent-versions-empty">
-              {t('agentVersions.empty')}
-            </Text>
+            <div data-testid="agent-versions-empty">
+              <EmptyState title={t('agentVersions.empty')} />
+            </div>
           ) : (
-            <Flex direction="column" gap="2" role="list" aria-label={t('agentVersions.panelTitle')}>
+            <Flex direction="column" gap="2" role="list" className="enter-fade" aria-label={t('agentVersions.panelTitle')}>
               {load.value.versions.map((item) => (
                 <VersionRow
                   key={item.version}

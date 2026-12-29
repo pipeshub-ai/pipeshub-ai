@@ -2,11 +2,10 @@
 
 import React, { useEffect, useCallback, useState, useMemo, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { Flex, Box, IconButton, VisuallyHidden } from '@radix-ui/themes';
+import { Flex, Box, VisuallyHidden } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
-import { touchTarget } from '@/app/components/ui/responsive';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import {
   ArchivedChatsSidebar,
@@ -225,17 +224,14 @@ function ArchivedChatsPageContent() {
       {(!isMobile || conversationId) && (
       <Flex direction="column" style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
         {isMobile && (
-          <Flex align="center" gap="2" style={{ paddingInline: 'var(--space-3)', height: 48, flexShrink: 0, borderBottom: '1px solid var(--olive-3)' }}>
+          <Flex align="center" gap="2" style={{ paddingInline: 'var(--space-3)', height: 48, flexShrink: 0, borderBottom: '1px solid var(--border-subtle)' }}>
             <SidebarExpandButton placement="inline" />
             <IconButton
-              variant="ghost"
-              color="gray"
+              size="md"
               aria-label={t('common.back')}
+              icon="arrow_back"
               onClick={() => router.replace('/workspace/archived-chats')}
-              style={touchTarget(true)}
-            >
-              <MaterialIcon name="arrow_back" size={20} color="var(--gray-11)" />
-            </IconButton>
+            />
           </Flex>
         )}
       <Box style={{ flex: 1, overflow: 'hidden', position: 'relative' }}>

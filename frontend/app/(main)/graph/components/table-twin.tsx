@@ -1,7 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import { Badge, Button, Card, Flex, Table, Text } from '@radix-ui/themes';
+import { Flex, Table, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
+import { Card } from '@/app/components/ui/card';
 import { useTranslation } from 'react-i18next';
 import { FAMILY_HUE, FAMILIES, familyOf, groupTitleKey, kindWord, linkWord, SIDES } from '../model/families';
 import { groupOfMember, type GraphModel } from '../model/graph-model';
@@ -41,6 +44,25 @@ function linksToCentre(model: GraphModel, centre: NodeId, id: NodeId): { edge: G
     .sort((a, b) => Number(familyOf(b.edge.type) === group?.family) - Number(familyOf(a.edge.type) === group?.family));
 }
 
+/** One link to the centre in words, with the line it is drawn as; a press selects it. */
+function LinkButton({ edge, side, centre, onSelect }: { edge: GraphEdge; side: 'in' | 'out'; centre: string; onSelect?: (edgeId: string) => void }) {
+  const { t } = useTranslation();
+  return (
+    <Button
+      intent="quiet"
+      size="sm"
+      onClick={(event) => {
+        event.stopPropagation();
+        onSelect?.(edge.id);
+      }}
+      style={{ textAlign: 'start', height: 'auto', whiteSpace: 'normal' }}
+    >
+      <span aria-hidden="true" style={{ width: 14, flex: 'none', borderTop: `3px ${edge.confidence === 'INFERRED' ? 'dashed' : 'solid'} var(--${FAMILY_HUE[familyOf(edge.type) ?? 'calls']}-10)` }} />
+      {linkWord(t, edge.type, side)} {centre}
+    </Button>
+  );
+}
+
 /**
  * The same nodes as the canvas, with the same actions, usable by keyboard and by a screen
  * reader. It is the accessible path, not a fallback: anything the canvas can do is here,
@@ -62,14 +84,14 @@ export function TableTwin({ model, selection, focus = null, onSelect, onOpen, on
   const tail = (
     <>
       {all.length > shown ? (
-        <Button size="2" variant="soft" onClick={() => setShown((n) => n + TABLE_PAGE)}>
+        <Button intent="accent" onClick={() => setShown((n) => n + TABLE_PAGE)}>
           {t('graph.ui.table.moreRows')}
         </Button>
       ) : null}
       {more.length ? (
         <Flex gap="2" wrap="wrap" mt="2">
           {more.map(([key, g]) => (
-            <Button key={key} size="2" variant="outline" highContrast onClick={() => onShowMore(key)}>
+            <Button intent="secondary" key={key} onClick={() => onShowMore(key)}>
               {t('graph.ui.moreRow')}: {knowledge ? t(`graph.knowledge.group.${g.side}`) : t(groupTitleKey(g.family, g.side))} ({names[g.anchor]}, {g.exact ? fmt(g.total) : t('graph.ui.countAtLeast', { n: fmt(g.total) })})
             </Button>
           ))}
@@ -85,20 +107,15 @@ export function TableTwin({ model, selection, focus = null, onSelect, onOpen, on
           const links = focus && node.id !== focus ? linksToCentre(model, focus, node.id) : [];
           const picked = selection === node.id;
           return (
-            <Card
-              key={node.id}
-              role="listitem"
-              aria-current={picked ? 'true' : undefined}
-              size="1"
-              onClick={() => onSelect(node.id)}
-              style={{ cursor: 'pointer', ...(picked ? { background: 'var(--accent-3)', boxShadow: 'inset 0 0 0 1px var(--accent-8)' } : {}) }}
-            >
-              <Flex direction="column" gap="2">
+            <Card key={node.id} role="listitem" aria-current={picked ? 'true' : undefined} padding="none" interactive selected={picked}>
+              <Flex direction="column" gap="2" p="3" onClick={() => onSelect(node.id)} style={{ cursor: 'pointer' }}>
                 <Flex align="start" justify="between" gap="2">
-                  <Text size="2" weight={picked || focus === node.id ? 'bold' : 'medium'} style={{ overflowWrap: 'anywhere', minWidth: 0 }}>{names[node.id]}</Text>
+                  <button type="button" className="title-link">
+                    <Text size="2" weight="medium" style={{ overflowWrap: 'anywhere' }}>{names[node.id]}</Text>
+                  </button>
                   <Flex gap="1" align="center" style={{ flexShrink: 0 }}>
-                    {focus === node.id ? <Badge color="jade">{t('graph.ui.table.focus')}</Badge> : null}
-                    {kindWord(t, node) ? <Badge color="gray" highContrast>{kindWord(t, node)}</Badge> : null}
+                    {focus === node.id ? <Badge tone="accent">{t('graph.ui.table.focus')}</Badge> : null}
+                    {kindWord(t, node) ? <Badge>{kindWord(t, node)}</Badge> : null}
                   </Flex>
                 </Flex>
                 {node.file ? (
@@ -109,34 +126,18 @@ export function TableTwin({ model, selection, focus = null, onSelect, onOpen, on
                 ) : null}
                 {focus && links.length ? (
                   <Flex direction="column" gap="1" align="start">
-                    {links.map((link) => (
-                      <Button
-                        key={link.edge.id}
-                        size="1"
-                        variant="ghost"
-                        color="gray"
-                        highContrast
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onSelectEdge?.(link.edge.id);
-                        }}
-                        style={{ textAlign: 'start', height: 'auto', margin: 0 }}
-                      >
-                        <span aria-hidden="true" style={{ width: 14, flex: 'none', borderTop: `3px ${link.edge.confidence === 'INFERRED' ? 'dashed' : 'solid'} var(--${FAMILY_HUE[familyOf(link.edge.type) ?? 'calls']}-10)` }} />
-                        {linkWord(t, link.edge.type, link.side)} {names[focus]}
-                      </Button>
-                    ))}
+                    {links.map((link) => <LinkButton key={link.edge.id} {...link} centre={names[focus]} onSelect={onSelectEdge} />)}
                   </Flex>
                 ) : null}
                 {node.id !== focus || !model.expanded[node.id] ? (
                   <Flex gap="2">
                     {node.id !== focus ? (
-                      <Button size="1" variant="soft" highContrast title={t('graph.ui.openHint')} onClick={(event) => { event.stopPropagation(); onOpen(node.id); }}>
+                      <Button intent="accent" size="sm" title={t('graph.ui.openHint')} onClick={(event) => { event.stopPropagation(); onOpen(node.id); }}>
                         {t('graph.ui.open')}
                       </Button>
                     ) : null}
                     {!model.expanded[node.id] ? (
-                      <Button size="1" variant="soft" color="gray" highContrast title={t('graph.ui.expandHint')} onClick={(event) => { event.stopPropagation(); onExpand(node.id); }}>
+                      <Button intent="secondary" size="sm" title={t('graph.ui.expandHint')} onClick={(event) => { event.stopPropagation(); onExpand(node.id); }}>
                         {t('graph.ui.expand')}
                       </Button>
                     ) : null}
@@ -170,14 +171,15 @@ export function TableTwin({ model, selection, focus = null, onSelect, onOpen, on
                 key={node.id}
                 aria-selected={selection === node.id}
                 onClick={() => onSelect(node.id)}
-                style={selection === node.id ? { background: 'var(--accent-3)' } : undefined}
+                className="hover-fill"
+                style={{ cursor: 'pointer', ...(selection === node.id ? { background: 'var(--row-selected)' } : {}) }}
               >
                 {/* A name wraps instead of stretching the column, so on a phone the relationship beside it is in view; the rest scrolls. */}
                 <Table.RowHeaderCell style={{ maxWidth: 'min(40vw, 320px)', overflowWrap: 'anywhere' }}>
                   <Flex direction="column" gap="1">
                     <Flex gap="2" align="center" wrap="wrap">
                       <Text weight={selection === node.id || focus === node.id ? 'bold' : 'regular'}>{names[node.id]}</Text>
-                      {focus === node.id ? <Badge color="jade">{t('graph.ui.table.focus')}</Badge> : null}
+                      {focus === node.id ? <Badge tone="accent">{t('graph.ui.table.focus')}</Badge> : null}
                     </Flex>
                     {node.file ? (
                       <Text size="1" color="gray" style={{ fontFamily: 'var(--code-font-family)', overflowWrap: 'anywhere' }}>
@@ -190,36 +192,20 @@ export function TableTwin({ model, selection, focus = null, onSelect, onOpen, on
                 <Table.Cell style={{ minWidth: 120 }}>
                   {focus && links.length ? (
                     <Flex direction="column" gap="2" align="start">
-                      {links.map((link) => (
-                        <Button
-                          key={link.edge.id}
-                          size="1"
-                          variant="ghost"
-                          color="gray"
-                          highContrast
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onSelectEdge?.(link.edge.id);
-                          }}
-                          style={{ textAlign: 'start', height: 'auto' }}
-                        >
-                          <span aria-hidden="true" style={{ width: 14, flex: 'none', borderTop: `3px ${link.edge.confidence === 'INFERRED' ? 'dashed' : 'solid'} var(--${FAMILY_HUE[familyOf(link.edge.type) ?? 'calls']}-10)` }} />
-                          {linkWord(t, link.edge.type, link.side)} {names[focus]}
-                        </Button>
-                      ))}
+                      {links.map((link) => <LinkButton key={link.edge.id} {...link} centre={names[focus]} onSelect={onSelectEdge} />)}
                     </Flex>
                   ) : null}
                 </Table.Cell>
-                <Table.Cell>{kindWord(t, node) ? <Badge color="gray" highContrast>{kindWord(t, node)}</Badge> : null}</Table.Cell>
+                <Table.Cell>{kindWord(t, node) ? <Badge>{kindWord(t, node)}</Badge> : null}</Table.Cell>
                 <Table.Cell>
                   <Flex gap="2" wrap="wrap">
                     {node.id !== focus ? (
-                      <Button size="1" variant="soft" highContrast title={t('graph.ui.openHint')} onClick={() => onOpen(node.id)}>
+                      <Button intent="accent" size="sm" title={t('graph.ui.openHint')} onClick={() => onOpen(node.id)}>
                         {t('graph.ui.open')}
                       </Button>
                     ) : null}
                     {!model.expanded[node.id] ? (
-                      <Button size="1" variant="soft" highContrast title={t('graph.ui.expandHint')} onClick={() => onExpand(node.id)}>
+                      <Button intent="secondary" size="sm" title={t('graph.ui.expandHint')} onClick={() => onExpand(node.id)}>
                         {t('graph.ui.expand')}
                       </Button>
                     ) : null}

@@ -75,7 +75,7 @@ describe('non-text contrast in light (WCAG 1.4.11)', () => {
 
   it('NONTEXT-3: the old frosted dialog over its scrim was grey; the opaque surface keeps gray-11 lines at full contrast', () => {
     const scrimmed = over(lightGlobal('frost-scrim'), WHITE);
-    const frosted = over(lightGlobal('frost-bg-strong'), scrimmed);
+    const frosted = over('rgba(255, 255, 255, 0.7)', scrimmed);
     const solid = WHITE;
     const text = (bg: RGB) => contrast(over(gray('11').light, bg), bg);
     expect(text(frosted)).toBeLessThan(text(solid) - 1);
@@ -88,7 +88,7 @@ describe('non-text contrast in light (WCAG 1.4.11)', () => {
 
   it('NONTEXT-4: the bottom sheet is opaque over its 60% black scrim, where frost had read grey', () => {
     const scrimmed = over('rgba(0, 0, 0, 0.6)', WHITE);
-    const frosted = over(lightGlobal('frost-bg'), scrimmed);
+    const frosted = over('rgba(255, 255, 255, 0.62)', scrimmed);
     expect(contrast(over(gray('11').light, frosted), frosted)).toBeLessThan(4.5);
     expect(SHEET).toContain("backgroundColor: 'var(--color-panel-solid)'");
     expect(SHEET).not.toMatch(/frost-bg|frost-filter/);

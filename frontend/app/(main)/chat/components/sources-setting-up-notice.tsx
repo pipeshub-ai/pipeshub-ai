@@ -1,9 +1,8 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Callout, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Notice } from '@/app/components/ui/notice';
 import { ConnectorsApi } from '@/app/(main)/workspace/connectors/api';
 import type { Connector } from '@/app/(main)/workspace/connectors/types';
 
@@ -52,13 +51,8 @@ export function SourcesSettingUpNotice({ style }: { style?: React.CSSProperties 
 
   if (!names.length) return null;
   return (
-    <Callout.Root color="gray" variant="surface" size="1" style={{ width: '100%', ...style }}>
-      <Callout.Icon>
-        <MaterialIcon name="hourglass_top" size={16} />
-      </Callout.Icon>
-      <Text size="2">
-        {t('chat.sourcesSettingUp', { sources: names.join(', ') })}
-      </Text>
-    </Callout.Root>
+    <Notice tone="neutral" icon="hourglass_top" className="enter-fade" style={{ width: '100%', ...style }}>
+      {t('chat.sourcesSettingUp', { sources: names.join(', ') })}
+    </Notice>
   );
 }

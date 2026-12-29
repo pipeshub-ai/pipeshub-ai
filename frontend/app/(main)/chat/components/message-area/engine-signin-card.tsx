@@ -2,7 +2,9 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 import { isAccountsError } from '@/app/(main)/workspace/ai-accounts/api';
@@ -27,7 +29,7 @@ type Shown =
 export function OwnPlanChip({ plan }: { plan: string | null }) {
   const { t } = useTranslation();
   return (
-    <Badge color="jade" variant="soft" radius="full" data-testid="own-plan-chip" style={{ alignSelf: 'flex-start' }}>
+    <Badge tone="accent" data-testid="own-plan-chip" style={{ alignSelf: 'flex-start' }}>
       <MaterialIcon name="verified_user" size={14} />
       {plan ? t(`${K}.usingPlanNamed`, { plan: t(planKey(plan)) }) : t(`${K}.usingPlan`)}
     </Badge>
@@ -149,7 +151,7 @@ export function EngineSignInCard({ line, active }: { line: EngineSignInLine; act
           </Text>
         </Flex>
         {shown.kind === 'loading' && (
-          <Text size="2" role="status" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" role="status" style={{ color: 'var(--text-secondary)' }}>
             {t('aiAccounts.common.loading')}
           </Text>
         )}
@@ -157,7 +159,7 @@ export function EngineSignInCard({ line, active }: { line: EngineSignInLine; act
           <>
             <Text size="2">{t(`${K}.body`)}</Text>
             {shown.link ? (
-              <Button asChild variant="soft" style={{ alignSelf: 'flex-start', minHeight: 44 }}>
+              <Button intent="accent" asChild style={{ alignSelf: 'flex-start' }}>
                 <a href={shown.link} target="_blank" rel="noopener noreferrer">
                   {t(`${K}.open`)}
                   <MaterialIcon name="open_in_new" size={14} />
@@ -184,21 +186,21 @@ export function EngineSignInCard({ line, active }: { line: EngineSignInLine; act
                     value={code}
                     onChange={(event) => setCode(event.target.value)}
                     disabled={busy}
-                    style={{ minHeight: 44 }}
+                    className="touch-size"
                   />
                 </Flex>
-                <Button type="submit" disabled={busy || !code.trim()} style={{ minHeight: 44 }}>
+                <Button type="submit" className="touch-size" disabled={busy || !code.trim()}>
                   {busy ? t(`${K}.checking`) : t(`${K}.continue`)}
                 </Button>
               </Flex>
             </form>
-            <Text size="1" style={{ color: 'var(--slate-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {t(`${K}.privacy`)}
             </Text>
           </>
         )}
         {shown.kind === 'ended' && (
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {t(`${K}.ended`)}
           </Text>
         )}
@@ -221,23 +223,21 @@ export function EngineSignInCard({ line, active }: { line: EngineSignInLine; act
         {((shown.kind === 'waiting' && active) || shown.kind === 'failed') && (
           <Flex gap="2" wrap="wrap">
             <Button
+              intent="secondary"
               type="button"
-              variant="soft"
-              color="gray"
+              className="touch-size"
               disabled={busy}
               onClick={() => void cancel(true)}
-              style={{ minHeight: 44 }}
             >
               {t(`${K}.useOrg`)}
             </Button>
             {shown.kind === 'waiting' && active && (
               <Button
+                intent="quiet"
                 type="button"
-                variant="ghost"
-                color="gray"
+                className="touch-size"
                 disabled={busy}
                 onClick={() => void cancel(false)}
-                style={{ minHeight: 44 }}
               >
                 {t('common.cancel')}
               </Button>

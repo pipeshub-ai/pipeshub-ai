@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { workspacePageLinks } from '@/config';
@@ -85,7 +85,7 @@ export function CapabilityBadge({ item }: { item: GrantableItem | undefined }) {
       ) : (
         <Link
           href={badge.href}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 12, color: 'var(--amber-11)' }}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 'var(--font-size-1)', color: 'var(--amber-11)' }}
         >
           {label}
           <MaterialIcon name="arrow_forward" size={14} color="var(--amber-11)" />

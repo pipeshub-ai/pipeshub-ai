@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Checkbox, Flex, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
@@ -198,6 +199,7 @@ export function ExpandArrow({
   return (
     <button
       type="button"
+      className="hover-fill"
       aria-expanded={expanded}
       aria-label={t(expanded ? 'chat.treeCollapse' : 'chat.treeExpand', { name })}
       onClick={(e) => {
@@ -213,9 +215,10 @@ export function ExpandArrow({
         justifyContent: 'center',
         background: 'none',
         border: 'none',
+        borderRadius: 'var(--radius-2)',
         padding: 0,
         cursor: 'pointer',
-        color: 'var(--slate-11)',
+        color: 'var(--text-secondary)',
       }}
     >
       <MaterialIcon name={expanded ? 'expand_more' : 'chevron_right'} size={18} />
@@ -226,22 +229,9 @@ export function ExpandArrow({
 export function LoadMoreLink({ loading, onClick }: { loading: boolean; onClick: () => void }) {
   const { t } = useTranslation();
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={loading}
-      style={{
-        background: 'none',
-        border: 'none',
-        cursor: loading ? 'default' : 'pointer',
-        color: 'var(--olive-11)',
-        fontSize: 12,
-        padding: 0,
-        textAlign: 'left',
-      }}
-    >
+    <Button intent="link" size="sm" type="button" onClick={onClick} disabled={loading}>
       {loading ? t('agentBuilder.loadingMore') : t('agentBuilder.loadMore')}
-    </button>
+    </Button>
   );
 }
 
@@ -372,20 +362,16 @@ export function KnowledgeTreeChildren({
         <Text size="1" style={{ color: 'var(--red-11)' }}>
           {t('chat.treeLoadFailed')}
         </Text>
-        <button
-          type="button"
-          onClick={retry}
-          style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--olive-11)', fontSize: 12 }}
-        >
+        <Button intent="link" size="sm" type="button" onClick={retry}>
           {t('chat.treeRetry')}
-        </button>
+        </Button>
       </Flex>
     );
   }
   if (items.length === 0) {
     return (
       <Flex align="center" style={note}>
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('chat.treeEmpty')}
         </Text>
       </Flex>
@@ -434,7 +420,6 @@ export function KnowledgeTreeRow({
 }: TreeSelectionProps & { node: KnowledgeTreeNode; depth: number }) {
   const [expanded, setExpanded] = useState(false);
   const [everExpanded, setEverExpanded] = useState(false);
-  const [hovered, setHovered] = useState(false);
   const selection = useNodeSelection(node, { filters, onSelectionChange, readOnly });
 
   return (
@@ -442,8 +427,7 @@ export function KnowledgeTreeRow({
       <Flex
         align="center"
         gap="2"
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
+        className="hover-fill"
         onClick={selection.toggle}
         role="presentation"
         style={{
@@ -453,8 +437,7 @@ export function KnowledgeTreeRow({
           height: 'var(--space-6)',
           paddingLeft: `calc(var(--space-3) + ${depth * INDENT_PER_LEVEL_PX}px)`,
           paddingRight: 'var(--space-2)',
-          borderRadius: 'var(--radius-1)',
-          backgroundColor: hovered ? 'var(--fill-muted)' : 'transparent',
+          borderRadius: 'var(--radius-2)',
           cursor: selection.locked ? 'default' : 'pointer',
         }}
       >
@@ -493,7 +476,7 @@ export function KnowledgeTreeRow({
           {node.name}
         </Text>
         {node.subtitle ? (
-          <Text size="1" truncate title={node.subtitle} style={{ color: 'var(--slate-11)', minWidth: 0 }}>
+          <Text size="1" truncate title={node.subtitle} style={{ color: 'var(--text-secondary)', minWidth: 0 }}>
             {node.subtitle}
           </Text>
         ) : null}
@@ -911,7 +894,7 @@ export function KnowledgeTreeGroup({
           {title}
         </Text>
         {meta ? (
-          <Text size="1" style={{ color: 'var(--slate-11)', flexShrink: 0 }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
             {meta}
           </Text>
         ) : null}
@@ -1104,7 +1087,7 @@ export function KnowledgeSearchResults({
   if (status === 'short') {
     return (
       <Flex align="center" style={note} role="status">
-        <Text size="1" style={{ color: 'var(--neutral-a11)' }}>
+        <Text size="1" style={{ color: 'var(--text-tertiary)' }}>
           {t('chat.nodeSearchTooShort', { defaultValue: 'Type at least 2 characters' })}
         </Text>
       </Flex>
@@ -1127,7 +1110,7 @@ export function KnowledgeSearchResults({
   if (shown.length === 0) {
     return emptyText ? (
       <Flex align="center" justify="center" style={{ padding: 'var(--space-4)' }}>
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
+        <Text size="2" style={{ color: 'var(--text-secondary)' }}>
           {emptyText}
         </Text>
       </Flex>
@@ -1137,7 +1120,7 @@ export function KnowledgeSearchResults({
   return (
     <Flex direction="column" gap="1" style={{ width: '100%', minWidth: 0 }}>
       <Flex align="center" style={{ height: 28, paddingLeft: 'var(--space-1)' }}>
-        <Text size="1" style={{ color: 'var(--olive-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('chat.treeSearchMatches')}
         </Text>
       </Flex>

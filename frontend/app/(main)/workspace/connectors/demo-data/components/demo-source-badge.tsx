@@ -1,7 +1,8 @@
 'use client';
 
 import type React from 'react';
-import { Badge, Tooltip } from '@radix-ui/themes';
+import { Tooltip } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 import { useIsDemoSource } from '../use-demo-data';
 
@@ -27,7 +28,7 @@ export function DemoSourceBadge({ connectorId, style }: DemoSourceBadgeProps) {
 
   return (
     <Tooltip content={t('demoData.badge.tooltip')}>
-      <Badge size="1" variant="soft" color="orange" style={{ flexShrink: 0, ...style }}>
+      <Badge tone="warning" style={{ flexShrink: 0, ...style }}>
         {t('demoData.badge.label')}
       </Badge>
     </Tooltip>

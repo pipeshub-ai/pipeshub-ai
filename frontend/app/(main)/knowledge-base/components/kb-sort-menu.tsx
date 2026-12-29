@@ -1,6 +1,7 @@
 'use client';
 
-import { Button, DropdownMenu, Text } from '@radix-ui/themes';
+import { DropdownMenu } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -42,32 +43,13 @@ export function KbSortMenu({
     <DropdownMenu.Root>
       <DropdownMenu.Trigger>
         <Button
-          className="touch-hit"
-          variant="outline"
-          size="1"
-          radius="medium"
-          color="gray"
+          intent="secondary"
+          size="sm"
+          icon={value.order === 'asc' ? 'arrow_upward' : 'arrow_downward'}
+          iconEnd="expand_more"
           aria-label={label}
-          style={{
-            height: 28,
-            padding: '0 6px 0 10px',
-            gap: 6,
-            cursor: 'pointer',
-            borderRadius: 'var(--radius-2)',
-            border: '1px solid var(--olive-4)',
-            boxShadow: 'none',
-            flexShrink: 0,
-          }}
         >
-          <MaterialIcon
-            name={value.order === 'asc' ? 'arrow_upward' : 'arrow_downward'}
-            size={14}
-            color="var(--neutral-11)"
-          />
-          <Text size="1" style={{ fontWeight: 400, lineHeight: '18px', color: 'var(--neutral-11)', whiteSpace: 'nowrap' }}>
-            {label}
-          </Text>
-          <MaterialIcon name="expand_more" size={14} color="var(--neutral-11)" />
+          {label}
         </Button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Content size="1" align="start" sideOffset={4} style={{ minWidth: 178 }}>
@@ -90,11 +72,11 @@ export function KbSortMenu({
           }
         >
           <DropdownMenu.RadioItem value="asc" style={itemStyle}>
-            <MaterialIcon name="arrow_upward" size={14} color="var(--slate-11)" />
+            <MaterialIcon name="arrow_upward" size={14} color="var(--text-secondary)" />
             {t('filter.sortAscending')}
           </DropdownMenu.RadioItem>
           <DropdownMenu.RadioItem value="desc" style={itemStyle}>
-            <MaterialIcon name="arrow_downward" size={14} color="var(--slate-11)" />
+            <MaterialIcon name="arrow_downward" size={14} color="var(--text-secondary)" />
             {t('filter.sortDescending')}
           </DropdownMenu.RadioItem>
         </DropdownMenu.RadioGroup>

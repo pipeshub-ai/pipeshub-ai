@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useCallback, useRef } from 'react';
-import { Box, Button } from '@radix-ui/themes';
+import { Box } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { MobileBottomSheet } from '@/app/components/ui/mobile-bottom-sheet';
@@ -84,12 +85,12 @@ export function ViewActivityButton({
     // A small chip in the app's accent green, so it reads on the steps' header in both themes; a tint of the accent
     // on hover and while open, its text one step darker there to keep AA contrast (`.view-activity-chip`).
     <Button
+      intent={shown ? 'accent' : 'link'}
+      size="sm"
       id={viewActivityId(run.runId)}
       data-testid="view-activity"
       className="view-activity-chip"
-      variant={shown ? 'soft' : 'ghost'}
-      size="1"
-      style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+      style={{ whiteSpace: 'nowrap' }}
       aria-expanded={shown}
       aria-controls={ACTIVITY_PANEL_ID}
       onClick={() => {
@@ -150,9 +151,9 @@ export function ActivityPanelHost({ run, isMobile, open = true }: { run: PanelRu
         display: 'flex',
         width: wide ? WIDE_PANE_WIDTH : PANE_WIDTH,
         flexShrink: 0,
-        transition: 'width 0.2s ease',
+        transition: 'width var(--motion-control) var(--motion-ease)',
         height: '100%',
-        borderLeft: '1px solid var(--olive-3)',
+        borderLeft: '1px solid var(--border-subtle)',
         backgroundColor: 'var(--color-panel-solid)',
       }}
     >

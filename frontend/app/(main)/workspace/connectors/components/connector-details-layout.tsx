@@ -2,22 +2,22 @@
 
 import { InstanceCardsSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { useCallback, useState } from 'react';
-import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
-import { Flex, Heading, Text, Button, Box } from '@radix-ui/themes';
+import { Flex, Heading, Text, Box } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { EmptyState } from '@/app/components/ui/empty-state';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { IconTile } from '@/app/components/ui/icon-tile';
 import { ConnectorIcon, MaterialIcon } from '@/app/components/ui';
 import { PermissionLockIcon } from '@/config';
+import { ConnectorInfoNotice } from './connector-info-notice';
 import { InstanceCard } from './instance-card';
 import type { Connector, ConnectorInstance, ConnectorConfig, ConnectorScope } from '../types';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { getConnectorInfoText, getConnectorDocumentationUrl } from '../utils/connector-metadata';
-import {
-  getPersonalConnectorRedirectType,
-  personalConnectorHref,
-} from '../utils/admin-access-helpers';
-import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
-import { pagePaddingX } from '@/app/components/ui/responsive';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { getPersonalConnectorRedirectType } from '../utils/admin-access-helpers';
+import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+
 
 // ========================================
 // Props
@@ -81,7 +81,6 @@ export function ConnectorDetailsLayout({
   onRefreshInstance,
   renderInstanceActions,
 }: ConnectorDetailsLayoutProps) {
-  const isMobile = useIsBelowDesktop();
   const { t } = useTranslation();
   const connectorName = connector?.name ?? '';
   const connectorInfoText = getConnectorInfoText(connector);
@@ -133,238 +132,125 @@ export function ConnectorDetailsLayout({
     [onRefreshInstance, refreshingCardIds, t]
   );
 
-  const refreshAllBusy = isRefreshingAll;
-
   return (
-    <Flex
-      direction="column"
-      gap="5"
-      style={{
-        width: '100%',
-        height: '100%',
-        paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP,
-        paddingBottom: 64,
-        paddingInline: pagePaddingX(100),
-        overflowY: 'auto',
-      }}
-    >
-      {/* ── Breadcrumb ── */}
-      <Flex align="center" gap="2">
-        <button
-          type="button"
-          onClick={onBack}
-          style={{
-            appearance: 'none',
-            margin: 0,
-            padding: 0,
-            border: 'none',
-            background: 'none',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 4,
-          }}
-        >
-          <MaterialIcon name="arrow_back" size={16} color="var(--gray-11)" />
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
-            {scopeLabel}
-          </Text>
-        </button>
-        <MaterialIcon name="chevron_right" size={14} color="var(--gray-11)" />
-        <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
-          {connectorName}
-        </Text>
-      </Flex>
-
-      {/* ── Header: icon + name + actions ── */}
-      <Flex justify="between" align="start" wrap="wrap" gap="4" style={{ width: '100%' }}>
-        <Flex align="center" gap="4">
-          <ConnectorTypeIcon connector={connector} />
-          <Flex direction="column" gap="1">
-            <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
-              {connectorName}
-            </Heading>
-            <Text size="2" style={{ color: 'var(--gray-11)' }}>
-              {connector?.appDescription}
-            </Text>
-          </Flex>
-        </Flex>
-
-        <Flex align="center" gap="2">
-          {onRefreshAll && instances.length > 0 ? (
-            <Button
-              type="button"
-              variant="outline"
-              color="gray"
-              size="2"
-              disabled={refreshAllBusy || isLoading}
-              onClick={() => void handleRefreshAllClick()}
-              style={{
-                cursor: refreshAllBusy ? 'wait' : 'pointer',
-                gap: 'var(--space-1)',
-              }}
-            >
-              <span
-                style={{
-                  display: 'inline-flex',
-                  animation: refreshAllBusy ? 'spin 0.8s linear infinite' : undefined,
-                }}
-              >
-                <MaterialIcon name="refresh" size={16} color="var(--gray-11)" />
-              </span>
-              {t('workspace.connectors.refreshAllInstances')}
-            </Button>
-          ) : null}
-          {onOpenDocs && (
-            <button
-              type="button"
-              aria-label={t('workspace.actions.documentation')}
-              onClick={onOpenDocs}
-              style={{
-                appearance: 'none',
-                margin: 0,
-                padding: 8,
-                border: '1px solid var(--gray-a4)',
-                borderRadius: 'var(--radius-2)',
-                backgroundColor: 'transparent',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <MaterialIcon name="open_in_new" size={16} color="var(--gray-11)" />
-            </button>
-          )}
+    <SettingsPageContainer>
+      <Flex direction="column" gap="5">
+        <Flex align="center" gap="2" style={{ minWidth: 0 }}>
           <Button
-            variant="solid"
-            size="2"
-            onClick={() => {
-              if (createPermissionDenied) return;
-              onAddInstance();
-            }}
-            style={{ cursor: createPermissionDenied ? 'not-allowed' : 'pointer' }}
+            type="button"
+            intent="quiet"
+            size="sm"
+            icon="arrow_back"
+            onClick={onBack}
+            style={{ flexShrink: 0, marginLeft: 'calc(-1 * var(--space-2))' }}
           >
-            <MaterialIcon name="add" size={16} color="white" />
-            {t('workspace.connectors.addInstance')}
-            {createPermissionDenied && <PermissionLockIcon />}
+            {scopeLabel}
           </Button>
-        </Flex>
-      </Flex>
-
-      {connectorInfoText ? (
-        <Box
-          style={{
-            padding: 'var(--space-4)',
-            borderRadius: 'var(--radius-3)',
-            border: '1px solid var(--accent-a6)',
-            backgroundColor: 'var(--accent-a2)',
-          }}
-        >
-          <Flex align="start" gap="3">
-            <MaterialIcon name="info" size={20} color="var(--accent-11)" style={{ flexShrink: 0 }} />
-            <Text
-              size="2"
-              style={{
-                color: 'var(--gray-12)',
-                lineHeight: 1.6,
-                whiteSpace: 'pre-wrap',
-              }}
-            >
-              {connectorInfoText}
-              {emailVisibilityDocUrl && (
-                <>
-                  {'\n\n'}
-                  <a
-                    href={emailVisibilityDocUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{
-                      color: 'var(--accent-11)',
-                      textDecoration: 'underline',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {t('workspace.connectors.emailVisibilityDocLink')}
-                  </a>
-                </>
-              )}
-              {personalConnectorType && (
-                <>
-                  {'\n\n'}
-                  <Link
-                    href={personalConnectorHref(personalConnectorType)}
-                    style={{
-                      color: 'var(--accent-11)',
-                      textDecoration: 'underline',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {t('workspace.connectors.personalConnectorLink', { name: personalConnectorType })}
-                  </Link>
-                </>
-              )}
-            </Text>
-          </Flex>
-        </Box>
-      ) : null}
-
-      {/* ── Instance list ── */}
-      {isLoading ? (
-        <InstanceCardsSkeleton label={t('workspace.connectors.loadingInstances')} />
-      ) : instances.length === 0 ? (
-        <Flex
-          direction="column"
-          align="center"
-          justify="center"
-          gap="2"
-          style={{ paddingTop: 80 }}
-        >
-          <MaterialIcon name="hub" size={48} color="var(--gray-11)" />
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
-            {t('workspace.connectors.noInstances')}
+          <MaterialIcon name="chevron_right" size={14} color="var(--text-secondary)" />
+          <Text size="2" weight="medium" truncate style={{ color: 'var(--text-primary)' }}>
+            {connectorName}
           </Text>
         </Flex>
-      ) : (
-        // Two cards per row once there is room for both; one on narrow screens.
-        <Box
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 480px), 1fr))',
-            gap: 'var(--space-4)',
-          }}
-        >
-          {instances.map((instance) => (
-            <InstanceCard
-              // Keyed by id alone: turning sync on also authenticates the instance, and a
-              // rebuilt card drops the keyboard focus its switch had.
-              key={instance._key}
-              instance={instance}
-              config={instance._key ? instanceConfigs?.[instance._key] : undefined}
-              onManage={onManageInstance}
-              onToggleSyncActive={onToggleSyncActive}
-              onChevronClick={onInstanceChevron}
-              isRefreshing={instance._key ? refreshingCardIds.has(instance._key) : false}
-              onRefresh={
-                onRefreshInstance && instance._key
-                  ? () => void handleRefreshCardClick(instance)
-                  : undefined
-              }
-              renderExtraActions={renderInstanceActions}
-            />
-          ))}
-        </Box>
-      )}
-    </Flex>
+
+        <Flex justify="between" align="start" wrap="wrap" gap="4" style={{ width: '100%' }}>
+          <Flex align="start" gap="3" style={{ flex: '1 1 320px', minWidth: 0 }}>
+            {connector && (
+              <IconTile size="lg">
+                <ConnectorIcon type={connector.type} size={24} />
+              </IconTile>
+            )}
+            <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
+              <Heading size="5" weight="medium" style={{ color: 'var(--text-primary)' }}>
+                {connectorName}
+              </Heading>
+              <Text size="2" style={{ color: 'var(--text-secondary)', maxWidth: '72ch' }}>
+                {connector?.appDescription}
+              </Text>
+            </Flex>
+          </Flex>
+
+          <Flex align="center" gap="2" wrap="wrap">
+            {onOpenDocs && (
+              <IconButton
+                type="button"
+                intent="secondary"
+                size="md"
+                icon="open_in_new"
+                tooltip
+                aria-label={t('workspace.actions.documentation')}
+                onClick={onOpenDocs}
+              />
+            )}
+            {onRefreshAll && instances.length > 0 ? (
+              <Button
+                intent="secondary"
+                type="button"
+                icon="refresh"
+                disabled={isLoading}
+                loading={isRefreshingAll}
+                onClick={() => void handleRefreshAllClick()}
+              >
+                {t('workspace.connectors.refreshAllInstances')}
+              </Button>
+            ) : null}
+            <Button
+              icon="add"
+              onClick={() => {
+                if (createPermissionDenied) return;
+                onAddInstance();
+              }}
+            >
+              {t('workspace.connectors.addInstance')}
+              {createPermissionDenied && <PermissionLockIcon />}
+            </Button>
+          </Flex>
+        </Flex>
+
+        {connectorInfoText ? (
+          <ConnectorInfoNotice
+            text={connectorInfoText}
+            emailVisibilityDocUrl={emailVisibilityDocUrl}
+            personalConnectorType={personalConnectorType}
+          />
+        ) : null}
+
+        {/* ── Instance list ── */}
+        {isLoading ? (
+          <InstanceCardsSkeleton label={t('workspace.connectors.loadingInstances')} />
+        ) : instances.length === 0 ? (
+          <EmptyState icon={<MaterialIcon name="hub" size={40} color="var(--text-tertiary)" />} title={t('workspace.connectors.noInstances')} />
+        ) : (
+          // Two cards per row once there is room for both; one on narrow screens.
+          <Box
+            className="stagger"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 480px), 1fr))',
+              gap: 'var(--space-4)',
+            }}
+          >
+            {instances.map((instance) => (
+              <InstanceCard
+                // Keyed by id alone: turning sync on also authenticates the instance, and a
+                // rebuilt card drops the keyboard focus its switch had.
+                key={instance._key}
+                instance={instance}
+                config={instance._key ? instanceConfigs?.[instance._key] : undefined}
+                onManage={onManageInstance}
+                onToggleSyncActive={onToggleSyncActive}
+                onChevronClick={onInstanceChevron}
+                isRefreshing={instance._key ? refreshingCardIds.has(instance._key) : false}
+                onRefresh={
+                  onRefreshInstance && instance._key
+                    ? () => void handleRefreshCardClick(instance)
+                    : undefined
+                }
+                renderExtraActions={renderInstanceActions}
+              />
+            ))}
+          </Box>
+        )}
+      </Flex>
+    </SettingsPageContainer>
   );
-}
-
-// ========================================
-// ConnectorTypeIcon
-// ========================================
-
-function ConnectorTypeIcon({ connector }: { connector: Connector | null }) {
-  if (!connector) return null;
-
-  return <ConnectorIcon type={connector.type} size={48} />;
 }

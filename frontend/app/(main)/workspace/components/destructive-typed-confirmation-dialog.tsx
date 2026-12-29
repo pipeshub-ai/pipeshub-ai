@@ -2,8 +2,9 @@
 
 import React, { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Dialog, Flex, Text, TextField, Button, VisuallyHidden } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Flex, Text, TextField } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 
@@ -33,8 +34,6 @@ export interface DestructiveTypedConfirmationDialogProps {
   confirmIcon?: string;
   /** On a phone, open as a bottom sheet with full-width buttons. */
   phoneSheet?: boolean;
-  /** Wider content (two columns of what is erased and kept). */
-  maxWidth?: string;
   /** Shown under the box while what is typed is not the keyword; a generic line when omitted. */
   mismatchHint?: string;
 }
@@ -55,7 +54,6 @@ export function DestructiveTypedConfirmationDialog({
   headingIcon,
   confirmIcon,
   phoneSheet = false,
-  maxWidth = '37.5rem',
   mismatchHint,
 }: DestructiveTypedConfirmationDialogProps) {
   const { t } = useTranslation();
@@ -77,130 +75,102 @@ export function DestructiveTypedConfirmationDialog({
   };
 
   return (
-    <Dialog.Root
+    <AppDialog
       open={open}
-      onOpenChange={(v) => {
-        if (!isLoading) onOpenChange(v);
-      }}
-    >
-      <Dialog.Content
-        container={container ?? undefined}
-        style={{
-          maxWidth: sheet ? '100vw' : maxWidth,
-          padding: 'var(--space-5) 0',
-          borderRadius: sheet ? 'var(--radius-5) var(--radius-5) 0 0' : 'var(--radius-5)',
-          ...(sheet
-            ? {
-                position: 'fixed',
-                left: 0,
-                right: 0,
-                bottom: 0,
-                width: '100vw',
-                maxHeight: '92dvh',
-                overflowY: 'auto',
-                margin: 0,
-              }
-            : {}),
-          border: '1px solid var(--border-subtle)',
-          boxShadow: 'var(--shadow-6)',
-          ...(sheet ? {} : { overflow: 'hidden' }),
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <VisuallyHidden>
-          <Dialog.Title>{heading}</Dialog.Title>
-        </VisuallyHidden>
-
-        <Flex direction="column" gap="4">
-          <Flex
-            direction="column"
-            gap="3"
-            style={{ padding: '0 var(--space-5)' }}
+      onOpenChange={onOpenChange}
+      busy={isLoading}
+      container={container ?? undefined}
+      onClick={(e) => e.stopPropagation()}
+      title={
+        headingIcon ? (
+          <Flex as="span" align="center" gap="2">
+            <MaterialIcon name={headingIcon} size={20} color="var(--red-11)" />
+            {heading}
+          </Flex>
+        ) : (
+          heading
+        )
+      }
+      style={
+        sheet
+          ? {
+              position: 'fixed',
+              insetInline: 0,
+              bottom: 0,
+              width: '100vw',
+              maxWidth: '100vw',
+              maxHeight: '92dvh',
+              margin: 0,
+              borderRadius: 'var(--radius-5) var(--radius-5) 0 0',
+            }
+          : undefined
+      }
+      footer={
+        <>
+          <Button
+            intent="secondary"
+            size={sheet ? 'lg' : 'md'}
+            onClick={handleCancel}
+            disabled={isLoading}
+            style={sheet ? { width: '100%' } : undefined}
           >
-            <Flex align="center" gap="2">
-              {headingIcon && <MaterialIcon name={headingIcon} size={22} color="var(--red-11)" />}
-              <Text size="5" weight="bold" style={{ color: 'var(--text-primary)' }}>
-                {heading}
+            {cancelLabel}
+          </Button>
+          <Button
+            intent="danger"
+            size={sheet ? 'lg' : 'md'}
+            icon={confirmIcon}
+            onClick={onConfirm}
+            disabled={!matches}
+            loading={isLoading}
+            loadingLabel={confirmLoadingLabel}
+            style={sheet ? { width: '100%', order: -1 } : undefined}
+          >
+            {primaryButtonText}
+          </Button>
+        </>
+      }
+    >
+      <Flex direction="column" gap="4">
+        <Flex direction="column" gap="2">
+          {body}
+        </Flex>
+        <Flex direction="column" gap="2">
+          <Text as="label" htmlFor={`${hintId}-input`} size="2" weight="medium">
+            {confirmInputLabel}
+          </Text>
+          <TextField.Root
+            // The accent focus ring reads as "correct": keep it grey until the text matches.
+            color={matches ? undefined : 'gray'}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            disabled={isLoading || confirmationKeyword.length === 0}
+            autoComplete="off"
+            id={`${hintId}-input`}
+            aria-invalid={mismatch || undefined}
+            aria-describedby={mismatch ? hintId : undefined}
+            data-state={matches ? 'match' : mismatch ? 'mismatch' : 'empty'}
+            data-testid="typed-confirm-input"
+            style={matches ? { boxShadow: 'inset 0 0 0 1px var(--accent-8), 0 0 0 1px var(--accent-8)' } : undefined}
+          >
+            {matches && (
+              <TextField.Slot side="right">
+                <span className="pop-in" style={{ display: 'inline-flex' }}>
+                  <MaterialIcon name="check_circle" size={16} color="var(--accent-11)" />
+                </span>
+              </TextField.Slot>
+            )}
+          </TextField.Root>
+          {mismatch && (
+            <Flex align="center" gap="1" id={hintId} data-testid="typed-confirm-mismatch">
+              <MaterialIcon name="info" size={14} color="var(--text-secondary)" />
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+                {mismatchHint ?? t('dialog.typedConfirmMismatch')}
               </Text>
             </Flex>
-            <Flex direction="column" gap="2">
-              {body}
-            </Flex>
-          </Flex>
-
-          <Flex
-            direction="column"
-            gap="2"
-            style={{ padding: '0 var(--space-5)' }}
-          >
-            <Text as="label" htmlFor={`${hintId}-input`} size="2" style={{ color: 'var(--text-secondary)' }}>
-              {confirmInputLabel}
-            </Text>
-            <TextField.Root
-              size="2"
-              // The accent focus ring reads as "correct": keep it grey until the text matches.
-              color={matches ? undefined : 'gray'}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              disabled={isLoading || confirmationKeyword.length === 0}
-              autoComplete="off"
-              id={`${hintId}-input`}
-              aria-invalid={mismatch || undefined}
-              aria-describedby={mismatch ? hintId : undefined}
-              data-state={matches ? 'match' : mismatch ? 'mismatch' : 'empty'}
-              data-testid="typed-confirm-input"
-              style={
-                matches ? { boxShadow: 'inset 0 0 0 1px var(--accent-8), 0 0 0 1px var(--accent-8)' } : undefined
-              }
-            >
-              {matches && (
-                <TextField.Slot side="right">
-                  <MaterialIcon name="check_circle" size={16} color="var(--accent-11)" />
-                </TextField.Slot>
-              )}
-            </TextField.Root>
-            {mismatch && (
-              <Flex align="center" gap="1" id={hintId} data-testid="typed-confirm-mismatch">
-                <MaterialIcon name="info" size={14} color="var(--slate-11)" />
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                  {mismatchHint ?? t('dialog.typedConfirmMismatch')}
-                </Text>
-              </Flex>
-            )}
-          </Flex>
-
-          <Flex
-            justify="end"
-            gap="2"
-            direction={sheet ? 'column-reverse' : 'row'}
-            style={{ padding: '0 var(--space-5)' }}
-          >
-            <Button
-              variant="outline"
-              color="gray"
-              size={sheet ? '3' : '2'}
-              onClick={handleCancel}
-              disabled={isLoading}
-              style={{ cursor: isLoading ? 'not-allowed' : 'pointer', ...(sheet ? { width: '100%' } : {}) }}
-            >
-              {cancelLabel}
-            </Button>
-            <LoadingButton
-              variant="solid"
-              color="red"
-              size={sheet ? '3' : '2'}
-              onClick={onConfirm}
-              disabled={!matches}
-              loading={isLoading}
-              loadingLabel={confirmLoadingLabel}
-              style={sheet ? { width: '100%' } : undefined}
-            >
-              {confirmIcon && <MaterialIcon name={confirmIcon} size={16} />}
-              {primaryButtonText}
-            </LoadingButton>
-          </Flex>
+          )}
         </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+      </Flex>
+    </AppDialog>
   );
 }

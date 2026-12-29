@@ -1,8 +1,9 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { PreviewError } from '../preview-error';
 import { PreviewLoader } from '../preview-loader';
-import { Box, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex } from '@radix-ui/themes';
 import type { PreviewCitation } from '../types';
 import { sanitizePreviewHtml } from '../sandboxed-html';
 import { SandboxedHtmlFrame } from '../sandboxed-html-frame';
@@ -231,24 +232,9 @@ export function DocxRenderer({ fileUrl, fileName, fileBlob, citations, activeCit
       )}
 
       {error && !isLoading && (
-        <Flex
-          direction="column"
-          align="center"
-          justify="center"
-          gap="3"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            zIndex: 2,
-            backgroundColor: 'var(--color-panel-solid)',
-            padding: 'var(--space-6)',
-          }}
-        >
-          <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-11)' }}>
-            error_outline
-          </span>
-          <Text size="3" weight="medium" color="red">{error}</Text>
-        </Flex>
+        <Box style={{ position: 'absolute', inset: 0, zIndex: 2, backgroundColor: 'var(--color-panel-solid)' }}>
+          <PreviewError title={error} />
+        </Box>
       )}
     </Box>
   );

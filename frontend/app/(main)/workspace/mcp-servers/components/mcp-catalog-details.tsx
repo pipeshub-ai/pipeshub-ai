@@ -2,7 +2,9 @@
 
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Callout, Flex, Link, Text } from '@radix-ui/themes';
+import { Flex, Link, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Notice } from '@/app/components/ui/notice';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { WorkspaceRightPanel } from '../../components/workspace-right-panel';
 import { categoryIcon } from '../categories';
@@ -53,9 +55,9 @@ export function McpCatalogDetails({
     <Flex direction="column" gap="2">
       <Text
         size="1"
-        weight="bold"
+        weight="medium"
         style={{
-          color: 'var(--gray-11)',
+          color: 'var(--text-secondary)',
         }}
       >
         {title}
@@ -69,7 +71,7 @@ export function McpCatalogDetails({
       open
       onOpenChange={(open) => !open && onClose()}
       title={template.displayName}
-      icon={<McpServerIcon typeId={template.typeId} name={template.displayName} size={20} color="var(--gray-11)" />}
+      icon={<McpServerIcon typeId={template.typeId} name={template.displayName} size={20} color="var(--text-secondary)" />}
       // Nothing to do here when adding is blocked; the note says who can, and the header closes it.
       hideFooter={Boolean(addBlockedNote)}
       primaryLabel={
@@ -87,21 +89,19 @@ export function McpCatalogDetails({
         <Flex direction="column" gap="2">
           <Flex gap="2" wrap="wrap">
             {template.category && (
-              <Badge color="gray" variant="soft">
-                <MaterialIcon name={categoryIcon(template.category)} size={13} color="currentColor" />
+              <Badge icon={categoryIcon(template.category)}>
                 {t(`workspace.mcpServers.categories.${template.category}`)}
               </Badge>
             )}
             {addedCount > 0 && (
-              <Badge color="green" variant="soft">
-                <MaterialIcon name="check" size={13} color="currentColor" />
+              <Badge tone="success" icon="check">
                 {t('workspace.mcpServers.discover.added', {
                   count: addedCount,
                 })}
               </Badge>
             )}
           </Flex>
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {template.description}
           </Text>
         </Flex>
@@ -115,8 +115,8 @@ export function McpCatalogDetails({
                   <MaterialIcon name="check_circle" size={17} color="var(--accent-11)" />
                   <Text
                     size="2"
-                    weight={cap === template.matchedCapability ? 'bold' : 'regular'}
-                    style={{ color: 'var(--gray-12)' }}
+                    weight={cap === template.matchedCapability ? 'medium' : 'regular'}
+                    style={{ color: 'var(--text-primary)' }}
                   >
                     {cap}
                   </Text>
@@ -129,14 +129,13 @@ export function McpCatalogDetails({
           t('workspace.mcpServers.discover.beforeYouAdd'),
           <Flex direction="column" gap="2">
             <Flex>
-              <Badge color="gray" variant="soft">
-                <MaterialIcon name={template.readOnly ? 'visibility' : 'edit'} size={13} color="currentColor" />
+              <Badge icon={template.readOnly ? 'visibility' : 'edit'}>
                 {template.readOnly
                   ? t('workspace.mcpServers.discover.readOnly')
                   : t('workspace.mcpServers.discover.changesData')}
               </Badge>
             </Flex>
-            <Text size="2" style={{ color: 'var(--gray-11)' }}>
+            <Text size="2" style={{ color: 'var(--text-secondary)' }}>
               {template.readOnly
                 ? t('workspace.mcpServers.discover.readOnlyNote')
                 : t('workspace.mcpServers.discover.changesDataNote')}
@@ -146,16 +145,16 @@ export function McpCatalogDetails({
 
         <Flex direction="column" gap="2">
           <Flex gap="3">
-            <Text size="2" style={{ color: 'var(--gray-11)', width: 120, flexShrink: 0 }}>
+            <Text size="2" style={{ color: 'var(--text-secondary)', width: 120, flexShrink: 0 }}>
               {t('workspace.mcpServers.discover.signIn')}
             </Text>
-            <Text size="2" style={{ color: 'var(--gray-12)', minWidth: 0 }}>
+            <Text size="2" style={{ color: 'var(--text-primary)', minWidth: 0 }}>
               {signIn}
             </Text>
           </Flex>
           {template.documentationUrl && (
             <Flex gap="3">
-              <Text size="2" style={{ color: 'var(--gray-11)', width: 120, flexShrink: 0 }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)', width: 120, flexShrink: 0 }}>
                 {t('workspace.mcpServers.discover.documentation')}
               </Text>
               <Link
@@ -172,14 +171,11 @@ export function McpCatalogDetails({
         </Flex>
 
         {addBlockedNote ? (
-          <Callout.Root color="amber" size="1">
-            <Callout.Icon>
-              <MaterialIcon name="info" size={16} color="currentColor" />
-            </Callout.Icon>
-            <Callout.Text>{addBlockedNote}</Callout.Text>
-          </Callout.Root>
+          <Notice tone="warning">
+            {addBlockedNote}
+          </Notice>
         ) : (
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {isAdmin ? t('workspace.mcpServers.discover.orgNote') : t('workspace.mcpServers.discover.personalNote')}
           </Text>
         )}

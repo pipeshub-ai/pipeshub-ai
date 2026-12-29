@@ -2,9 +2,11 @@
 
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Callout, Dialog, Flex, Link, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Flex, Link, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { CONNECTOR_OAUTH_POST_MESSAGE } from '@/app/(main)/connectors/oauth/connector-oauth-window-messages';
@@ -37,6 +39,7 @@ function TokenDialog({
 }) {
   const { t } = useTranslation();
   const tokenId = useId();
+  const formId = `${tokenId}-form`;
   const [token, setToken] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -65,56 +68,58 @@ function TokenDialog({
 
   const helpUrl = connector ? TOKEN_HELP_URL[connector.type] : undefined;
   return (
-    <Dialog.Root open={connector !== null} onOpenChange={(open) => !open && !busy && onClose()}>
-      <Dialog.Content style={{ maxWidth: '30rem' }} {...{ [CONNECT_DIALOG_ATTR]: '' }}>
-        <Dialog.Title>
-          {t('workspace.connectors.userAccess.connectDialog.title', { name: connector?.name ?? '' })}
-        </Dialog.Title>
-        <Dialog.Description size="2" style={{ color: 'var(--slate-11)' }}>
-          {t('workspace.connectors.userAccess.connectDialog.description', { source: connector?.type ?? '' })}
-        </Dialog.Description>
-        {helpUrl ? (
-          <Box mt="2">
-            <Link href={helpUrl} target="_blank" rel="noopener noreferrer" size="2">
-              {t('workspace.connectors.userAccess.connectDialog.howTo')}
-            </Link>
-          </Box>
-        ) : null}
-        <form onSubmit={(e) => void submit(e)}>
-          <Flex direction="column" gap="2" mt="4">
+    <AppDialog
+      open={connector !== null}
+      onOpenChange={(open) => !open && onClose()}
+      busy={busy}
+      {...{ [CONNECT_DIALOG_ATTR]: '' }}
+      title={t('workspace.connectors.userAccess.connectDialog.title', { name: connector?.name ?? '' })}
+      description={t('workspace.connectors.userAccess.connectDialog.description', { source: connector?.type ?? '' })}
+      footer={
+        <>
+          <Button intent="secondary" type="button" disabled={busy} onClick={onClose}>
+            {t('common.cancel')}
+          </Button>
+          <Button
+            type="submit"
+            form={formId}
+            loading={busy}
+            disabled={!token.trim()}
+            loadingLabel={t('workspace.connectors.userAccess.connectDialog.submitting')}
+          >
+            {t('workspace.connectors.userAccess.connect')}
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={(e) => void submit(e)}>
+        <Flex direction="column" gap="2">
+          <Flex align="center" justify="between" gap="3" wrap="wrap">
             <Text as="label" htmlFor={tokenId} size="2" weight="medium">
               {t('workspace.connectors.userAccess.connectDialog.tokenLabel')}
             </Text>
-            <SecretTextField
-              id={tokenId}
-              size="2"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              disabled={busy}
-              autoFocus
-            />
-            {error ? (
-              <Callout.Root color="red" variant="surface" size="1" role="alert">
-                <Callout.Text>{error}</Callout.Text>
-              </Callout.Root>
+            {helpUrl ? (
+              <Link href={helpUrl} target="_blank" rel="noopener noreferrer" size="2">
+                {t('workspace.connectors.userAccess.connectDialog.howTo')}
+              </Link>
             ) : null}
           </Flex>
-          <Flex justify="end" gap="2" mt="4">
-            <Button type="button" variant="outline" color="gray" disabled={busy} onClick={onClose}>
-              {t('common.cancel')}
-            </Button>
-            <LoadingButton
-              type="submit"
-              loading={busy}
-              disabled={!token.trim()}
-              loadingLabel={t('workspace.connectors.userAccess.connectDialog.submitting')}
-            >
-              {t('workspace.connectors.userAccess.connect')}
-            </LoadingButton>
-          </Flex>
-        </form>
-      </Dialog.Content>
-    </Dialog.Root>
+          <SecretTextField
+            id={tokenId}
+            size="2"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            disabled={busy}
+            autoFocus
+          />
+          {error ? (
+            <Notice tone="danger" role="alert">
+              {error}
+            </Notice>
+          ) : null}
+        </Flex>
+      </form>
+    </AppDialog>
   );
 }
 
@@ -227,22 +232,19 @@ export function ConnectAccountAction({
 
   if (connector.connection && connector.connection.status !== 'revoked') {
     return (
-      <Flex align="center" gap="1" role="status">
-        <MaterialIcon name="check_circle" size={16} color="var(--jade-11)" />
-        <Text size="1" weight="medium" style={{ color: 'var(--jade-11)' }}>
-          {connector.connection.sourceEmail
-            ? t('workspace.connectors.userAccess.connectedAs', { account: connector.connection.sourceEmail })
-            : t('workspace.connectors.userAccess.connected')}
-        </Text>
-      </Flex>
+      <Badge tone="success" dot role="status">
+        {connector.connection.sourceEmail
+          ? t('workspace.connectors.userAccess.connectedAs', { account: connector.connection.sourceEmail })
+          : t('workspace.connectors.userAccess.connected')}
+      </Badge>
     );
   }
 
   const source = connector.type;
   return (
     <Flex direction="column" gap="1" align="start">
-      <LoadingButton
-        size="1"
+      <Button
+        size="sm"
         loading={signingIn}
         loadingLabel={t('workspace.connectors.userAccess.connectDialog.signingIn', { source })}
         onClick={() => void start()}
@@ -250,7 +252,7 @@ export function ConnectAccountAction({
         {connector.connection
           ? t('workspace.connectors.userAccess.reconnect')
           : t('workspace.connectors.userAccess.connect')}
-      </LoadingButton>
+      </Button>
       {error ? (
         <Text size="1" color="red" role="alert">
           {error}

@@ -3,7 +3,9 @@
 import { indexingReasonFor, type IndexingReasonReader } from '../utils/indexing-reason';
 import { useIndexingReasonReader } from '../hooks/use-indexing-reason-reader';
 import React, { useState, useRef, useEffect, useLayoutEffect, type ReactNode } from 'react';
-import { Flex, Box, Text, Checkbox, Button, DropdownMenu, IconButton, Tooltip, VisuallyHidden } from '@radix-ui/themes';
+import { Flex, Box, Text, Checkbox, Tooltip, VisuallyHidden } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { formatSize, formatDate } from '@/lib/utils/formatters';
@@ -26,10 +28,10 @@ import type {
 import { FolderIcon } from '@/app/components/ui';
 import { KbNodeNameIcon } from '../utils/kb-node-name-icon';
 import { EmptyBadge } from './empty-badge';
+import { RenameField, useFocusAfterRename } from './rename-field';
 import { TableSkeleton } from '@/app/components/data-display/table-skeleton';
 import { idsInRange, isPlainRowClick } from '@/app/components/data-display/table-selection';
 import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
-import { rowRevealDelay, rowRevealEndMs } from '../utils/row-reveal';
 import { getIndexStatusIcon } from '@/lib/utils/index-status-icon';
 import { isRateLimitPause } from '@/lib/utils/rate-limit-pause';
 import { isWaitReasonShown, isWaitReasonText } from '@/lib/utils/wait-reason';
@@ -192,7 +194,7 @@ export function getKbItemStatusIcon(item: TableItem, isFolder: boolean): ReactNo
         return <MaterialIcon name={getIndexStatusIcon(item.indexingStatus)} size={16} color="var(--red-11)" />;
       case 'NOT_STARTED':
         return (
-          <MaterialIcon name={getIndexStatusIcon('NOT_STARTED')} size={16} color="var(--slate-11)" />
+          <MaterialIcon name={getIndexStatusIcon('NOT_STARTED')} size={16} color="var(--text-secondary)" />
         );
       case 'QUEUED':
         return (
@@ -200,23 +202,23 @@ export function getKbItemStatusIcon(item: TableItem, isFolder: boolean): ReactNo
         );
       case 'AUTO_INDEX_OFF':
         return (
-          <MaterialIcon name={getIndexStatusIcon('AUTO_INDEX_OFF')} size={16} color="var(--olive-11)" />
+          <MaterialIcon name={getIndexStatusIcon('AUTO_INDEX_OFF')} size={16} color="var(--text-secondary)" />
         );
       case 'EMPTY':
         return (
-          <MaterialIcon name={getIndexStatusIcon('EMPTY')} size={16} color="var(--slate-11)" />
+          <MaterialIcon name={getIndexStatusIcon('EMPTY')} size={16} color="var(--text-secondary)" />
         );
       case 'PAUSED':
-        return <MaterialIcon name="pause_circle" size={16} color="var(--slate-11)" />;
+        return <MaterialIcon name="pause_circle" size={16} color="var(--text-secondary)" />;
       case 'ENABLE_MULTIMODAL_MODELS':
         return <MaterialIcon name="image_not_supported" size={16} color="var(--amber-11)" />;
       case 'SKIPPED':
-        return <MaterialIcon name="skip_next" size={16} color="var(--slate-11)" />;
+        return <MaterialIcon name="skip_next" size={16} color="var(--text-secondary)" />;
       case 'PASSWORD_PROTECTED':
         return <MaterialIcon name={getIndexStatusIcon(item.indexingStatus)} size={16} color="var(--amber-11)" />;
       default:
         // Neutral, not the "Queued" clock: an unknown status is not a queued one.
-        return <MaterialIcon name="help_outline" size={16} color="var(--slate-11)" />;
+        return <MaterialIcon name="help_outline" size={16} color="var(--text-secondary)" />;
     }
   }
 
@@ -311,16 +313,7 @@ const KB_SCROLLBAR_GUTTER = 'var(--table-scrollbar)';
 /** Size and date values stay on one line; a column narrower than its value ends in an ellipsis. */
 const ONE_LINE: React.CSSProperties = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 };
 
-const ACTION_SLOT: React.CSSProperties = { width: 24, display: 'flex', justifyContent: 'center', flexShrink: 0 };
-export const ROW_ACTION_BUTTON: React.CSSProperties = {
-  cursor: 'pointer',
-  width: 24,
-  height: 24,
-  minWidth: 24,
-  padding: 0,
-  borderRadius: 'var(--radius-1)',
-};
-
+const ACTION_SLOT: React.CSSProperties = { width: 'var(--control-sm)', display: 'flex', justifyContent: 'center', flexShrink: 0 };
 // Phones get the 44px touch target; the header row grows with it so the button is not clipped
 const headerHeight = (isMobile: boolean) => (isMobile ? 44 : 36);
 
@@ -377,9 +370,8 @@ export function TableHeaderCell({
         }}
       >
         <Button
-          variant="ghost"
-          size="1"
-          color="gray"
+          intent="quiet"
+          size="sm"
           className="table-sort-button"
           onClick={handleClick}
           style={{
@@ -387,17 +379,14 @@ export function TableHeaderCell({
             minWidth: 0,
             justifyContent: align === 'center' ? 'center' : 'flex-start',
             height: headerHeight(isMobile),
-            // Radix ghost buttons pull out by their padding, which made neighbouring labels touch
-            margin: 0,
             // Radix buttons are content-box; the padding must sit inside the column width
             boxSizing: 'border-box',
             padding: '0 var(--space-2)',
-            cursor: 'pointer',
             backgroundColor: 'transparent',
           }}
         >
           {/* A label longer than the column (some translations) ends in an ellipsis; the sort icon stays */}
-          <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400, ...ONE_LINE }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)', fontWeight: 400, ...ONE_LINE }}>
             {label}
           </Text>
           {/* The ligature name is text; hidden, the button's name is the column label alone.
@@ -407,7 +396,7 @@ export function TableHeaderCell({
             className="table-sort-arrow"
             data-dir={isActive ? sort?.order : 'none'}
           >
-            <MaterialIcon name="arrow_upward" size={14} color={isActive ? 'var(--neutral-12)' : 'var(--neutral-11)'} />
+            <MaterialIcon name="arrow_upward" size={14} color={isActive ? 'var(--text-primary)' : 'var(--text-secondary)'} />
           </span>
         </Button>
       </Flex>
@@ -430,7 +419,7 @@ export function TableHeaderCell({
         padding: '0 var(--space-2)',
       }}
     >
-      <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400, ...ONE_LINE }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)', fontWeight: 400, ...ONE_LINE }}>
         {label}
       </Text>
     </Flex>
@@ -460,7 +449,6 @@ interface TableRowProps {
   onMove?: (item: TableItem) => void;
   onDelete?: (item: TableItem) => void;
   onDownload?: (item: TableItem) => void;
-  revealIndex?: number;
 }
 
 function TableRow({
@@ -484,24 +472,18 @@ function TableRow({
   onMove,
   onDelete,
   onDownload,
-  revealIndex = 0,
 }: TableRowProps) {
   const { t } = useTranslation();
   const hubItem = isKnowledgeHubNode(item) ? item : null;
   const reasonReader = useIndexingReasonReader(hubItem?.uploadedBy, hubItem?.reason);
   const reader = hubItem ? reasonReader : undefined;
   const canHover = useCanHover();
-  const [isHovered, setIsHovered] = useState(false);
   const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const menuExtras = useKbItemMenuExtras(item);
-  const [editValue, setEditValue] = useState('');
   const [isNameTruncated, setIsNameTruncated] = useState(false);
-  const editInputRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLSpanElement>(null);
-  const [inputWidth, setInputWidth] = useState<number | undefined>(undefined);
-  const measureRef = useRef<HTMLSpanElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
 
   // Determine if item is a file (record) for extension preservation
@@ -517,43 +499,7 @@ function TableRow({
     : true;
   const groupPermissions = useCollectionGroupPermissions();
 
-  // Split name into base and extension for files
-  const getNameParts = (name: string) => {
-    if (!isFile) return { baseName: name, extension: '' };
-    const lastDot = name.lastIndexOf('.');
-    if (lastDot <= 0) return { baseName: name, extension: '' };
-    return { baseName: name.substring(0, lastDot), extension: name.substring(lastDot) };
-  };
-
-  // Measure text width using a hidden span
-  const measureTextWidth = (text: string) => {
-    if (measureRef.current) {
-      measureRef.current.textContent = text || ' ';
-      return measureRef.current.offsetWidth;
-    }
-    return undefined;
-  };
-
-  useEffect(() => {
-    if (isEditing && editInputRef.current) {
-      editInputRef.current.focus();
-      editInputRef.current.select();
-      // Measure initial text width
-      const width = measureTextWidth(editValue);
-      if (width !== undefined) {
-        setInputWidth(width + 24); // 12px padding + border buffer
-      }
-    }
-  }, [isEditing]);
-
-  // The rename field is gone once the edit ends: the row takes the focus back, unless it moved elsewhere.
-  const wasEditing = useRef(false);
-  useEffect(() => {
-    if (wasEditing.current && !isEditing && document.activeElement === document.body) {
-      rowRef.current?.focus({ preventScroll: true });
-    }
-    wasEditing.current = isEditing;
-  }, [isEditing]);
+  useFocusAfterRename(rowRef, isEditing);
 
   // Tooltip only when the name is actually cut off.
   useEffect(() => {
@@ -568,38 +514,8 @@ function TableRow({
   }, [item.name, isEditing]);
 
   const startEditing = () => {
-    const { baseName } = getNameParts(item.name);
-    setEditValue(baseName);
     setIsEditing(true);
     setIsMenuOpen(false);
-  };
-
-  const handleRenameSave = async () => {
-    const trimmed = editValue.trim();
-    const { baseName, extension } = getNameParts(item.name);
-    if (!trimmed || trimmed === baseName) {
-      setIsEditing(false);
-      return;
-    }
-    const newName = trimmed + extension;
-    try {
-      await onRename!(item, newName);
-    } catch {
-      // Error toast handled by parent; revert
-    }
-    setIsEditing(false);
-  };
-
-  const handleRenameKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      e.stopPropagation();
-      handleRenameSave();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      setIsEditing(false);
-    }
   };
 
   // Determine if item is a folder/container (all navigable container types)
@@ -638,8 +554,7 @@ function TableRow({
     <Flex
       ref={rowRef}
       data-kb-item={item.id}
-      // kb-table-row: background eases on hover and the focus ring shows for the keyboard only
-      className="kb-row-in kb-table-row table-row"
+      className="hover-row table-row"
       align="center"
       tabIndex={0}
       role="row"
@@ -647,18 +562,9 @@ function TableRow({
       aria-label={item.name}
       style={{
         height: '60px',
-        animationDelay: rowRevealDelay(revealIndex),
-        backgroundColor: isSelected
-          ? 'var(--accent-a3)'
-          : isHovered
-          ? 'var(--olive-2)'
-          : 'var(--olive-1)',
-        borderBottom: '1px solid var(--olive-3)',
-        cursor: 'pointer',
-        backdropFilter: 'var(--frost-filter-subtle)',
+        backgroundColor: isSelected ? 'var(--row-selected)' : undefined,
+        borderBottom: '1px solid var(--border-subtle)',
       }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
       onKeyDown={handleKeyDown}
       onPointerDown={(e) => {
         pointerDownRef.current = { x: e.clientX, y: e.clientY };
@@ -717,48 +623,12 @@ function TableRow({
           isPlaceholder={isKnowledgeHubNode(item) ? item.isPlaceholder : undefined}
         />
         {isEditing ? (
-          <>
-            {/* Hidden span to measure text width */}
-            <span
-              ref={measureRef}
-              style={{
-                position: 'absolute',
-                visibility: 'hidden',
-                whiteSpace: 'pre',
-                font: 'inherit',
-                fontSize: '14px',
-                padding: 'var(--space-1) var(--space-2)',
-              }}
-            />
-            <input
-              ref={editInputRef}
-              value={editValue}
-              onChange={(e) => {
-                setEditValue(e.target.value);
-                const width = measureTextWidth(e.target.value);
-                if (width !== undefined) {
-                  setInputWidth(width + 24);
-                }
-              }}
-              onBlur={handleRenameSave}
-              onKeyDown={handleRenameKeyDown}
-              onClick={(e) => e.stopPropagation()}
-              onDoubleClick={(e) => e.stopPropagation()}
-              style={{
-                font: 'inherit',
-                fontSize: '14px',
-                color: 'var(--slate-12)',
-                backgroundColor: 'var(--slate-1)',
-                border: '1px solid var(--accent-8)',
-                borderRadius: 'var(--radius-1)',
-                padding: 'var(--space-1) var(--space-2)',
-                outline: 'none',
-                width: inputWidth ? `${inputWidth}px` : 'auto',
-                minWidth: '60px',
-                maxWidth: '100%',
-              }}
-            />
-          </>
+          <RenameField
+            name={item.name}
+            keepExtension={isFile}
+            onSave={(name) => onRename!(item, name)}
+            onClose={() => setIsEditing(false)}
+          />
         ) : (
           <Flex direction="column" style={{ minWidth: 0, flex: '0 1 auto' }}>
           <Tooltip
@@ -777,7 +647,7 @@ function TableRow({
                 // Shrinks to fit so the badges that follow sit right after the name.
                 flex: '0 1 auto',
                 minWidth: 0,
-                color: 'var(--neutral-12)',
+                color: 'var(--text-primary)',
                 fontWeight: 500,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -790,7 +660,7 @@ function TableRow({
           </Tooltip>
           {/* Phones drop the Status and Source columns; their text moves under the name. */}
           {isMobile && mobileSubtitle && (
-            <Text size="1" style={{ color: 'var(--neutral-11)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {mobileSubtitle}
             </Text>
           )}
@@ -808,7 +678,7 @@ function TableRow({
         {(() => {
           if (shouldHideIndexingStatusForHubRecord(item)) {
             return (
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 —
               </Text>
             );
@@ -848,7 +718,7 @@ function TableRow({
           {isKnowledgeHubNode(item) && item.nodeType === 'record' && item.author?.name ? (
             <AuthorName name={item.author.name} />
           ) : (
-            <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500 }}>—</Text>
+            <Text size="2" style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>—</Text>
           )}
         </Flex>
       )}
@@ -856,7 +726,7 @@ function TableRow({
       {/* Size — hidden on mobile to keep the row readable */}
       {!hideDetails && (
         <Flex role="cell" align="center" justify="center" style={{ width: kbCol('size'), minWidth: kbColMin('size'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
-          <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500, ...ONE_LINE }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)', fontWeight: 500, ...ONE_LINE }}>
             {isKnowledgeHubNode(item)
               ? formatSize(item.sizeInBytes ?? undefined)
               : formatSize(item.size)
@@ -868,7 +738,7 @@ function TableRow({
       {/* Created — hidden on mobile. Skip when timestamp is 0 (source has no real value). */}
       {!hideDetails && (
         <Flex role="cell" align="center" justify="center" style={{ width: kbCol('created'), minWidth: kbColMin('created'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
-          <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500, ...ONE_LINE }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)', fontWeight: 500, ...ONE_LINE }}>
             {isKnowledgeHubNode(item)
               ? (item.createdAt ? formatDate(item.createdAt) : '—')
               : (item.createdAt ? formatDate(item.createdAt) : '—')
@@ -882,7 +752,7 @@ function TableRow({
         <Flex role="cell" align="center" justify="center" style={{ width: kbCol('updated'), minWidth: kbColMin('updated'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
           {(() => {
             const updated = (
-              <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500, ...ONE_LINE }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)', fontWeight: 500, ...ONE_LINE }}>
                 {item.updatedAt ? formatDate(item.updatedAt) : '—'}
               </Text>
             );
@@ -903,56 +773,40 @@ function TableRow({
       {/* A slot per action the list offers, filled or not, so the icons line up from row to row. */}
       {/* Never shrinks: the row menu stays reachable however the columns are sized */}
       <Box aria-hidden data-kb-fill style={{ flex: KB_FILL_FLEX }} />
-      <Flex role="cell" align="center" justify="center" gap="2" style={{ width: actionsWidth(isMobile, !!onGoToParent), flexShrink: 0, padding: '0 var(--space-2)' }}>
+      <Flex role="cell" align="center" justify="center" style={{ width: actionsWidth(isMobile, !!onGoToParent), flexShrink: 0, gap: 2, padding: '0 var(--space-2)' }}>
         {onPreview && !isMobile && (
           <Box style={ACTION_SLOT}>
             {canPreview && (
-              <Tooltip content={t('kb.rowActions.preview')} side="top" delayDuration={200}>
-                <IconButton
-                  variant="ghost"
-                  size="1"
-                  color="gray"
-                  aria-label={t('kb.rowActions.preview')}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onPreview!(item);
-                  }}
-                  style={ROW_ACTION_BUTTON}
-                >
-                  <MaterialIcon name="visibility" size={16} color="var(--neutral-11)" />
-                </IconButton>
-              </Tooltip>
+              <IconButton
+                icon="visibility"
+                tooltip
+                aria-label={t('kb.rowActions.preview')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPreview!(item);
+                }}
+              />
             )}
           </Box>
         )}
         {onGoToParent && (
           <Box style={ACTION_SLOT}>
             {parentTarget && (
-              <Tooltip
-                content={parentTarget.parent?.name ? t('kb.rowActions.goToNamed', { name: parentTarget.parent.name }) : t('kb.rowActions.goToParent')}
-                side="top"
-                delayDuration={200}
-              >
-                <IconButton
-                  variant="ghost"
-                  size="1"
-                  color="gray"
-                  aria-label={t('kb.rowActions.goToParent')}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onGoToParent!(parentTarget);
-                  }}
-                  style={ROW_ACTION_BUTTON}
-                >
-                  <MaterialIcon name="north_west" size={16} color="var(--neutral-11)" />
-                </IconButton>
-              </Tooltip>
+              <IconButton
+                icon="north_west"
+                tooltip={parentTarget.parent?.name ? t('kb.rowActions.goToNamed', { name: parentTarget.parent.name }) : true}
+                aria-label={t('kb.rowActions.goToParent')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onGoToParent!(parentTarget);
+                }}
+              />
             )}
           </Box>
         )}
-        <Box style={isMobile ? { ...ACTION_SLOT, width: 40 } : ACTION_SLOT}>
+        <Box style={isMobile ? { ...ACTION_SLOT, width: 'var(--control-md)' } : ACTION_SLOT}>
           <ItemActionMenu
-            triggerSize={isMobile ? '3' : '1'}
+            triggerSize={isMobile ? 'md' : 'sm'}
             open={isMenuOpen}
             onOpenChange={setIsMenuOpen}
             triggerLabel={t('kb.rowActions.moreFor', { name: item.name })}
@@ -1022,7 +876,6 @@ interface KbListViewProps {
 }
 
 const SKELETON_ROWS = 18;
-const SKELETON_FADE_MS = 180;
 
 export function KbListView({
   items,
@@ -1056,15 +909,6 @@ export function KbListView({
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const belowDesktop = useIsBelowDesktop();
-  // After a load the skeleton stays under the rows while they land one by one,
-  // so each placeholder is replaced in place instead of the body going blank.
-  const [revealing, setRevealing] = useState(false);
-  const [wasLoading, setWasLoading] = useState(loading);
-  if (wasLoading !== loading) {
-    setWasLoading(loading);
-    setRevealing(wasLoading && !loading);
-  }
-
   // Select-all reads "some" when part of the page is selected; clicking it then selects the whole page.
   const someSelected = !allSelected && items.some((item) => selectedItems.has(item.id));
   // Shift-click on a row's box sets every row from the last clicked box to the clicked row's new state.
@@ -1146,8 +990,8 @@ export function KbListView({
           zIndex: 1,
           // Over the rows' scrollbar gutter, so the header's columns line up with theirs
           paddingRight: KB_SCROLLBAR_GUTTER,
-          borderBottom: '1px solid var(--olive-3)',
-          backgroundColor: 'var(--olive-2)',
+          borderBottom: '1px solid var(--border-subtle)',
+          backgroundColor: 'var(--surface-subtle)',
           backdropFilter: 'var(--frost-filter-subtle)',
           flexShrink: 0,
         }}
@@ -1236,7 +1080,7 @@ export function KbListView({
           {isMobile ? (
             <VisuallyHidden>{t('table.actions')}</VisuallyHidden>
           ) : (
-            <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400 }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)', fontWeight: 400 }}>
               {t('table.actions')}
             </Text>
           )}
@@ -1246,13 +1090,10 @@ export function KbListView({
 
       {/* Table Body */}
       <Box style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-      {(loading || revealing) && (
+      {loading && (
         // Only a picture of rows: the loading state is announced outside the table.
         <Box
           aria-hidden
-          onAnimationEnd={(e) => {
-            if (e.target === e.currentTarget) setRevealing(false);
-          }}
           style={{
             position: 'absolute',
             inset: 0,
@@ -1260,9 +1101,6 @@ export function KbListView({
             right: KB_SCROLLBAR_GUTTER,
             overflow: 'hidden',
             pointerEvents: 'none',
-            animation: loading
-              ? undefined
-              : `kbSkeletonOut ${SKELETON_FADE_MS}ms ease-out ${rowRevealEndMs(items.length)}ms forwards`,
           }}
         >
           <TableSkeleton
@@ -1290,9 +1128,11 @@ export function KbListView({
       <Box
         ref={rowsRef}
         role="rowgroup"
+        // Only as the rows take the skeleton's place: paging and sorting keep this element, so they never replay it.
+        className={loading ? undefined : 'enter-fade'}
         // The slim table scrollbar shows where you are in a long list; its room is kept even when it is not needed
         data-table-scroll-area="list"
-        style={{ position: 'relative', flex: 1, minHeight: 0, overflowY: 'auto', scrollbarGutter: 'stable' }}
+        style={{ position: 'relative', flex: 1, minHeight: 0, overflowY: 'auto', scrollbarGutter: 'stable', backgroundColor: loading ? undefined : 'var(--surface-raised)' }}
         onScroll={(e) => {
           const stuck = e.currentTarget.scrollTop > 0;
           if (stuck !== headStuck) setHeadStuck(stuck);
@@ -1309,10 +1149,9 @@ export function KbListView({
           if (e.shiftKey && (e.target as HTMLElement).closest('[data-table-select]')) e.preventDefault();
         }}
       >
-        {items.map((item, index) => (
+        {items.map((item) => (
           <TableRow
             key={item.id}
-            revealIndex={index}
             item={item}
             isSelected={selectedItems.has(item.id)}
             showSourceColumn={showSourceColumn}

@@ -1,11 +1,12 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Box, Button, Dialog, Flex, IconButton, Text, Tooltip, VisuallyHidden } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Tooltip, VisuallyHidden } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { isProcessedError } from '@/lib/api';
 import { asSentence, describeFailure } from '@/lib/api/error-description';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
@@ -16,9 +17,10 @@ import { areaForPath } from '../areas';
 import { useSupportDialogStore } from '../store';
 import type { SupportAreaKey, SupportContext, SupportDraft, SupportRow } from '../types';
 import { MAIL_DETAILS_SEPARATOR, describeBrowser, newRequestKey } from '../utils';
-import { AreaStep } from './area-step';
+import { AREA_HINT_ID, AreaStep } from './area-step';
 import { DetailsStep, MIN_DESCRIPTION } from './details-step';
-import { EmailAppView, needsEmailApp, SavedView, type FinishedRequest, type MailDraft } from './result-step';
+import { needsEmailApp, SavedView, useEmailApp, type FinishedRequest, type MailDraft } from './result-step';
+import { StepIndicator } from './step-indicator';
 import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 import { appLocale } from '@/lib/utils/app-locale';
 
@@ -43,62 +45,6 @@ function issueLabel(t: TFunction, area: SupportAreaKey): string {
 
 function formatTime(iso: string): string {
   return new Date(iso).toLocaleTimeString(appLocale(), { hour: 'numeric', minute: '2-digit' });
-}
-
-// A state's fill and its text on one line, so the contrast check reads the text against its own fill.
-const STEP_MARK = {
-  current: { border: 'none', background: 'var(--accent-9)', color: 'var(--accent-contrast)' },
-  done: { border: 'none', background: 'var(--accent-a3)', color: 'var(--accent-11)' },
-  todo: { border: '1px solid var(--gray-a7)', background: 'transparent', color: 'var(--slate-11)' },
-} as const;
-
-function StepIndicator({ current }: { current: 1 | 2 }) {
-  const { t } = useTranslation();
-  const steps = [t('support.steps.area'), t('support.steps.details')];
-
-  return (
-    <Flex asChild align="center" gap="2">
-      <ol style={{ margin: 0, padding: 0, listStyle: 'none' }}>
-        {steps.map((label, index) => {
-          const number = index + 1;
-          const isDone = number < current;
-          const isCurrent = number === current;
-          return (
-            <Fragment key={label}>
-              {index > 0 && <li aria-hidden="true" style={{ width: 32, height: 1, background: 'var(--gray-a6)' }} />}
-              <Flex asChild align="center" gap="2">
-                <li aria-current={isCurrent ? 'step' : undefined}>
-                  <Flex
-                    aria-hidden="true"
-                    align="center"
-                    justify="center"
-                    flexShrink="0"
-                    style={{
-                      width: 20,
-                      height: 20,
-                      boxSizing: 'border-box',
-                      borderRadius: '50%',
-                      fontSize: 12,
-                      fontWeight: 700,
-                      ...STEP_MARK[isCurrent ? 'current' : isDone ? 'done' : 'todo'],
-                    }}
-                  >
-                    {isDone ? <MaterialIcon name="check" size={14} /> : number}
-                  </Flex>
-                  <Text
-                    weight={isCurrent ? 'bold' : 'medium'}
-                    style={{ fontSize: 14, lineHeight: '20px', color: isCurrent ? 'var(--slate-12)' : 'var(--slate-11)' }}
-                  >
-                    {label}
-                  </Text>
-                </li>
-              </Flex>
-            </Fragment>
-          );
-        })}
-      </ol>
-    </Flex>
-  );
 }
 
 export function GetSupportDialog() {
@@ -195,6 +141,8 @@ function SupportDialog() {
     ? needsEmailApp(finished)
     : draft.description.trim().length > 0 || draft.files.length > 0;
 
+  const emailApp = useEmailApp(finished && needsEmailApp(finished) ? finished.mail : null, draft.files.length, close);
+
   const buildMail = (reference: string | null): MailDraft => {
     const issue = area ? issueLabel(t, area) : '';
     const workspace = context?.workspaceName ?? '';
@@ -263,111 +211,68 @@ function SupportDialog() {
     if (!next && !submitting) close();
   };
 
-  const header = (title: string, options: { description?: string; step?: 1 | 2 } = {}) => (
-    <Flex direction="column" gap="3" px="5">
-      <Flex justify="between" align="center" gap="3">
-        <Dialog.Title mb="0" style={{ minWidth: 0, color: 'var(--slate-12)' }}>
-          {title}
-        </Dialog.Title>
-        <IconButton variant="ghost" color="gray" aria-label={t('support.close')} onClick={close} disabled={submitting}>
-          <MaterialIcon name="close" size={18} />
-        </IconButton>
-      </Flex>
-      {options.step !== undefined && <StepIndicator current={options.step} />}
-      {options.description && (
-        <Dialog.Description size="2" style={{ color: 'var(--slate-11)', lineHeight: '20px' }}>
-          {options.description}
-        </Dialog.Description>
-      )}
-    </Flex>
-  );
-
   const cancelButton = (
-    <Button variant="outline" color="gray" size="2" onClick={close} disabled={submitting}>
+    <Button intent="secondary" onClick={close} disabled={submitting}>
       {t('support.cancel')}
     </Button>
   );
 
   const primaryButton = (label: string, onClick: () => void) => {
     const button = (
-      <LoadingButton
-        size="2"
+      <Button
         onClick={onClick}
         disabled={blocked !== null}
         loading={submitting}
         loadingLabel={t('support.sending')}
         aria-describedby={blocked ? BLOCKED_REASON_ID : undefined}
         // A disabled button gets no hover events; let the wrapper show the tooltip.
-        style={{ flexGrow: 1, ...(blocked ? { pointerEvents: 'none' } : {}) }}
+        style={blocked ? { flexGrow: 1, pointerEvents: 'none' } : undefined}
       >
         {label}
-      </LoadingButton>
+      </Button>
     );
     return blocked ? (
       <Tooltip content={blocked}>
-        <span style={{ display: 'flex' }}>
-          {button}
-          <VisuallyHidden id={BLOCKED_REASON_ID}>{blocked}</VisuallyHidden>
-        </span>
+        <Flex asChild flexGrow={{ initial: '1', xs: '0' }}>
+          <span>
+            {button}
+            <VisuallyHidden id={BLOCKED_REASON_ID}>{blocked}</VisuallyHidden>
+          </span>
+        </Flex>
       </Tooltip>
     ) : (
       button
     );
   };
 
+  let title = t('support.title');
+  let description: ReactNode;
   let body: ReactNode;
-  let footerStart: ReactNode = null;
-  let footerEnd: ReactNode = null;
-  let described = true;
+  let footer: ReactNode = cancelButton;
+  let isAreaStep = false;
+  const saved = finished?.kind === 'saved' && !needsEmailApp(finished) ? finished.result : null;
 
   if (loadState === 'loading') {
-    described = false;
-    body = (
-      <>
-        {header(t('support.title'))}
-        <Box py="3">
-          <FormFieldsSkeleton fields={3} />
-        </Box>
-      </>
-    );
-    footerEnd = cancelButton;
+    body = <FormFieldsSkeleton fields={3} />;
   } else if (loadState === 'error' || !context) {
-    described = false;
     body = (
-      <>
-        {header(t('support.title'))}
-        <Box px="5">
-          <Text as="p" size="2" role="alert" style={{ margin: 0, color: 'var(--red-11)' }}>
-            {t('support.errors.load')}
-          </Text>
-        </Box>
-      </>
+      <Notice tone="danger" role="alert">
+        {t('support.errors.load')}
+      </Notice>
     );
-    footerEnd = (
+    footer = (
       <>
         {cancelButton}
-        <Button size="2" onClick={() => setReloadKey((key) => key + 1)}>
-          {t('support.errors.retry')}
-        </Button>
+        <Button onClick={() => setReloadKey((key) => key + 1)}>{t('support.errors.retry')}</Button>
       </>
     );
-  } else if (finished && !needsEmailApp(finished) && finished.kind === 'saved') {
-    described = false;
-    body = (
-      <>
-        <VisuallyHidden>
-          <Dialog.Title>{t(finished.result.outcome === 'pending' ? 'support.result.pendingTitle' : 'support.result.sentTitle')}</Dialog.Title>
-        </VisuallyHidden>
-        <SavedView result={finished.result} />
-      </>
-    );
-    footerEnd = (
-      <Button size="2" onClick={close}>
-        {t('support.result.done')}
-      </Button>
-    );
-  } else if (finished) {
-    const reason =
+  } else if (saved) {
+    title = saved.outcome === 'pending' ? t('support.result.pendingTitle') : t('support.result.sentTitle');
+    body = <SavedView result={saved} />;
+    footer = <Button onClick={close}>{t('support.result.done')}</Button>;
+  } else if (finished && emailApp) {
+    title = t('support.email.title');
+    description =
       finished.kind === 'limit'
         ? t('support.email.limit')
         : finished.kind === 'unsaved'
@@ -375,49 +280,46 @@ function SupportDialog() {
           : finished.result.outcome === 'no_smtp'
             ? t('support.email.noSmtp', { reference: finished.result.reference })
             : t('support.email.failed', { reference: finished.result.reference });
-    body = (
-      <>
-        {header(t('support.email.title'), { description: reason })}
-        <EmailAppView mail={finished.mail} fileCount={draft.files.length} onDone={close} />
-      </>
-    );
+    body = emailApp.body;
+    footer = emailApp.footer;
   } else if (step === 'area' || !area) {
+    isAreaStep = true;
     body = (
-      <>
-        {header(t('support.title'), { step: 1 })}
+      <Flex direction="column" gap="4">
+        <StepIndicator current={1} />
         <AreaStep
           selected={area}
           suggested={suggested}
           suggestionTime={lastError ? formatTime(lastError.at) : null}
           onSelect={(key) => updateDraft({ area: key })}
         />
-      </>
+      </Flex>
     );
-    // Feedback is emailed too and refuses to open without SMTP, so the link would close this dialog for nothing.
-    footerStart = context.smtpConfigured ? (
-      <Button
-        variant="ghost"
-        size="2"
-        onClick={() => {
-          close();
-          openFeedback();
-        }}
-      >
-        <MaterialIcon name="lightbulb" size={16} />
-        {t('support.areaStep.idea')}
-      </Button>
-    ) : null;
-    footerEnd = (
+    footer = (
       <>
+        {/* Feedback is emailed too and refuses to open without SMTP, so the link would close this dialog for nothing. */}
+        {context.smtpConfigured && (
+          <Flex justify="center" width={{ initial: '100%', xs: 'auto' }} mr={{ initial: '0', xs: 'auto' }}>
+            <Button
+              intent="link"
+              icon="lightbulb"
+              onClick={() => {
+                close();
+                openFeedback();
+              }}
+            >
+              {t('support.areaStep.idea')}
+            </Button>
+          </Flex>
+        )}
         {cancelButton}
         {primaryButton(t('support.continue'), () => setStep('details'))}
       </>
     );
   } else {
-    described = false;
     body = (
-      <>
-        {header(t('support.title'), { step: 2 })}
+      <Flex direction="column" gap="4">
+        <StepIndicator current={2} />
         <DetailsStep
           area={area}
           draft={draft}
@@ -433,39 +335,38 @@ function SupportDialog() {
           describeError={describeError}
         />
         {sendError && (
-          <Flex direction="column" align="start" gap="2" px="5">
-            <Text as="p" size="2" role="alert" style={{ margin: 0, color: 'var(--red-11)' }}>
-              {sendError}
-            </Text>
-            {canEmailInstead && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="2"
-                onClick={() => setFinished({ kind: 'unsaved', mail: buildMail(null) })}
-              >
-                <MaterialIcon name="mail" size={16} />
-                {t('support.errors.emailInstead')}
-              </Button>
-            )}
-          </Flex>
+          <Notice
+            tone="danger"
+            role="alert"
+            action={
+              canEmailInstead && (
+                <Button
+                  intent="link"
+                  size="sm"
+                  icon="mail"
+                  type="button"
+                  onClick={() => setFinished({ kind: 'unsaved', mail: buildMail(null) })}
+                >
+                  {t('support.errors.emailInstead')}
+                </Button>
+              )
+            }
+          >
+            {sendError}
+          </Notice>
         )}
-      </>
+      </Flex>
     );
-    footerStart = (
-      <Button
-        variant="outline"
-        color="gray"
-        size="2"
-        onClick={() => setStep('area')}
-        disabled={submitting}
-        style={{ flexGrow: 1 }}
-      >
-        {t('support.back')}
-      </Button>
-    );
-    footerEnd = (
+    footer = (
       <>
+        <Button
+          intent="secondary"
+          onClick={() => setStep('area')}
+          disabled={submitting}
+          style={{ marginInlineEnd: 'auto' }}
+        >
+          {t('support.back')}
+        </Button>
         {cancelButton}
         {primaryButton(context.smtpConfigured ? t('support.send') : t('support.continue'), () => void send())}
       </>
@@ -473,42 +374,22 @@ function SupportDialog() {
   }
 
   return (
-    <Dialog.Root open={isOpen} onOpenChange={handleOpenChange}>
-      <Dialog.Content
-        align="start"
-        maxWidth="37.5rem"
-        {...(described ? {} : { 'aria-describedby': undefined })}
-        // Nothing is kept after closing, so a stray click outside must not throw away what was typed.
-        onPointerDownOutside={(event) => {
-          if (hasUnsentText) event.preventDefault();
-        }}
-        style={{
-          padding: 'var(--space-5) 0',
-          borderRadius: 'var(--radius-5)',
-          border: '1px solid var(--olive-a3)',
-          boxShadow:
-            '0 16px 36px -20px rgba(0, 6, 46, 0.2), 0 16px 64px rgba(0, 0, 85, 0.02), 0 12px 60px rgba(0, 0, 0, 0.15)',
-        }}
-      >
-        <Flex direction="column" style={{ gap: 20 }}>
-          {body}
-          {footerEnd && (
-            // Phones stack full-width buttons with the primary action on top.
-            <Flex
-              direction={{ initial: 'column-reverse', sm: 'row' }}
-              align={{ initial: 'stretch', sm: 'center' }}
-              justify={footerStart ? 'between' : 'end'}
-              gap="3"
-              px="5"
-            >
-              {footerStart && <Flex justify={{ initial: 'center', sm: 'start' }}>{footerStart}</Flex>}
-              <Flex direction={{ initial: 'column-reverse', sm: 'row' }} gap="2">
-                {footerEnd}
-              </Flex>
-            </Flex>
-          )}
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+    <AppDialog
+      open={isOpen}
+      onOpenChange={handleOpenChange}
+      title={title}
+      description={description}
+      hideTitle={saved !== null}
+      width="lg"
+      busy={submitting}
+      footer={footer}
+      {...(isAreaStep ? { 'aria-describedby': AREA_HINT_ID } : {})}
+      // Nothing is kept after closing, so a stray click outside must not throw away what was typed.
+      onPointerDownOutside={(event) => {
+        if (hasUnsentText) event.preventDefault();
+      }}
+    >
+      {body}
+    </AppDialog>
   );
 }

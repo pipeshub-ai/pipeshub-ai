@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Flex, Box, Text, Button, Spinner } from '@radix-ui/themes';
+import { Grid } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { submitUserBackgroundSurvey } from '@/app/(main)/onboarding/api';
-import { BrandMark } from '@/config';
 import { useBrand } from '@/lib/branding';
 
 // ===============================
@@ -70,141 +71,33 @@ export function UserBackgroundSurvey() {
   };
 
   return (
-    /* Full-screen overlay */
-    <Flex
-      align="center"
-      justify="center"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 1000,
-        backgroundColor: 'rgba(0, 0, 0, 0.55)',
-        backdropFilter: 'blur(4px)',
-      }}
+    // Not dismissable: it asks once and closes on the answer.
+    <AppDialog
+      open
+      onOpenChange={() => {}}
+      closeButton={false}
+      title="What kind of work do you do?"
+      description={`This will help us personalise your ${brand.productName} experience`}
+      footer={
+        <Button onClick={handleSave} disabled={!selectedRole} loading={submitting} loadingLabel="Saving…">
+          Save
+        </Button>
+      }
     >
-      {/* Modal card */}
-      <Flex
-        direction="column"
-        style={{
-          backgroundColor: 'var(--color-background)',
-          border: '1px solid var(--gray-3)',
-          borderRadius: 'var(--radius-2)',
-          width: '460px',
-          maxWidth: 'calc(100vw - 32px)',
-          maxHeight: 'calc(100dvh - 48px)',
-          boxShadow: '0 4px 24px 0 rgba(0,0,0,0.32)',
-          overflow: 'hidden',
-        }}
-      >
-        {/* ── Sticky header ── */}
-        <Box style={{ padding: '20px 20px 0', flexShrink: 0 }}>
-          {/* Logo mark */}
-          <Flex justify="center" style={{ marginBottom: '12px' }}>
-            <BrandMark size={36} color="var(--accent-8)" />
-          </Flex>
-
-          {/* Title */}
-          <Text
-            as="div"
-            size="3"
-            weight="bold"
-            align="center"
-            style={{ color: 'var(--gray-12)', marginBottom: '4px' }}
-          >
-            What kind of work do you do?
-          </Text>
-
-          {/* Subtitle */}
-          <Text
-            as="div"
-            size="1"
-            align="center"
-            style={{ color: 'var(--gray-11)', marginBottom: '12px', display: 'block' }}
-          >
-            This will help us personalise your {brand.productName} experience
-          </Text>
-        </Box>
-
-        {/* ── Scrollable role grid ── */}
-        <Box
-          className="no-scrollbar"
-          style={{
-            overflowY: 'auto',
-            padding: '0 20px',
-            flex: '1 1 auto',
-            minHeight: 0,
-          }}
-        >
-          <Box
-            style={{
-              display: 'grid',
-              gridTemplateColumns: '1fr 1fr',
-              gap: '4px',
-              paddingBottom: '4px',
-            }}
-          >
-            {ROLE_OPTIONS.map((role) => {
-              const isSelected = selectedRole === role.value;
-              return (
-                <button
-                  key={role.value}
-                  onClick={() => handleRoleSelect(role.value)}
-                  disabled={submitting}
-                  style={{
-                    backgroundColor: isSelected ? 'var(--accent-a3)' : 'transparent',
-                    color: isSelected ? 'var(--accent-11)' : 'var(--gray-11)',
-                    border: `1px solid ${isSelected ? 'var(--accent-7)' : 'var(--gray-4)'}`,
-                    borderRadius: 'var(--radius-1)',
-                    padding: '6px 10px',
-                    textAlign: 'left',
-                    fontSize: '12px',
-                    fontWeight: '400',
-                    cursor: submitting ? 'not-allowed' : 'pointer',
-                    transition: 'background-color 0.15s, border-color 0.15s, color 0.15s',
-                    lineHeight: '1.3',
-                  }}
-                  onMouseEnter={(e) => {
-                    if (!isSelected && !submitting) {
-                      (e.currentTarget as HTMLButtonElement).style.backgroundColor =
-                        'var(--gray-a2)';
-                      (e.currentTarget as HTMLButtonElement).style.borderColor =
-                        'var(--gray-6)';
-                    }
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!isSelected && !submitting) {
-                      (e.currentTarget as HTMLButtonElement).style.backgroundColor =
-                        'transparent';
-                      (e.currentTarget as HTMLButtonElement).style.borderColor =
-                        'var(--gray-4)';
-                    }
-                  }}
-                >
-                  {role.label}
-                </button>
-              );
-            })}
-          </Box>
-        </Box>
-
-        {/* ── Sticky Save button ── */}
-        <Box style={{ padding: '12px 20px 20px', flexShrink: 0 }}>
+      <Grid columns="2" gap="2">
+        {ROLE_OPTIONS.map((role) => (
           <Button
-            onClick={handleSave}
-            disabled={!selectedRole || submitting}
-            style={{ width: '100%' }}
+            key={role.value}
+            intent="secondary"
+            active={selectedRole === role.value}
+            onClick={() => handleRoleSelect(role.value)}
+            disabled={submitting}
+            style={{ justifyContent: 'flex-start' }}
           >
-            {submitting ? (
-              <Flex align="center" gap="2">
-                <Spinner size="1" />
-                Saving…
-              </Flex>
-            ) : (
-              'Save'
-            )}
+            {role.label}
           </Button>
-        </Box>
-      </Flex>
-    </Flex>
+        ))}
+      </Grid>
+    </AppDialog>
   );
 }

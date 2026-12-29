@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Box, Flex, Text } from '@radix-ui/themes';
+import { Box } from '@radix-ui/themes';
+import { PreviewError } from '../preview-error';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import { PreviewLoader } from '../preview-loader';
 import type { PreviewCitation } from '../types';
@@ -69,12 +70,7 @@ export function HtmlRenderer({ fileUrl, fileName, citations, activeCitationId, c
 
   if (error) {
     return (
-      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-11)' }}>
-          error_outline
-        </span>
-        <Text size="3" weight="medium" color="red">{error}</Text>
-      </Flex>
+      <PreviewError title={error} />
     );
   }
 
@@ -87,7 +83,7 @@ export function HtmlRenderer({ fileUrl, fileName, citations, activeCitationId, c
         overflow: 'hidden',
         borderRadius: 'var(--radius-3)',
         border: '1px solid var(--olive-6)',
-        backgroundColor: isDark ? 'var(--slate-2)' : 'white',
+        backgroundColor: isDark ? 'var(--surface-subtle)' : 'white',
       }}
     >
       {sanitizedHtml && (

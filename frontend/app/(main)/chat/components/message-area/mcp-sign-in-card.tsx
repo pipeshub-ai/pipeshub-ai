@@ -2,7 +2,8 @@
 
 import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { McpServersApi } from '@/app/(main)/workspace/mcp-servers/api';
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
@@ -157,17 +158,16 @@ export function McpSignInCard({ servers }: McpSignInCardProps) {
                 ) : canSignIn(server) ? (
                   canSend && (
                     <Button
-                      size="1"
-                      variant="soft"
+                      intent="accent"
+                      size="sm"
                       onClick={() => signIn(server)}
                       disabled={busyId !== null}
-                      style={{ flexShrink: 0 }}
                     >
                       {busyId === server.instanceId ? t('chat.mcpSignIn.signingIn') : t('chat.mcpSignIn.signIn')}
                     </Button>
                   )
                 ) : (
-                  <Text size="1" style={{ color: 'var(--slate-11)', textAlign: 'right' }}>
+                  <Text size="1" style={{ color: 'var(--text-secondary)', textAlign: 'right' }}>
                     {t('chat.mcpSignIn.askAnEditor')}
                   </Text>
                 )}
@@ -195,7 +195,7 @@ export function McpSignInCard({ servers }: McpSignInCardProps) {
           <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('chat.mcpSignIn.allSignedIn')}
           </Text>
-          <Button size="1" onClick={tryAgain}>
+          <Button size="sm" onClick={tryAgain}>
             {t('chat.mcpConnect.tryAgain')}
           </Button>
         </Flex>

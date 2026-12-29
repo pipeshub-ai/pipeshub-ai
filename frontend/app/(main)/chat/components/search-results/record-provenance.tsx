@@ -54,7 +54,7 @@ function PersonButton({
 }) {
   const isMobile = useIsMobile();
   const name = (
-    <Text size="1" weight="medium" style={{ color: 'var(--gray-12)' }}>
+    <Text size="1" weight="medium" style={{ color: 'var(--text-primary)' }}>
       {person.name}
     </Text>
   );
@@ -142,7 +142,7 @@ export function RecordProvenance({ metadata, sourceLabel, onPickAuthor, onPickMo
   const placeTip = modified === null && syncedTip ? `${fullTrail}. ${syncedTip}` : fullTrail;
   const author = metadata.author?.id && metadata.author.name ? metadata.author : null;
   const modifier = metadata.lastModifiedBy?.id && metadata.lastModifiedBy.name ? metadata.lastModifiedBy : null;
-  const muted = { color: 'var(--gray-11)' } as const;
+  const muted = { color: 'var(--text-secondary)' } as const;
   const sep = (
     <Text size="1" aria-hidden="true" style={muted}>
       ·
@@ -240,7 +240,7 @@ export function RecordProvenance({ metadata, sourceLabel, onPickAuthor, onPickMo
           </Text>
           {trail.length > 0 && (
             <>
-              <MaterialIcon name="chevron_right" size={14} color="var(--gray-11)" style={{ flexShrink: 0 }} />
+              <MaterialIcon name="chevron_right" size={14} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
               <Text size="1" truncate style={{ ...muted, minWidth: 0, flex: '1 1 0' }}>
                 {trail.join(' › ')}
               </Text>

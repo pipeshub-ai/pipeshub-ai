@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { Box, Flex, Text, Badge, Tooltip } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Box, Flex, Text, Tooltip } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Badge } from '@/app/components/ui/badge';
 import { pressable } from '@/app/components/ui/pressable';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/config';
@@ -284,18 +285,16 @@ export function GroupDetailSidebar({
   const isNameInvalid = Boolean(nameProblem);
 
   const deleteButton = (
-    <LoadingButton
-      variant="outline"
-      color="red"
-      size="1"
+    <Button
+      intent="dangerQuiet"
+      size="sm"
       onClick={() => setIsDeleteConfirmOpen(true)}
       loading={isDeleting}
       disabled={systemGroup}
       loadingLabel={t('workspace.groups.edit.deleting', 'Deleting...')}
-      style={{ flexShrink: 0 }}
     >
       {t('workspace.groups.edit.deleteButton', 'Delete group')}
-    </LoadingButton>
+    </Button>
   );
 
   return (
@@ -320,8 +319,8 @@ export function GroupDetailSidebar({
       {/* Main card containing form + sections */}
       <Box
         style={{
-          backgroundColor: 'var(--olive-2)',
-          border: '1px solid var(--olive-3)',
+          backgroundColor: 'var(--surface-subtle)',
+          border: '1px solid var(--border-subtle)',
           borderRadius: 'var(--radius-2)',
           padding: 'var(--space-4)',
           display: 'flex',
@@ -370,8 +369,8 @@ export function GroupDetailSidebar({
         {/* Users section box */}
         <Box
           style={{
-            backgroundColor: 'var(--olive-2)',
-            border: '1px solid var(--olive-3)',
+            backgroundColor: 'var(--surface-subtle)',
+            border: '1px solid var(--border-subtle)',
             borderRadius: 'var(--radius-2)',
             padding: 'var(--space-4)',
             display: 'flex',
@@ -382,7 +381,7 @@ export function GroupDetailSidebar({
           <Text
             size="2"
             weight="medium"
-            style={{ color: 'var(--slate-12)' }}
+            style={{ color: 'var(--text-primary)' }}
           >
             {t('workspace.groups.detail.users', 'Users')}
           </Text>
@@ -403,7 +402,7 @@ export function GroupDetailSidebar({
                   justify="between"
                   style={{
                     opacity: isPendingRemove ? 0.5 : 1,
-                    transition: 'opacity 0.15s ease',
+                    transition: 'opacity var(--motion-micro) var(--motion-ease)',
                   }}
                 >
                   <AvatarCell
@@ -440,8 +439,8 @@ export function GroupDetailSidebar({
         {/* Access Permissions section box */}
         <Box
           style={{
-            backgroundColor: 'var(--olive-2)',
-            border: '1px solid var(--olive-3)',
+            backgroundColor: 'var(--surface-subtle)',
+            border: '1px solid var(--border-subtle)',
             borderRadius: 'var(--radius-2)',
             padding: 'var(--space-4)',
             display: 'flex',
@@ -452,11 +451,11 @@ export function GroupDetailSidebar({
           <Text
             size="2"
             weight="medium"
-            style={{ color: 'var(--slate-12)' }}
+            style={{ color: 'var(--text-primary)' }}
           >
             {t('workspace.groups.detail.accessPermissions', 'Access permissions')}
           </Text>
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {t(
               'workspace.groups.detail.accessComingSoon',
               'Access permissions coming soon'
@@ -468,8 +467,8 @@ export function GroupDetailSidebar({
         {isEditMode && (
           <Box
             style={{
-              backgroundColor: 'var(--olive-2)',
-              border: '1px solid var(--olive-3)',
+              backgroundColor: 'var(--surface-subtle)',
+              border: '1px solid var(--border-subtle)',
               borderRadius: 'var(--radius-2)',
               padding: 'var(--space-4)',
               display: 'flex',
@@ -481,11 +480,11 @@ export function GroupDetailSidebar({
               <Text
                 size="2"
                 weight="medium"
-                style={{ color: 'var(--slate-12)' }}
+                style={{ color: 'var(--text-primary)' }}
               >
                 {t('workspace.groups.edit.addUsersLabel', 'Add Users')}
               </Text>
-              <Badge variant="soft" color="gray" size="1">
+              <Badge>
                 {t('workspace.common.selected', { count: editAddUserIds.length, defaultValue: '{{count}} Selected' })}
               </Badge>
             </Flex>
@@ -514,20 +513,20 @@ export function GroupDetailSidebar({
           style={{
             marginTop: 'var(--space-4)',
             padding: 'var(--space-4)',
-            backgroundColor: 'var(--olive-2)',
-            border: '1px solid var(--olive-3)',
+            backgroundColor: 'var(--surface-subtle)',
+            border: '1px solid var(--border-subtle)',
             borderRadius: 'var(--radius-2)',
           }}
         >
           <Flex align="center" justify="between">
             <Flex direction="column" gap="1">
-              <Text size="3" weight="medium" style={{ color: 'var(--slate-12)' }}>
+              <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {t('workspace.groups.edit.deleteTitle', {
                   name: detailGroup?.name,
                   defaultValue: `Delete '${detailGroup?.name}' Group`,
                 })}
               </Text>
-              <Text size="1" style={{ color: 'var(--slate-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t(
                   'workspace.groups.edit.deleteDescription',
                   'Permanently remove this group from the workspace'

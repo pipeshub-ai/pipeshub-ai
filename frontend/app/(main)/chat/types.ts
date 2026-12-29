@@ -317,7 +317,6 @@ export interface QueryModeConfig {
     bg: string; // Background for active state
     fg: string; // Text/label color
     icon: string; // Icon color
-    toggle: string; // Active toggle/indicator color
   };
   /** Whether this mode is currently supported by the backend */
   enabled: boolean;

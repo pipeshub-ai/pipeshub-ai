@@ -31,7 +31,7 @@ export function AgentRuntimeGroup({ children }: { children: React.ReactNode }) {
       }}
     >
       <Flex direction="column" gap="1">
-        <Text id={`${ids}-title`} size="2" weight="bold" style={{ color: 'var(--agent-flow-text)' }}>
+        <Text id={`${ids}-title`} size="2" weight="medium" style={{ color: 'var(--agent-flow-text)' }}>
           {t('agentBuilder.runtime.title')}
         </Text>
         <Text id={`${ids}-hint`} size="1" style={{ color: 'var(--agent-flow-text-muted)' }}>

@@ -2,8 +2,12 @@
 
 import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import { useTranslation } from 'react-i18next';
-import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { Flex, Text, Button, TextField, Callout } from '@radix-ui/themes';
+import React, { useEffect, useId, useState, useCallback, useRef } from 'react';
+import { Flex, Text, TextField } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { ProviderInUse } from './provider-in-use';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { WorkspaceRightPanel } from '../../components/workspace-right-panel';
@@ -54,6 +58,7 @@ export function ConfigurePanel({
   onDeleteSuccess,
 }: ConfigurePanelProps) {
   const { t } = useTranslation();
+  const fieldId = useId();
   const [values, setValues] = useState<Record<string, string>>({});
   const [showKey, setShowKey] = useState(false);
   const apiKey = values.apiKey ?? '';
@@ -176,17 +181,8 @@ export function ConfigurePanel({
   if (!provider || !providerMeta) return null;
 
   const docButton = (
-    <Button
-      variant="outline"
-      color="gray"
-      size="1"
-      onClick={() => window.open(providerMeta.docUrl, '_blank')}
-      style={{ cursor: 'pointer', gap: 'var(--space-1)' }}
-    >
-      <span className="material-icons-outlined" style={{ fontSize: 14 }}>
-        open_in_new
-      </span>
-      <Text size="1">{t('workspace.bots.documentation')}</Text>
+    <Button intent="secondary" size="sm" icon="open_in_new" onClick={() => window.open(providerMeta.docUrl, '_blank')}>
+      {t('workspace.bots.documentation')}
     </Button>
   );
 
@@ -198,7 +194,7 @@ export function ConfigurePanel({
         style={{ width: 20, height: 20, objectFit: 'contain' }}
       />
     ) : (
-      <MaterialIcon name={providerMeta.icon} size={20} color="var(--slate-12)" />
+      <MaterialIcon name={providerMeta.icon} size={20} color="var(--text-primary)" />
     );
 
   return (
@@ -217,30 +213,25 @@ export function ConfigurePanel({
         onSecondaryClick={() => handleOpen(false)}
       >
         <Flex direction="column" gap="4">
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {t(providerMeta.descriptionKey)}
           </Text>
 
           <InheritedConfigNotice show={isEdit && inherited} />
 
           {isEdit && !inherited && (
-            <Callout.Root color="blue" size="1" variant="soft">
-              <Callout.Icon>
-                <MaterialIcon name="info" size={14} color="var(--blue-11)" />
-              </Callout.Icon>
-              <Callout.Text>
-                {existingProvider?.isDefault
-                  ? 'This provider is currently set as default. Updating the API key will keep it as default.'
-                  : 'Editing an existing configuration. Changes take effect immediately after saving.'}
-              </Callout.Text>
-            </Callout.Root>
+            <Notice>
+              {existingProvider?.isDefault
+                ? 'This provider is currently set as default. Updating the API key will keep it as default.'
+                : 'Editing an existing configuration. Changes take effect immediately after saving.'}
+            </Notice>
           )}
 
           {fields.map((field) =>
             field.key === 'apiKey' ? (
               <Flex key={field.key} direction="column" gap="1">
                 <Flex align="center" justify="between" gap="3">
-                  <Text size="1" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                  <Text id={`${fieldId}-${field.key}`} size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                     {field.label}
                   </Text>
                   {canReveal ? (
@@ -253,42 +244,44 @@ export function ConfigurePanel({
                 </Flex>
                 <SecretTextField
                   masked={!showKey}
+                  aria-labelledby={`${fieldId}-${field.key}`}
                   placeholder={field.placeholder}
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                   disabled={isSaving || isDeleting}
                 >
                   <TextField.Slot>
-                    <MaterialIcon name="key" size={16} color="var(--slate-11)" />
+                    <MaterialIcon name="key" size={16} color="var(--text-secondary)" />
                   </TextField.Slot>
                   <TextField.Slot side="right">
                     <PasswordRevealButton shown={showKey} onToggle={() => setShowKey((v) => !v)} />
                   </TextField.Slot>
                 </SecretTextField>
                 {field.helperText && (
-                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                  <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                     {field.helperText}
                   </Text>
                 )}
               </Flex>
             ) : (
               <Flex key={field.key} direction="column" gap="1">
-                <Text size="1" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                <Text id={`${fieldId}-${field.key}`} size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                   {field.label}
                 </Text>
                 <TextField.Root
                   type="url"
+                  aria-labelledby={`${fieldId}-${field.key}`}
                   placeholder={field.placeholder}
                   value={values[field.key] ?? ''}
                   onChange={(e) => setValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
                   disabled={isSaving || isDeleting}
                 >
                   <TextField.Slot>
-                    <MaterialIcon name="link" size={16} color="var(--slate-11)" />
+                    <MaterialIcon name="link" size={16} color="var(--text-secondary)" />
                   </TextField.Slot>
                 </TextField.Root>
                 {field.helperText && (
-                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                  <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                     {field.helperText}
                   </Text>
                 )}
@@ -297,38 +290,21 @@ export function ConfigurePanel({
           )}
 
           {errorMessage && (
-            <Callout.Root color="red" size="1" variant="soft">
-              <Callout.Icon>
-                <MaterialIcon name="error" size={14} color="var(--red-11)" />
-              </Callout.Icon>
-              <Callout.Text>{errorMessage}</Callout.Text>
-            </Callout.Root>
+            <Notice tone="danger" role="alert">
+              {errorMessage}
+            </Notice>
           )}
 
           {isEdit && (
-            <Flex
-              direction="column"
-              gap="2"
-              style={{
-                marginTop: 8,
-                padding: '12px',
-                borderRadius: 'var(--radius-2)',
-                border: '1px solid var(--red-5)',
-                backgroundColor: 'var(--red-2)',
-              }}
+            <SettingsSection
+              title="Danger zone"
+              description="Remove this provider's configuration. If it is the default, the next search provider you added becomes the default, or DuckDuckGo if there is none."
             >
-              <Text size="1" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                Danger zone
-              </Text>
-              <Text size="1" style={{ color: 'var(--slate-11)', fontWeight: 300 }}>
-                Remove this provider&apos;s configuration. If it is the default, the next search
-                provider you added becomes the default, or DuckDuckGo if there is none.
-              </Text>
               <Flex>
                 <Button
-                  variant="outline"
-                  color="red"
-                  size="1"
+                  intent="dangerQuiet"
+                  size="sm"
+                  icon="delete"
                   onClick={async () => {
                     if (!provider || !existingProvider) return;
                     setDeleteDialogOpen(true);
@@ -344,16 +320,11 @@ export function ConfigurePanel({
                     }
                   }}
                   disabled={isSaving || isDeleting}
-                  style={{
-                    cursor: isSaving || isDeleting ? 'not-allowed' : 'pointer',
-                    gap: 4,
-                  }}
                 >
-                  <MaterialIcon name="delete" size={14} color="var(--red-11)" />
                   Delete provider
                 </Button>
               </Flex>
-            </Flex>
+            </SettingsSection>
           )}
         </Flex>
       </WorkspaceRightPanel>
@@ -372,44 +343,13 @@ export function ConfigurePanel({
         message={
           <Flex direction="column" gap="2">
             {isCheckingUsage && (
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
+              <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                 Checking agent usage…
               </Text>
             )}
-            {!isCheckingUsage && deleteUsageAgents.length > 0 && (
-              <Flex
-                direction="column"
-                gap="1"
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: 'var(--radius-2)',
-                  border: '1px solid var(--red-5)',
-                  backgroundColor: 'var(--red-2)',
-                }}
-              >
-                <Text size="1" weight="medium" style={{ color: 'var(--red-11)' }}>
-                  This provider is currently used by {deleteUsageAgents.length}{' '}
-                  {deleteUsageAgents.length === 1 ? 'agent' : 'agents'}:
-                </Text>
-                <Flex direction="column" gap="1" style={{ paddingLeft: 4 }}>
-                  {deleteUsageAgents.map((agent) => (
-                    <Text key={agent._key} size="1" style={{ color: 'var(--slate-12)' }}>
-                      • <Text weight="medium" size="1">{agent.name}</Text>
-                      {agent.creatorName && (
-                        <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                          {' '}(created by {agent.creatorName})
-                        </Text>
-                      )}
-                    </Text>
-                  ))}
-                </Flex>
-                <Text size="1" style={{ color: 'var(--red-11)', marginTop: 2 }}>
-                  Please remove the web search configuration from these agents before deleting this provider.
-                </Text>
-              </Flex>
-            )}
+            {!isCheckingUsage && deleteUsageAgents.length > 0 && <ProviderInUse agents={deleteUsageAgents} />}
             {!isCheckingUsage && deleteUsageAgents.length === 0 && (
-              <Text size="2" style={{ color: 'var(--slate-12)', lineHeight: '20px' }}>
+              <Text size="2" style={{ color: 'var(--text-primary)' }}>
                 {`This will permanently remove your ${providerMeta.label} API key. ${
                   existingProvider?.isDefault
                     ? 'The next search provider you added will become the default, or DuckDuckGo if there is none.'

@@ -29,7 +29,9 @@ vi.mock('@/app/components/ui/lottie-loader', () => ({
   LottieLoader: () => <div>loading</div>,
 }));
 
-vi.mock('../../components', () => ({
+vi.mock('../../components', async () => ({
+  ...(await import('../../components/settings-page-header')),
+  ...(await import('../../components/settings-row')),
   SettingsSaveBar: ({ visible, onSave }: { visible: boolean; onSave: () => void }) =>
     visible ? <button onClick={onSave}>save</button> : null,
   SettingsSection: ({ children, title }: { children: React.ReactNode; title?: string }) => (
@@ -303,13 +305,12 @@ describe('McpAccessPage, with what the server tells about each tool', () => {
     await screen.findByLabelText(strings.connect.endpointLabel);
     fireEvent.mouseDown(tab(strings.connect.clients.cursor.label));
     fireEvent.click(await screen.findByRole('button', { name: strings.connect.copySnippet }));
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: strings.connect.copySnippet }).textContent).toContain(strings.connect.copied),
-    );
+    await screen.findByRole('button', { name: en.common.copied });
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"mcpServers"'));
     fireEvent.mouseDown(tab(strings.connect.clients.vscode.label));
     await screen.findByText(strings.connect.clients.vscode.steps);
-    expect(screen.getByRole('button', { name: strings.connect.copySnippet }).textContent).not.toContain(strings.connect.copied);
+    expect(screen.getByRole('button', { name: strings.connect.copySnippet })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: en.common.copied })).toBeNull();
     Reflect.deleteProperty(navigator, 'clipboard');
   });
 

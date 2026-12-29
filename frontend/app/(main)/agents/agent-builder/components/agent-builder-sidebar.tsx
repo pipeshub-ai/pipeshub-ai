@@ -2,9 +2,11 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, Text, TextField, ScrollArea, IconButton, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Text, ScrollArea, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
+import { SearchField } from '@/app/components/ui/search-field';
 import { ConnectorIcon } from '@/app/components/ui';
 import { CONTENT_PADDING } from '@/app/components/sidebar';
 import type { Connector } from '@/app/(main)/workspace/connectors/types';
@@ -55,10 +57,10 @@ const DEFAULT_KNOWLEDGE_NEST_EXPANDED = false;
 const paletteRowLabelStyle: React.CSSProperties = {
   flex: 1,
   minWidth: 0,
-  fontSize: 14,
+  fontSize: 'var(--font-size-2)',
   fontWeight: 400,
   lineHeight: '20px',
-  color: 'var(--olive-12)',
+  color: 'var(--text-primary)',
   whiteSpace: 'normal',
   overflowWrap: 'anywhere',
   wordBreak: 'break-word',
@@ -290,8 +292,8 @@ export function AgentBuilderSidebar(props: {
       style={{
         width,
         flexShrink: 0,
-        borderRight: inSheet ? undefined : '1px solid var(--olive-3)',
-        background: inSheet ? 'transparent' : 'var(--olive-1)',
+        borderRight: inSheet ? undefined : '1px solid var(--border-subtle)',
+        background: inSheet ? 'transparent' : 'var(--surface-raised)',
         display: 'flex',
         flexDirection: 'column',
         minHeight: 0,
@@ -301,31 +303,25 @@ export function AgentBuilderSidebar(props: {
       <Box
         style={{
           flexShrink: 0,
-          borderBottom: '1px solid var(--olive-3)',
-          background: inSheet ? 'transparent' : 'var(--olive-1)',
+          borderBottom: '1px solid var(--border-subtle)',
+          background: inSheet ? 'transparent' : 'var(--surface-raised)',
         }}
       >
-        <Box px="3" pt={inSheet ? '1' : '3'} pb="2" style={{ minWidth: 0 }}>
+        <Box px="3" pt={inSheet ? '1' : '3'} pb="3" style={{ minWidth: 0 }}>
           {inSheet ? null : (
             <Flex align="center" justify="between" gap="2">
-              <Text as="p" size="2" weight="bold" style={{ color: 'var(--olive-12)', lineHeight: '20px' }}>
+              <Text as="p" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                 {t('agentBuilder.palette')}
               </Text>
               {onHide ? (
                 <Tooltip content={t('agentBuilder.hidePalette')} side="right">
                   <IconButton
+                    icon="left_panel_close"
                     type="button"
-                    variant="ghost"
-                    color="gray"
-                    size="1"
-                    className="touch-hit"
                     aria-label={t('agentBuilder.hidePalette')}
                     data-palette-toggle="hide"
                     onClick={onHide}
-                    style={{ margin: 0 }}
-                  >
-                    <MaterialIcon name="left_panel_close" size={16} color="var(--text-secondary)" />
-                  </IconButton>
+                  />
                 </Tooltip>
               ) : null}
             </Flex>
@@ -334,11 +330,8 @@ export function AgentBuilderSidebar(props: {
             as="p"
             size="1"
             style={{
-              color: 'var(--olive-11)',
-              lineHeight: '16px',
-              whiteSpace: 'normal',
+              color: 'var(--text-secondary)',
               overflowWrap: 'anywhere',
-              wordBreak: 'break-word',
             }}
           >
             {paletteStructureLocked
@@ -350,19 +343,13 @@ export function AgentBuilderSidebar(props: {
                 : t('agentBuilder.paletteDragHint')}
           </Text>
         </Box>
-        <Box px="3" pb="3" style={inSheet ? undefined : { background: 'var(--olive-1)' }}>
-          <TextField.Root
+        <Box px="3" pb="3" style={inSheet ? undefined : { background: 'var(--surface-raised)' }}>
+          <SearchField
             placeholder={t('agentBuilder.searchNodes')}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={setSearch}
             disabled={paletteStructureLocked}
-            size="2"
-            style={{ width: '100%' }}
-          >
-            <TextField.Slot side="left">
-              <MaterialIcon name="search" size={18} color="var(--olive-11)" />
-            </TextField.Slot>
-          </TextField.Root>
+          />
         </Box>
       </Box>
 
@@ -452,7 +439,7 @@ export function AgentBuilderSidebar(props: {
                   )}
                 >
                   {visibleConnectors.length === 0 ? (
-                    <Text size="1" style={{ color: 'var(--olive-11)', padding: '4px 8px' }}>
+                    <Text size="1" style={{ color: 'var(--text-secondary)', padding: '4px 8px' }}>
                       {t('agentBuilder.noConnectors')}
                     </Text>
                   ) : (
@@ -539,7 +526,7 @@ export function AgentBuilderSidebar(props: {
                   )}
                 >
                   {kbIndividuals.length === 0 ? (
-                    <Text size="1" style={{ color: 'var(--olive-11)', padding: '4px 8px' }}>
+                    <Text size="1" style={{ color: 'var(--text-secondary)', padding: '4px 8px' }}>
                       {collectionsNeedBinding
                         ? t('agentBuilder.serviceAgentCollectionsNeedBinding')
                         : t('agentBuilder.noCollections')}
@@ -557,7 +544,7 @@ export function AgentBuilderSidebar(props: {
                         <MaterialIcon
                           name="folder_open"
                           size={PALETTE_ICON_SIZE}
-                          color="var(--olive-11)"
+                          color="var(--text-secondary)"
                           style={{ flexShrink: 0 }}
                         />
                         <span style={paletteRowLabelStyle}>{t.label}</span>
@@ -671,7 +658,7 @@ export function AgentBuilderSidebar(props: {
           ) : null}
 
           {nothingMatches ? (
-            <Text size="1" role="status" style={{ color: 'var(--olive-11)', padding: '4px 8px' }}>
+            <Text size="1" role="status" style={{ color: 'var(--text-secondary)', padding: '4px 8px' }}>
               {t('message.noResults')}
             </Text>
           ) : null}
@@ -714,27 +701,16 @@ function SectionHeader({
     <Flex asChild align="center" justify="between" gap="2" className="agent-builder-section-header" style={{ width: '100%', minWidth: 0 }}>
       <button type="button" aria-expanded={open} onClick={onToggle}>
         <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
-          {icon ? <MaterialIcon name={icon} size={18} color="var(--olive-11)" style={{ flexShrink: 0 }} /> : null}
-          <span
-            style={{
-              fontSize: 13,
-              fontWeight: 600,
-              lineHeight: '20px',
-              color: 'var(--olive-12)',
-              minWidth: 0,
-              whiteSpace: 'normal',
-              overflowWrap: 'anywhere',
-              wordBreak: 'break-word',
-            }}
-          >
+          {icon ? <MaterialIcon name={icon} size={18} color="var(--text-secondary)" style={{ flexShrink: 0 }} /> : null}
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', minWidth: 0, overflowWrap: 'anywhere' }}>
             {title}
-          </span>
+          </Text>
         </Flex>
         {count !== undefined ? <span className="agent-builder-section-count">{count}</span> : null}
         <MaterialIcon
           name="expand_more"
           size={18}
-          color="var(--olive-11)"
+          color="var(--text-secondary)"
           className="agent-builder-section-chevron"
           style={{ flexShrink: 0 }}
         />

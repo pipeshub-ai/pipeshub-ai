@@ -2,9 +2,8 @@
 
 import React, { useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Dialog, Button, Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Flex, Text } from '@radix-ui/themes';
+import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { useToastStore } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { useConnectorsStore } from '../store';
@@ -166,79 +165,44 @@ export function DisableFirstDialog({
   }, [connectorId, forConfigSave, onProceed, onOpenChange, addToast, t]);
 
   return (
-    <Dialog.Root open={open} onOpenChange={(v) => { if (!isBusy) onOpenChange(v); }}>
-      <Dialog.Content
-        container={container ?? undefined}
-        // Prevent accidental dismissal while the toggle API call is in-flight.
-        onPointerDownOutside={(e) => { if (isBusy) e.preventDefault(); }}
-        onEscapeKeyDown={(e) => { if (isBusy) e.preventDefault(); }}
-        style={{
-          maxWidth: '37.5rem',
-          padding: 'var(--space-5)',
-          borderRadius: 'var(--radius-5)',
-          border: '1px solid var(--olive-a3)',
-          boxShadow:
-            '0 16px 36px -20px rgba(0, 6, 46, 0.2), 0 16px 64px rgba(0, 0, 85, 0.02), 0 12px 60px rgba(0, 0, 0, 0.15)',
-        }}
-      >
-        <Flex align="center" gap="2" style={{ marginBottom: 'var(--space-2)' }}>
-          <MaterialIcon name="warning_amber" size={20} color="var(--amber-11)" />
-          <Dialog.Title style={{ color: 'var(--slate-12)', margin: 0 }}>
-            {t(removes ? 'workspace.connectors.removeInstanceDialog.title' : 'workspace.connectors.disableFirstDialog.title')}
-          </Dialog.Title>
-        </Flex>
-
-        <Dialog.Description
-          size="2"
-          style={{ color: 'var(--slate-11)', lineHeight: '20px', marginTop: 'var(--space-1)' }}
-        >
-          {removes
-            ? t('workspace.connectors.disableFirstDialog.removeMessage', { name: `"${connectorName}"` })
-            : connectorName
-              ? t('workspace.connectors.disableFirstDialog.message', {
-                  name: `"${connectorName}"`,
-                  action: actionLabel,
-                })
-              : t('workspace.connectors.disableFirstDialog.messageNoName', { action: actionLabel })}
-        </Dialog.Description>
-
-        {disabledNoticeSource ? (
-          <Text
-            as="p"
-            size="2"
-            style={{ color: 'var(--slate-11)', lineHeight: '20px', marginTop: 'var(--space-3)' }}
-          >
-            {forConfigSave && recordsWhenOff === 'hide'
-              ? t('workspace.connectors.disabledForSaveHiddenNotice')
-              : t('workspace.connectors.disabledSearchNotice', { source: disabledNoticeSource })}
+    <ConfirmationDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      container={container}
+      title={t(
+        removes
+          ? 'workspace.connectors.removeInstanceDialog.title'
+          : 'workspace.connectors.disableFirstDialog.title'
+      )}
+      message={
+        <Flex direction="column" gap="3">
+          <Text as="p" size="2">
+            {removes
+              ? t('workspace.connectors.disableFirstDialog.removeMessage', { name: `"${connectorName}"` })
+              : connectorName
+                ? t('workspace.connectors.disableFirstDialog.message', {
+                    name: `"${connectorName}"`,
+                    action: actionLabel,
+                  })
+                : t('workspace.connectors.disableFirstDialog.messageNoName', { action: actionLabel })}
           </Text>
-        ) : null}
-
-        <Flex justify="end" gap="2" mt="4">
-          <Button
-            type="button"
-            variant="outline"
-            color="gray"
-            size="2"
-            disabled={isBusy}
-            onClick={() => onOpenChange(false)}
-            style={{ cursor: isBusy ? 'not-allowed' : 'pointer' }}
-          >
-            {t('workspace.connectors.disableFirstDialog.cancel')}
-          </Button>
-          <LoadingButton
-            type="button"
-            variant="solid"
-            color={removes ? 'red' : undefined}
-            size="2"
-            onClick={() => void handleProceed()}
-            loading={isBusy}
-            loadingLabel={t('workspace.connectors.disableFirstDialog.proceeding')}
-          >
-            {t(removes ? 'workspace.connectors.removeInstanceDialog.confirm' : 'workspace.connectors.disableFirstDialog.proceed')}
-          </LoadingButton>
+          {disabledNoticeSource ? (
+            <Text as="p" size="2">
+              {forConfigSave && recordsWhenOff === 'hide'
+                ? t('workspace.connectors.disabledForSaveHiddenNotice')
+                : t('workspace.connectors.disabledSearchNotice', { source: disabledNoticeSource })}
+            </Text>
+          ) : null}
         </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+      }
+      cancelLabel={t('workspace.connectors.disableFirstDialog.cancel')}
+      confirmLabel={t(
+        removes ? 'workspace.connectors.removeInstanceDialog.confirm' : 'workspace.connectors.disableFirstDialog.proceed'
+      )}
+      confirmVariant={removes ? 'danger' : 'primary'}
+      isLoading={isBusy}
+      confirmLoadingLabel={t('workspace.connectors.disableFirstDialog.proceeding')}
+      onConfirm={() => void handleProceed()}
+    />
   );
 }

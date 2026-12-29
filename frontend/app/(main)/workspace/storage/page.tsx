@@ -3,12 +3,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
-import { Box, Button, Callout, Flex, Heading, Spinner, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Notice } from '@/app/components/ui/notice';
 import { toastApiFailure } from '@/lib/api';
 import { toast } from '@/lib/store/toast-store';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { SettingsPageHeader } from '@/app/(main)/workspace/components/settings-page-header';
+import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { StorageSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import {
@@ -24,20 +28,13 @@ import { StorageApi } from './api';
 
 const PROVIDERS = ['local', 's3', 'azureBlob', 'gcs'] as const;
 
-const sectionStyle: React.CSSProperties = {
-  border: '1px solid var(--olive-3)',
-  borderRadius: 'var(--radius-1)',
-  background: 'var(--olive-2)',
-  marginBottom: 'var(--space-5)',
-};
-
 function SummaryRow({ label, value }: { label: string; value: React.ReactNode }) {
   return (
-    <Flex gap="3" wrap="wrap" style={{ padding: '8px 0' }}>
-      <Text size="2" style={{ color: 'var(--slate-11)', minWidth: 140 }}>
+    <Flex gap="3" wrap="wrap">
+      <Text size="2" style={{ color: 'var(--text-secondary)', minWidth: 140 }}>
         {label}
       </Text>
-      <Text size="2" style={{ color: 'var(--slate-12)', wordBreak: 'break-all' }}>
+      <Text size="2" style={{ color: 'var(--text-primary)', wordBreak: 'break-all' }}>
         {value}
       </Text>
     </Flex>
@@ -55,7 +52,7 @@ function CurrentStorage({ saved }: { saved: SavedStorage }) {
   const notSet = t('workspace.storage.notSet');
 
   return (
-    <Box>
+    <Flex direction="column" gap="3">
       <SummaryRow label={t('workspace.storage.summary.provider')} value={provider} />
       {saved.providerType === 's3' && (
         <>
@@ -111,7 +108,7 @@ function CurrentStorage({ saved }: { saved: SavedStorage }) {
           <SummaryRow label={t('workspace.storage.summary.baseUrl')} value={saved.baseUrl || notSet} />
         </>
       )}
-    </Box>
+    </Flex>
   );
 }
 
@@ -192,61 +189,31 @@ export default function StoragePage() {
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
       <SettingsPageContainer>
-        <Box style={{ marginBottom: 'var(--space-6)' }}>
-          <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
-            {t('workspace.storage.title')}
-          </Heading>
-          <Text size="2" style={{ color: 'var(--slate-11)', marginTop: 'var(--space-1)', display: 'block' }}>
-            {t('workspace.storage.subtitle')}
-          </Text>
-        </Box>
+        <SettingsPageHeader title={t('workspace.storage.title')} subtitle={t('workspace.storage.subtitle')} />
 
         {loadState === 'failed' ? (
-          <Flex direction="column" align="start" gap="3">
-            <Callout.Root color="red" size="1" role="alert">
-              <Callout.Icon>
-                <MaterialIcon name="error_outline" size={16} color="var(--red-11)" />
-              </Callout.Icon>
-              <Callout.Text>{t('workspace.storage.loadFailed')}</Callout.Text>
-            </Callout.Root>
-            <Button variant="soft" size="3" onClick={() => void load()} style={{ cursor: 'pointer', minHeight: 44 }}>
-              {t('workspace.storage.retry')}
-            </Button>
-          </Flex>
+          <LoadFailed title={t('workspace.storage.loadFailed')} onRetry={() => void load()} />
         ) : (
-          <>
-            <Box style={sectionStyle}>
-              <Box style={{ padding: '14px 16px' }}>
-                <Text size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                  {t('workspace.storage.currentTitle')}
+          <Flex direction="column" gap="5">
+            <SettingsSection title={t('workspace.storage.currentTitle')}>
+              {saved ? (
+                <CurrentStorage saved={saved} />
+              ) : (
+                <Text size="2" style={{ color: 'var(--text-secondary)' }}>
+                  {t('workspace.storage.noneSaved')}
                 </Text>
-                {saved ? (
-                  <CurrentStorage saved={saved} />
-                ) : (
-                  <Text size="2" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 8 }}>
-                    {t('workspace.storage.noneSaved')}
-                  </Text>
-                )}
-              </Box>
-            </Box>
+              )}
+            </SettingsSection>
 
-            <Box style={sectionStyle}>
-              <Box style={{ padding: '14px 16px' }}>
-                <Text size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                  {t('workspace.storage.editTitle')}
-                </Text>
-                <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2 }}>
-                  {t('workspace.storage.editDescription')}
-                </Text>
-              </Box>
-              <Box px="4">
-                <Box style={{ height: 1, background: 'var(--olive-3)' }} />
-              </Box>
-              <Flex direction="column" gap="4" style={{ padding: '16px', maxWidth: 640 }}>
+            <SettingsSection
+              title={t('workspace.storage.editTitle')}
+              description={t('workspace.storage.editDescription')}
+            >
+              <Flex direction="column" gap="4" style={{ maxWidth: 640 }}>
                 {saveError && (
-                  <Text size="2" role="alert" style={{ color: 'var(--red-11)' }}>
+                  <Notice tone="danger" role="alert">
                     {saveError}
-                  </Text>
+                  </Notice>
                 )}
                 <StorageConfigFields
                   form={form}
@@ -257,20 +224,18 @@ export default function StoragePage() {
                   disabled={saving || loadState !== 'loaded'}
                 />
                 <Flex justify="end">
-                  <Button onClick={handleSave} disabled={!canSave} size="3" style={{ cursor: canSave ? 'pointer' : 'not-allowed', minHeight: 44 }}>
-                    {saving ? (
-                      <Flex align="center" gap="2">
-                        <Spinner size="1" />
-                        {t('workspace.storage.saving')}
-                      </Flex>
-                    ) : (
-                      t('workspace.storage.save')
-                    )}
+                  <Button
+                    onClick={handleSave}
+                    disabled={!canSave}
+                    loading={saving}
+                    loadingLabel={t('workspace.storage.saving')}
+                  >
+                    {t('workspace.storage.save')}
                   </Button>
                 </Flex>
               </Flex>
-            </Box>
-          </>
+            </SettingsSection>
+          </Flex>
         )}
       </SettingsPageContainer>
 
@@ -279,12 +244,7 @@ export default function StoragePage() {
         onOpenChange={setConfirmOpen}
         title={t('workspace.storage.switchDialog.title')}
         message={
-          <Callout.Root color="amber" size="1">
-            <Callout.Icon>
-              <MaterialIcon name="warning" size={16} color="var(--amber-11)" />
-            </Callout.Icon>
-            <Callout.Text>{t('workspace.storage.switchDialog.message')}</Callout.Text>
-          </Callout.Root>
+          <Notice tone="warning">{t('workspace.storage.switchDialog.message')}</Notice>
         }
         confirmLabel={t('workspace.storage.switchDialog.confirm')}
         confirmLoadingLabel={t('workspace.storage.saving')}

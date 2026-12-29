@@ -4,14 +4,11 @@ import { useTranslation } from 'react-i18next';
 
 import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Flex, Box, Text, Checkbox, VisuallyHidden } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
 import { useIsBelowDesktop, useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { TableSkeleton, type TableSkeletonColumnShape } from '@/app/components/data-display';
 import { isPlainRowClick, nextSelection } from '@/app/components/data-display/table-selection';
 import { ColumnResizeHandle } from '@/app/(main)/knowledge-base/components/kb-column-widths';
-
-// ========================================
-// Types
-// ========================================
 
 export interface ColumnConfig<T> {
   /** Unique column key */
@@ -45,8 +42,6 @@ export interface EntityDataTableProps<T> {
   renderRowActions?: (item: T) => React.ReactNode;
   /** Whether data is currently loading */
   isLoading?: boolean;
-  /** Hovered row ID for interactive states */
-  hoveredRowId?: string | null;
   /** Callback when a row is clicked (not checkbox or actions) */
   onRowClick?: (item: T) => void;
   /** Accessible name of the table (or of the row list at phone width), e.g. the page title */
@@ -54,10 +49,6 @@ export interface EntityDataTableProps<T> {
   /** Rows to mark (e.g. those matching a search), with a tinted background and an accent edge */
   isRowHighlighted?: (item: T) => boolean;
 }
-
-// ========================================
-// Component
-// ========================================
 
 /** Matches the people-table spec: 44px select column, 12px cell inset */
 const CHECKBOX_COL_WIDTH = 44;
@@ -92,6 +83,17 @@ function readWidths(key: string): Record<string, number> {
   }
 }
 
+/** The box around a table with its filter bar and pager. It fills the page; `fit` makes it only as tall as its rows. */
+export function EntityTableFrame({ fit, ...rest }: { fit?: boolean } & React.ComponentProps<typeof Card>) {
+  return (
+    <Card
+      padding="none"
+      {...rest}
+      style={{ display: 'flex', flexDirection: 'column', flex: fit ? '0 1 auto' : 1, minHeight: 0, overflow: 'hidden' }}
+    />
+  );
+}
+
 const EMPTY_SELECTION: Set<string> = new Set();
 const NO_SELECTION_CHANGE = (): void => undefined;
 
@@ -116,7 +118,6 @@ export function EntityDataTable<T>({
   const px = (v?: string) => (v && !v.endsWith('%') ? parseInt(v, 10) : NaN);
   const tableMinWidth =
     38 + columns.reduce((sum, c) => sum + (px(c.width) || px(c.minWidth) || 160), 0) + 80;
-  const [hoveredRowId, setHoveredRowId] = useState<string | null>(null);
   const [headStuck, setHeadStuck] = useState(false);
 
   // Column resizing: dragging the edge between two columns moves width from one to the other, so the edge follows
@@ -211,7 +212,7 @@ export function EntityDataTable<T>({
   const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   // Below desktop the table scrolls sideways; pin the ⋯ menu to the right edge so it stays in view.
   const stickyActions: React.CSSProperties = isBelowDesktop
-    ? { position: 'sticky', right: 0, zIndex: 1, backgroundColor: 'inherit', boxShadow: '-1px 0 0 var(--olive-3)' }
+    ? { position: 'sticky', right: 0, zIndex: 1, backgroundColor: 'inherit', boxShadow: '-1px 0 0 var(--border-subtle)' }
     : {};
 
   const orderedIds = data.map((item) => getItemId(item));
@@ -290,12 +291,12 @@ export function EntityDataTable<T>({
           align="center"
           style={{
             minHeight: 44,
-            borderBottom: '1px solid var(--olive-6)',
-            backgroundColor: 'var(--olive-2)',
+            borderBottom: '1px solid var(--border-default)',
+            backgroundColor: 'var(--surface-subtle)',
             flexShrink: 0,
           }}
         >
-          <Text as="label" size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+          <Text as="label" size="1" weight="medium" style={{ color: 'var(--text-secondary)' }}>
             <Flex as="span" align="center" gap="2" style={{ minHeight: 44, padding: '0 var(--space-3)', cursor: 'pointer' }}>
               <Checkbox
                 size="1"
@@ -316,7 +317,7 @@ export function EntityDataTable<T>({
               <TableSkeleton rows={6} hasCheckbox={selectable} columns={[{ barWidth: 0.6 }]} hasRowActions={Boolean(renderRowActions)} />
             </Box>
           ) : null}
-          <Box role="list" aria-label={ariaLabel} style={reloadingStyle}>
+          <Box role="list" aria-label={ariaLabel} className={data.length > 0 ? 'enter-fade' : undefined} style={reloadingStyle}>
             {data.map((item, index) => {
               const id = getItemId(item);
               const isSelected = selectedIds.has(id);
@@ -325,7 +326,7 @@ export function EntityDataTable<T>({
                 <Flex
                   key={id}
                   role="listitem"
-                  tabIndex={0}
+                  tabIndex={onRowClick ? 0 : undefined}
                   align="start"
                   gap="1"
                   {...rowClickEvents(item)}
@@ -334,10 +335,10 @@ export function EntityDataTable<T>({
                   }}
                   style={{
                     padding: 'var(--space-2) var(--space-2) var(--space-3) 0',
-                    borderBottom: '1px solid var(--olive-3)',
-                    backgroundColor: isSelected ? 'var(--accent-3)' : isRowHighlighted?.(item) ? 'var(--accent-2)' : 'var(--olive-1)',
+                    borderBottom: '1px solid var(--border-subtle)',
+                    backgroundColor: isSelected ? 'var(--row-selected)' : isRowHighlighted?.(item) ? 'var(--accent-2)' : 'var(--surface-raised)',
                     boxShadow: isRowHighlighted?.(item) ? 'inset 3px 0 0 var(--accent-9)' : undefined,
-                    cursor: 'pointer',
+                    cursor: onRowClick ? 'pointer' : undefined,
                   }}
                 >
                   {/* A label so the whole 44 px square toggles the small checkbox */}
@@ -366,7 +367,7 @@ export function EntityDataTable<T>({
                       {detailColumns.map((col) => (
                         <Flex key={col.key} align="center" gap="2" style={{ minWidth: 0, minHeight: 24 }}>
                           <dt style={{ width: 96, flexShrink: 0 }}>
-                            <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                               {col.label}
                             </Text>
                           </dt>
@@ -423,8 +424,8 @@ export function EntityDataTable<T>({
         data-stuck={headStuck}
         style={{
           height: 40,
-          borderBottom: '1px solid var(--olive-3)',
-          backgroundColor: 'var(--olive-2)',
+          borderBottom: '1px solid var(--border-subtle)',
+          backgroundColor: 'var(--surface-subtle)',
           flexShrink: 0,
           position: 'sticky',
           top: 0,
@@ -461,7 +462,7 @@ export function EntityDataTable<T>({
               align="center"
               style={{ ...columnSize(col), padding: CELL_PADDING }}
             >
-              <Text size="1" style={{ color: 'var(--olive-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {col.label}
               </Text>
             </Flex>
@@ -509,11 +510,10 @@ export function EntityDataTable<T>({
           </Box>
         ) : null}
 
-        <Box role="rowgroup" style={reloadingStyle}>
+        <Box role="rowgroup" className={data.length > 0 ? 'enter-fade' : undefined} style={reloadingStyle}>
         {data.map((item, index) => {
           const id = getItemId(item);
           const isSelected = selectedIds.has(id);
-          const isHovered = hoveredRowId === id;
           const isHighlighted = isRowHighlighted?.(item) === true;
           const nameId = `${baseId}-name-${index}`;
 
@@ -521,30 +521,21 @@ export function EntityDataTable<T>({
             <Flex
               key={id}
               align="center"
-              tabIndex={0}
+              tabIndex={onRowClick ? 0 : undefined}
               role="row"
               aria-selected={selectable ? isSelected : undefined}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && e.target === e.currentTarget) onRowClick?.(item);
               }}
-              onMouseEnter={() => setHoveredRowId(id)}
-              onMouseLeave={() => setHoveredRowId(null)}
               {...rowClickEvents(item)}
-              className="entity-table-row table-row"
+              className="entity-table-row table-row hover-fill"
               style={{
                 height: '60px',
-                borderBottom: '1px solid var(--gray-a5)',
+                borderBottom: '1px solid var(--border-subtle)',
                 // Opaque so the sticky actions cell (backgroundColor: inherit) still covers what scrolls under it
-                backgroundColor: isSelected
-                  ? 'var(--accent-3)'
-                  : isHighlighted
-                    ? isHovered ? 'var(--accent-3)' : 'var(--accent-2)'
-                    : isHovered
-                      ? 'var(--olive-3)'
-                      : 'var(--olive-1)',
+                backgroundColor: isSelected ? 'var(--row-selected)' : isHighlighted ? 'var(--accent-2)' : 'var(--surface-raised)',
                 boxShadow: isHighlighted ? 'inset 3px 0 0 var(--accent-9)' : undefined,
-                transition: 'background-color var(--motion-micro) var(--motion-ease)',
-                cursor: 'pointer',
+                cursor: onRowClick ? 'pointer' : undefined,
               }}
             >
               {/* Checkbox cell */}
@@ -590,9 +581,9 @@ export function EntityDataTable<T>({
                 <Flex
                   role="cell"
                   align="center"
+                  justify="end"
                   gap="1"
-                 
-                  style={{ width: '80px', flexShrink: 0, alignSelf: 'stretch', padding: '0 var(--space-2)', ...stickyActions }}
+                  style={{ width: '80px', flexShrink: 0, alignSelf: 'stretch', padding: '0 var(--space-3)', ...stickyActions }}
                 >
                   {renderRowActions(item)}
                 </Flex>

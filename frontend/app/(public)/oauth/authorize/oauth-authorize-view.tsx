@@ -5,22 +5,24 @@ import { isSafeRedirectUrl } from '@/lib/utils/safe-redirect-url';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import axios from 'axios';
-import { Box, Button, Checkbox, Flex, Separator, Text } from '@radix-ui/themes';
+import { Box, Checkbox, Flex, Separator, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
+import { Button } from '@/app/components/ui/button';
+import { IconTile } from '@/app/components/ui/icon-tile';
+import { Notice } from '@/app/components/ui/notice';
+import { StatusPage } from '@/app/components/feedback/status-page';
 import type { CheckedState } from '@radix-ui/react-checkbox';
 import { useTranslation } from 'react-i18next';
 
 import { apiClient } from '@/lib/api';
 import { apiErrorBody, oauthErrorMessage } from '@/lib/api/caught-api-error';
-import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
-import { touchTarget } from '@/app/components/ui/responsive';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useAuthStore, switchToSignedInWorkspace } from '@/config';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import { KnowledgeLimitNotice } from '@/app/components/knowledge-limit/knowledge-limit-summary';
 import type { KnowledgeLimit } from '@/app/components/knowledge-limit/knowledge-limit';
-import { OAuthConnectionOutcome } from '@/app/(public)/oauth/components/oauth-connection-outcome';
+import { DecisionPage } from '@/app/(public)/components/decision-page';
 import { Fold } from '@/app/components/ui/fold';
 
 const OAUTH_AUTHORIZE_PATH = '/oauth/authorize';
@@ -134,7 +136,6 @@ type ConsentOutcome =
 export function OAuthAuthorizeView() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const isBelowDesktop = useIsBelowDesktop();
   const router = useRouter();
   const searchParams = useSearchParams();
   const isHydrated = useAuthStore((s) => s.isHydrated);
@@ -353,188 +354,59 @@ export function OAuthAuthorizeView() {
     return <LoadingScreen />;
   }
 
-  if (loading) {
-    return (
-      <Flex
-        align="center"
-        justify="center"
-        direction="column"
-        gap="3"
-        style={{ minHeight: '100vh', padding: 'var(--space-5)' }}
-      >
-        <LottieLoader variant="loader" size={64} />
-        <Text size="2" color="gray">
-          {t('oauthConsent.loading')}
-        </Text>
-      </Flex>
-    );
-  }
+  if (loading) return <StatusPage loading title={t('oauthConsent.loading')} />;
 
   if (error) {
-    const errorTitle = errorCode
-      ? t(`oauthConsent.errorTitles.${errorCode}`, { defaultValue: '' }) ||
-        t('oauthConsent.errorTitle')
-      : t('oauthConsent.errorTitle');
-
-    const errorHint = errorCode
-      ? t(`oauthConsent.errorHints.${errorCode}`, { defaultValue: '' })
-      : '';
+    const errorTitle =
+      (errorCode && t(`oauthConsent.errorTitles.${errorCode}`, { defaultValue: '' })) || t('oauthConsent.errorTitle');
+    const errorHint = errorCode ? t(`oauthConsent.errorHints.${errorCode}`, { defaultValue: '' }) : '';
 
     return (
-      <Flex
-        align="center"
-        justify="center"
-        style={{
-          minHeight: '100vh',
-          padding: 'var(--space-5)',
-          background: 'var(--gray-2)',
-        }}
+      <StatusPage
+        icon="error_outline"
+        tone="danger"
+        title={errorTitle}
+        action={errorHint && <Notice tone="neutral" icon="info" style={{ textAlign: 'start' }}>{errorHint}</Notice>}
       >
-        <Box
-          style={{
-            maxWidth: 520,
-            width: '100%',
-            padding: 'var(--space-5)',
-            borderRadius: 'var(--radius-3)',
-            border: '1px solid var(--gray-6)',
-            background: 'var(--color-panel-solid)',
-            boxShadow: 'var(--shadow-2)',
-          }}
-        >
-          <Flex direction="column" gap="3" align="center">
-            <Flex
-              align="center"
-              justify="center"
-              style={{
-                width: 48,
-                height: 48,
-                borderRadius: '50%',
-                background: 'var(--red-3)',
-              }}
-            >
-              <span
-                className="material-icons-outlined"
-                style={{ fontSize: 24, color: 'var(--red-11)' }}
-              >
-                error_outline
-              </span>
-            </Flex>
-
-            <Text size="4" weight="bold" style={{ color: 'var(--gray-12)' }}>
-              {errorTitle}
-            </Text>
-
-            {errorCode && (
-              <Text
-                as="div"
-                size="1"
-                style={{
-                  fontFamily: 'var(--code-font-family, monospace)',
-                  padding: '2px 8px',
-                  borderRadius: 'var(--radius-1)',
-                  background: 'var(--red-3)',
-                  color: 'var(--red-11)',
-                }}
-              >
-                {errorCode}
-              </Text>
-            )}
-
-            <Text
-              as="div"
-              size="2"
-              style={{ color: 'var(--gray-11)', textAlign: 'center', lineHeight: 1.5 }}
-            >
-              {error}
-            </Text>
-
-            {errorHint && (
-              <Box
-                style={{
-                  width: '100%',
-                  padding: 'var(--space-3)',
-                  borderRadius: 'var(--radius-2)',
-                  background: 'var(--gray-3)',
-                  border: '1px solid var(--gray-6)',
-                }}
-              >
-                <Flex gap="2" align="start">
-                  <span
-                    className="material-icons-outlined"
-                    style={{
-                      fontSize: 16,
-                      color: 'var(--gray-11)',
-                      marginTop: 1,
-                      flexShrink: 0,
-                    }}
-                  >
-                    info
-                  </span>
-                  <Text size="2" style={{ color: 'var(--gray-11)', lineHeight: 1.5 }}>
-                    {errorHint}
-                  </Text>
-                </Flex>
-              </Box>
-            )}
-          </Flex>
-        </Box>
-      </Flex>
+        <Flex direction="column" align="center" gap="2">
+          {error}
+          {errorCode && <Badge tone="danger">{errorCode}</Badge>}
+        </Flex>
+      </StatusPage>
     );
   }
 
-  if (!consentData) {
-    return (
-      <Flex
-        align="center"
-        justify="center"
-        style={{ minHeight: '100vh', padding: 'var(--space-5)' }}
-      >
-        <Text size="2" color="gray">
-          {t('oauthConsent.noData')}
-        </Text>
-      </Flex>
-    );
-  }
+  if (!consentData) return <StatusPage icon="error_outline" title={t('oauthConsent.noData')} />;
 
   if (outcome.type === 'success') {
     const granted = outcome.consent === 'granted';
-    const scopePermissionSummary = asArray(consentData.scopes).map((s) => ({
-      name: s.name,
-      granted: granted && ticked.has(s.name),
-    }));
+    const key = granted ? 'outcomeAllowed' : 'outcomeDenied';
     return (
-      <OAuthConnectionOutcome
-        variant={granted ? 'success' : 'denied'}
-        title={
-          granted
-            ? t('oauthConsent.outcomeAllowedTitle')
-            : t('oauthConsent.outcomeDeniedTitle')
-        }
-        descriptionLines={
-          granted
-            ? [
-                t('oauthConsent.outcomeAllowedLine1'),
-                t('oauthConsent.outcomeAllowedLine2'),
-              ]
-            : [
-                t('oauthConsent.outcomeDeniedLine1'),
-                t('oauthConsent.outcomeDeniedLine2'),
-              ]
-        }
-        scopePermissionSummary={scopePermissionSummary}
-      />
+      <StatusPage
+        icon={granted ? 'check' : 'block'}
+        tone={granted ? 'success' : 'neutral'}
+        title={t(`oauthConsent.${key}Title`)}
+      >
+        <p style={{ margin: 0 }}>{t(`oauthConsent.${key}Line1`)}</p>
+        <p style={{ margin: 0 }}>{t(`oauthConsent.${key}Line2`)}</p>
+      </StatusPage>
     );
   }
 
   if (outcome.type === 'error') {
     return (
-      <OAuthConnectionOutcome
-        variant="error"
+      <StatusPage
+        icon="error_outline"
+        tone="danger"
         title={t('oauthConsent.outcomeErrorTitle')}
-        descriptionLines={[outcome.message]}
-        primaryActionLabel={t('oauthConsent.tryAgain')}
-        onPrimaryAction={() => setOutcome({ type: 'idle' })}
-      />
+        action={
+          <Button intent="secondary" icon="refresh" onClick={() => setOutcome({ type: 'idle' })}>
+            {t('oauthConsent.tryAgain')}
+          </Button>
+        }
+      >
+        {outcome.message}
+      </StatusPage>
     );
   }
 
@@ -542,338 +414,259 @@ export function OAuthAuthorizeView() {
   const notGrantedScopes = consentData.notGrantedScopes ?? [];
 
   return (
-    <Flex
-      style={{
-        // A fixed height, not minHeight: body is overflow: hidden, so this box must be the scroll container.
-        height: '100dvh',
-        overflowY: 'auto',
-        padding: 'var(--space-5)',
-        background: 'var(--gray-2)',
-      }}
+    <DecisionPage
+      title={
+        <Flex align="center" gap="3">
+          {consentData.app.logoUrl ? (
+            <img
+              src={consentData.app.logoUrl}
+              alt=""
+              style={{ width: 40, height: 40, borderRadius: 'var(--radius-3)', objectFit: 'cover', flexShrink: 0 }}
+            />
+          ) : (
+            <IconTile size="lg" icon="settings_applications" />
+          )}
+          <span style={{ minWidth: 0 }}>{appName}</span>
+        </Flex>
+      }
+      actions={
+        <>
+          <Button size="lg" intent="secondary" type="button" disabled={submitting} onClick={() => handleConsent('denied')}>
+            {t('oauthConsent.deny')}
+          </Button>
+          <Button
+            size="lg"
+            type="button"
+            loading={submitting}
+            disabled={listedScopes.length > 0 && tickedScopes.length === 0}
+            loadingLabel={t('oauthConsent.submitting')}
+            onClick={() => handleConsent('granted')}
+          >
+        {t('oauthConsent.allow')}
+      </Button>
+        </>
+      }
     >
+      {consentData.app.isDynamic ? (
+        <Notice tone="warning">{t('oauthConsent.unreviewedApp')}</Notice>
+      ) : null}
+
+      <Flex direction="column" gap="1" style={{ color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>
+        {consentData.app.clientIdHost ? (
+          <Text as="p" size="2">
+            {t('oauthConsent.clientIdHost', { host: consentData.app.clientIdHost })}
+          </Text>
+        ) : null}
+        {consentData.app.registeredBy ? (
+          <Text as="p" size="2">
+            {t('oauthConsent.registeredBy', { name: consentData.app.registeredBy })}
+          </Text>
+        ) : null}
+        {/* In full, port included: a loopback redirect may use any port, so the host alone would not show which program gets the code. */}
+        <Text as="p" size="2">
+          {t('oauthConsent.redirectTo', { uri: consentData.redirectUri })}
+        </Text>
+      </Flex>
+
+      <Separator size="4" />
+
+      <Text as="div" size="2" style={{ color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>
+        {t('oauthConsent.signedInAs', {
+          display:
+            consentData.user.name && consentData.user.email
+              ? `${consentData.user.name} (${consentData.user.email})`
+              : consentData.user.name || consentData.user.email,
+        })}
+        {consentData.workspace ? (
+          <div>{t('oauthConsent.workspace', { name: consentData.workspace.name })}</div>
+        ) : null}
+      </Text>
+
+      <Separator size="4" />
+
+      <Text as="p" size="3" weight="medium">
+        {t('oauthConsent.requestHeading')}
+      </Text>
+
       <Box
         style={{
-          width: '100%',
-          maxWidth: 560,
-          margin: 'auto',
-          padding: 'var(--space-5)',
-          borderRadius: 'var(--radius-3)',
-          border: '1px solid var(--gray-6)',
-          background: 'var(--color-panel-solid)',
-          boxShadow: 'var(--shadow-2)',
+          // On phones the page scrolls instead of nesting a second scroll area.
+          maxHeight: isMobile ? undefined : 320,
+          overflowY: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 'var(--space-2)',
         }}
       >
-        <Flex direction="column" gap="4">
-          <Flex align="center" gap="2">
-            {consentData.app.logoUrl ? (
-              <Box
-                style={{
-                  width: 24,
-                  height: 24,
-                  borderRadius: 4,
-                  overflow: 'hidden',
-                  flexShrink: 0,
-                }}
-              >
-                <img
-                  src={consentData.app.logoUrl}
-                  alt=""
-                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                />
-              </Box>
-            ) : (
-              <Flex
-                align="center"
-                justify="center"
-                style={{
-                  width: 24,
-                  height: 24,
-                  borderRadius: 4,
-                  background: 'var(--gray-3)',
-                  flexShrink: 0,
-                }}
-              >
-                <span className="material-icons-outlined" style={{ fontSize: 14 }}>
-                  settings_applications
-                </span>
+        {scopeGroups.map(([category, items], index) => {
+          const tickedInGroup = items.filter((i) => ticked.has(i.name)).length;
+          const groupChecked: CheckedState =
+            tickedInGroup === items.length ? true : tickedInGroup === 0 ? false : 'indeterminate';
+          const open = openCategories.has(category);
+          const bodyId = `oauth-consent-scopes-${index}`;
+          const toggleOpen = () =>
+            setOpenCategories((prev) => {
+              const next = new Set(prev);
+              if (!next.delete(category)) next.add(category);
+              return next;
+            });
+          return (
+            <Box
+              key={category}
+              p="3"
+              style={{
+                borderRadius: 'var(--radius-2)',
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--surface-subtle)',
+              }}
+            >
+              <Flex align="center" gap="2">
+                <Text as="label" className="touch-hit" style={{ display: 'inline-flex', cursor: 'pointer' }}>
+                  <Checkbox
+                    aria-label={category}
+                    checked={groupChecked}
+                    onCheckedChange={(c) => toggleScopes(items, c === true)}
+                    disabled={submitting}
+                  />
+                </Text>
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  aria-controls={bodyId}
+                  onClick={toggleOpen}
+                  className="hover-fill"
+                  style={{
+                    appearance: 'none',
+                    margin: 0,
+                    padding: '0 var(--space-2)',
+                    borderRadius: 'var(--radius-2)',
+                    font: 'inherit',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 'var(--space-2)',
+                    flex: 1,
+                    minWidth: 0,
+                    minHeight: 32,
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--text-primary)',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <Text size="2" weight="medium" style={{ flex: 1, minWidth: 0 }}>
+                    {category}
+                  </Text>
+                  <Text size="2" color="gray">
+                    {tickedInGroup}/{items.length}
+                  </Text>
+                  <span aria-hidden style={{ display: 'inline-flex' }}>
+                    <MaterialIcon
+                      name="expand_more"
+                      size={20}
+                      color="var(--text-secondary)"
+                      style={{ transform: open ? 'rotate(180deg)' : undefined, transition: 'transform var(--motion-micro) var(--motion-ease)' }}
+                    />
+                  </span>
+                </button>
               </Flex>
-            )}
-            <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
-              {appName}
-            </Text>
-          </Flex>
+              <Fold open={open}>
+                <Flex id={bodyId} direction="column" gap="2" mt="3">
+                  {items.map((scopeItem) => (
+                    <Text as="label" key={scopeItem.name} style={{ cursor: 'pointer' }}>
+                      <Flex align="start" gap="2" p="2" className="hover-fill" style={{ borderRadius: 'var(--radius-2)' }}>
+                        <Checkbox
+                          mt="1"
+                          checked={ticked.has(scopeItem.name)}
+                          onCheckedChange={(c) => toggleScopes([scopeItem], c === true)}
+                          disabled={submitting || REQUIRED_SCOPES.has(scopeItem.name)}
+                        />
+                        <Flex direction="column" gap="1" style={{ minWidth: 0, flex: 1 }}>
+                          <Text as="div" size="2" weight="medium">
+                            {scopeItem.name}
+                          </Text>
+                          <Text as="div" size="2" color="gray">
+                            {scopeItem.description}
+                          </Text>
+                        </Flex>
+                      </Flex>
+                    </Text>
+                  ))}
+                </Flex>
+              </Fold>
+            </Box>
+          );
+        })}
+      </Box>
 
-          {consentData.app.isDynamic ? (
-            <Text as="p" size="2" color="amber">
-              {t('oauthConsent.unreviewedApp')}
-            </Text>
-          ) : null}
-
-          {consentData.app.clientIdHost ? (
-            <Text as="p" size="2" color="gray" style={{ wordBreak: 'break-all' }}>
-              {t('oauthConsent.clientIdHost', { host: consentData.app.clientIdHost })}
-            </Text>
-          ) : null}
-
-          {consentData.app.registeredBy ? (
-            <Text as="p" size="2" color="gray" style={{ wordBreak: 'break-word' }}>
-              {t('oauthConsent.registeredBy', { name: consentData.app.registeredBy })}
-            </Text>
-          ) : null}
-
-          {/* In full, port included: a loopback redirect may use any port, so the host alone would not show which program gets the code. */}
-          <Text as="p" size="2" color="gray" style={{ wordBreak: 'break-all' }}>
-            {t('oauthConsent.redirectTo', { uri: consentData.redirectUri })}
+      {notGrantedScopes.length > 0 ? (
+        <Flex direction="column" gap="2" width="100%">
+          <Text as="p" size="2" color="gray">
+            {t('oauthConsent.notGrantedHeading')}
           </Text>
-
-          <Separator size="4" />
-
-          <Text as="div" size="2" color="gray" style={{ width: '100%' }}>
-            {t('oauthConsent.signedInAs', {
-              display:
-                consentData.user.name && consentData.user.email
-                  ? `${consentData.user.name} (${consentData.user.email})`
-                  : consentData.user.name || consentData.user.email,
-            })}
-            {consentData.workspace ? (
-              <Text as="div" size="2" color="gray">
-                {t('oauthConsent.workspace', { name: consentData.workspace.name })}
-              </Text>
-            ) : null}
-          </Text>
-
-          <Separator size="4" />
-
-          <Text size="3" weight="medium">
-            {t('oauthConsent.requestHeading')}
-          </Text>
-
           <Box
             style={{
-              // On phones the page scrolls instead of nesting a second scroll area.
-              maxHeight: isMobile ? undefined : 320,
+              maxHeight: isMobile ? undefined : 200,
               overflowY: 'auto',
               display: 'flex',
               flexDirection: 'column',
               gap: 'var(--space-2)',
             }}
           >
-            {scopeGroups.map(([category, items], index) => {
-              const tickedInGroup = items.filter((i) => ticked.has(i.name)).length;
-              const groupChecked: CheckedState =
-                tickedInGroup === items.length ? true : tickedInGroup === 0 ? false : 'indeterminate';
-              const open = openCategories.has(category);
-              const bodyId = `oauth-consent-scopes-${index}`;
-              const toggleOpen = () =>
-                setOpenCategories((prev) => {
-                  const next = new Set(prev);
-                  if (!next.delete(category)) next.add(category);
-                  return next;
-                });
-              return (
-                <Box
-                  key={category}
-                  p="3"
-                  style={{
-                    borderRadius: 'var(--radius-2)',
-                    border: '1px solid var(--gray-6)',
-                    background: 'var(--gray-2)',
-                  }}
-                >
-                  {/* Below desktop the checkbox's 44px tap area already spaces it from the name. */}
-                  <Flex align="center" gap={isBelowDesktop ? '0' : '2'}>
-                    <Text
-                      as="label"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'flex-start',
-                        cursor: 'pointer',
-                        ...touchTarget(isBelowDesktop),
-                      }}
-                    >
-                      <Checkbox
-                        aria-label={category}
-                        checked={groupChecked}
-                        onCheckedChange={(c) => toggleScopes(items, c === true)}
-                        disabled={submitting}
-                      />
-                    </Text>
-                    <button
-                      type="button"
-                      aria-expanded={open}
-                      aria-controls={bodyId}
-                      onClick={toggleOpen}
-                      style={{
-                        appearance: 'none',
-                        margin: 0,
-                        padding: 0,
-                        font: 'inherit',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 'var(--space-2)',
-                        flex: 1,
-                        minWidth: 0,
-                        minHeight: 32,
-                        border: 'none',
-                        background: 'transparent',
-                        color: 'var(--gray-12)',
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                        ...touchTarget(isBelowDesktop),
-                      }}
-                    >
-                      <Text size="2" weight="medium" style={{ flex: 1, minWidth: 0 }}>
-                        {category}
-                      </Text>
-                      <Text size="2" color="gray">
-                        {tickedInGroup}/{items.length}
-                      </Text>
-                      <span aria-hidden style={{ display: 'inline-flex' }}>
-                        <MaterialIcon
-                          name="expand_more"
-                          size={20}
-                          color="var(--gray-11)"
-                          style={{ transform: open ? 'rotate(180deg)' : undefined, transition: 'transform 150ms ease' }}
-                        />
-                      </span>
-                    </button>
-                  </Flex>
-                  <Fold open={open}>
-                    <Flex id={bodyId} direction="column" gap="2" mt="3">
-                      {items.map((scopeItem) => (
-                        <Text as="label" key={scopeItem.name} style={{ cursor: 'pointer' }}>
-                          <Flex
-                            align="start"
-                            gap="2"
-                            p="2"
-                            style={{
-                              borderRadius: 'var(--radius-2)',
-                              border: '1px solid var(--gray-5)',
-                            }}
-                          >
-                            <Checkbox
-                              mt="1"
-                              checked={ticked.has(scopeItem.name)}
-                              onCheckedChange={(c) => toggleScopes([scopeItem], c === true)}
-                              disabled={submitting || REQUIRED_SCOPES.has(scopeItem.name)}
-                            />
-                            <Flex direction="column" gap="1" style={{ minWidth: 0, flex: 1 }}>
-                              <Text as="div" size="2" weight="medium">
-                                {scopeItem.name}
-                              </Text>
-                              <Text as="div" size="2" color="gray">
-                                {scopeItem.description}
-                              </Text>
-                            </Flex>
-                          </Flex>
-                        </Text>
-                      ))}
-                    </Flex>
-                  </Fold>
-                </Box>
-              );
-            })}
-          </Box>
-
-          {notGrantedScopes.length > 0 ? (
-            <Flex direction="column" gap="2" width="100%">
-              <Text as="p" size="2" color="gray">
-                {t('oauthConsent.notGrantedHeading')}
-              </Text>
-              <Box
+            {notGrantedScopes.map((scopeItem) => (
+              <Flex
+                key={scopeItem.name}
+                direction="column"
+                gap="1"
+                align="start"
+                p="3"
+                width="100%"
                 style={{
-                  maxHeight: isMobile ? undefined : 200,
-                  overflowY: 'auto',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 'var(--space-2)',
+                  borderRadius: 'var(--radius-2)',
+                  border: '1px dashed var(--border-subtle)',
                 }}
               >
-                {notGrantedScopes.map((scopeItem) => (
-                  <Flex
-                    key={scopeItem.name}
-                    direction="column"
-                    gap="1"
-                    align="start"
-                    p="3"
-                    width="100%"
-                    style={{
-                      borderRadius: 'var(--radius-2)',
-                      border: '1px dashed var(--gray-6)',
-                    }}
-                  >
-                    <Text as="div" size="2" color="gray" style={{ width: '100%' }}>
-                      {scopeItem.name}
-                    </Text>
-                    <Text as="div" size="1" color="gray" style={{ width: '100%' }}>
-                      {scopeItem.description}
-                    </Text>
-                  </Flex>
-                ))}
-              </Box>
-              {/* Dynamically registered apps are hidden from Developer Settings, so nobody can add scopes to them. */}
-              {consentData.app.isDynamic ? null : (
-                <Text as="p" size="2" color="gray">
-                  {t('oauthConsent.notGrantedOwnerHint')}
+                <Text as="div" size="2" color="gray" style={{ width: '100%' }}>
+                  {scopeItem.name}
                 </Text>
-              )}
-              {notGrantedScopes.some((s) => s.name === 'offline_access') ? (
-                <Text as="p" size="2" color="amber">
-                  {t('oauthConsent.notGrantedOfflineAccess')}
+                <Text as="div" size="1" color="gray" style={{ width: '100%' }}>
+                  {scopeItem.description}
                 </Text>
-              ) : null}
-            </Flex>
+              </Flex>
+            ))}
+          </Box>
+          {/* Dynamically registered apps are hidden from Developer Settings, so nobody can add scopes to them. */}
+          {consentData.app.isDynamic ? null : (
+            <Text as="p" size="2" color="gray">
+              {t('oauthConsent.notGrantedOwnerHint')}
+            </Text>
+          )}
+          {notGrantedScopes.some((s) => s.name === 'offline_access') ? (
+            <Notice tone="warning">{t('oauthConsent.notGrantedOfflineAccess')}</Notice>
           ) : null}
-
-          <KnowledgeLimitNotice appName={appName} limit={consentData.app.knowledgeLimit} />
-
-          <Separator size="4" />
-
-          <Text size="2" color="gray">
-            {t('oauthConsent.legalNotice', { appName })}
-            {consentData.app.privacyPolicyUrl &&
-            isSafeRedirectUrl(consentData.app.privacyPolicyUrl) ? (
-              <>
-                {' '}
-                <a
-                  href={consentData.app.privacyPolicyUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {t('oauthConsent.privacyPolicy')}
-                </a>
-              </>
-            ) : null}
-          </Text>
-
-          <Flex gap="3" width="100%">
-            <Button
-              type="button"
-              variant="outline"
-              color="gray"
-              size={isBelowDesktop ? '3' : '2'}
-              disabled={submitting}
-              style={{ flex: 1, minHeight: 32, ...touchTarget(isBelowDesktop) }}
-              onClick={() => handleConsent('denied')}
-            >
-              {t('oauthConsent.deny')}
-            </Button>
-            <LoadingButton
-              type="button"
-              variant="solid"
-              size={isBelowDesktop ? '3' : '2'}
-              loading={submitting}
-              disabled={listedScopes.length > 0 && tickedScopes.length === 0}
-              loadingLabel={t('oauthConsent.submitting')}
-              style={{ flex: 1, minHeight: 32, ...touchTarget(isBelowDesktop) }}
-              onClick={() => handleConsent('granted')}
-            >
-              {t('oauthConsent.allow')}
-            </LoadingButton>
-          </Flex>
         </Flex>
-      </Box>
-    </Flex>
+      ) : null}
+
+      <KnowledgeLimitNotice appName={appName} limit={consentData.app.knowledgeLimit} />
+
+      <Separator size="4" />
+
+      <Text size="2" color="gray">
+        {t('oauthConsent.legalNotice', { appName })}
+        {consentData.app.privacyPolicyUrl &&
+        isSafeRedirectUrl(consentData.app.privacyPolicyUrl) ? (
+          <>
+            {' '}
+            <a
+              href={consentData.app.privacyPolicyUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {t('oauthConsent.privacyPolicy')}
+            </a>
+          </>
+        ) : null}
+      </Text>
+    </DecisionPage>
   );
 }

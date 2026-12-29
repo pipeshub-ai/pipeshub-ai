@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Button, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { budgetStopLines } from '@/config';
@@ -94,22 +95,20 @@ export function OutcomeNotice({
         </Text>
       </Flex>
       {lines.map((line) => (
-        <Text key={line} size="1" style={{ color: 'var(--slate-11)' }}>
+        <Text key={line} size="1" style={{ color: 'var(--text-secondary)' }}>
           {line}
         </Text>
       ))}
       {actionable && action !== null ? (
         <Flex mt="1">
           <Button
-            size="2"
-            variant="soft"
+            intent="accent"
+            icon={action === 'continue' ? 'play_arrow' : 'refresh'}
             data-testid="outcome-action"
             data-action={action}
             disabled={sent}
             onClick={() => sendAgain(CONTINUE_MESSAGE, scoped) && setSent(true)}
-            style={{ minHeight: 44 }}
           >
-            <MaterialIcon name={action === 'continue' ? 'play_arrow' : 'refresh'} size={16} />
             {t(action === 'continue' ? 'chat.outcome.continue' : 'chat.outcome.retry')}
           </Button>
         </Flex>

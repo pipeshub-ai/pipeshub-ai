@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Button, Callout, Flex, Text } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useDemoDataActive, useDemoDataStatus, useDemoRemovalNotice } from '../use-demo-data';
 import { useDemoSwitch } from '../use-demo-switch';
 import { RemoveDemoDataDialog } from './remove-demo-data-dialog';
@@ -38,31 +39,28 @@ export function DemoDataRemovalNotice({ isAdmin, style }: DemoDataRemovalNoticeP
   return (
     <>
       {show && (
-        <Callout.Root color="orange" variant="surface" size="1" style={{ width: '100%', ...style }}>
-          <Callout.Icon>
-            <MaterialIcon name="info" size={16} />
-          </Callout.Icon>
-          <Flex direction="column" gap="2">
-            <Text size="2" weight="medium">
-              {t('demoData.removalNotice.title')}
-            </Text>
-            <Text size="2">
-              {t('demoData.removalNotice.description')}{' '}
-              <AboutDemoDataLink isAdmin={isAdmin} size="2" />
-            </Text>
+        <Notice
+          tone="warning"
+          icon="info"
+          title={t('demoData.removalNotice.title')}
+          style={{ width: '100%', ...style }}
+          action={
             <Flex gap="2" wrap="wrap">
-              <Button size="1" color="orange" disabled={busy} onClick={() => void setEnabledForEveryone(false)}>
+              <Button intent="secondary" size="sm" disabled={busy} onClick={() => void setEnabledForEveryone(false)}>
                 {t('demoData.removalNotice.turnOff')}
               </Button>
-              <Button size="1" variant="soft" color="red" onClick={() => setDialogOpen(true)}>
+              <Button intent="dangerQuiet" size="sm" onClick={() => setDialogOpen(true)}>
                 {t('demoData.removalNotice.remove')}
               </Button>
-              <Button size="1" variant="soft" color="gray" onClick={snooze}>
+              <Button intent="quiet" size="sm" onClick={snooze}>
                 {t('demoData.removalNotice.keep')}
               </Button>
             </Flex>
-          </Flex>
-        </Callout.Root>
+          }
+        >
+          {t('demoData.removalNotice.description')}{' '}
+          <AboutDemoDataLink isAdmin={isAdmin} size="2" />
+        </Notice>
       )}
       <RemoveDemoDataDialog open={dialogOpen} onOpenChange={setDialogOpen} connectorIds={connectorIds} />
     </>

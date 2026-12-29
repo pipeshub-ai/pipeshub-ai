@@ -193,7 +193,7 @@ function renderChat() {
 }
 
 /** A chip's label, without its aria-hidden icon. */
-const chipLabels = () => screen.getAllByTestId('followup-chip').map((chip) => chip.lastChild?.textContent);
+const chipLabels = () => screen.getAllByTestId('followup-chip').map((chip) => chip.querySelector('.button-label')?.lastChild?.textContent);
 
 const composer = () => screen.getByPlaceholderText('Ask anything...') as HTMLTextAreaElement;
 

@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Box, Flex, IconButton, Popover, Separator, Switch, Text, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Popover, Separator, Switch, Text, Tooltip } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
@@ -121,10 +122,10 @@ function GatesRows({ turn, locks, onToggle }: GatesMenuEntry) {
         return (
           <PlusMenuRow key={row.key} tall disabled={locked} onClick={() => onToggle(row.key, !on)} testId={`plus-menu-gate-${row.key}`}>
             <Flex direction="column" style={{ minWidth: 0, padding: 'var(--space-1) 0' }}>
-              <Text size="2" style={{ color: 'var(--slate-12)' }}>
+              <Text size="2" style={{ color: 'var(--text-primary)' }}>
                 {title}
               </Text>
-              <Text size="1" style={{ color: 'var(--slate-11)', overflowWrap: 'anywhere' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>
                 {locked && row.locked ? t(row.locked) : t(row.subtitle)}
               </Text>
             </Flex>
@@ -157,10 +158,10 @@ function RepositoryRow({ reason, onSelect }: RepositoryMenuEntry) {
       <Flex align="start" gap="2" style={{ minWidth: 0, padding: 'var(--space-1) 0' }}>
         <MaterialIcon name="call_split" size={16} color="var(--neutral-11)" />
         <Flex direction="column" style={{ minWidth: 0 }}>
-          <Text size="2" style={{ color: 'var(--slate-12)' }}>
+          <Text size="2" style={{ color: 'var(--text-primary)' }}>
             {t('chat.repository.menuTitle')}
           </Text>
-          <Text size="1" data-testid="plus-menu-repository-subtitle" style={{ color: 'var(--slate-11)', overflowWrap: 'anywhere' }}>
+          <Text size="1" data-testid="plus-menu-repository-subtitle" style={{ color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>
             {reason ?? t('chat.repository.menuSubtitle')}
           </Text>
         </Flex>
@@ -202,7 +203,7 @@ function HarnessSwitchRow({ checked, locked, onCheckedChange }: HarnessSwitch) {
         onCheckedChange={onCheckedChange}
       />
       {locked === 'conversation' ? (
-        <Text size="1" data-testid="harness-switch-hint" style={{ color: 'var(--slate-11)', padding: '0 var(--space-2) var(--space-1)' }}>
+        <Text size="1" data-testid="harness-switch-hint" style={{ color: 'var(--text-secondary)', padding: '0 var(--space-2) var(--space-1)' }}>
           {t('chat.agentCapabilities.newHarnessNewChats', { defaultValue: 'Applies to new chats' })}
         </Text>
       ) : locked === 'paused' ? (
@@ -302,7 +303,7 @@ function PlusMenuToggleRow({
       onClick={() => onCheckedChange(!checked)}
     >
       <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-        <Text size="2" style={{ color: 'var(--slate-12)' }}>
+        <Text size="2" style={{ color: 'var(--text-primary)' }}>
           {label}
         </Text>
         {badge}
@@ -345,7 +346,7 @@ export function PlusMenuContent({
       <PlusMenuRow onClick={onAttachFiles}>
         <Flex align="center" gap="2">
           <MaterialIcon name="attach_file" size={16} color="var(--neutral-11)" />
-          <Text size="2" style={{ color: 'var(--slate-12)' }}>
+          <Text size="2" style={{ color: 'var(--text-primary)' }}>
             {t('chat.attachmentTooltip', { defaultValue: 'Attach files' })}
           </Text>
         </Flex>
@@ -401,7 +402,6 @@ function closingOnSelect(entry: RepositoryMenuEntry | undefined, close: () => vo
 
 export interface PlusMenuButtonProps extends PlusMenuCapabilities {
   onAttachFiles: () => void;
-  activeIconColor: string;
   disabled?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -427,7 +427,6 @@ export const COMPOSER_POPOVER_FITS_VIEWPORT = {
  */
 export function PlusMenuButton({
   onAttachFiles,
-  activeIconColor,
   disabled,
   open,
   onOpenChange,
@@ -444,10 +443,9 @@ export function PlusMenuButton({
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       <Popover.Trigger>
         <IconButton
-          variant="ghost"
-          color="gray"
-          size="2"
+          size="md"
           className="touch-size"
+          intent={open ? 'accent' : 'quiet'}
           disabled={disabled}
           aria-label={
             showFilterBadge
@@ -470,7 +468,7 @@ export function PlusMenuButton({
           }}
         >
           <PlusMenuTriggerIcon
-            color={disabled ? 'var(--slate-5)' : activeIconColor}
+            color="currentColor"
             showFilterBadge={showFilterBadge}
           />
         </IconButton>

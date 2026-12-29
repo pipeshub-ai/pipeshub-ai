@@ -2,7 +2,8 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, IconButton, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { StatusGlyph } from '@/app/components/harness-jobs';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
@@ -67,7 +68,7 @@ export function TurnJobs({ jobs, anchored, waiting, citationMaps, citationCallba
   return (
     <Flex direction="column" gap="2" role="group" aria-label={t('jobCard.region')} data-testid="turn-jobs" style={{ marginBottom: 'var(--space-3)', minWidth: 0 }}>
       {handoffs.map((line) => (
-        <Text key={line} as="p" size="2" data-testid="job-handoff-line" style={{ margin: 0, color: 'var(--gray-11)' }}>
+        <Text key={line} as="p" size="2" data-testid="job-handoff-line" style={{ margin: 0, color: 'var(--text-secondary)' }}>
           {line}
         </Text>
       ))}
@@ -78,20 +79,18 @@ export function TurnJobs({ jobs, anchored, waiting, citationMaps, citationCallba
         >
           <Flex align="center" gap="2" style={{ minHeight: isMobile ? 44 : 40, padding: '0 var(--space-2) 0 14px' }}>
             <StatusGlyph status={live ? 'working' : 'done'} />
-            <Text size="2" weight="medium" data-testid="jobs-board-count" style={{ color: 'var(--gray-12)', flex: 1 }}>
+            <Text size="2" weight="medium" data-testid="jobs-board-count" style={{ color: 'var(--text-primary)', flex: 1 }}>
               {t('jobCard.board.count', { count: jobs.length })}
             </Text>
             <IconButton
-              size={isMobile ? '3' : '1'}
-              variant="ghost"
-              color="gray"
+              size={isMobile ? 'lg' : 'sm'}
               aria-label={open ? t('jobCard.board.hide') : t('jobCard.board.show')}
               aria-expanded={open}
               data-testid="jobs-board-toggle"
               onClick={() => setOpen((v) => !v)}
-              style={{ margin: 0, minWidth: isMobile ? 44 : 28, minHeight: isMobile ? 44 : 28 }}
+              style={{ minWidth: isMobile ? 44 : 28, minHeight: isMobile ? 44 : 28 }}
             >
-              <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={ICON_SIZES.SECONDARY} color="var(--gray-11)" />
+              <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={ICON_SIZES.SECONDARY} color="var(--text-secondary)" />
             </IconButton>
           </Flex>
           <Fold open={open}>

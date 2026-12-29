@@ -1,10 +1,9 @@
 'use client';
 
-import { useState } from 'react';
 import { Flex } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ELEMENT_HEIGHT, ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
-import { SIDEBAR_FOCUS_CLASS } from '@/app/components/sidebar/sidebar-focus-style';
+import { SIDEBAR_FOCUS_CLASS, SIDEBAR_ROW_TINT_CLASS } from '@/app/components/sidebar/sidebar-focus-style';
 import { Fold } from '@/app/components/ui/fold';
 
 interface CollapsibleSectionProps {
@@ -34,8 +33,6 @@ export function CollapsibleSection({
   onToggle,
   children,
 }: CollapsibleSectionProps) {
-  const [isHovered, setIsHovered] = useState(false);
-
   return (
     <Flex direction="column" style={{ width: '100%' }}>
       {/* Collapsible header */}
@@ -43,9 +40,7 @@ export function CollapsibleSection({
         type="button"
         onClick={onToggle}
         aria-expanded={isExpanded}
-        className={SIDEBAR_FOCUS_CLASS}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
+        className={`${SIDEBAR_FOCUS_CLASS} ${SIDEBAR_ROW_TINT_CLASS}`}
         style={{
           // Reset native button defaults
           appearance: 'none',
@@ -64,17 +59,16 @@ export function CollapsibleSection({
           flexShrink: 0,
           // Visual
           borderRadius: 'var(--radius-1)',
-          backgroundColor: isHovered ? 'var(--surface-subtle)' : 'transparent',
           border: '1px solid transparent',
           transition: 'background-color var(--motion-micro) var(--motion-ease)',
           cursor: 'pointer',
         }}
       >
-        <MaterialIcon name={icon} size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />
+        <MaterialIcon name={icon} size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />
         <span
           style={{
             flex: 1,
-            fontSize: 14,
+            fontSize: 'var(--font-size-2)',
             fontWeight: 400,
             lineHeight: '20px',
             color: 'var(--text-secondary)',
@@ -86,9 +80,9 @@ export function CollapsibleSection({
         <MaterialIcon
           name="expand_more"
           size={ICON_SIZE_DEFAULT}
-          color="var(--slate-11)"
+          color="var(--text-secondary)"
           style={{
-            transition: 'transform 150ms ease',
+            transition: 'transform var(--motion-micro) var(--motion-ease)',
             transform: isExpanded ? 'rotate(0deg)' : 'rotate(-90deg)',
           }}
         />

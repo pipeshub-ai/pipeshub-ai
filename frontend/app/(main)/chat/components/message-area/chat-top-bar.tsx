@@ -69,7 +69,7 @@ export function ChatTopBar({
         // 8px, as the 24px controls sit 8px from the top of the 40px bar: an even corner.
         paddingRight: phone ? 'var(--space-1)' : 'var(--space-2)',
         boxSizing: 'border-box',
-        zIndex: 20,
+        zIndex: 'var(--z-float)',
         // Chrome, not a container: the chat scrolls beneath it, so only the controls take a pointer.
         pointerEvents: 'none',
       }}

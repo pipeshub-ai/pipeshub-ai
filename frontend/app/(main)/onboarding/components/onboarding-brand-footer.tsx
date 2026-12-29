@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { useBrand } from '@/lib/branding';
 
 const linkStyle: React.CSSProperties = {
-  color: 'var(--gray-11)',
+  color: 'var(--text-secondary)',
   textDecoration: 'none',
 };
 
@@ -21,7 +21,7 @@ export function OnboardingBrandFooter() {
       align="center"
       style={{ padding: '8px 0 24px', flexShrink: 0 }}
     >
-      <Text size="1" style={{ color: 'var(--gray-11)', textAlign: 'center' }}>
+      <Text size="1" style={{ color: 'var(--text-secondary)', textAlign: 'center' }}>
         {t('onboarding.footer.copyright')}
         {brand.privacyUrl ? (
           <>

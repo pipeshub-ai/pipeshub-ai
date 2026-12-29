@@ -1,10 +1,11 @@
 'use client';
 
 import React, { useRef, useState } from 'react';
-import { Box, Flex, Text, Callout } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Notice } from '@/app/components/ui/notice';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { isValidEmail } from '@/lib/utils/validators';
-import { LoadingButton } from '@/app/components/ui/loading-button';
 import AuthTitleSection from '../components/auth-title-section';
 import {
   EmailField,
@@ -116,7 +117,7 @@ export default function SingleProvider({
 
   if (method === 'otp') {
     return (
-      <Box style={{ width: '100%', maxWidth: '440px' }}>
+      <Box style={{ width: '100%' }}>
         {!hideTitle && <AuthTitleSection />}
         <OtpSignInFlow
           email={email}
@@ -146,7 +147,7 @@ export default function SingleProvider({
           : undefined);
 
     return (
-      <Box style={{ width: '100%', maxWidth: '440px' }}>
+      <Box style={{ width: '100%' }}>
         {!hideTitle && <AuthTitleSection />}
 
         <form onSubmit={handlePasswordSubmit}>
@@ -187,26 +188,19 @@ export default function SingleProvider({
             />
 
             {auth.error?.type === 'generic' && auth.error.message && (
-              <Callout.Root color="red" size="1" variant="surface">
-                <Callout.Text>
-                  <Text size="2">{auth.error.message}</Text>
-                </Callout.Text>
-              </Callout.Root>
+              <Notice tone="danger" role="alert">{auth.error.message}</Notice>
             )}
 
-            <Flex gap="2">
-
-              <LoadingButton
-                type="submit"
-                size="3"
-                disabled={!password || !email.trim() || !isValidEmail(email.trim())}
-                loading={auth.loading}
-                loadingLabel={t('auth.common.signingIn')}
-                style={{ flex: 1, fontWeight: 500 }}
-              >
-                {t('auth.common.signIn')}
-              </LoadingButton>
-            </Flex>
+            <Button
+              size="lg"
+              type="submit"
+              disabled={!password || !email.trim() || !isValidEmail(email.trim())}
+              loading={auth.loading}
+              loadingLabel={t('auth.common.signingIn')}
+              style={{ width: '100%' }}
+            >
+              {t('auth.common.signIn')}
+            </Button>
           </Flex>
         </form>
       </Box>
@@ -217,22 +211,16 @@ export default function SingleProvider({
 
   if (method === 'samlSso') {
     return (
-      <Box style={{ width: '100%', maxWidth: '440px' }}>
+      <Box style={{ width: '100%' }}>
         {!hideTitle && <AuthTitleSection />}
 
-        <Flex direction="column" gap="4">
-          <Flex gap="2">
-            <Box style={{ flex: 1 }}>
-              <ProviderButton
-                provider="sso"
-                samlProviderName={getSamlProviderNameFromAuthProviders(authProviders)}
-                onClick={auth.redirectToSSO}
-                loading={auth.ssoLoading}
-                primary
-              />
-            </Box>
-          </Flex>
-        </Flex>
+        <ProviderButton
+          provider="sso"
+          samlProviderName={getSamlProviderNameFromAuthProviders(authProviders)}
+          onClick={auth.redirectToSSO}
+          loading={auth.ssoLoading}
+          primary
+        />
       </Box>
     );
   }
@@ -242,34 +230,25 @@ export default function SingleProvider({
   if (method === 'google') {
     const googleClientId = authProviders?.google?.clientId as string | undefined;
     return (
-      <Box style={{ width: '100%', maxWidth: '440px' }}>
+      <Box style={{ width: '100%' }}>
         {!hideTitle && <AuthTitleSection />}
         <Flex direction="column" gap="4">
           {providerError && (
-            <Callout.Root color="red" size="1" variant="surface">
-              <Callout.Text>
-                <Text size="2">{providerError}</Text>
-              </Callout.Text>
-            </Callout.Root>
+            <Notice tone="danger" role="alert">{providerError}</Notice>
           )}
-          <Flex gap="2">
-
-            <Box style={{ flex: 1 }}>
-              {googleClientId ? (
-                <GoogleSignInButton
-                  clientId={googleClientId}
-                  onSuccess={(credential) => {
-                    setProviderError('');
-                    auth.signInWithGoogle(credential);
-                  }}
-                  onError={setProviderError}
-                  primary
-                />
-              ) : (
-                <Text size="2" color="gray">{t('auth.common.googleNotConfigured')}</Text>
-              )}
-            </Box>
-          </Flex>
+          {googleClientId ? (
+            <GoogleSignInButton
+              clientId={googleClientId}
+              onSuccess={(credential) => {
+                setProviderError('');
+                auth.signInWithGoogle(credential);
+              }}
+              onError={setProviderError}
+              primary
+            />
+          ) : (
+            <Text size="2" color="gray">{t('auth.common.googleNotConfigured')}</Text>
+          )}
         </Flex>
       </Box>
     );
@@ -281,33 +260,24 @@ export default function SingleProvider({
     const msClientId = authProviders?.microsoft?.clientId as string | undefined;
     const msAuthority: string | undefined = authProviders?.microsoft?.authority;
     return (
-      <Box style={{ width: '100%', maxWidth: '440px' }}>
+      <Box style={{ width: '100%' }}>
         {!hideTitle && <AuthTitleSection />}
         <Flex direction="column" gap="4">
           {providerError && (
-            <Callout.Root color="red" size="1" variant="surface">
-              <Callout.Text>
-                <Text size="2">{providerError}</Text>
-              </Callout.Text>
-            </Callout.Root>
+            <Notice tone="danger" role="alert">{providerError}</Notice>
           )}
-          <Flex gap="2">
-
-            <Box style={{ flex: 1 }}>
-              {msClientId ? (
-                <MicrosoftSignInButton
-                  clientId={msClientId}
-                  authority={msAuthority}
-                  authLoading={auth.microsoftLoading}
-                  onSuccess={handleMicrosoftLoginSuccess}
-                  onError={setProviderError}
-                  primary
-                />
-              ) : (
-                <Text size="2" color="gray">{t('auth.common.microsoftNotConfigured')}</Text>
-              )}
-            </Box>
-          </Flex>
+          {msClientId ? (
+            <MicrosoftSignInButton
+              clientId={msClientId}
+              authority={msAuthority}
+              authLoading={auth.microsoftLoading}
+              onSuccess={handleMicrosoftLoginSuccess}
+              onError={setProviderError}
+              primary
+            />
+          ) : (
+            <Text size="2" color="gray">{t('auth.common.microsoftNotConfigured')}</Text>
+          )}
         </Flex>
       </Box>
     );

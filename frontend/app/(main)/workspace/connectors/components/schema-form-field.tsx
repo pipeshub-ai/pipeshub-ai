@@ -2,11 +2,24 @@
 
 import React, { useState, useRef, useContext, useMemo, useEffect, useId } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, Box, Checkbox, Switch, Select, IconButton, Tooltip, Button } from '@radix-ui/themes';
+import { Flex, Text, Checkbox, Switch, Select, TextField, Tooltip } from '@radix-ui/themes';
+import { CopyButton } from '@/app/components/ui/copy-button';
+import { Badge } from '@/app/components/ui/badge';
+import { Card } from '@/app/components/ui/card';
+import { IconButton } from '@/app/components/ui/icon-button';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
-import { NO_CREDENTIAL_AUTOFILL_PROPS, secretInputProps } from '@/app/components/ui/secret-text-field';
-import { FormField, labelEndsWithOptional, useFormFieldControl } from '@/app/(main)/workspace/components/form-field';
+import { NO_CREDENTIAL_AUTOFILL_PROPS } from '@/app/components/ui/secret-text-field';
+import {
+  FormField,
+  LabeledSecretTextField,
+  LabeledTextArea,
+  LabeledTextField,
+  labelEndsWithOptional,
+  useFormFieldControl,
+} from '@/app/(main)/workspace/components/form-field';
+import { useCopyFailedToast } from '@/app/(main)/workspace/components/copy-field';
 import {
   WORKSPACE_DRAWER_POPPER_Z_INDEX,
   WorkspaceRightPanelBodyPortalContext,
@@ -16,9 +29,6 @@ import { isElectron } from '@/lib/electron';
 import { ValidationRuleType } from '../types';
 import { normalizeUrlInputOnBlur } from '../utils/url-field';
 import type { SchemaField, ValidationRule } from '../types';
-
-/** Extra left padding when `startAdornment` is set (icon column) */
-const ADORNMENT_LEFT_GUTTER = 30;
 
 // ========================================
 // Types
@@ -47,46 +57,6 @@ interface SchemaFormFieldProps {
   /** Set once the form has fetched the stored secret, so a password field shows it instead of dots. */
   revealed?: boolean;
 }
-
-// ========================================
-// Shared input style
-// ========================================
-
-const inputStyle: React.CSSProperties = {
-  height: 32,
-  paddingTop: 6,
-  paddingBottom: 6,
-  paddingLeft: 8,
-  paddingRight: 8,
-  backgroundColor: 'var(--color-surface)',
-  border: '1px solid var(--gray-a5)',
-  borderRadius: 'var(--radius-2)',
-  fontSize: 14,
-  fontFamily: 'var(--default-font-family)',
-  color: 'var(--gray-12)',
-  boxSizing: 'border-box',
-  width: '100%',
-  outline: 'none',
-};
-
-const textareaStyle: React.CSSProperties = {
-  ...inputStyle,
-  height: 80,
-  resize: 'vertical',
-};
-
-const focusStyle: React.CSSProperties = {
-  border: '2px solid var(--accent-8)',
-  paddingTop: 5,
-  paddingBottom: 5,
-  paddingLeft: 7,
-  paddingRight: 7,
-};
-
-const errorFieldChrome: React.CSSProperties = {
-  border: '1px solid var(--red-9)',
-  backgroundColor: 'var(--red-a2)',
-};
 
 // ========================================
 // Component
@@ -278,7 +248,7 @@ export function SchemaFormField({
 
       {/* Description below the field (when not using FormField wrapper for checkbox/boolean) */}
       {field.description && (fieldType === 'CHECKBOX' || fieldType === 'BOOLEAN') && (
-        <Text id={helpId} size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text id={helpId} size="1" style={{ color: 'var(--text-secondary)' }}>
           {field.description}
         </Text>
       )}
@@ -324,126 +294,45 @@ function FieldExamples({
 }: {
   examples: { label: string; value: string }[];
 }) {
-  const addToast = useToastStore((s) => s.addToast);
-  const [copiedValue, setCopiedValue] = useState<string | null>(null);
-
-  const handleCopy = async (value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedValue(value);
-      window.setTimeout(() => {
-        setCopiedValue((v) => (v === value ? null : v));
-      }, 1800);
-    } catch {
-      // eslint-disable-next-line api-errors/no-toast-without-error -- a clipboard write failed in the browser, not an API call
-      addToast({
-        variant: 'error',
-        title: 'Failed to copy',
-        duration: 3000,
-      });
-    }
-  };
-
+  const onCopied = useCopyFailedToast();
   return (
-    <Box
-      style={{
-        marginTop: 6,
-        padding: '8px 10px',
-        borderRadius: 'var(--radius-2)',
-        border: '1px solid var(--gray-a4)',
-        backgroundColor: 'var(--gray-a2)',
-      }}
-    >
-      <Flex align="center" gap="1" style={{ marginBottom: 6 }}>
-        <MaterialIcon name="info" size={14} color="var(--gray-11)" />
-        <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
-          {examples.length > 1 ? 'Examples' : 'Example'}
-        </Text>
-      </Flex>
+    <Card padding="sm" surface="subtle" mt="1">
+      <Text as="div" size="1" weight="medium" mb="2" style={{ color: 'var(--text-secondary)' }}>
+        {examples.length > 1 ? 'Examples' : 'Example'}
+      </Text>
       <Flex direction="column" gap="2">
-        {examples.map((ex) => {
-          const justCopied = copiedValue === ex.value;
-          return (
-            <Flex key={`${ex.label}:${ex.value}`} direction="column" gap="1">
-              <Text size="1" style={{ color: 'var(--gray-11)' }}>
-                {ex.label}
+        {examples.map((ex) => (
+          <Flex key={`${ex.label}:${ex.value}`} direction="column" gap="1">
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+              {ex.label}
+            </Text>
+            <Flex align="center" gap="2" style={{ minWidth: 0 }}>
+              <Text
+                size="1"
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  fontFamily: 'var(--code-font-family)',
+                  color: 'var(--text-primary)',
+                  overflowX: 'auto',
+                  whiteSpace: 'nowrap',
+                  userSelect: 'all',
+                }}
+              >
+                {ex.value}
               </Text>
-              <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-                <Box
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    padding: '4px 8px',
-                    borderRadius: 'var(--radius-1)',
-                    border: '1px solid var(--gray-a5)',
-                    backgroundColor: 'var(--color-surface)',
-                    fontFamily: 'var(--code-font-family, ui-monospace, SFMono-Regular, Menlo, monospace)',
-                    fontSize: 12,
-                    color: 'var(--gray-12)',
-                    overflowX: 'auto',
-                    whiteSpace: 'nowrap',
-                    userSelect: 'all',
-                  }}
-                >
-                  {ex.value}
-                </Box>
-                <Tooltip content={justCopied ? 'Copied' : 'Copy to clipboard'}>
-                  <IconButton className="touch-hit"
-                    type="button"
-                    variant="soft"
-                    color="gray"
-                    size="1"
-                    aria-label={`Copy example ${ex.label}`}
-                    onClick={() => {
-                      void handleCopy(ex.value);
-                    }}
-                    style={{ cursor: 'pointer', flexShrink: 0 }}
-                  >
-                    <MaterialIcon
-                      name={justCopied ? 'check' : 'content_copy'}
-                      size={14}
-                      color={justCopied ? 'var(--green-11)' : 'var(--gray-11)'}
-                    />
-                  </IconButton>
-                </Tooltip>
-              </Flex>
+              <CopyButton type="button" text={ex.value} label={`Copy example ${ex.label}`} onCopied={onCopied} />
             </Flex>
-          );
-        })}
+          </Flex>
+        ))}
       </Flex>
-    </Box>
+    </Card>
   );
 }
 
-function StartAdornmentOverlay({
-  startAdornment,
-  children,
-}: {
-  startAdornment?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <Box style={{ position: 'relative', width: '100%' }}>
-      {startAdornment ? (
-        <Flex
-          align="center"
-          justify="center"
-          style={{
-            position: 'absolute',
-            left: 8,
-            top: 0,
-            bottom: 0,
-            width: 22,
-            pointerEvents: 'none',
-            zIndex: 1,
-          }}
-        >
-          {startAdornment}
-        </Flex>
-      ) : null}
-      {children}
-    </Box>
-  );
+/** The icon a caller puts at the start of a text field. */
+function StartAdornment({ children }: { children?: React.ReactNode }) {
+  return children ? <TextField.Slot>{children}</TextField.Slot> : null;
 }
 
 function TextInput({
@@ -463,53 +352,36 @@ function TextInput({
   startAdornment?: React.ReactNode;
   hasError?: boolean;
 }) {
-  const [isFocused, setIsFocused] = useState(false);
-  const control = useFormFieldControl();
-
   const htmlType =
     fieldType === 'EMAIL' ? 'email' :
     fieldType === 'URL' ? 'url' :
     'text';
-
-  const leftGutter = startAdornment ? ADORNMENT_LEFT_GUTTER : 0;
 
   const examples =
     'examples' in field && Array.isArray(field.examples) ? field.examples : undefined;
 
   return (
     <>
-      <StartAdornmentOverlay startAdornment={startAdornment}>
-        <input
-          {...control}
-          {...NO_CREDENTIAL_AUTOFILL_PROPS}
-          type={htmlType}
-          value={String(value ?? '')}
-          placeholder={'placeholder' in field ? (field.placeholder ?? '') : ''}
-          disabled={disabled}
-          onChange={(e) => onChange(field.name, e.target.value)}
-          onFocus={() => setIsFocused(true)}
-          onBlur={() => {
-            setIsFocused(false);
-            if (!disabled && fieldType === 'URL') {
-              const current = String(value ?? '');
-              const next = normalizeUrlInputOnBlur(current);
-              if (next !== current) {
-                onChange(field.name, next);
-              }
+      <LabeledTextField
+        {...NO_CREDENTIAL_AUTOFILL_PROPS}
+        type={htmlType}
+        value={String(value ?? '')}
+        placeholder={'placeholder' in field ? (field.placeholder ?? '') : ''}
+        disabled={disabled}
+        onChange={(e) => onChange(field.name, e.target.value)}
+        onBlur={() => {
+          if (!disabled && fieldType === 'URL') {
+            const current = String(value ?? '');
+            const next = normalizeUrlInputOnBlur(current);
+            if (next !== current) {
+              onChange(field.name, next);
             }
-          }}
-          aria-invalid={hasError || undefined}
-          style={{
-            ...inputStyle,
-            ...(hasError && !isFocused ? errorFieldChrome : {}),
-            ...(isFocused ? (hasError
-              ? { ...focusStyle, border: '2px solid var(--red-9)' }
-              : focusStyle) : {}),
-            paddingLeft: (isFocused ? 7 : 8) + leftGutter,
-            opacity: disabled ? 0.6 : 1,
-          }}
-        />
-      </StartAdornmentOverlay>
+          }
+        }}
+        aria-invalid={hasError || undefined}
+      >
+        <StartAdornment>{startAdornment}</StartAdornment>
+      </LabeledTextField>
       {examples && examples.length > 0 ? <FieldExamples examples={examples} /> : null}
     </>
   );
@@ -544,8 +416,6 @@ function TagsInput({
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState('');
-  const [isFocused, setIsFocused] = useState(false);
-  const control = useFormFieldControl();
 
   const { rawTags, tags } = useMemo(() => {
     const raw: string[] = Array.isArray(value)
@@ -580,63 +450,28 @@ function TagsInput({
 
   return (
     <>
-      <input
-        {...control}
+      <LabeledTextField
         type="text"
         value={draft}
         placeholder={placeholder}
         disabled={disabled}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={onKeyDown}
-        onFocus={() => setIsFocused(true)}
-        onBlur={() => setIsFocused(false)}
         aria-invalid={hasError || undefined}
-        style={{
-          ...inputStyle,
-          ...(hasError && !isFocused ? errorFieldChrome : {}),
-          ...(isFocused
-            ? hasError
-              ? { ...focusStyle, border: '2px solid var(--red-9)' }
-              : focusStyle
-            : {}),
-          marginBottom: tags.length > 0 ? 8 : 0,
-          opacity: disabled ? 0.6 : 1,
-        }}
       />
       {tags.length > 0 ? (
-        <Flex wrap="wrap" gap="2" style={{ marginBottom: 4 }}>
+        <Flex wrap="wrap" gap="2" my="1">
           {tags.map((tag) => (
-            <Flex
-              key={tag}
-              align="center"
-              gap="1"
-              style={{
-                paddingLeft: 8,
-                paddingRight: 2,
-                paddingTop: 2,
-                paddingBottom: 2,
-                borderRadius: 'var(--radius-2)',
-                border: '1px solid var(--accent-a6)',
-                backgroundColor: 'var(--accent-a2)',
-                maxWidth: '100%',
-              }}
-            >
-              <Text size="1" style={{ color: 'var(--gray-12)', wordBreak: 'break-word' }}>
-                {tag}
-              </Text>
-              <IconButton className="touch-hit"
+            <Badge key={tag} tone="accent" size="md" style={{ maxWidth: '100%', height: 'auto', whiteSpace: 'normal' }}>
+              <span style={{ overflowWrap: 'anywhere' }}>{tag}</span>
+              <IconButton
                 type="button"
-                size="1"
-                variant="ghost"
-                color="gray"
+                icon="close"
                 disabled={disabled}
                 aria-label={t('workspace.connectors.schemaForm.removeTagAriaLabel', { tag })}
                 onClick={() => removeTag(tag)}
-                style={{ flexShrink: 0 }}
-              >
-                <MaterialIcon name="close" size={14} color="var(--gray-11)" />
-              </IconButton>
-            </Flex>
+              />
+            </Badge>
           ))}
         </Flex>
       ) : null}
@@ -667,43 +502,21 @@ function PasswordInput({
   useEffect(() => {
     setShowPassword(Boolean(revealed));
   }, [revealed]);
-  const [isFocused, setIsFocused] = useState(false);
-  const control = useFormFieldControl();
-
-  const leftGutter = startAdornment ? ADORNMENT_LEFT_GUTTER : 0;
 
   return (
-    <>
-      <StartAdornmentOverlay startAdornment={startAdornment}>
-        <input
-          {...control}
-          {...secretInputProps(!showPassword)}
-          value={String(value ?? '')}
-          placeholder={'placeholder' in field ? (field.placeholder ?? '') : ''}
-          disabled={disabled}
-          onChange={(e) => onChange(field.name, e.target.value)}
-          onFocus={() => setIsFocused(true)}
-          onBlur={() => setIsFocused(false)}
-          aria-invalid={hasError || undefined}
-          style={{
-            ...inputStyle,
-            ...(hasError && !isFocused ? errorFieldChrome : {}),
-            ...(isFocused
-              ? hasError
-                ? { ...focusStyle, border: '2px solid var(--red-9)' }
-                : focusStyle
-              : {}),
-            paddingLeft: (isFocused ? 7 : 8) + leftGutter,
-            paddingRight: 36,
-            opacity: disabled ? 0.6 : 1,
-          }}
-        />
-        {/* Ghost icon buttons carry negative margins, so centre the shared reveal button in a flex wrapper rather than translating it */}
-        <span style={{ position: 'absolute', right: 6, top: 0, bottom: 0, display: 'flex', alignItems: 'center' }}>
-          <PasswordRevealButton shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />
-        </span>
-      </StartAdornmentOverlay>
-    </>
+    <LabeledSecretTextField
+      masked={!showPassword}
+      value={String(value ?? '')}
+      placeholder={'placeholder' in field ? (field.placeholder ?? '') : ''}
+      disabled={disabled}
+      onChange={(e) => onChange(field.name, e.target.value)}
+      aria-invalid={hasError || undefined}
+    >
+      <StartAdornment>{startAdornment}</StartAdornment>
+      <TextField.Slot side="right">
+        <PasswordRevealButton shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />
+      </TextField.Slot>
+    </LabeledSecretTextField>
   );
 }
 
@@ -723,34 +536,24 @@ function TextareaInput({
   const [isFocused, setIsFocused] = useState(false);
   // A secret (a private key) is masked except while it is being edited.
   const isSecret = 'isSecret' in field && Boolean(field.isSecret);
-  const control = useFormFieldControl();
 
   return (
-    <>
-      <textarea
-        {...control}
-        value={String(value ?? '')}
-        {...(isSecret ? NO_CREDENTIAL_AUTOFILL_PROPS : {})}
-        spellCheck={isSecret ? false : undefined}
-        placeholder={'placeholder' in field ? (field.placeholder ?? '') : ''}
-        disabled={disabled}
-        onChange={(e) => onChange(field.name, e.target.value)}
-        onFocus={() => setIsFocused(true)}
-        onBlur={() => setIsFocused(false)}
-        aria-invalid={hasError || undefined}
-        style={{
-          ...textareaStyle,
-          ...(hasError && !isFocused ? errorFieldChrome : {}),
-          ...(isFocused
-            ? (hasError
-                ? { ...focusStyle, border: '2px solid var(--red-9)' }
-                : { ...focusStyle })
-            : {}),
-          opacity: disabled ? 0.6 : 1,
-          ...(isSecret && !isFocused ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties) : {}),
-        }}
-      />
-    </>
+    <LabeledTextArea
+      value={String(value ?? '')}
+      {...(isSecret ? NO_CREDENTIAL_AUTOFILL_PROPS : {})}
+      spellCheck={isSecret ? false : undefined}
+      placeholder={'placeholder' in field ? (field.placeholder ?? '') : ''}
+      disabled={disabled}
+      onChange={(e) => onChange(field.name, e.target.value)}
+      onFocus={() => setIsFocused(true)}
+      onBlur={() => setIsFocused(false)}
+      aria-invalid={hasError || undefined}
+      resize="vertical"
+      style={{
+        minHeight: 80,
+        ...(isSecret && !isFocused ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties) : {}),
+      }}
+    />
   );
 }
 
@@ -767,38 +570,19 @@ function JsonInput({
   disabled: boolean;
   hasError?: boolean;
 }) {
-  const [isFocused, setIsFocused] = useState(false);
-  const control = useFormFieldControl();
-
   const stringVal =
     typeof value === 'string' ? value : JSON.stringify(value ?? '', null, 2);
 
   return (
-    <>
-      <textarea
-        {...control}
-        value={stringVal}
-        placeholder={'placeholder' in field ? (field.placeholder ?? '{}') : '{}'}
-        disabled={disabled}
-        onChange={(e) => onChange(field.name, e.target.value)}
-        onFocus={() => setIsFocused(true)}
-        onBlur={() => setIsFocused(false)}
-        aria-invalid={hasError || undefined}
-        style={{
-          ...textareaStyle,
-          height: 120,
-          ...(hasError && !isFocused ? errorFieldChrome : {}),
-          ...(isFocused
-            ? (hasError
-                ? { ...focusStyle, border: '2px solid var(--red-9)' }
-                : { ...focusStyle })
-            : {}),
-          fontFamily: 'monospace',
-          fontSize: 14,
-          opacity: disabled ? 0.6 : 1,
-        }}
-      />
-    </>
+    <LabeledTextArea
+      value={stringVal}
+      placeholder={'placeholder' in field ? (field.placeholder ?? '{}') : '{}'}
+      disabled={disabled}
+      onChange={(e) => onChange(field.name, e.target.value)}
+      aria-invalid={hasError || undefined}
+      resize="vertical"
+      style={{ minHeight: 120, fontFamily: 'var(--code-font-family)' }}
+    />
   );
 }
 
@@ -817,7 +601,6 @@ function NumberInput({
   startAdornment?: React.ReactNode;
   hasError?: boolean;
 }) {
-  const [isFocused, setIsFocused] = useState(false);
   const control = useFormFieldControl();
   const unitId = useId();
 
@@ -826,42 +609,29 @@ function NumberInput({
   const unit = 'unit' in field ? field.unit : undefined;
   const describedBy = [control['aria-describedby'], unit ? unitId : null].filter(Boolean).join(' ') || undefined;
 
-  const leftGutter = startAdornment ? ADORNMENT_LEFT_GUTTER : 0;
-
   return (
     <Flex align="center" gap="2">
-      <StartAdornmentOverlay startAdornment={startAdornment}>
-        <input
-          {...control}
-          aria-describedby={describedBy}
-          type="number"
-          value={value !== undefined && value !== null ? String(value) : ''}
-          placeholder={'placeholder' in field ? (field.placeholder ?? '') : ''}
-          disabled={disabled}
-          min={min}
-          max={max}
-          // Bounded numbers are whole numbers: the connector service refuses a fraction for them.
-          step={min != null || max != null ? 1 : undefined}
-          onChange={(e) => {
-            const num = e.target.value === '' ? '' : Number(e.target.value);
-            onChange(field.name, num);
-          }}
-          onFocus={() => setIsFocused(true)}
-          onBlur={() => setIsFocused(false)}
-          aria-invalid={hasError || undefined}
-          style={{
-            ...inputStyle,
-            ...(hasError && !isFocused ? errorFieldChrome : {}),
-            ...(isFocused ? (hasError
-              ? { ...focusStyle, border: '2px solid var(--red-9)' }
-              : focusStyle) : {}),
-            paddingLeft: (isFocused ? 7 : 8) + leftGutter,
-            opacity: disabled ? 0.6 : 1,
-          }}
-        />
-      </StartAdornmentOverlay>
+      <LabeledTextField
+        style={{ flex: 1, minWidth: 0 }}
+        aria-describedby={describedBy}
+        type="number"
+        value={value !== undefined && value !== null ? String(value) : ''}
+        placeholder={'placeholder' in field ? (field.placeholder ?? '') : ''}
+        disabled={disabled}
+        min={min}
+        max={max}
+        // Bounded numbers are whole numbers: the connector service refuses a fraction for them.
+        step={min != null || max != null ? 1 : undefined}
+        onChange={(e) => {
+          const num = e.target.value === '' ? '' : Number(e.target.value);
+          onChange(field.name, num);
+        }}
+        aria-invalid={hasError || undefined}
+      >
+        <StartAdornment>{startAdornment}</StartAdornment>
+      </LabeledTextField>
       {unit ? (
-        <Text id={unitId} size="2" style={{ color: 'var(--gray-11)', flexShrink: 0 }}>
+        <Text id={unitId} size="2" style={{ color: 'var(--text-secondary)', flexShrink: 0 }}>
           {unit}
         </Text>
       ) : null}
@@ -925,41 +695,34 @@ function SelectInput({
     [hasYesNoOptions, value]
   );
 
-  const leftGutter = startAdornment ? ADORNMENT_LEFT_GUTTER : 0;
-
   return (
-    <>
-      <StartAdornmentOverlay startAdornment={startAdornment}>
-        <Select.Root
-          value={selectValue}
-          onValueChange={(v) => onChange(field.name, v)}
-          disabled={disabled}
+    <Flex align="center" gap="2">
+      {startAdornment}
+      <Select.Root
+        value={selectValue}
+        onValueChange={(v) => onChange(field.name, v)}
+        disabled={disabled}
+      >
+        <Select.Trigger
+          {...control}
+          data-invalid={hasError || undefined}
+          color={hasError ? 'red' : undefined}
+          style={{ flex: 1, minWidth: 0 }}
+          placeholder={'placeholder' in field ? (field.placeholder ?? 'Select...') : 'Select...'}
+        />
+        <Select.Content
+          position="popper"
+          container={panelBodyPortal ?? undefined}
+          style={portalZIndex != null ? { zIndex: portalZIndex } : undefined}
         >
-          <Select.Trigger
-            {...control}
-            data-invalid={hasError || undefined}
-            color={hasError ? 'red' : undefined}
-            style={{
-              width: '100%',
-              height: 32,
-              paddingLeft: 8 + leftGutter,
-            }}
-            placeholder={'placeholder' in field ? (field.placeholder ?? 'Select...') : 'Select...'}
-          />
-          <Select.Content
-            position="popper"
-            container={panelBodyPortal ?? undefined}
-            style={portalZIndex != null ? { zIndex: portalZIndex } : undefined}
-          >
-            {optionItems.map((opt) => (
-              <Select.Item key={opt.value} value={opt.value}>
-                {opt.label}
-              </Select.Item>
-            ))}
-          </Select.Content>
-        </Select.Root>
-      </StartAdornmentOverlay>
-    </>
+          {optionItems.map((opt) => (
+            <Select.Item key={opt.value} value={opt.value}>
+              {opt.label}
+            </Select.Item>
+          ))}
+        </Select.Content>
+      </Select.Root>
+    </Flex>
   );
 }
 
@@ -975,8 +738,6 @@ function FolderPickerInput({
   disabled: boolean;
 }) {
   const { t } = useTranslation();
-  const [isFocused, setIsFocused] = useState(false);
-  const control = useFormFieldControl();
   const pathValue = String(value ?? '');
   const addToast = useToastStore((s) => s.addToast);
 
@@ -999,44 +760,21 @@ function FolderPickerInput({
   };
 
   return (
-    <>
-      <Flex gap="2" align="center" wrap="wrap">
-        <input
-          {...control}
-          type="text"
-          value={pathValue}
-          placeholder={'placeholder' in field ? (field.placeholder ?? '/path/to/folder') : '/path/to/folder'}
-          disabled={disabled}
-          onChange={(e) => onChange(field.name, e.target.value)}
-          onFocus={() => setIsFocused(true)}
-          onBlur={() => setIsFocused(false)}
-          style={{
-            ...inputStyle,
-            ...(isFocused ? focusStyle : {}),
-            flex: '1 1 160px',
-            minWidth: 120,
-            opacity: disabled ? 0.6 : 1,
-          }}
-        />
-        {isElectron() && (
-          <Button
-            type="button"
-            variant="soft"
-            size="2"
-            disabled={disabled}
-            onClick={handleChooseFolder}
-            style={{ cursor: disabled ? 'not-allowed' : 'pointer', flexShrink: 0 }}
-          >
-            <Flex align="center" gap="1">
-              <MaterialIcon name="folder_open" size={18} color="var(--accent-11)" />
-              <span style={{ fontSize: 14, fontFamily: 'var(--default-font-family)' }}>
-                {t('workspace.connectors.schemaForm.chooseFolder')}
-              </span>
-            </Flex>
-          </Button>
-        )}
-      </Flex>
-    </>
+    <Flex gap="2" align="center" wrap="wrap">
+      <LabeledTextField
+        type="text"
+        value={pathValue}
+        placeholder={'placeholder' in field ? (field.placeholder ?? '/path/to/folder') : '/path/to/folder'}
+        disabled={disabled}
+        onChange={(e) => onChange(field.name, e.target.value)}
+        style={{ flex: '1 1 160px', minWidth: 120 }}
+      />
+      {isElectron() && (
+        <Button intent="secondary" icon="folder_open" type="button" disabled={disabled} onClick={handleChooseFolder}>
+          {t('workspace.connectors.schemaForm.chooseFolder')}
+        </Button>
+      )}
+    </Flex>
   );
 }
 
@@ -1064,7 +802,7 @@ function CheckboxField({
         aria-labelledby={labelId}
         aria-describedby={describedBy}
       />
-      <Text id={labelId} size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+      <Text id={labelId} size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
         {field.displayName}
         {'required' in field && field.required && ' *'}
       </Text>
@@ -1108,7 +846,7 @@ function BooleanField({
   if (isIncludeSubfolders) {
     return (
       <Flex direction="column" gap="1">
-        <Text id={labelId} size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+        <Text id={labelId} size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {field.displayName}
         </Text>
         <Select.Root
@@ -1119,7 +857,7 @@ function BooleanField({
           <Select.Trigger
             aria-labelledby={labelId}
             aria-describedby={describedBy}
-            style={{ width: '100%', height: 32 }}
+            style={{ width: '100%' }}
           />
           <Select.Content>
             <Select.Item value="yes">{t('common.yes')}</Select.Item>
@@ -1133,7 +871,7 @@ function BooleanField({
   return (
     <Flex align="center" justify="between" gap="3" style={{ minHeight: 32 }}>
       <Flex direction="column" gap="1">
-        <Text id={labelId} size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+        <Text id={labelId} size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {field.displayName}
           {'required' in field && field.required && ' *'}
         </Text>
@@ -1354,11 +1092,11 @@ function FileInput({
     <Flex direction="column" gap="2">
       {/* Label row */}
       <Flex align="center" gap="1">
-        <Text id={labelId} size="2" weight="medium" style={{ color: 'var(--gray-12)' }}>
+        <Text id={labelId} size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {field.displayName}
         </Text>
         {isOptional && !labelEndsWithOptional(field.displayName, t('form.optional')) && (
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             {t('form.optional')}
           </Text>
         )}
@@ -1381,9 +1119,9 @@ function FileInput({
           align="center"
           justify="between"
           style={{
-            padding: '8px 12px',
-            backgroundColor: 'var(--green-a3)',
-            border: '1px solid var(--green-a6)',
+            padding: 'var(--space-2) var(--space-3)',
+            backgroundColor: 'var(--surface-subtle)',
+            border: '1px solid var(--border-default)',
             borderRadius: 'var(--radius-2)',
             cursor: disabled ? 'default' : 'pointer',
             minHeight: 40,
@@ -1392,15 +1130,15 @@ function FileInput({
           {...zoneProps}
         >
           <Flex align="center" gap="2">
-            <MaterialIcon name="check_circle" size={16} color="var(--green-a11)" />
-            <Text size="2" style={{ color: 'var(--green-a11)', fontWeight: 500 }}>
+            <MaterialIcon name="check_circle" size={16} color="var(--green-11)" />
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
               {fileName ?? 'Already configured'}
             </Text>
           </Flex>
           {!disabled && (
             <Text
               size="1"
-              style={{ color: 'var(--green-a11)', textDecoration: 'underline', cursor: 'pointer' }}
+              style={{ color: 'var(--accent-11)', textDecoration: 'underline', cursor: 'pointer' }}
               onClick={handleReplace}
             >
               Replace
@@ -1417,12 +1155,12 @@ function FileInput({
           style={{
             padding: '16px 12px',
             backgroundColor: displayError ? 'var(--red-a2)' : 'var(--color-surface)',
-            border: `1px dashed ${displayError ? 'var(--red-a7)' : 'var(--gray-a6)'}`,
+            border: `1px dashed ${displayError ? 'var(--red-a7)' : 'var(--border-default)'}`,
             borderRadius: 'var(--radius-2)',
             cursor: disabled ? 'default' : 'pointer',
             opacity: disabled ? 0.6 : 1,
             minHeight: 72,
-            transition: 'border-color 0.15s, background-color 0.15s',
+            transition: 'border-color var(--motion-micro) var(--motion-ease), background-color var(--motion-micro) var(--motion-ease)',
           }}
           onClick={handleClick}
           {...zoneProps}
@@ -1430,17 +1168,17 @@ function FileInput({
           <MaterialIcon
             name="upload_file"
             size={20}
-            color={displayError ? 'var(--red-a11)' : 'var(--gray-11)'}
+            color={displayError ? 'var(--red-a11)' : 'var(--text-secondary)'}
           />
-          <Text size="2" style={{ color: displayError ? 'var(--red-a11)' : 'var(--gray-11)' }}>
+          <Text size="2" style={{ color: displayError ? 'var(--red-a11)' : 'var(--text-secondary)' }}>
             {'placeholder' in field && field.placeholder ? field.placeholder : 'Click to upload file'}
           </Text>
           {acceptedTypes && acceptedTypes.length > 0 && (
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {acceptedTypes.join(', ')}
             </Text>
           )}
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
             Max {MAX_CONNECTOR_FILE_BYTES / 1024} KB
           </Text>
         </Flex>
@@ -1453,7 +1191,7 @@ function FileInput({
       )}
 
       {field.description && (
-        <Text id={helpId} size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text id={helpId} size="1" style={{ color: 'var(--text-secondary)' }}>
           {field.description}
         </Text>
       )}

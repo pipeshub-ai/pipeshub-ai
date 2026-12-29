@@ -1,6 +1,7 @@
 'use client';
 
-import { Flex, IconButton, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ELEMENT_HEIGHT, ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
@@ -63,25 +64,16 @@ export function ChatSectionHeader({
       <Flex align="center" gap="1">
         {onAdd && !isCollapsed && (
           <IconButton
-            variant="ghost"
-            size="1"
-            color="gray"
-            className={isRail ? 'touch-hit' : undefined}
+            size="sm"
+            icon="add"
             onClick={(e) => { e.stopPropagation(); onAdd(); }}
             aria-label={addAriaLabel ?? t('chat.addToSection', { section: title })}
-            style={{ margin: 0 }}
-          >
-            <MaterialIcon name="add" size={ICON_SIZE_DEFAULT} color="var(--text-secondary)" />
-          </IconButton>
+          />
         )}
         {onToggleCollapse && (
           <IconButton
-            variant="ghost"
-            size="1"
-            color="gray"
             onClick={onToggleCollapse}
             aria-label={isCollapsed ? t('chat.expandSection') : t('chat.collapseSection')}
-            style={{ margin: 0 }}
           >
             <MaterialIcon
               name="expand_more"

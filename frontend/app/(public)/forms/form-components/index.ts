@@ -13,8 +13,8 @@ export type { ProviderButtonProps, AuthProviderType } from './provider-button';
 export { default as Divider } from './divider';
 export type { DividerProps } from './divider';
 
-export { default as ErrorBanner } from './error-banner';
-export type { ErrorBannerProps } from './error-banner';
+export { default as AuthField } from './auth-field';
+export type { AuthFieldProps } from './auth-field';
 
 export { default as GoogleSignInButton } from './google-sign-in-button';
 export type { GoogleSignInButtonProps } from './google-sign-in-button';

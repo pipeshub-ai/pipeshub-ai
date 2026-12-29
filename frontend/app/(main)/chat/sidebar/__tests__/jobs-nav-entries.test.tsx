@@ -72,7 +72,7 @@ describe('the Tasks entry', () => {
     const count = screen.getByTestId('working-jobs-count');
     expect(count.textContent).toBe('2');
     expect(count.getAttribute('aria-label')).toBe('2 jobs working');
-    expect(count.style.color).toBe('var(--neutral-11)');
+    expect(count.style.color).toBe('var(--text-secondary)');
     act(() => takeCounts({ ...EMPTY_COUNTS, working: 1 }));
     expect(screen.getByTestId('working-jobs-count').getAttribute('aria-label')).toBe('1 job working');
     act(() => takeCounts({ ...EMPTY_COUNTS, working: 0 }));

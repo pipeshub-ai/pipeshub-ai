@@ -129,7 +129,7 @@ describe('AgentToolsetCredentialsDialog — API token toolsets', () => {
     const dialog = await credentialsDialog();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove credentials' }));
-    const confirm = await screen.findByRole('dialog', { name: 'Remove credentials?' });
+    const confirm = await screen.findByRole('alertdialog', { name: 'Remove credentials?' });
     expect(within(confirm).getByText('This removes stored credentials for Team Jira on this agent until you configure them again.')).toBeTruthy();
     fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }));
 
@@ -160,7 +160,7 @@ describe('AgentToolsetCredentialsDialog — API token toolsets', () => {
     const dialog = await credentialsDialog();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove credentials' }));
-    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Remove credentials?' })).getByRole('button', { name: 'Remove' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog', { name: 'Remove credentials?' })).getByRole('button', { name: 'Remove' }));
 
     expect(await within(dialog).findByText('Only the agent owner can remove its credentials.')).toBeTruthy();
   });
@@ -299,7 +299,7 @@ describe('AgentToolsetCredentialsDialog — OAuth toolsets', () => {
 
     expect(within(dialog).getByText(/OAuth is connected for this agent/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
-    const confirm = await screen.findByRole('dialog', { name: 'Disconnect Team Jira?' });
+    const confirm = await screen.findByRole('alertdialog', { name: 'Disconnect Team Jira?' });
     fireEvent.click(within(confirm).getByRole('button', { name: 'Disconnect' }));
 
     await waitFor(() => expect(toolsetsApi.reauthenticateAgentToolset).toHaveBeenCalledWith('agent-1', 'jira-instance-1'));

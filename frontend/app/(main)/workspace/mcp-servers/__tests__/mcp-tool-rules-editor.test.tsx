@@ -132,14 +132,14 @@ describe('the tool rules editor', () => {
   it('never shows technical text when the rules cannot be loaded', async () => {
     api.getMyToolRules.mockRejectedValue(refusal(500, 'Traceback (most recent call last): KeyError'));
     open();
-    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't load the rules.");
+    expect((await screen.findByRole('alert')).querySelector('.rt-CalloutText')?.textContent).toBe("Couldn't load the rules.");
   });
 
   it('says so when the rules cannot be loaded, and offers no save', async () => {
     api.getMyToolRules.mockRejectedValue(new Error('down'));
     open();
 
-    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't load the rules.");
+    expect((await screen.findByRole('alert')).querySelector('.rt-CalloutText')?.textContent).toBe("Couldn't load the rules.");
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true);
   });
 

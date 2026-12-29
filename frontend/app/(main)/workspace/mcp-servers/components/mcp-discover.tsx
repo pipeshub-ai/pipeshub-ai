@@ -2,14 +2,15 @@
 
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex, Grid, Heading, IconButton, Text, TextField } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Heading, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { SearchField } from '@/app/components/ui/search-field';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { CatalogGrid } from '@/app/(main)/workspace/components/catalog-card';
 import { MCP_CATEGORIES } from '../categories';
 import { useCatalogSearch } from '../hooks/use-catalog-search';
 import { McpServerCard } from '../team/components/mcp-server-card';
 import type { McpCategory, McpMyServerEntry, McpServerTemplate } from '../types';
-
 
 interface McpDiscoverProps {
   /** The catalog entries this person may add. */
@@ -62,17 +63,15 @@ export function McpDiscover({ catalog, instances, description, highlights, onOpe
     return (
       <Button
         key={id ?? 'all'}
-        size={isMobile ? '2' : '1'}
-        radius="full"
-        variant={on ? 'soft' : 'outline'}
-        color={on ? undefined : 'gray'}
-        aria-pressed={on}
+        intent="secondary"
+        size="sm"
+        icon={icon}
+        active={on}
         onClick={() => setCategory(id)}
-        style={{ cursor: 'pointer', flexShrink: 0 }}
+        style={{ flexShrink: 0 }}
       >
-        {icon && <MaterialIcon name={icon} size={15} color="currentColor" />}
         {text}
-        <Text size="1" style={{ color: on ? 'var(--accent-11)' : 'var(--gray-11)' }}>
+        <Text size="1" style={{ opacity: 0.75, fontVariantNumeric: 'tabular-nums' }}>
           {count}
         </Text>
       </Button>
@@ -92,39 +91,22 @@ export function McpDiscover({ catalog, instances, description, highlights, onOpe
     <Flex direction="column" gap="4" style={{ width: '100%' }} data-testid="mcp-discover">
       {description !== undefined && (
         <Flex direction="column" gap="1">
-          <Heading as="h2" size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
+          <Heading as="h2" size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('workspace.mcpServers.discover.title')}
           </Heading>
-          <Text size="2" style={{ color: 'var(--gray-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {description}
           </Text>
         </Flex>
       )}
 
-      <TextField.Root
-        size={isMobile ? '3' : '2'}
+      <SearchField
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={setQuery}
+        loading={searching}
         placeholder={t('workspace.mcpServers.discover.searchPlaceholder')}
         aria-label={t('workspace.mcpServers.discover.searchLabel')}
-      >
-        <TextField.Slot>
-          <MaterialIcon name="search" size={16} color="var(--gray-11)" />
-        </TextField.Slot>
-        {query && (
-          <TextField.Slot>
-            <IconButton
-              size="1"
-              variant="ghost"
-              color="gray"
-              aria-label={t('workspace.mcpServers.discover.clearSearch')}
-              onClick={() => setQuery('')}
-            >
-              <MaterialIcon name="close" size={16} color="var(--gray-11)" />
-            </IconButton>
-          </TextField.Slot>
-        )}
-      </TextField.Root>
+      />
 
       <Flex
         role="group"
@@ -144,38 +126,34 @@ export function McpDiscover({ catalog, instances, description, highlights, onOpe
 
       <Flex direction="column" gap="3">
         {(searching || shown.length > 0) && (
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-12)' }} aria-live="polite">
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }} aria-live="polite">
             {searching ? t('workspace.mcpServers.discover.searching') : heading}
           </Text>
         )}
-        {!searching && shown.length === 0 ? (
-          <Text size="2" style={{ color: 'var(--gray-11)' }} aria-live="polite">
-            {t('workspace.mcpServers.discover.noMatch', { query: q })}
-          </Text>
-        ) : (
-          <Grid
-            gap="3"
-            style={{
-              width: '100%',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(min(240px, 100%), 1fr))',
-            }}
-          >
-            {shown.map((tpl) => (
-              <McpServerCard
-                key={tpl.typeId}
-                title={tpl.displayName}
-                description={tpl.description}
-                iconUrl={tpl.icon}
-                typeId={tpl.typeId}
-                categoryLabel={tpl.category ? label(tpl.category) : undefined}
-                matchedCapability={tpl.matchedCapability}
-                addedCount={addedCount.get(tpl.typeId) ?? 0}
-                onOpen={() => onOpen(tpl)}
-                onSetup={() => onAdd(tpl)}
-              />
-            ))}
-          </Grid>
-        )}
+        <CatalogGrid
+          empty={
+            searching ? null : (
+              <Text size="2" style={{ color: 'var(--text-secondary)' }} aria-live="polite">
+                {t('workspace.mcpServers.discover.noMatch', { query: q })}
+              </Text>
+            )
+          }
+        >
+          {shown.map((tpl) => (
+            <McpServerCard
+              key={tpl.typeId}
+              title={tpl.displayName}
+              description={tpl.description}
+              iconUrl={tpl.icon}
+              typeId={tpl.typeId}
+              categoryLabel={tpl.category ? label(tpl.category) : undefined}
+              matchedCapability={tpl.matchedCapability}
+              addedCount={addedCount.get(tpl.typeId) ?? 0}
+              onOpen={() => onOpen(tpl)}
+              onSetup={() => onAdd(tpl)}
+            />
+          ))}
+        </CatalogGrid>
       </Flex>
     </Flex>
   );

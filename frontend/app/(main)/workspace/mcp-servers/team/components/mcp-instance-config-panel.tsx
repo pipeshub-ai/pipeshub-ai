@@ -3,14 +3,17 @@
 import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Callout, Flex, Grid, IconButton, RadioGroup, Text, TextField, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Grid, RadioGroup, Text, TextField } from '@radix-ui/themes';
+import { Card } from '@/app/components/ui/card';
+import { CopyField } from '@/app/(main)/workspace/components/copy-field';
+import { Notice } from '@/app/components/ui/notice';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { toast } from '@/lib/store/toast-store';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { apiClient, fieldErrorsOf } from '@/lib/api';
+import { fieldErrorsOf } from '@/lib/api';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { isMcpInstanceReadOnly, McpInheritedCallout, McpManageAccess } from '@/config';
 import { useWorkspaceDrawerNestedModalHost, WorkspaceRightPanel } from '../../../components/workspace-right-panel';
@@ -614,126 +617,119 @@ export function McpInstanceConfigPanel({
   const credentialsRequired = authMode === 'oauth' && oauthClientRequired && !hasExistingOAuthClient;
 
   const credentialsBox = (
-    <Flex
-      direction="column"
-      gap="3"
-      style={{
-        padding: 'var(--space-3)',
-        borderRadius: 'var(--radius-2)',
-        border: '1px solid var(--olive-4)',
-        backgroundColor: 'var(--olive-2)',
-      }}
-    >
-      <Flex direction="column" gap="1">
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-          {t(credentialsRequired ? 'workspace.mcpServers.form.credentialsHeadingRequired' : 'workspace.mcpServers.form.credentialsHeading')}
-        </Text>
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
-          {t(credentialsRequired ? 'workspace.mcpServers.form.credentialsHintRequired' : 'workspace.mcpServers.form.credentialsHint')}
-        </Text>
-      </Flex>
+    <Card surface="subtle">
+      <Flex direction="column" gap="4">
+        <Flex direction="column" gap="1">
+          <Text size="3" weight="medium" style={{ color: 'var(--text-primary)' }}>
+            {t(credentialsRequired ? 'workspace.mcpServers.form.credentialsHeadingRequired' : 'workspace.mcpServers.form.credentialsHeading')}
+          </Text>
+          <Text size="1" style={{ color: 'var(--text-secondary)' }}>
+            {t(credentialsRequired ? 'workspace.mcpServers.form.credentialsHintRequired' : 'workspace.mcpServers.form.credentialsHint')}
+          </Text>
+        </Flex>
 
-      {authMode === 'api_token' && multiEnvAuth &&
-        envKeys.map((envKey) => {
-          const isRequired = effectiveRequiredEnv.includes(envKey);
-          return (
-            <FormField key={envKey} label={envKey} optional={!isRequired}>
-              <SecretTextField
-                size="2"
-                masked={isSecretFieldName(envKey)}
-                value={envValues[envKey] ?? ''}
-                onChange={(e) => setEnvValues((prev) => ({ ...prev, [envKey]: e.target.value }))}
-                placeholder={credentialsPlaceholder}
-              />
-            </FormField>
-          );
-        })}
-
-      {authMode === 'api_token' && !multiEnvAuth && (
-        <FormField label={apiTokenLabel} optional>
-          <SecretTextField
-            size="2"
-            value={apiToken}
-            onChange={(e) => setApiToken(e.target.value)}
-            placeholder={credentialsPlaceholder ?? apiTokenPlaceholder}
-          />
-        </FormField>
-      )}
-
-      {authMode === 'headers' && (
-        <FormField
-          label={t('workspace.mcpServers.form.headerValue', { headerName: headerName || 'Authorization' })}
-          optional
-        >
-          <SecretTextField
-            size="2"
-            value={headerValue}
-            onChange={(e) => setHeaderValue(e.target.value)}
-            placeholder={credentialsPlaceholder}
-          />
-        </FormField>
-      )}
-
-      {authMode === 'oauth' && (
-        <>
-          <McpOAuthCallbackUrlCard
-            callbackUrl={resolveMcpOAuthCallbackUrl(dcrProbe, existingOAuthConfig)}
-            dcrProbe={dcrProbe}
-            dcrSupported={dcrSupported}
-            documentationUrl={resolvedTemplate?.documentationUrl}
-          />
-          {mode === 'edit' &&
-            hasExistingOAuthClient &&
-            revealAvailable &&
-            !isReadOnly &&
-            !oauthClientRevealed && (
-              <Flex justify="end">
-                <ShowStoredValuesButton
-                  loading={revealingOAuthClient}
-                  onClick={() => void handleRevealOAuthClient()}
+        {authMode === 'api_token' && multiEnvAuth &&
+          envKeys.map((envKey) => {
+            const isRequired = effectiveRequiredEnv.includes(envKey);
+            return (
+              <FormField key={envKey} label={envKey} optional={!isRequired}>
+                <SecretTextField
+                  size="2"
+                  masked={isSecretFieldName(envKey)}
+                  value={envValues[envKey] ?? ''}
+                  onChange={(e) => setEnvValues((prev) => ({ ...prev, [envKey]: e.target.value }))}
+                  placeholder={credentialsPlaceholder}
                 />
-              </Flex>
-            )}
-          <FormField
-            label={t('workspace.mcpServers.oauthConfig.clientId')}
-            required={oauthClientRequired}
-            optional={!oauthClientRequired}
-            error={oauthPairError}
-          >
-            <FormFieldTextField
+              </FormField>
+            );
+          })}
+
+        {authMode === 'api_token' && !multiEnvAuth && (
+          <FormField label={apiTokenLabel} optional>
+            <SecretTextField
               size="2"
-              value={oauthClientId}
-              onChange={(e) => setOauthClientId(e.target.value)}
-              placeholder={credentialsPlaceholder ?? t('workspace.mcpServers.oauthConfig.clientIdPlaceholder')}
+              value={apiToken}
+              onChange={(e) => setApiToken(e.target.value)}
+              placeholder={credentialsPlaceholder ?? apiTokenPlaceholder}
             />
           </FormField>
+        )}
+
+        {authMode === 'headers' && (
           <FormField
-            label={t('workspace.mcpServers.oauthConfig.clientSecret')}
-            required={oauthClientRequired}
-            optional={!oauthClientRequired}
+            label={t('workspace.mcpServers.form.headerValue', { headerName: headerName || 'Authorization' })}
+            optional
           >
             <SecretTextField
               size="2"
-              masked={!showOauthClientSecret}
-              value={oauthClientSecret}
-              onChange={(e) => setOauthClientSecret(e.target.value)}
-              placeholder={credentialsPlaceholder ?? t('workspace.mcpServers.oauthConfig.clientSecretPlaceholder')}
-            >
-              <TextField.Slot side="right">
-                <PasswordRevealButton shown={showOauthClientSecret} onToggle={() => setShowOauthClientSecret((v) => !v)} />
-              </TextField.Slot>
-            </SecretTextField>
-            <McpClientSecretPrefixHint prefix={resolvedTemplate?.clientSecretPrefix} secret={oauthClientSecret} />
+              value={headerValue}
+              onChange={(e) => setHeaderValue(e.target.value)}
+              placeholder={credentialsPlaceholder}
+            />
           </FormField>
-          {mode === 'edit' && hasExistingOAuthClient && (
-            <Text size="1" style={{ color: 'var(--amber-11)' }}>
-              {t('workspace.mcpServers.oauthConfig.alreadyConfigured')}
-              {existingOAuthConfig?.clientId ? ` (${existingOAuthConfig.clientId})` : ''}
-            </Text>
-          )}
-        </>
-      )}
-    </Flex>
+        )}
+
+        {authMode === 'oauth' && (
+          <>
+            <McpOAuthCallbackUrlCard
+              callbackUrl={resolveMcpOAuthCallbackUrl(dcrProbe, existingOAuthConfig)}
+              dcrProbe={dcrProbe}
+              dcrSupported={dcrSupported}
+              documentationUrl={resolvedTemplate?.documentationUrl}
+            />
+            {mode === 'edit' &&
+              hasExistingOAuthClient &&
+              revealAvailable &&
+              !isReadOnly &&
+              !oauthClientRevealed && (
+                <Flex justify="end">
+                  <ShowStoredValuesButton
+                    loading={revealingOAuthClient}
+                    onClick={() => void handleRevealOAuthClient()}
+                  />
+                </Flex>
+              )}
+            <FormField
+              label={t('workspace.mcpServers.oauthConfig.clientId')}
+              required={oauthClientRequired}
+              optional={!oauthClientRequired}
+              error={oauthPairError}
+            >
+              <FormFieldTextField
+                size="2"
+                value={oauthClientId}
+                onChange={(e) => setOauthClientId(e.target.value)}
+                placeholder={credentialsPlaceholder ?? t('workspace.mcpServers.oauthConfig.clientIdPlaceholder')}
+              />
+            </FormField>
+            <FormField
+              label={t('workspace.mcpServers.oauthConfig.clientSecret')}
+              required={oauthClientRequired}
+              optional={!oauthClientRequired}
+            >
+              <SecretTextField
+                size="2"
+                masked={!showOauthClientSecret}
+                value={oauthClientSecret}
+                onChange={(e) => setOauthClientSecret(e.target.value)}
+                placeholder={credentialsPlaceholder ?? t('workspace.mcpServers.oauthConfig.clientSecretPlaceholder')}
+              >
+                <TextField.Slot side="right">
+                  <PasswordRevealButton shown={showOauthClientSecret} onToggle={() => setShowOauthClientSecret((v) => !v)} />
+                </TextField.Slot>
+              </SecretTextField>
+              <McpClientSecretPrefixHint prefix={resolvedTemplate?.clientSecretPrefix} secret={oauthClientSecret} />
+            </FormField>
+            {mode === 'edit' && hasExistingOAuthClient && (
+              <Text size="1" style={{ color: 'var(--amber-11)' }}>
+                {t('workspace.mcpServers.oauthConfig.alreadyConfigured')}
+                {existingOAuthConfig?.clientId ? ` (${existingOAuthConfig.clientId})` : ''}
+              </Text>
+            )}
+          </>
+        )}
+      </Flex>
+    </Card>
   );
 
   const configurationForm = (
@@ -765,7 +761,7 @@ export function McpInstanceConfigPanel({
             options={transportOptions}
           />
           {!customStdioAllowed && !isPersonal && mode === 'create' && (
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.mcpServers.stdioPolicy.unavailableHint', { flag: MCP_CUSTOM_STDIO_FLAG })}
             </Text>
           )}
@@ -773,12 +769,9 @@ export function McpInstanceConfigPanel({
       )}
 
       {!isTemplateBased && transport === 'stdio' && customStdioAllowed && (
-        <Callout.Root color="amber" variant="surface" size="1">
-          <Callout.Icon>
-            <MaterialIcon name="warning" size={16} />
-          </Callout.Icon>
-          <Callout.Text size="1">{t('workspace.mcpServers.stdioPolicy.enabledWarning')}</Callout.Text>
-        </Callout.Root>
+        <Notice tone="warning">
+          {t('workspace.mcpServers.stdioPolicy.enabledWarning')}
+        </Notice>
       )}
 
       {!isTemplateBased && transport === 'stdio' && (
@@ -804,7 +797,7 @@ export function McpInstanceConfigPanel({
               placeholder={t('workspace.mcpServers.form.requiredEnvPlaceholder')}
             />
             {authMode === 'api_token' && requiredEnvTags.length === 0 && (
-              <Text size="1" style={{ color: 'var(--gray-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('workspace.mcpServers.form.defaultTokenEnvHint', { name: 'API_TOKEN' })}
               </Text>
             )}
@@ -816,7 +809,7 @@ export function McpInstanceConfigPanel({
                 onTagsChange={setEgressHostTags}
                 placeholder={t('workspace.mcpServers.form.egressHostsPlaceholder')}
               />
-              <Text size="1" style={{ color: 'var(--gray-11)' }}>
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('workspace.mcpServers.form.egressHostsHint')}
               </Text>
             </FormField>
@@ -836,7 +829,7 @@ export function McpInstanceConfigPanel({
             placeholder={urlEditable ? 'https://your-company.okta.com/mcp' : 'https://example.com/mcp'}
           />
           {urlEditable && resolvedTemplate?.authHint?.helpText && (
-            <Text size="1" style={{ color: 'var(--gray-11)' }}>
+            <Text size="1" style={{ color: 'var(--text-secondary)' }}>
               {resolvedTemplate.authHint.helpText}
             </Text>
           )}
@@ -882,17 +875,17 @@ export function McpInstanceConfigPanel({
                       gap: 'var(--space-3)',
                       padding: 'var(--space-3)',
                       borderRadius: 'var(--radius-2)',
-                      border: `1px solid ${on ? 'var(--accent-7)' : 'var(--olive-4)'}`,
-                      background: on ? 'var(--accent-2)' : 'var(--olive-2)',
+                      border: `1px solid ${on ? 'var(--accent-7)' : 'var(--border-default)'}`,
+                      background: on ? 'var(--accent-2)' : 'var(--surface-subtle)',
                       cursor: 'pointer',
                     }}
                   >
                     <RadioGroup.Item value={choice} style={{ marginTop: 2, flexShrink: 0 }} />
                     <Flex direction="column" gap="1">
-                      <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                      <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
                         {t(`workspace.mcpServers.form.signIn.${choice}`)}
                       </Text>
-                      <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                      <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                         {t(`workspace.mcpServers.form.signIn.${choice}Hint`)}
                       </Text>
                     </Flex>
@@ -914,32 +907,21 @@ export function McpInstanceConfigPanel({
       <Box>
         <button
           type="button"
-          className="touch-hit"
+          className="title-link"
           aria-expanded={advancedOpen}
           // While held open a click can't close it, and it stays open once the reason is fixed.
           onClick={() => setShowAdvanced(advancedHeldOpen || !advancedOpen)}
-          style={{
-            appearance: 'none',
-            margin: 0,
-            padding: 0,
-            border: 'none',
-            background: 'none',
-            font: 'inherit',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 4,
-          }}
+          style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-1)' }}
         >
-          <MaterialIcon name={advancedOpen ? 'expand_more' : 'chevron_right'} size={18} color="var(--gray-11)" />
-          <Text size="2" weight="medium" style={{ color: 'var(--gray-11)' }}>
+          <MaterialIcon name="chevron_right" size={18} color="var(--text-secondary)" className="disclosure-chevron" />
+          <Text size="2" weight="medium" style={{ color: 'var(--text-secondary)' }}>
             {t('workspace.mcpServers.form.advanced')}
           </Text>
         </button>
       </Box>
 
       <Fold open={advancedOpen}>
-        <Flex direction="column" gap="4" style={{ paddingLeft: 'var(--space-3)', borderLeft: '2px solid var(--olive-4)' }}>
+        <Flex direction="column" gap="4" style={{ paddingLeft: 'var(--space-3)', borderLeft: '2px solid var(--border-default)' }}>
           {oauthClientOptional && credentialsBox}
           <FormField label={t('workspace.mcpServers.form.description')} optional>
             <FormFieldTextField size="2" value={description} onChange={(e) => setDescription(e.target.value)} />
@@ -974,7 +956,7 @@ export function McpInstanceConfigPanel({
           )}
 
           <Flex direction="column" gap="3">
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
               {t('workspace.mcpServers.form.timeoutsHeading')}
             </Text>
             <Grid columns="2" gap="3">
@@ -1107,66 +1089,23 @@ function McpOAuthCallbackUrlCard({
           ? t('workspace.mcpServers.oauthConfig.dcrUnsupportedHint')
           : t('workspace.mcpServers.oauthConfig.dcrUnknownHint');
 
-  const handleCopy = async () => {
-    if (!callbackUrl) return;
-    try {
-      await navigator.clipboard.writeText(callbackUrl);
-      toast.success(t('workspace.mcpServers.oauthConfig.callbackUrlCopied'));
-    } catch {
-      /* clipboard permissions vary by browser/context — silently no-op */
-    }
-  };
-
   return (
     <Flex direction="column" gap="2">
       <Flex direction="column" gap="1">
-        <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+        <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
           {t('workspace.mcpServers.oauthConfig.callbackUrlLabel')}
         </Text>
-        <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: 1.5 }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)', lineHeight: 1.5 }}>
           {hint}
         </Text>
       </Flex>
-      <Flex
-        align="center"
-        style={{
-          border: '1px solid var(--olive-4)',
-          borderRadius: 'var(--radius-2)',
-          background: 'var(--color-surface)',
-          paddingRight: 4,
-        }}
-      >
-        <Box
-          style={{
-            flex: 1,
-            minWidth: 0,
-            padding: '8px 10px',
-            overflowX: 'auto',
-            fontSize: 12,
-            whiteSpace: 'nowrap',
-            fontFamily: 'var(--code-font-family, ui-monospace, monospace)',
-            color: 'var(--gray-12)',
-          }}
-        >
-          {callbackUrl ?? ''}
-        </Box>
-        <Tooltip content={t('workspace.mcpServers.oauthConfig.copyCallbackUrl')}>
-          <IconButton
-            type="button"
-            size="1"
-            variant="ghost"
-            color="gray"
-            radius="full"
-            style={{ flexShrink: 0, cursor: 'pointer' }}
-            aria-label={t('workspace.mcpServers.oauthConfig.copyCallbackUrl')}
-            onClick={() => void handleCopy()}
-          >
-            <MaterialIcon name="content_copy" size={14} color="var(--gray-11)" />
-          </IconButton>
-        </Tooltip>
-      </Flex>
+      <CopyField
+        value={callbackUrl ?? ''}
+        aria-label={t('workspace.mcpServers.oauthConfig.callbackUrlLabel')}
+        copyLabel={t('workspace.mcpServers.oauthConfig.copyCallbackUrl')}
+      />
       {documentationUrl && (
-        <Text size="1" style={{ color: 'var(--gray-11)' }}>
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           <a href={documentationUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-11)' }}>
             {t('workspace.mcpServers.oauthConfig.providerDocsLink')}
           </a>

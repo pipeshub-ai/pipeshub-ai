@@ -22,8 +22,8 @@ export function useKbUploadExtras(_kbId: string | null): KbUploadExtras {
   return {
     panel: show ? (
       <Flex align="center" gap="2" data-testid="kb-upload-extras-notice">
-        <MaterialIcon name="low_priority" size={14} color="var(--slate-11)" />
-        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+        <MaterialIcon name="low_priority" size={14} color="var(--text-secondary)" />
+        <Text size="1" style={{ color: 'var(--text-secondary)' }}>
           {t('kb.uploadExtrasNotice')}
         </Text>
         <EnterpriseBadge availableIn="enterprise" tooltip={t('kb.uploadExtrasNoticeEnterprise')} />

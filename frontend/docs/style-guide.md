@@ -192,29 +192,9 @@ import { Text, Heading } from '@radix-ui/themes';
 - `weight`: `"light"` | `"regular"` | `"medium"` | `"bold"`
 - `color`: `"gray"` | `"accent"` | custom via style
 
-### Form Components
+### Buttons, badges, notices, cards, dialogs
 
-```tsx
-import { Button, Checkbox, Switch } from '@radix-ui/themes';
-
-<Button size="2" variant="solid">
-  Submit
-</Button>
-
-<Checkbox size="1" checked={isChecked} onCheckedChange={setIsChecked} />
-
-<Switch size="1" checked={isEnabled} onCheckedChange={setIsEnabled} />
-```
-
-### Card
-
-```tsx
-import { Card } from '@radix-ui/themes';
-
-<Card style={{ padding: 'var(--space-4)' }}>
-  Content
-</Card>
-```
+These come from the kit in `app/components/ui/`, not from Radix. See [design-system.md](design-system.md). `Checkbox`, `Switch`, `Select` and `TextField` are used from Radix directly, without `size` or `variant`.
 
 ---
 
@@ -227,49 +207,23 @@ Always use CSS variables for colors, spacing, and radius:
 ```tsx
 <Flex
   style={{
-    backgroundColor: 'var(--slate-2)',
+    backgroundColor: 'var(--surface-subtle)',
     padding: 'var(--space-3)',
-    borderRadius: 'var(--radius-2)',
-    border: '1px solid var(--slate-6)',
+    borderRadius: 'var(--radius-3)',
+    border: '1px solid var(--border-default)',
   }}
 >
 ```
 
-### Pattern 2: Interactive Hover States
+### Pattern 2: Hover and Selected States
 
-Use React state to track hover and apply conditional styles:
+Hover is a class from `app/design-system.css`, so it eases on the shared clock and does not stick after a tap. A selected row sets its own fill, which the hover class leaves alone:
 
 ```tsx
-const [isHovered, setIsHovered] = useState(false);
-
-<Flex
-  onMouseEnter={() => setIsHovered(true)}
-  onMouseLeave={() => setIsHovered(false)}
-  style={{
-    backgroundColor: isHovered ? 'var(--slate-alpha-3)' : 'transparent',
-    cursor: 'pointer',
-    transition: 'background-color 0.15s',
-  }}
->
+<Flex className="hover-fill" aria-selected={isSelected} style={{ background: isSelected ? 'var(--fill-active)' : undefined }}>
 ```
 
-### Pattern 3: Selected + Hover States
-
-Combine selection state with hover for interactive lists:
-
-```tsx
-<Flex
-  style={{
-    backgroundColor: isSelected
-      ? 'var(--accent-3)'
-      : isHovered
-      ? 'var(--slate-alpha-3)'
-      : 'transparent',
-  }}
->
-```
-
-### Pattern 4: Responsive Props
+### Pattern 3: Responsive Props
 
 Use Radix's responsive object syntax:
 
@@ -279,100 +233,12 @@ Use Radix's responsive object syntax:
 <Flex direction={{ initial: "column", md: "row" }}>
 ```
 
-### Pattern 5: Fixed Dimensions
+### Pattern 4: Fixed Dimensions
 
 Use inline styles for specific pixel values:
 
 ```tsx
 <Box style={{ width: '240px', height: '100vh' }}>
-```
-
----
-
-## Creating Custom Components
-
-### IconButton Pattern
-
-Reusable button with icon and hover state:
-
-```tsx
-interface IconButtonProps {
-  icon: string;
-  label?: string;
-  onClick: () => void;
-}
-
-function IconButton({ icon, label, onClick }: IconButtonProps) {
-  const [isHovered, setIsHovered] = useState(false);
-
-  return (
-    <Flex
-      align="center"
-      gap="1"
-      style={{
-        padding: '6px 12px',
-        cursor: 'pointer',
-        backgroundColor: isHovered ? 'var(--slate-alpha-3)' : 'transparent',
-        borderRadius: 'var(--radius-2)',
-        border: '1px solid var(--slate-6)',
-      }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      onClick={onClick}
-    >
-      <MaterialIcon name={icon} size={16} color="var(--slate-11)" />
-      {label && (
-        <Text size="2" style={{ color: 'var(--slate-11)' }}>
-          {label}
-        </Text>
-      )}
-    </Flex>
-  );
-}
-```
-
-### Filter Chip Pattern
-
-Toggleable chip with active state:
-
-```tsx
-interface FilterChipProps {
-  label: string;
-  isActive: boolean;
-  onClick: () => void;
-}
-
-function FilterChip({ label, isActive, onClick }: FilterChipProps) {
-  const [isHovered, setIsHovered] = useState(false);
-
-  return (
-    <Flex
-      align="center"
-      style={{
-        height: '24px',
-        padding: '0 8px',
-        cursor: 'pointer',
-        backgroundColor: isActive
-          ? 'var(--accent-3)'
-          : isHovered
-          ? 'var(--slate-alpha-3)'
-          : 'transparent',
-        borderRadius: 'var(--radius-full)',
-        border: `1px solid ${isActive ? 'var(--accent-6)' : 'var(--slate-6)'}`,
-      }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      onClick={onClick}
-    >
-      <Text
-        size="1"
-        style={{ color: isActive ? 'var(--accent-11)' : 'var(--slate-11)' }}
-      >
-        {label}
-      </Text>
-    </Flex>
-  );
-}
 ```
 
 ---
@@ -447,52 +313,13 @@ import {
 
 | Use Case | Variable |
 |----------|----------|
-| App background | `var(--slate-2)` |
-| Card/panel background | `var(--slate-1)` |
-| Hover background | `var(--slate-alpha-3)` |
-| Selected background | `var(--accent-3)` |
-| Primary text | `var(--slate-12)` |
-| Secondary text | `var(--slate-11)` |
-| Muted text | `var(--slate-9)` |
-| Primary button | `var(--accent-9)` |
-| Primary icon | `var(--accent-9)` |
-| Secondary icon | `var(--slate-11)` |
-| Border (light) | `var(--slate-4)` |
-| Border (medium) | `var(--slate-6)` |
-
-### Allowed className Usage
-
-Only two patterns are valid:
-
-1. `className="material-icons-outlined"` - For Google Material Icons
-2. `className="no-scrollbar"` - Hide scrollbars utility
-
-Everything else uses Radix components + inline styles.
+| Raised, subtle surface | `var(--surface-raised)`, `var(--surface-subtle)` |
+| Hover, selected fill | `var(--fill-muted)`, `var(--fill-active)` |
+| Primary, secondary, tertiary text | `var(--text-primary)`, `var(--text-secondary)`, `var(--text-tertiary)` |
+| Border | `var(--border-subtle)`, `var(--border-default)`, `var(--border-strong)` |
+| Accent text or icon | `var(--accent-11)` |
 
 ### Common Style Snippets
-
-**Card with hover**:
-```tsx
-style={{
-  padding: 'var(--space-4)',
-  backgroundColor: isHovered ? 'var(--slate-3)' : 'var(--slate-1)',
-  borderRadius: 'var(--radius-2)',
-  border: '1px solid var(--slate-4)',
-  cursor: 'pointer',
-  transition: 'background-color 0.15s',
-}}
-```
-
-**Full-height sidebar**:
-```tsx
-style={{
-  width: '240px',
-  height: '100%',
-  backgroundColor: 'var(--slate-1)',
-  borderRight: '1px solid var(--slate-4)',
-  padding: 'var(--space-2)',
-}}
-```
 
 **Text truncation**:
 ```tsx
@@ -500,14 +327,6 @@ style={{
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
-}}
-```
-
-**Disabled button**:
-```tsx
-style={{
-  backgroundColor: hasContent ? 'var(--accent-9)' : 'var(--slate-a2)',
-  cursor: hasContent ? 'pointer' : 'default',
 }}
 ```
 

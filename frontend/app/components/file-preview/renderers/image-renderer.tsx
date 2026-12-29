@@ -2,6 +2,7 @@
 
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { Box, Flex, Text } from '@radix-ui/themes';
+import { PreviewError } from '../preview-error';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import type { PreviewCitation } from '../types';
 
@@ -56,30 +57,13 @@ export function ImageRenderer({ fileUrl, fileName, citations, activeCitationId, 
 
   if (!fileUrl || fileUrl.trim() === '') {
     return (
-      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--slate-11)' }}>
-          image
-        </span>
-        <Text size="3" weight="medium" color="gray">
-          Image file URL not available
-        </Text>
-      </Flex>
+      <PreviewError icon="image" title="Image file URL not available" />
     );
   }
 
   if (error) {
     return (
-      <Flex direction="column" align="center" justify="center" gap="3" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <span className="material-icons-outlined" style={{ fontSize: '48px', color: 'var(--red-11)' }}>
-          broken_image
-        </span>
-        <Text size="3" weight="medium" color="red">
-          Failed to load image
-        </Text>
-        <Text size="2" color="gray">
-          The image file could not be displayed
-        </Text>
-      </Flex>
+      <PreviewError icon="broken_image" title="Failed to load image" description="The image file could not be displayed" />
     );
   }
 
@@ -96,7 +80,7 @@ export function ImageRenderer({ fileUrl, fileName, citations, activeCitationId, 
         minHeight: '100%',
         boxSizing: 'border-box',
         padding: 'var(--space-2)',
-        backgroundColor: 'var(--slate-2)',
+        backgroundColor: 'var(--surface-subtle)',
       }}
     >
       <Box
@@ -109,7 +93,7 @@ export function ImageRenderer({ fileUrl, fileName, citations, activeCitationId, 
           maxWidth: 'calc(100% * var(--preview-zoom, 1))',
           borderRadius: 'var(--radius-3)',
           overflow: 'hidden',
-          backgroundColor: isDark ? 'var(--slate-3)' : 'white',
+          backgroundColor: isDark ? 'var(--fill-muted)' : 'white',
           boxShadow: '0px 12px 32px -16px rgba(0, 0, 0, 0.06), 0px 8px 40px 0px rgba(0, 0, 0, 0.05)',
         }}
       >
@@ -120,7 +104,7 @@ export function ImageRenderer({ fileUrl, fileName, citations, activeCitationId, 
             style={{
               position: 'absolute',
               inset: 0,
-              backgroundColor: 'var(--slate-2)',
+              backgroundColor: 'var(--surface-subtle)',
             }}
           >
             <Text size="2" color="gray">
@@ -175,7 +159,7 @@ export function ImageRenderer({ fileUrl, fileName, citations, activeCitationId, 
                   : '1.5px solid rgba(16, 185, 129, 0.5)',
                 borderRadius: '2px',
                 cursor: 'pointer',
-                transition: 'background-color 0.2s ease, border-color 0.2s ease',
+                transition: 'background-color var(--motion-control) var(--motion-ease), border-color var(--motion-control) var(--motion-ease)',
                 pointerEvents: 'auto',
                 zIndex: isActive ? 3 : 1,
               }}

@@ -54,7 +54,7 @@ export function MemoryChip({
   if (state === null) return null;
   return (
     <Flex align="center" gap="1" data-testid="memory-chip" style={{ marginTop: 'var(--space-2)' }}>
-      <MaterialIcon name="memory" size={14} color="var(--gray-11)" />
+      <MaterialIcon name="memory" size={14} color="var(--text-secondary)" />
       <Text size="1" color="gray">
         {t(state === 'saved' ? 'memoryChip.saved' : 'memoryChip.waiting')} ·{' '}
       </Text>

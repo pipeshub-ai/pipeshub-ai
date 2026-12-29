@@ -1,18 +1,21 @@
 'use client';
 
 import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Card, Flex } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
+import { Card } from '@/app/components/ui/card';
 
 export interface NodeMenuItem {
   key: string;
   icon: string;
   label: string;
   onClick: () => void;
+  /** Part of the item above it. */
+  indent?: boolean;
 }
 
 /**
- * The menu a right click opens on a node, as the data explorer has: what can be done with this node now. It sits at the
+ * The menu a right click opens on a node, here and in the data explorer: what can be done with this node now. It sits at the
  * pointer (kept inside the picture) and closes on a click elsewhere, on Escape, and after an item is chosen.
  */
 export function NodeMenu({ x, y, label, items, onClose }: { x: number; y: number; label: string; items: NodeMenuItem[]; onClose: () => void }) {
@@ -49,35 +52,29 @@ export function NodeMenu({ x, y, label, items, onClose }: { x: number; y: number
   }, [onClose]);
 
   return (
-    <Card ref={ref} size="1" role="menu" className="menu-in" aria-label={label} style={{ ...({ '--menu-origin': 'top left' } as CSSProperties), position: 'absolute', left: at.left, top: at.top, minWidth: 200, maxWidth: 320, padding: 4, zIndex: 6, boxShadow: 'var(--shadow-4)' }}>
-      <Flex direction="column">
+    <Card
+      ref={ref}
+      padding="none"
+      role="menu"
+      className="menu-in"
+      aria-label={label}
+      style={{ ...({ '--menu-origin': 'top left' } as CSSProperties), position: 'absolute', left: at.left, top: at.top, minWidth: 200, maxWidth: 320, zIndex: 6, boxShadow: 'var(--shadow-4)' }}
+    >
+      <Flex direction="column" p="1">
         {items.map((item) => (
-          <MenuButton key={item.key} item={item} />
+          <Button
+            key={item.key}
+            type="button"
+            role="menuitem"
+            intent="quiet"
+            icon={item.icon}
+            onClick={item.onClick}
+            style={{ justifyContent: 'flex-start', width: '100%', ...(item.indent ? { paddingLeft: 'var(--space-5)' } : {}) }}
+          >
+            <Text truncate>{item.label}</Text>
+          </Button>
         ))}
       </Flex>
     </Card>
-  );
-}
-
-function MenuButton({ item }: { item: NodeMenuItem }) {
-  const [hover, setHover] = useState(false);
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      onClick={item.onClick}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      onFocus={() => setHover(true)}
-      onBlur={() => setHover(false)}
-      style={{
-        all: 'unset', boxSizing: 'border-box', display: 'flex', alignItems: 'center', gap: 8, minHeight: 32, padding: '4px 8px',
-        borderRadius: 'var(--radius-2)', cursor: 'pointer', background: hover ? 'var(--accent-a3)' : 'transparent',
-        fontSize: 'var(--font-size-2)', color: 'var(--gray-12)',
-      }}
-    >
-      <MaterialIcon name={item.icon} size={16} color="var(--gray-11)" />
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
-    </button>
   );
 }

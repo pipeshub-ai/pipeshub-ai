@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { Flex, Text, TextField, Button, Spinner, Select, AlertDialog, Box } from '@radix-ui/themes';
+import { Flex, Grid, Select, Text } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore, GuestGuard, useSignUpNotice } from '@/config';
 import { isValidEmail, validatePassword } from '@/lib/utils/validators';
@@ -13,13 +14,12 @@ import type { OrgExistsAnswer } from './sign-up-notice';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { apiErrorBody, apiErrorStatus } from '@/lib/api/caught-api-error';
 import { fetchAndSetCurrentUser } from '@/lib/auth/hydrate-user';
-import { useAuthWideLayout } from '@/lib/hooks/use-breakpoint';
 import { useLanguageStore, type Language } from '@/lib/store/language-store';
 import { SUPPORTED_LANGUAGES } from '@/lib/i18n/supported-languages';
-import AuthHero from '../components/auth-hero';
-import FormPanel from '../components/form-panel';
+import AuthShell from '../components/auth-shell';
 import AuthTitleSection from '../components/auth-title-section';
-import { PasswordField } from '../forms/form-components';
+import { AuthField, PasswordField } from '../forms/form-components';
+import { SignUpConfirmDialog } from './sign-up-confirm-dialog';
 import { AuthApi } from '../api';
 
 const LANGUAGES = Object.values(SUPPORTED_LANGUAGES) as { value: Language; menuName: string }[];
@@ -28,7 +28,6 @@ const LANGUAGES = Object.values(SUPPORTED_LANGUAGES) as { value: Language; menuN
 
 export default function SignUpPage() {
   const router = useRouter();
-  const splitLayout = useAuthWideLayout();
   const isHydrated = useAuthStore((s) => s.isHydrated);
   const setTokens = useAuthStore((s) => s.setTokens);
   const setUser = useAuthStore((s) => s.setUser);
@@ -189,372 +188,169 @@ export default function SignUpPage() {
       {!orgAllowsSignUp ? (
         <LoadingScreen />
       ) : (
-      <Flex
-        direction={splitLayout ? 'row' : 'column'}
-        style={{
-          minHeight: '100dvh',
-          overflow: splitLayout ? 'hidden' : undefined,
-        }}
-      >
-        <AuthHero splitLayout={splitLayout} />
-        <FormPanel splitLayout={splitLayout}>
-          <Flex direction="column" style={{ width: '100%', maxWidth: '440px' }}>
-            <AuthTitleSection
-              title={t('auth.signUp.title')}
-              subtitle={t('auth.signUp.subtitle')}
+      <AuthShell>
+        <AuthTitleSection
+          title={t('auth.signUp.title')}
+          subtitle={t('auth.signUp.subtitle')}
+        />
+
+        <form onSubmit={handleFormSubmit}>
+          <Flex direction="column" gap="4">
+            <AuthField
+              id="signup-setup-token"
+              label={t('auth.signUp.setupTokenLabel')}
+              value={setupToken}
+              onChange={(v) => {
+                setSetupToken(v);
+                setErrors((prev) => ({ ...prev, setupToken: '' }));
+              }}
+              placeholder={t('auth.signUp.setupTokenPlaceholder')}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              autoFocus
+              required
+              disabled={loading}
+              error={errors.setupToken}
+              hint={t('auth.signUp.setupTokenHint')}
             />
 
-            <form onSubmit={handleFormSubmit}>
-              <Flex direction="column" gap="4">
-                {/* Setup token */}
-                <Flex direction="column" gap="1">
-                  <Text
-                    as="label"
-                    htmlFor="signup-setup-token"
-                    size="2"
-                    style={{ color: 'var(--gray-12)', fontWeight: 500, lineHeight: '20px' }}
-                  >
-                    {t('auth.signUp.setupTokenLabel')}
-                  </Text>
-                  <TextField.Root
-                    id="signup-setup-token"
-                    type="text"
-                    value={setupToken}
-                    onChange={(e) => {
-                      setSetupToken(e.target.value);
-                      setErrors((prev) => ({ ...prev, setupToken: '' }));
-                    }}
-                    placeholder={t('auth.signUp.setupTokenPlaceholder')}
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    autoFocus
-                    required
-                    disabled={loading}
-                    size="3"
-                    aria-describedby="signup-setup-token-hint"
-                    color={errors.setupToken ? 'red' : undefined}
-                    style={{
-                      width: '100%',
-                      outline: errors.setupToken ? '1px solid var(--red-8)' : undefined,
-                    }}
-                  />
-                  <Text id="signup-setup-token-hint" size="1" style={{ color: 'var(--gray-11)' }}>
-                    {t('auth.signUp.setupTokenHint')}
-                  </Text>
-                  {errors.setupToken && (
-                    <Text size="1" role="alert" style={{ color: 'var(--red-11)', fontWeight: 500 }}>
-                      {errors.setupToken}
-                    </Text>
-                  )}
-                </Flex>
+            <Grid columns={{ initial: '1', sm: '2' }} gap="4">
+              <AuthField
+                id="first-name"
+                label={t('auth.signUp.firstNameLabel')}
+                value={firstName}
+                onChange={(v) => {
+                  setFirstName(v);
+                  setErrors((prev) => ({ ...prev, firstName: '' }));
+                }}
+                placeholder={t('auth.signUp.firstNamePlaceholder')}
+                autoComplete="given-name"
+                required
+                disabled={loading}
+                error={errors.firstName}
+              />
 
-                {/* First Name */}
-                <Flex direction="column" gap="1">
-                  <Text
-                    as="label"
-                    htmlFor="first-name"
-                    size="2"
-                    style={{
-                      color: 'var(--gray-12)',
-                      fontWeight: 500,
-                      lineHeight: '20px',
-                    }}
-                  >
-                    {t('auth.signUp.firstNameLabel')}
-                  </Text>
-                  <TextField.Root
-                    id="first-name"
-                    type="text"
-                    value={firstName}
-                    onChange={(e) => {
-                      setFirstName(e.target.value);
-                      setErrors((prev) => ({ ...prev, firstName: '' }));
-                    }}
-                    placeholder={t('auth.signUp.firstNamePlaceholder')}
-                    autoComplete="given-name"
-                    required
-                    disabled={loading}
-                    size="3"
-                    color={errors.firstName ? 'red' : undefined}
-                    style={{
-                      width: '100%',
-                      outline: errors.firstName ? '1px solid var(--red-8)' : undefined,
-                    }}
-                  />
-                  {errors.firstName && (
-                    <Text size="1" style={{ color: 'var(--red-11)', fontWeight: 500 }}>
-                      {errors.firstName}
-                    </Text>
-                  )}
-                </Flex>
+              <AuthField
+                id="last-name"
+                label={t('auth.signUp.lastNameLabel')}
+                value={lastName}
+                onChange={(v) => {
+                  setLastName(v);
+                  setErrors((prev) => ({ ...prev, lastName: '' }));
+                }}
+                placeholder={t('auth.signUp.lastNamePlaceholder')}
+                autoComplete="family-name"
+                required
+                disabled={loading}
+                error={errors.lastName}
+              />
+            </Grid>
 
-                {/* Last Name */}
-                <Flex direction="column" gap="1">
-                  <Text
-                    as="label"
-                    htmlFor="last-name"
-                    style={{
-                      color: 'var(--gray-12)',
-                      fontSize: '14px',
-                      fontWeight: 500,
-                      lineHeight: '20px',
-                    }}
-                  >
-                    {t('auth.signUp.lastNameLabel')}
-                  </Text>
-                  <TextField.Root
-                    id="last-name"
-                    type="text"
-                    value={lastName}
-                    onChange={(e) => {
-                      setLastName(e.target.value);
-                      setErrors((prev) => ({ ...prev, lastName: '' }));
-                    }}
-                    placeholder={t('auth.signUp.lastNamePlaceholder')}
-                    autoComplete="family-name"
-                    required
-                    disabled={loading}
-                    size="3"
-                    color={errors.lastName ? 'red' : undefined}
-                    style={{
-                      width: '100%',
-                      outline: errors.lastName ? '1px solid var(--red-8)' : undefined,
-                    }}
-                  />
-                  {errors.lastName && (
-                    <Text size="1" style={{ color: 'var(--red-11)', fontWeight: 500 }}>
-                      {errors.lastName}
-                    </Text>
-                  )}
-                </Flex>
+            <AuthField
+              id="registered-name"
+              label={t('auth.signUp.orgNameLabel')}
+              value={registeredName}
+              onChange={(v) => {
+                setRegisteredName(v);
+                setErrors((prev) => ({ ...prev, registeredName: '' }));
+              }}
+              placeholder={t('auth.signUp.orgNamePlaceholder')}
+              autoComplete="organization"
+              required
+              disabled={loading}
+              error={errors.registeredName}
+            />
 
-                {/* Organization Name */}
-                <Flex direction="column" gap="1">
-                  <Text
-                    as="label"
-                    htmlFor="registered-name"
-                    style={{
-                      color: 'var(--gray-12)',
-                      fontSize: '14px',
-                      fontWeight: 500,
-                      lineHeight: '20px',
-                    }}
-                  >
-                    {t('auth.signUp.orgNameLabel')}
-                  </Text>
-                  <TextField.Root
-                    id="registered-name"
-                    type="text"
-                    value={registeredName}
-                    onChange={(e) => {
-                      setRegisteredName(e.target.value);
-                      setErrors((prev) => ({ ...prev, registeredName: '' }));
-                    }}
-                    placeholder={t('auth.signUp.orgNamePlaceholder')}
-                    autoComplete="organization"
-                    required
-                    disabled={loading}
-                    size="3"
-                    color={errors.registeredName ? 'red' : undefined}
-                    style={{
-                      width: '100%',
-                      outline: errors.registeredName ? '1px solid var(--red-8)' : undefined,
-                    }}
-                  />
-                  {errors.registeredName && (
-                    <Text size="1" style={{ color: 'var(--red-11)', fontWeight: 500 }}>
-                      {errors.registeredName}
-                    </Text>
-                  )}
-                </Flex>
+            <AuthField
+              id="signup-email"
+              label={t('auth.signUp.emailLabel')}
+              inputMode="email"
+              value={email}
+              onChange={(v) => {
+                setEmail(v);
+                setErrors((prev) => ({ ...prev, email: '' }));
+              }}
+              placeholder={t('auth.signUp.emailPlaceholder')}
+              autoComplete="email"
+              required
+              disabled={loading}
+              error={errors.email}
+            />
 
-                {/* Email */}
-                <Flex direction="column" gap="1">
-                  <Text
-                    as="label"
-                    htmlFor="signup-email"
-                    style={{
-                      color: 'var(--gray-12)',
-                      fontSize: '14px',
-                      fontWeight: 500,
-                      lineHeight: '20px',
-                    }}
-                  >
-                    {t('auth.signUp.emailLabel')}
-                  </Text>
-                  <TextField.Root
-                    id="signup-email"
-                    type="text"
-                    inputMode="email"
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      setErrors((prev) => ({ ...prev, email: '' }));
-                    }}
-                    placeholder={t('auth.signUp.emailPlaceholder')}
-                    autoComplete="email"
-                    required
-                    disabled={loading}
-                    size="3"
-                    color={errors.email ? 'red' : undefined}
-                    style={{
-                      width: '100%',
-                      outline: errors.email ? '1px solid var(--red-8)' : undefined,
-                    }}
-                  />
-                  {errors.email && (
-                    <Text size="1" style={{ color: 'var(--red-11)', fontWeight: 500 }}>
-                      {errors.email}
-                    </Text>
-                  )}
-                </Flex>
+            <PasswordField
+              value={password}
+              onChange={(v) => {
+                setPassword(v);
+                setErrors((prev) => ({ ...prev, password: '' }));
+              }}
+              label={t('auth.signUp.passwordLabel')}
+              placeholder={t('auth.signUp.passwordPlaceholder')}
+              error={errors.password}
+              hint={t('validation.password.rules')}
+              autoComplete="new-password"
+              id="signup-password"
+              disabled={loading}
+            />
 
-                {/* Password */}
-                <PasswordField
-                  value={password}
-                  onChange={(v) => {
-                    setPassword(v);
-                    setErrors((prev) => ({ ...prev, password: '' }));
-                  }}
-                  label={t('auth.signUp.passwordLabel')}
-                  placeholder={t('auth.signUp.passwordPlaceholder')}
-                  error={errors.password}
-                  hint={t('validation.password.rules')}
-                  autoComplete="new-password"
-                  id="signup-password"
-                  disabled={loading}
-                />
+            <PasswordField
+              value={confirmPassword}
+              onChange={(v) => {
+                setConfirmPassword(v);
+                setErrors((prev) => ({ ...prev, confirmPassword: '' }));
+              }}
+              label={t('auth.signUp.confirmPasswordLabel')}
+              placeholder={t('auth.signUp.confirmPasswordPlaceholder')}
+              error={errors.confirmPassword}
+              autoComplete="new-password"
+              id="signup-confirm-password"
+              disabled={loading}
+            />
 
-                {/* Confirm Password */}
-                <PasswordField
-                  value={confirmPassword}
-                  onChange={(v) => {
-                    setConfirmPassword(v);
-                    setErrors((prev) => ({ ...prev, confirmPassword: '' }));
-                  }}
-                  label={t('auth.signUp.confirmPasswordLabel')}
-                  placeholder={t('auth.signUp.confirmPasswordPlaceholder')}
-                  error={errors.confirmPassword}
-                  autoComplete="new-password"
-                  id="signup-confirm-password"
-                  disabled={loading}
-                />
+            <Flex direction="column" gap="1">
+              <Text as="label" htmlFor="signup-language" size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
+                {t('auth.signUp.preferredLanguageLabel')}
+              </Text>
+              <Select.Root
+                value={language}
+                onValueChange={(val) => setLanguage(val as Language)}
+                size="3"
+                disabled={loading}
+              >
+                <Select.Trigger id="signup-language" style={{ width: '100%' }} />
+                <Select.Content>
+                  {LANGUAGES.map((lang) => (
+                    <Select.Item key={lang.value} value={lang.value}>
+                      {lang.menuName}
+                    </Select.Item>
+                  ))}
+                </Select.Content>
+              </Select.Root>
+            </Flex>
 
-                {/* Language */}
-                <Flex direction="column" gap="1">
-                  <Text
-                    as="label"
-                    size="2"
-                    style={{ color: 'var(--gray-12)', fontWeight: 500, lineHeight: '20px' }}
-                  >
-                    {t('auth.signUp.preferredLanguageLabel')}
-                  </Text>
-                  <Select.Root
-                    value={language}
-                    onValueChange={(val) => setLanguage(val as Language)}
-                    size="3"
-                    disabled={loading}
-                  >
-                    <Select.Trigger style={{ width: '100%' }} />
-                    <Select.Content>
-                      {LANGUAGES.map((lang) => (
-                        <Select.Item key={lang.value} value={lang.value}>
-                          {lang.menuName}
-                        </Select.Item>
-                      ))}
-                    </Select.Content>
-                  </Select.Root>
-                </Flex>
+            {notice.node}
 
-                {notice.node}
-
-                {/* Submit */}
-                <Button
-                  type="submit"
-                  size="3"
-                  disabled={loading || !isFormFilled}
-                  style={{ width: '100%', fontWeight: 500 }}
-                >
-                  {loading ? <Spinner size="2" /> : t('auth.signUp.continueButton')}
-                </Button>
-              </Flex>
-            </form>
+            <Button
+              size="lg"
+              type="submit"
+              disabled={!isFormFilled}
+              loading={loading}
+              style={{ width: '100%' }}
+            >
+              {t('auth.signUp.continueButton')}
+            </Button>
           </Flex>
-        </FormPanel>
-      </Flex>
+        </form>
+      </AuthShell>
       )}
     </GuestGuard>
 
-    <AlertDialog.Root open={showConfirmDialog} onOpenChange={(v) => !loading && setShowConfirmDialog(v)}>
-      <AlertDialog.Content
-        style={{
-          maxWidth: '34rem',
-          padding: 'var(--space-5)',
-          borderRadius: 'var(--radius-5)',
-          border: '1px solid var(--olive-a3)',
-          boxShadow:
-            '0 16px 36px -20px rgba(0, 6, 46, 0.2), 0 16px 64px rgba(0, 0, 85, 0.02), 0 12px 60px rgba(0, 0, 0, 0.15)',
-        }}
-      >
-        <AlertDialog.Title style={{ color: 'var(--slate-12)', fontSize: '1rem', fontWeight: 600 }}>
-          {t('auth.signUp.confirmDialog.title')}
-        </AlertDialog.Title>
-
-        <AlertDialog.Description size="2" style={{ color: 'var(--slate-11)', lineHeight: '20px', marginTop: 8 }}>
-          {t('auth.signUp.confirmDialog.description')}
-        </AlertDialog.Description>
-
-        <Flex direction="column" mt="3" gap="3">
-          <Box
-            style={{
-              background: 'var(--olive-2)',
-              border: '1px solid var(--olive-4)',
-              borderRadius: 'var(--radius-2)',
-              padding: 'var(--space-3)',
-            }}
-          >
-            <Text size="2" weight="bold" style={{ color: 'var(--slate-12)', display: 'block', marginBottom: 'var(--space-2)' }}>
-              {t('auth.signUp.confirmDialog.permissionsTitle')}
-            </Text>
-            <Text size="2" style={{ color: 'var(--slate-11)', lineHeight: '20px' }}>
-              {t('auth.signUp.confirmDialog.permissionsBody')}
-            </Text>
-          </Box>
-
-          <Text size="2" style={{ color: 'var(--slate-11)', lineHeight: '20px' }}>
-            {t('auth.signUp.confirmDialog.emailNotePre')}{' '}
-            <Text size="2" weight="bold" style={{ color: 'var(--slate-12)' }}>{email.trim()}</Text>{' '}
-            {t('auth.signUp.confirmDialog.emailNotePost')}
-          </Text>
-        </Flex>
-
-        <Flex justify="end" gap="2" mt="5">
-          <AlertDialog.Cancel>
-            <Button
-              type="button"
-              variant="outline"
-              color="gray"
-              size="2"
-              style={{ cursor: 'pointer' }}
-            >
-              {t('auth.signUp.confirmDialog.cancelButton')}
-            </Button>
-          </AlertDialog.Cancel>
-          <AlertDialog.Action>
-            <Button
-              type="button"
-              size="2"
-              disabled={loading}
-              style={{ fontWeight: 500 }}
-              onClick={() => void handleConfirmSignUp()}
-            >
-              {loading ? <Spinner size="2" /> : t('auth.signUp.confirmDialog.signUpButton')}
-            </Button>
-          </AlertDialog.Action>
-        </Flex>
-      </AlertDialog.Content>
-    </AlertDialog.Root>
+    <SignUpConfirmDialog
+      open={showConfirmDialog}
+      onOpenChange={setShowConfirmDialog}
+      email={email.trim()}
+      onConfirm={() => void handleConfirmSignUp()}
+    />
     </>
   );
 }

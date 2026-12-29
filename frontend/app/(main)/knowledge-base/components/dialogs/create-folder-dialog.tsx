@@ -1,12 +1,12 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Dialog, Flex, Text, TextField, Button, Box, VisuallyHidden } from '@radix-ui/themes';
-import { LoadingButton } from '@/app/components/ui/loading-button';
+import { Flex, Text } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { FolderIcon } from '@/app/components/ui';
 import { useTranslation } from 'react-i18next';
-import { useIsMobile } from '@/lib/hooks/use-is-mobile';
-import { touchTarget } from '@/app/components/ui/responsive';
+import { FormField, LabeledTextField } from '@/app/(main)/workspace/components/form-field';
 
 export interface CreateFolderDialogProps {
   open: boolean;
@@ -29,7 +29,6 @@ export function CreateFolderDialog({
   validateName,
 }: CreateFolderDialogProps) {
   const { t } = useTranslation();
-  const isMobile = useIsMobile();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
 
@@ -59,104 +58,57 @@ export function CreateFolderDialog({
     }
   };
 
-  const isCreateDisabled = !title.trim() || !!nameError || isCreating;
-
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Content
-        style={{
-          maxWidth: '432px',
-          width: '100%',
-          padding: 'var(--space-6)',
-          zIndex: 1000,
-        }}
-      >
-        <VisuallyHidden>
-          <Dialog.Title>{isCollection ? t('dialog.createCollection') : t('dialog.newFolder')}</Dialog.Title>
-        </VisuallyHidden>
-        <Flex direction="column" gap="6">
-          {/* Header */}
-          <Flex direction="column" gap="1">
-            <Text size="5" weight="bold">
-              {isCollection ? t('dialog.createCollection') : t('dialog.newFolder')}
-            </Text>
-            {parentFolderName && (
-              <Flex align="center" gap="1">
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                  {t('dialog.in')}
-                </Text>
-                <FolderIcon variant="default" size={16} color="var(--emerald-11)" />
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                  {parentFolderName}
-                </Text>
-              </Flex>
-            )}
+    <AppDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={isCollection ? t('dialog.createCollection') : t('dialog.newFolder')}
+      description={
+        parentFolderName && (
+          <Flex as="span" align="center" gap="1">
+            <span style={{ flexShrink: 0 }}>{t('dialog.in')}</span>
+            <FolderIcon variant="default" size={16} color="var(--emerald-11)" />
+            <Text truncate title={parentFolderName}>{parentFolderName}</Text>
           </Flex>
-
-          {/* Form Fields */}
-          <Flex direction="column" gap="5">
-            {/* Title Field */}
-            <Flex direction="column" gap="2">
-              <Text size="2">{t('form.title')}</Text>
-              <TextField.Root
-                size="2"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder={t('kb.createDialog.titlePlaceholder')}
-                autoFocus
-                color={nameError ? 'red' : undefined}
-                aria-invalid={!!nameError}
-                aria-describedby={nameError ? 'create-folder-name-error' : undefined}
-              />
-              {nameError && (
-                <Text id="create-folder-name-error" size="1" color="red" role="alert">
-                  {nameError}
-                </Text>
-              )}
-            </Flex>
-
-            {/* Description Field */}
-            <Flex direction="column" gap="2">
-              <Text size="2">{t('form.description')}</Text>
-              <TextField.Root
-                size="2"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder={t('kb.createDialog.descriptionPlaceholder')}
-              />
-            </Flex>
-          </Flex>
-
-          {/* Action Buttons */}
-          <Flex justify="end" gap="2">
-            <Button
-              variant="outline"
-              color="gray"
-              size={isMobile ? '3' : '2'}
-              onClick={() => onOpenChange(false)}
-              disabled={isCreating}
-              style={{cursor: 'pointer'}}
-            >
-              {t('action.cancel')}
-            </Button>
-            <LoadingButton
-              variant={isCreateDisabled ? 'soft' : 'solid'}
-              // @ts-expect-error - Radix color prop doesn't accept CSS variable strings
-              color="--accent-9"
-              size={isMobile ? '3' : '2'}
-              style={touchTarget(isMobile)}
-              onClick={handleSubmit}
-              disabled={!title.trim() || !!nameError}
-              loading={isCreating}
-              loadingLabel={t('action.creating')}
-            >
-              {t('action.create')}
-            </LoadingButton>
-          </Flex>
-        </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+        )
+      }
+      footer={
+        <>
+          <Button intent="secondary" onClick={() => onOpenChange(false)} disabled={isCreating}>
+            {t('action.cancel')}
+          </Button>
+          <Button
+            onClick={handleSubmit}
+            disabled={!title.trim() || !!nameError}
+            loading={isCreating}
+            loadingLabel={t('action.creating')}
+          >
+            {t('action.create')}
+          </Button>
+        </>
+      }
+    >
+      <Flex direction="column" gap="4">
+        <FormField label={t('form.title')} error={nameError ?? undefined}>
+          <LabeledTextField
+            size="2"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={t('kb.createDialog.titlePlaceholder')}
+            autoFocus
+          />
+        </FormField>
+        <FormField label={t('form.description')}>
+          <LabeledTextField
+            size="2"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={t('kb.createDialog.descriptionPlaceholder')}
+          />
+        </FormField>
+      </Flex>
+    </AppDialog>
   );
 }

@@ -2,8 +2,8 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Flex } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useCommandStore } from '@/lib/store/command-store';
 import { oneClickStep, type OneClickStep } from '../../harness-errors';
 import { streamMessageForSlot } from '../../streaming';
@@ -53,8 +53,7 @@ export function ErrorNextStep({ error, question }: { error: ChatStreamErrorInfo 
   };
   return (
     <Flex align="center" gap="2" wrap="wrap" mt="2" data-testid="error-next-step" data-step={step}>
-      <Button size="2" variant="soft" onClick={act} disabled={used} style={{ minHeight: 44 }}>
-        <MaterialIcon name={LABELS[step].icon} size={16} />
+      <Button intent="accent" icon={LABELS[step].icon} onClick={act} disabled={used}>
         {t(LABELS[step].key)}
       </Button>
     </Flex>

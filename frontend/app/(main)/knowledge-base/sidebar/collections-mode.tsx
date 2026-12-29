@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useEffect, useRef } from 'react';
-import { Flex, Box, IconButton, Text } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Flex, Box, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { SECTION_PADDING_BOTTOM, SECTION_HEADER_PADDING } from '@/app/components/sidebar';
 import { FolderTreeItem } from './section-element';
 import { useTranslation } from 'react-i18next';
@@ -67,17 +67,11 @@ function AddButton({ onClick }: AddButtonProps) {
   return (
     <IconButton
       data-tour="kb-add"
-      variant="ghost"
-      size="1"
-      color="gray"
-      className="touch-hit"
+      icon="add"
       onClick={onClick}
       aria-label={t('dialog.newCollection')}
       title={t('dialog.newCollection')}
-      style={{ margin: 0 }}
-    >
-      <MaterialIcon name="add" size={16} color="var(--slate-11)" />
-    </IconButton>
+    />
   );
 }
 
@@ -137,7 +131,7 @@ function CollectionTreeSection({
         <Text
           size="1"
           style={{
-            color: 'var(--slate-11)',
+            color: 'var(--text-secondary)',
             letterSpacing: '0.04px',
           }}
         >
@@ -175,7 +169,7 @@ function CollectionTreeSection({
           size="1"
           weight="medium"
           style={{
-            color: 'var(--slate-11)',
+            color: 'var(--text-secondary)',
             display: 'block',
             padding: '0 var(--space-2)',
             lineHeight: '16px',

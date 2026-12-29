@@ -155,7 +155,7 @@ describe('Configured models', () => {
     expect(screen.getByText('by OpenAI')).toBeTruthy();
     const tag = screen.getByText('Default');
     expect(tag.className).toContain('rt-variant-soft');
-    expect(tag.getAttribute('data-accent-color')).not.toBe('jade');
+    expect(tag.getAttribute('data-accent-color')).toBe('jade');
     expect(screen.getByText('Multimodal').getAttribute('data-accent-color')).toBe('gray');
   });
 

@@ -2,7 +2,8 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Flex, IconButton, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { IconButton } from '@/app/components/ui/icon-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Fold } from '@/app/components/ui/fold';
 import { AgentTile, StatusGlyph } from '@/app/components/harness-jobs';
@@ -146,14 +147,14 @@ export function JobCard({ part, session, title, variant = 'card', waiting = fals
     <>
       <AgentTile agent={mark} size={row ? 28 : 36} raised={raised} />
       <Flex direction="column" style={{ gap: 2, minWidth: 0, flex: 1, textAlign: 'left' }}>
-        <Text size="2" weight="medium" style={{ ...ONE_LINE, color: 'var(--gray-12)', lineHeight: '18px' }}>
+        <Text size="2" weight="medium" style={{ ...ONE_LINE, color: 'var(--text-primary)', lineHeight: '18px' }}>
           {title}
         </Text>
         <Flex align="center" gap="1" style={{ minWidth: 0, height: 16 }}>
           <Flex align="center" justify="center" style={{ width: 12, height: 12, flexShrink: 0 }}>
             <StatusGlyph status={state.status} />
           </Flex>
-          <Text size="1" style={{ ...ONE_LINE, color: 'var(--gray-11)', lineHeight: '16px' }}>
+          <Text size="1" style={{ ...ONE_LINE, color: 'var(--text-secondary)', lineHeight: '16px' }}>
             <span data-testid="job-card-status" style={state.status === 'couldntFinish' ? { color: 'var(--red-11)' } : undefined}>
               {word}
             </span>
@@ -207,7 +208,7 @@ export function JobCard({ part, session, title, variant = 'card', waiting = fals
       onMouseLeave={() => setHover(false)}
       style={
         row
-          ? { borderRadius: 'var(--radius-2)', backgroundColor: raised ? 'var(--gray-a3)' : undefined, minWidth: 0 }
+          ? { borderRadius: 'var(--radius-2)', backgroundColor: raised ? 'var(--fill-ghost-hover)' : undefined, minWidth: 0 }
           : {
               width: wide ? '100%' : 'fit-content',
               maxWidth: wide ? '100%' : `min(100%, ${CARD_MAX}px)`,
@@ -215,7 +216,7 @@ export function JobCard({ part, session, title, variant = 'card', waiting = fals
               boxSizing: 'border-box',
               border: `1px solid ${panelOpen ? 'var(--accent-8)' : raised ? 'var(--gray-a6)' : 'var(--gray-a5)'}`,
               borderRadius: 'var(--radius-3)',
-              backgroundColor: raised ? 'var(--gray-a3)' : 'var(--gray-a2)',
+              backgroundColor: raised ? 'var(--fill-ghost-hover)' : 'var(--gray-a2)',
               overflow: 'hidden',
             }
       }
@@ -247,16 +248,14 @@ export function JobCard({ part, session, title, variant = 'card', waiting = fals
         )}
         {canStop ? (
           <IconButton
-            size={isMobile ? '3' : '1'}
-            variant="ghost"
-            color="gray"
+            size={isMobile ? 'lg' : 'sm'}
             disabled={stop === 'sending' || stop === 'sent'}
             onClick={() => void stopJob(session, runId)}
             aria-label={t('jobCard.stopAria', { title })}
             data-testid="job-card-stop"
-            style={{ minWidth: tap ?? 28, minHeight: tap ?? 28, margin: isMobile ? '0 var(--space-1) 0 0' : '0 var(--space-2) 0 0', flexShrink: 0 }}
+            style={{ minWidth: tap ?? 28, minHeight: tap ?? 28, margin: isMobile ? '0 var(--space-1) 0 0' : '0 var(--space-2) 0 0' }}
           >
-            <MaterialIcon name="stop" variant="filled" size={ICON_SIZES.PRIMARY} color="var(--gray-11)" />
+            <MaterialIcon name="stop" variant="filled" size={ICON_SIZES.PRIMARY} color="var(--text-secondary)" />
           </IconButton>
         ) : null}
       </Flex>
@@ -285,14 +284,14 @@ export function JobCard({ part, session, title, variant = 'card', waiting = fals
             flexShrink: 0,
             minHeight: tap ?? 28,
             cursor: 'pointer',
-            color: 'var(--gray-11)',
+            color: 'var(--text-secondary)',
           }}
         >
-          <MaterialIcon name={expanded ? 'expand_more' : 'chevron_right'} size={ICON_SIZES.SECONDARY} color="var(--gray-11)" />
+          <MaterialIcon name={expanded ? 'expand_more' : 'chevron_right'} size={ICON_SIZES.SECONDARY} color="var(--text-secondary)" />
           <Text size="1">{stepsLabel}</Text>
         </button>
         {second ? (
-          <Text size="1" data-testid="job-card-now" title={second} style={{ ...ONE_LINE, flex: 1, color: 'var(--gray-11)' }}>
+          <Text size="1" data-testid="job-card-now" title={second} style={{ ...ONE_LINE, flex: 1, color: 'var(--text-secondary)' }}>
             {second}
           </Text>
         ) : (

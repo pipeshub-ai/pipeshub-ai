@@ -94,14 +94,6 @@ describe('PastedTextChip', () => {
     expect(screen.getByRole('button', { name: /retry upload/i })).toBeTruthy();
   });
 
-  it('gives the retry button a 24px box', () => {
-    renderChip({ status: 'error', errorMessage: 'oops' });
-    const retry = screen.getByRole('button', { name: /retry upload/i });
-    expect(retry.style.width).toBe('var(--space-5)');
-    expect(retry.style.height).toBe('var(--space-5)');
-    expect(retry.className).toContain('touch-hit');
-  });
-
   it('calls onRetry when the retry button is clicked', () => {
     const { props } = renderChip({ status: 'error', errorMessage: 'oops' });
     fireEvent.click(screen.getByRole('button', { name: /retry upload/i }));

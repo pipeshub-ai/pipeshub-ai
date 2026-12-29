@@ -90,7 +90,7 @@ export function FormField({
 
   return (
     <Flex direction="column" gap="1">
-      <Text as="label" htmlFor={id} size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+      <Text as="label" htmlFor={id} size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
         {label}
         {required && !optional && (
           <Text
@@ -106,7 +106,7 @@ export function FormField({
           <Text
             size="1"
             weight="regular"
-            style={{ color: 'var(--slate-11)', marginLeft: 'var(--space-1)' }}
+            style={{ color: 'var(--text-secondary)', marginLeft: 'var(--space-1)' }}
             as="span"
           >
             {t('form.optional')}
@@ -117,7 +117,7 @@ export function FormField({
         {typeof children === 'function' ? children(control) : children}
       </FormFieldControlContext.Provider>
       {description && (
-        <Text id={helpId} size="1" style={{ color: 'var(--gray-11)', marginTop: 2 }}>
+        <Text id={helpId} size="1" style={{ color: 'var(--text-secondary)', marginTop: 2 }}>
           {description}
         </Text>
       )}

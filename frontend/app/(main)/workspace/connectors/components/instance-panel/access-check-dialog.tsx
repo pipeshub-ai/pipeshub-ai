@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Dialog, Flex, Heading, Text, TextField } from '@radix-ui/themes';
+import { Flex, Heading, Text, TextField } from '@radix-ui/themes';
+import { AppDialog } from '@/app/components/ui/app-dialog';
+import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { isProcessedError } from '@/lib/api/api-error';
 import { serverReason } from '../../utils/failure-messages';
@@ -71,17 +73,13 @@ function userLabel(u: User): string {
 
 type PeopleSearch = { kind: 'loading' } | { kind: 'error'; detail: string } | { kind: 'ready'; people: User[]; total: number };
 
-/** A row of a match list, 44px high, lit on hover and on keyboard focus. */
-function MatchButton({ onPick, children }: { onPick: () => void; children: (lit: boolean) => ReactNode }) {
-  const [lit, setLit] = useState(false);
+/** A row of a match list, 44px high. */
+function MatchButton({ onPick, children }: { onPick: () => void; children: ReactNode }) {
   return (
     <button
       type="button"
       onClick={onPick}
-      onMouseEnter={() => setLit(true)}
-      onMouseLeave={() => setLit(false)}
-      onFocus={() => setLit(true)}
-      onBlur={() => setLit(false)}
+      className="hover-row"
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -89,17 +87,13 @@ function MatchButton({ onPick, children }: { onPick: () => void; children: (lit:
         width: '100%',
         minHeight: '44px',
         padding: '0 10px',
-        border: 'none',
         borderRadius: 'var(--radius-2)',
-        background: lit ? 'var(--olive-3)' : 'transparent',
-        cursor: 'pointer',
         textAlign: 'left',
         font: 'inherit',
         flexShrink: 0,
-        transition: 'background-color 0.12s',
       }}
     >
-      {children(lit)}
+      {children}
     </button>
   );
 }
@@ -109,23 +103,19 @@ function PersonMatch({ user, onPick }: { user: User; onPick: () => void }) {
   const showEmail = Boolean(user.name && user.email);
   return (
     <MatchButton onPick={onPick}>
-      {(lit) => (
-        <>
-          <Text
-            size="2"
-            weight="medium"
-            truncate
-            style={{ color: lit ? 'var(--slate-12)' : 'var(--slate-11)', minWidth: 0, flexShrink: 0, maxWidth: '55%' }}
-          >
-            {userLabel(user)}
-          </Text>
-          {showEmail ? (
-            <Text size="2" truncate title={user.email} style={{ color: 'var(--slate-11)', minWidth: 0 }}>
-              {user.email}
-            </Text>
-          ) : null}
-        </>
-      )}
+      <Text
+        size="2"
+        weight="medium"
+        truncate
+        style={{ color: 'var(--text-primary)', minWidth: 0, flexShrink: 0, maxWidth: '55%' }}
+      >
+        {userLabel(user)}
+      </Text>
+      {showEmail ? (
+        <Text size="2" truncate title={user.email} style={{ color: 'var(--text-secondary)', minWidth: 0 }}>
+          {user.email}
+        </Text>
+      ) : null}
     </MatchButton>
   );
 }
@@ -152,35 +142,28 @@ function RecordIcon({ hit, size }: { hit: RecordHit; size: number }) {
 function RecordMatch({ hit, where, onPick }: { hit: RecordHit; where?: string; onPick: () => void }) {
   return (
     <MatchButton onPick={onPick}>
-      {(lit) => (
-        <>
-          <RecordIcon hit={hit} size={18} />
-          <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
-            <Text
-              size="2"
-              weight="medium"
-              truncate
-              title={hit.name}
-              style={{
-                color: lit ? 'var(--slate-12)' : 'var(--slate-11)',
-                flexShrink: where ? 0 : 1,
-                maxWidth: where ? '65%' : undefined,
-                minWidth: 0,
-              }}
-            >
-              {hit.name}
-            </Text>
-            {where ? (
-              <>
-                <Box aria-hidden style={{ width: 3, height: 3, borderRadius: '50%', background: 'var(--slate-8)', flexShrink: 0 }} />
-                <Text size="2" truncate title={where} style={{ color: 'var(--slate-11)', minWidth: 0 }}>
-                  {where}
-                </Text>
-              </>
-            ) : null}
-          </Flex>
-        </>
-      )}
+      <RecordIcon hit={hit} size={18} />
+      <Flex align="center" gap="2" style={{ flex: 1, minWidth: 0 }}>
+        <Text
+          size="2"
+          weight="medium"
+          truncate
+          title={hit.name}
+          style={{
+            color: 'var(--text-primary)',
+            flexShrink: where ? 0 : 1,
+            maxWidth: where ? '65%' : undefined,
+            minWidth: 0,
+          }}
+        >
+          {hit.name}
+        </Text>
+        {where ? (
+          <Text size="2" truncate title={where} style={{ color: 'var(--text-secondary)', minWidth: 0 }}>
+            {where}
+          </Text>
+        ) : null}
+      </Flex>
     </MatchButton>
   );
 }
@@ -201,6 +184,7 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
   const [search, setSearch] = useState<RecordSearch>({ kind: 'idle' });
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const resultHeading = useRef<HTMLHeadingElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
   // Each check and each edit of the inputs takes a new number; a response that is not for the latest one is dropped.
   const latest = useRef(0);
 
@@ -329,25 +313,40 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
     r.container?.name ?? t('workspace.connectors.accessCheck.restrictedArea');
 
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
-      <Dialog.Trigger>
-        <Button type="button" variant="soft" color="gray" size="2">
-          {t('workspace.connectors.accessCheck.open')}
-        </Button>
-      </Dialog.Trigger>
-      <Dialog.Content container={container ?? undefined} style={{ maxWidth: '37.5rem' }}>
-        <Dialog.Title>{t('workspace.connectors.accessCheck.title')}</Dialog.Title>
-        <Dialog.Description size="2" color="gray">
-          {t('workspace.connectors.accessCheck.description')}
-        </Dialog.Description>
-
+    <>
+      <Button ref={opener} intent="secondary" type="button" onClick={() => setOpen(true)}>
+        {t('workspace.connectors.accessCheck.open')}
+      </Button>
+      <AppDialog
+        open={open}
+        onOpenChange={setOpen}
+        container={container ?? undefined}
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          opener.current?.focus();
+        }}
+        width="lg"
+        title={t('workspace.connectors.accessCheck.title')}
+        description={t('workspace.connectors.accessCheck.description')}
+        footer={
+          <>
+            <Button intent="secondary" type="button" onClick={() => setOpen(false)}>
+              {t('workspace.connectors.accessCheck.close')}
+            </Button>
+            <Button type="submit" form="access-check-form" disabled={!canCheck} loading={phase.kind === 'loading'}>
+              {t('workspace.connectors.accessCheck.check')}
+            </Button>
+          </>
+        }
+      >
         <form
+          id="access-check-form"
           onSubmit={(e) => {
             e.preventDefault();
             if (canCheck) void check();
           }}
         >
-          <Flex direction="column" gap="3" mt="4">
+          <Flex direction="column" gap="4">
             <Flex direction="column" gap="1">
               <Text as="label" size="2" weight="medium" htmlFor="access-check-person">
                 {t('workspace.connectors.accessCheck.personLabel')}
@@ -371,7 +370,7 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
                 </TextField.Slot>
               </TextField.Root>
               {/* Always mounted, so a screen reader announces each change. */}
-              <Text id="access-check-person-status" aria-live="polite" size="1" color="gray">
+              <Text id="access-check-person-status" aria-live="polite" size="1" style={{ color: 'var(--text-secondary)' }}>
                 {!pickedPerson && people.kind === 'loading'
                   ? t('workspace.connectors.accessCheck.peopleLoading')
                   : !pickedPerson && people.kind === 'ready' && people.people.length === 0
@@ -386,7 +385,7 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
                     {t('workspace.connectors.accessCheck.peopleFailed')}
                     {people.detail ? ` ${people.detail}` : ''}
                   </Text>
-                  <Button type="button" variant="soft" size="1" onClick={() => setPeopleTry((n) => n + 1)}>
+                  <Button intent="accent" size="sm" type="button" onClick={() => setPeopleTry((n) => n + 1)}>
                     {t('workspace.connectors.accessCheck.peopleRetry')}
                   </Button>
                 </Flex>
@@ -398,7 +397,7 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
                   direction="column"
                   gap="1"
                   p="1"
-                  style={{ maxHeight: '11rem', overflowY: 'auto', border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-2)' }}
+                  style={{ maxHeight: '11rem', overflowY: 'auto', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-2)' }}
                 >
                   {people.people.map((u) => (
                     <PersonMatch
@@ -438,11 +437,11 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
                   {picked ? <RecordIcon hit={picked} size={16} /> : <MaterialIcon name="search" size={16} />}
                 </TextField.Slot>
               </TextField.Root>
-              <Text id="access-check-record-hint" size="1" color="gray">
+              <Text id="access-check-record-hint" size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('workspace.connectors.accessCheck.recordHint')}
               </Text>
               {/* Always mounted, so a screen reader announces each change; not a `status`, which belongs to the check. */}
-              <Text aria-live="polite" size="1" color="gray">
+              <Text aria-live="polite" size="1" style={{ color: 'var(--text-secondary)' }}>
                 {search.kind === 'loading'
                   ? t('workspace.connectors.accessCheck.recordSearching')
                   : search.kind === 'error'
@@ -461,7 +460,7 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
                   style={{
                     maxHeight: '14rem',
                     overflowY: 'auto',
-                    border: '1px solid var(--olive-3)',
+                    border: '1px solid var(--border-subtle)',
                     borderRadius: 'var(--radius-2)',
                   }}
                 >
@@ -482,22 +481,11 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
               ) : null}
             </Flex>
           </Flex>
-
-          <Flex justify="end" gap="2" mt="4">
-            <Dialog.Close>
-              <Button type="button" variant="soft" color="gray">
-                {t('workspace.connectors.accessCheck.close')}
-              </Button>
-            </Dialog.Close>
-            <Button type="submit" disabled={!canCheck}>
-              {t('workspace.connectors.accessCheck.check')}
-            </Button>
-          </Flex>
         </form>
 
         <Flex direction="column" gap="2" mt="4" aria-live="polite">
           {phase.kind === 'loading' ? (
-            <Text role="status" size="2" color="gray">
+            <Text role="status" size="2" style={{ color: 'var(--text-secondary)' }}>
               {t('workspace.connectors.accessCheck.checking')}
             </Text>
           ) : null}
@@ -527,7 +515,7 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
                   <MaterialIcon
                     name={phase.result.admitted ? 'check_circle' : 'block'}
                     size={20}
-                    color={phase.result.admitted ? 'var(--jade-11)' : 'var(--red-11)'}
+                    color={phase.result.admitted ? 'var(--green-11)' : 'var(--red-11)'}
                   />
                   {t(
                     phase.result.admitted
@@ -537,7 +525,7 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
                   )}
                 </Flex>
               </Heading>
-              <Text size="1" color="gray">
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('workspace.connectors.accessCheck.askedAbout', { record: phase.record })}
               </Text>
               <Text size="2">
@@ -547,14 +535,14 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
                 })}
               </Text>
               {NEXT_STEP[phase.result.code] ? (
-                <Text size="2" color="gray">
+                <Text size="2" style={{ color: 'var(--text-secondary)' }}>
                   {t(keys?.[phase.result.code]?.next ?? `workspace.connectors.accessCheck.next.${phase.result.code}`, {
                     name: phase.who || t('workspace.connectors.accessCheck.theyFallback'),
                   })}
                 </Text>
               ) : null}
               {phase.result.path.length > 0 ? (
-                <Text size="1" color="gray">
+                <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                   {t('workspace.connectors.accessCheck.pathLabel', {
                     path: phase.result.path
                       .map((c) => c.name ?? t('workspace.connectors.accessCheck.restrictedArea'))
@@ -562,13 +550,13 @@ export function AccessCheckDialog({ connectorId, container, keys }: AccessCheckD
                   })}
                 </Text>
               ) : null}
-              <Text size="1" color="gray">
+              <Text size="1" style={{ color: 'var(--text-secondary)' }}>
                 {t('workspace.connectors.accessCheck.reference', { ref: phase.result.reference })}
               </Text>
             </>
           ) : null}
         </Flex>
-      </Dialog.Content>
-    </Dialog.Root>
+      </AppDialog>
+    </>
   );
 }

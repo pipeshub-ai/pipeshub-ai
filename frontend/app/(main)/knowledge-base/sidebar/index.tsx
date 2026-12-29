@@ -3,11 +3,12 @@
 import { GettingStartedCard } from '@/app/(main)/components/getting-started/getting-started-card';
 import React, { useState, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { Flex, Box, Text, TextField } from '@radix-ui/themes';
+import { Flex, Box, Text } from '@radix-ui/themes';
 import { SidebarBase, SidebarBackHeader, SecondaryPanel } from '@/app/components/sidebar';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { SidebarHeaderActions } from '@/app/(main)/chat/sidebar/header';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { FolderIcon } from '@/app/components/ui';
+import { SearchField } from '@/app/components/ui/search-field';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
@@ -23,7 +24,7 @@ import { SidebarLoadMoreButton } from './sidebar-load-more-button';
 import { convertToTreeNode } from './section';
 import { isKbCollectionsHubApp } from '../utils/all-records-transformer';
 import { findNodeInCategorized } from '../utils/find-node';
-import { FolderTreeItem, CollectionItem } from './section-element';
+import { FolderTreeItem, TreeLeaf } from './section-element';
 import { ConnectMoreApps } from './connect-more-apps';
 import type {
   PageViewMode,
@@ -354,8 +355,8 @@ function KBSidebarContent({
                   />
                 ))
               ) : (
-                <Text size="1" style={{ color: 'var(--slate-11)', padding: 'var(--space-2) var(--space-6)' }}>
-                  No items
+                <Text size="1" style={{ color: 'var(--text-secondary)', padding: 'var(--space-2) var(--space-6)' }}>
+                  {t('message.noItems')}
                 </Text>
               )
             ) : appChildren.length > 0 ? (
@@ -383,8 +384,8 @@ function KBSidebarContent({
                 />
               ))
             ) : (
-              <Text size="1" style={{ color: 'var(--slate-11)', padding: 'var(--space-2) var(--space-6)' }}>
-                No items
+              <Text size="1" style={{ color: 'var(--text-secondary)', padding: 'var(--space-2) var(--space-6)' }}>
+                {t('message.noItems')}
               </Text>
             )}
             {appChildrenPagination.get(appId)?.hasNext ? (
@@ -437,16 +438,11 @@ function KBSidebarContent({
       >
         {/* Search */}
         <Box style={{ padding: '0 0 8px', flexShrink: 0 }}>
-          <TextField.Root
-            size="2"
+          <SearchField
             placeholder={t('sidebar.searchCollections')}
             value={secondaryPanelSearchQuery}
-            onChange={(e) => setSecondaryPanelSearchQuery(e.target.value)}
-          >
-            <TextField.Slot>
-              <MaterialIcon name="search" size={16} color="var(--slate-11)" />
-            </TextField.Slot>
-          </TextField.Root>
+            onChange={setSecondaryPanelSearchQuery}
+          />
         </Box>
 
         {/* Collection list */}
@@ -480,9 +476,10 @@ function KBSidebarContent({
         ) : (
           <Flex direction="column" gap="0">
             {filterByName(allSecondaryPanelCollections).map((collection) => (
-              <CollectionItem
+              <TreeLeaf
                 key={collection.id}
-                collection={collection}
+                icon={<FolderIcon variant="default" size={16} color="var(--emerald-11)" />}
+                name={collection.name}
                 isSelected={isCollectionSelected(collection.id)}
                 onSelect={() => handlePanelSelectCollection(collection)}
               />

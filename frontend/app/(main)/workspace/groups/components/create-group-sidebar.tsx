@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect, useCallback } from 'react';
-import { Box, Flex, Text, Badge } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
+import { Badge } from '@/app/components/ui/badge';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
 import {
@@ -153,8 +154,8 @@ export function CreateGroupSidebar({
       {/* Form card */}
       <Box
         style={{
-          backgroundColor: 'var(--olive-2)',
-          border: '1px solid var(--olive-3)',
+          backgroundColor: 'var(--surface-subtle)',
+          border: '1px solid var(--border-subtle)',
           borderRadius: 'var(--radius-2)',
           padding: 'var(--space-4)',
           display: 'flex',
@@ -188,11 +189,11 @@ export function CreateGroupSidebar({
             <Text
               size="2"
               weight="medium"
-              style={{ color: 'var(--slate-12)' }}
+              style={{ color: 'var(--text-primary)' }}
             >
               {t('workspace.groups.create.addUsersLabel', 'Add Users')}
             </Text>
-            <Badge variant="soft" color="gray" size="1">
+            <Badge>
               {t('workspace.common.selected', { count: createGroupUserIds.length, defaultValue: '{{count}} Selected' })}
             </Badge>
           </Flex>
@@ -215,10 +216,10 @@ export function CreateGroupSidebar({
 
         {/* Access Permissions (coming soon) */}
         <Flex direction="column" gap="1">
-          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)' }}>
             {t('workspace.groups.create.accessLabel', 'Access permissions')}
           </Text>
-          <Text size="2" style={{ color: 'var(--slate-11)' }}>
+          <Text size="2" style={{ color: 'var(--text-secondary)' }}>
             {t(
               'workspace.groups.create.accessComingSoon',
               'Access permissions coming soon'

@@ -84,7 +84,7 @@ describe('Services › added rows', () => {
     });
     renderInTheme(<ServicesPage />);
     const label = await screen.findByText('Sample check');
-    expect(label.parentElement?.parentElement?.textContent).toContain(text.statusUnhealthy);
+    expect(label.closest('.card')?.textContent).toContain(text.statusUnhealthy);
   });
 
   it('hands the row its reason code, so it can say why it is not ready', async () => {
@@ -130,7 +130,7 @@ describe('Services › added rows', () => {
     });
     renderInTheme(<ServicesPage />);
     const label = await screen.findByText(text.app.query.label);
-    expect(label.parentElement?.parentElement?.textContent).toContain(text.statusHealthy);
+    expect(label.closest('.card')?.textContent).toContain(text.statusHealthy);
   });
 
   it('keeps an added check when the main services answer fails', async () => {
@@ -141,7 +141,7 @@ describe('Services › added rows', () => {
     });
     renderInTheme(<ServicesPage />);
     const label = await screen.findByText('Sample check');
-    expect(label.parentElement?.parentElement?.textContent).toContain(text.statusUnhealthy);
+    expect(label.closest('.card')?.textContent).toContain(text.statusUnhealthy);
   });
 
   it('leaves the health store the gates read healthy while an added check is unhealthy', async () => {

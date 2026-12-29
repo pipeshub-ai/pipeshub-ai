@@ -50,7 +50,7 @@ export function FilesChanged({ files, onOpen }: { files: ChangedFile[]; onOpen?:
   const title = t('agentActivity.files.title');
   return (
     <Box style={{ marginTop: 'var(--space-2)' }}>
-      <Text as="p" size="1" weight="medium" style={{ color: 'var(--slate-11)', margin: '0 0 var(--space-1)' }}>
+      <Text as="p" size="1" weight="medium" style={{ color: 'var(--text-secondary)', margin: '0 0 var(--space-1)' }}>
         {title}
       </Text>
       <ul aria-label={title} style={{ listStyle: 'none', margin: 0, padding: 0 }}>
@@ -70,8 +70,8 @@ export function FilesChanged({ files, onOpen }: { files: ChangedFile[]; onOpen?:
                   aria-expanded={previews ? undefined : open}
                   onClick={() => (previews ? onOpen(file) : setOpenPath(open ? null : file.path))}
                 >
-                  <MaterialIcon name={previews ? 'visibility' : open ? 'expand_less' : 'expand_more'} size={14} color="var(--slate-11)" />
-                  <Text size="1" style={{ fontFamily: 'monospace', wordBreak: 'break-all', color: 'var(--slate-12)' }}>
+                  <MaterialIcon name={previews ? 'visibility' : open ? 'expand_less' : 'expand_more'} size={14} color="var(--text-secondary)" />
+                  <Text size="1" style={{ fontFamily: 'monospace', wordBreak: 'break-all', color: 'var(--text-primary)' }}>
                     {file.path}
                   </Text>
                   <Text size="1" style={{ color: CHANGE_COLOR[file.change] }}>

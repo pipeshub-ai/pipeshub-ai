@@ -26,7 +26,8 @@ describe('FullNameDialog', () => {
     );
     const content = screen.getByRole('dialog');
     expect(content.style.minWidth).toBe('');
-    expect(content.style.width).toContain('100vw');
+    // Full width up to its maximum: no width of its own.
+    expect(content.style.width).toBe('');
   });
 });
 

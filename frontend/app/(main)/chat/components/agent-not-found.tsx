@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Button, Flex } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
+import { Button } from '@/app/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import { EmptyState } from '@/app/components/ui/empty-state';
 
@@ -17,7 +18,7 @@ export function AgentNotFound({ onBack }: { onBack: () => void }) {
         title={t('chat.agentNotFound.title')}
         description={t('chat.agentNotFound.description')}
         action={
-          <Button variant="outline" color="gray" onClick={onBack}>
+          <Button intent="secondary" onClick={onBack}>
             {t('chat.agentNotFound.back')}
           </Button>
         }
