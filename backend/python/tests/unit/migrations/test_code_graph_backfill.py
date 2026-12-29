@@ -227,3 +227,53 @@ async def test_a_failed_org_leaves_the_flag_unset() -> None:
 
     assert await run_code_graph_backfill(config, graph, kafka, MagicMock(), pause_seconds=0) == 1
     config.set_config.assert_not_awaited()
+
+
+async def test_a_block_restamped_between_the_counts_never_hides_a_stale_one() -> None:
+    """Indexing may move a ruby block from PARSER_VERSION to ruby's own version at any point of the scan: the repo's
+    other, old block must still make it stale (review: counts read in an order that can only over-report)."""
+    own = version.parser_version_for("ruby")
+    assert own != PARSER_VERSION, "ruby carries a live bump"
+    calls = 2 * len(code_graph_backfill._bumped_languages()) + 2
+    for move_at in range(calls + 1):
+        rows = [{"language": "ruby", "parserVersion": PARSER_VERSION}, {"language": "python", "parserVersion": "2000.1.1"}]
+        seen = [0]
+
+        async def count(collection, filters, rows=rows, seen=seen, move_at=move_at) -> int:
+            if seen[0] == move_at:
+                rows[0]["parserVersion"] = own
+            seen[0] += 1
+            return sum(all(row[k] == v for k, v in filters.items() if k in row) for row in rows)
+
+        graph = MagicMock()
+        graph.get_documents_paginated = AsyncMock(return_value=[_record("r1", "repo")])
+        graph.count_nodes_by_filters = AsyncMock(side_effect=count)
+        assert [s.record_group_id for s in await find_stale_repos(graph, "org")] == ["repo"], move_at
+
+
+async def test_a_failed_save_of_the_runs_own_flag_is_retried_on_the_next_start() -> None:
+    """The global flag is saved before the run's own: a failure then leaves the run's flag unset, so the next start
+    runs again instead of returning on a done flag with the global one missing."""
+    assert backfill_version() != PARSER_VERSION, "a language bump is live"
+    own_key = f"{MIGRATION_FLAG_PREFIX}{backfill_version()}"
+    graph = _graph([_record("r1", "never")], {})
+    kafka = MagicMock()
+    kafka.publish_event = AsyncMock()
+    saved: dict[str, dict] = {}
+
+    async def set_config(key, value, **_) -> bool:
+        if key == own_key:
+            raise RuntimeError("etcd down")
+        saved[key] = value
+        return True
+
+    config = MagicMock()
+    config.get_config = AsyncMock(side_effect=lambda key, **_: saved.get(key))
+    config.set_config = AsyncMock(side_effect=set_config)
+    bridge_cas(config)
+
+    assert await run_code_graph_backfill(config, graph, kafka, MagicMock(), pause_seconds=0) == 1
+    assert list(saved) == [f"{MIGRATION_FLAG_PREFIX}{PARSER_VERSION}"]
+    # The next start runs (the repo without blocks is covered by the saved global flag) and saves its own flag again.
+    assert await run_code_graph_backfill(config, graph, kafka, MagicMock(), pause_seconds=0) == 0
+    assert config.set_config.await_args_list[-1].args[0] == own_key

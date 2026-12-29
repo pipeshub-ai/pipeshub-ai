@@ -96,17 +96,21 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
     stale: list[StaleRepo] = []
     for group, (group_org, connector_id, connector_name) in sorted(groups.items()):
         scope = {"orgId": group_org, "recordGroupId": group}
-        blocks = await graph_provider.count_nodes_by_filters(CollectionNames.BLOCKS.value, scope)
-        current = await graph_provider.count_nodes_by_filters(
-            CollectionNames.BLOCKS.value, {**scope, "parserVersion": PARSER_VERSION},
-        )
         # A bumped language's blocks are current at its own version only, so a bump leaves other languages' repos alone.
+        # The counts run in this order because indexing may re-stamp a block (PARSER_VERSION -> its language's) or add
+        # one between them: a moving block then counts as current at most once, and a new one adds to `blocks` too,
+        # so a concurrent write can only make the repo look stale (asked again, harmless), never hide a stale block.
+        current = 0
         for language, own in _bumped_languages():
             lang_scope = {**scope, "language": language}
-            current += await graph_provider.count_nodes_by_filters(
-                CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": own})
             current -= await graph_provider.count_nodes_by_filters(
                 CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": PARSER_VERSION})
+            current += await graph_provider.count_nodes_by_filters(
+                CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": own})
+        current += await graph_provider.count_nodes_by_filters(
+            CollectionNames.BLOCKS.value, {**scope, "parserVersion": PARSER_VERSION},
+        )
+        blocks = await graph_provider.count_nodes_by_filters(CollectionNames.BLOCKS.value, scope)
         if (blocks == 0 and include_unbuilt) or current < blocks:
             stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current))
     return stale
@@ -172,10 +176,11 @@ async def run_code_graph_backfill(
         logger.warning("Code graph backfill did not finish for every org; it will look again on the next start")
         return asked
     try:
-        await config_service.update_config(flag_key, lambda _current: {"done": True, "repos": asked})
         if include_unbuilt and global_key != flag_key:
             # This run covered everything PARSER_VERSION's own run would, so later language bumps skip unbuilt repos.
+            # Saved first: a failed save of this run's own flag below then leaves the run to be retried.
             await config_service.update_config(global_key, lambda _current: {"done": True, "repos": asked})
+        await config_service.update_config(flag_key, lambda _current: {"done": True, "repos": asked})
     except Exception:
         logger.warning("Code graph backfill finished but its flag was not saved; "
                        "it will look again on the next start", exc_info=True)
