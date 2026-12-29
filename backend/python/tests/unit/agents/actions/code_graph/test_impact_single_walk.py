@@ -4,7 +4,7 @@ import pytest
 from app.agents.actions.code_graph import neighbours
 from app.agents.actions.code_graph.neighbours import get_neighbour_impl, impact_impl
 
-from .conftest import BLOCKS, CONN, ORG, USER, QueryGraphProvider
+from .conftest import BLOCKS, CONN, ORG, USER, QueryGraphProvider, _block
 
 
 def _graph(roles: dict) -> QueryGraphProvider:
@@ -80,3 +80,30 @@ async def test_a_hidden_test_row_names_the_symbol_it_was_reached_through() -> No
     # The answer stamps `repo` on its rows later; the kept rows go through `_by_file`, which does not read it.
     assert [{k: v for k, v in n.items() if k != "repo"} for n in hidden if n["file_path"] == "web/ui/panel.ts"] == [
         {k: v for k, v in n.items() if k != "repo"} for n in panel]
+
+
+def _capped_graph() -> QueryGraphProvider:
+    """`target` has a source caller and a test caller that the store lists first; the test has its own test caller."""
+    g = QueryGraphProvider(file_roles={"rec-t": "test", "rec-u": "test"})
+    for key, rid, path, name in (("k_a_test", "rec-t", "tests/test_b.py", "test_target"),
+                                 ("k_u_test", "rec-u", "tests/test_helpers.py", "test_helper")):
+        g.blocks[key] = _block(key, rid, path, f"s_{name}", name)
+        g.code_files[rid] = g.blocks[key].pop("filePath")
+        g.records[rid] = {"_key": rid, "orgId": ORG, "connectorId": CONN, "virtualRecordId": f"v-{rid}",
+                          "recordGroupId": "repo-1"}
+    g.edges += [
+        {"_from": f"{BLOCKS}/k_a_test", "_to": f"{BLOCKS}/k_target", "relationshipType": "CALLS"},
+        {"_from": f"{BLOCKS}/k_u_test", "_to": f"{BLOCKS}/k_a_test", "relationshipType": "CALLS"},
+    ]
+    return g
+
+
+async def test_a_capped_frontier_lists_the_tests_a_walk_with_tests_reaches(monkeypatch) -> None:
+    """The walk without tests keeps test rows last, so a capped hop can cut a test the walk with tests expands."""
+    monkeypatch.setattr(neighbours, "_NEIGHBOUR_FANOUT", 1)
+    g = _capped_graph()
+    expected, truncated = await _old_tests(g, 2)
+    assert "tests/test_helpers.py" in {f["file_path"] for f in expected}  # the case: reached only by the walk with tests
+    out = await impact_impl(graph_provider=g, **CTX, file_path="src/b.py", qualified_name="function:target", depth=2)
+    assert out["impacted_tests"] == expected
+    assert out["truncated"] is True and truncated

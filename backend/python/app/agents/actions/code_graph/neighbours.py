@@ -945,12 +945,19 @@ async def impact_impl(
     if not include_tests and walk.get("hidden_tests"):
         # The tests a change reaches are the ones to run: listed apart, not just counted,
         # so "what breaks" needs no second call.
-        # From the same walk: it traversed the test blocks too and kept their rows apart, so no second walk.
-        tests, tests_total, _ = hidden_rows or ([], 0, [])
         shown = {(n.get("file_path"), n.get("qualified_name")) for n in walk["neighbors"]}
-        tests = [n for n in tests if (n.get("file_path"), n.get("qualified_name")) not in shown]
+        if walk.get("fanout_capped") or walk.get("incomplete"):
+            # A capped hop keeps test rows last, so the frontier it cut can differ from a walk with tests: walk again.
+            everything = await walk_with(tests=True)
+            tests = [n for n in everything.get("neighbors", ())
+                     if (n.get("file_path"), n.get("qualified_name")) not in shown]
+            out["truncated"] = out.get("truncated") or bool(everything.get("truncated"))
+        else:
+            # From the same walk: it traversed the test blocks too and kept their rows apart, so no second walk.
+            tests, tests_total, _ = hidden_rows or ([], 0, [])
+            tests = [n for n in tests if (n.get("file_path"), n.get("qualified_name")) not in shown]
+            out["truncated"] = out.get("truncated") or walk.get("total", 0) + tests_total > _IMPACT_ROWS
         out["impacted_tests"] = _by_file(tests)
-        out["truncated"] = out.get("truncated") or walk.get("total", 0) + tests_total > _IMPACT_ROWS
     if test_importers:
         out["impacted_tests"] = _with_importers(out.get("impacted_tests") or [], test_importers)
     if omitted:
