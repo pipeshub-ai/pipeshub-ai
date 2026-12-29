@@ -91,8 +91,8 @@ class _Superseded(Exception):
 
 class MemoryRemover:
     """The passes of an org whose agent harness is off: they delete what the authority no longer holds and write nothing, so
-    they need no embedding model. The watermark stays where it was: the first pass with the harness on again reads every change
-    made meanwhile."""
+    they need no embedding model. The watermark never moves on: the first pass with the harness on again reads every change made
+    meanwhile, or the whole partition where a pass deleted something."""
 
     def __init__(self, index: MemoryIndex, authority: MemoryAuthority, logger: logging.Logger) -> None:
         self._index = index
@@ -109,7 +109,13 @@ class MemoryRemover:
         unlisted = sorted(held - listed.keys())
         live = await self._authority.read(org_id, partition, unlisted) if unlisted else {}
         gone = [i for i in unlisted if i not in live]
-        await self._index.delete_items(org_id, partition, gone)
+        if gone:
+            try:
+                await self._index.delete_items(org_id, partition, gone)
+            finally:
+                # The harness may be on again by now: a projector that put one of these back before the delete vouches for it by
+                # its watermark. With that outdated, its next pass is a full one and writes the item again.
+                await self._index.outdate(org_id, partition)
         return PassResult(complete=True, deleted=len(gone))
 
     async def reconcile_due(self, org_id: str) -> RoundResult:

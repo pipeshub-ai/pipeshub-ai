@@ -14,6 +14,7 @@ from app.core.org_context import OrgContext, current_org_id
 from app.modules.memory_index import host as host_module
 from app.modules.memory_index.host import MemoryIndexHost
 from app.modules.memory_index.node_authority import MemoryAuthorityUnavailable
+from app.modules.memory_index.projector import MemoryRemover
 from app.services.messaging.config import StreamMessage
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
 from tests.support.log_capture import failure_line
@@ -101,8 +102,28 @@ async def test_nothing_new_is_indexed_with_the_harness_off_and_it_is_once_the_ha
     assert set(await install.world.held(PERSON)) == {"item-1", "item-2"}
     assert await install.world.held(OTHER) == {}
     install.on.add(install.org)
-    assert await install.wake()  # the watermark was left where it was, so the change made meanwhile is still read
+    assert await install.wake()  # the watermark did not move on, so the change made meanwhile is still read
     assert set(await install.world.held(PERSON)) == {"item-1", "item-2", "item-3"}
+
+
+async def test_an_item_put_back_while_a_removal_deletes_it_is_written_again_by_the_next_wake_up(install: Install) -> None:
+    """The harness comes on during a removal, and the projector restores the item between the removal's read and its delete."""
+    await install.index_two_chats()
+    index = install.world.index  # the removal's own; the host builds another
+    install.node.erase(install.org, PERSON, "item-1")
+    delete = index.delete_items
+
+    async def restored_first(*args: object) -> None:
+        install.node.put(install.org, install.world.item(PERSON, 1))
+        assert await install.wake()
+        await delete(*args)  # type: ignore[arg-type]
+
+    index.delete_items = restored_first  # type: ignore[method-assign,assignment]
+    await install.world.run(MemoryRemover(index, install.node, logging.getLogger("t")).catch_up(install.org, PERSON))
+    assert set(await install.world.held(PERSON)) == {"item-2"}
+    assert await install.world.watermarks.orgs() == {install.org}  # still found by a round that lists watermarks
+    assert await install.wake()
+    assert set(await install.world.held(PERSON)) == {"item-1", "item-2"}
 
 
 async def test_the_round_removes_what_was_left_behind_in_an_org_with_the_harness_off(install: Install) -> None:
