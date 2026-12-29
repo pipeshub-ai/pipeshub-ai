@@ -9021,8 +9021,8 @@ stop_watch() { # args: pid
   local tree="$1" found="$1" pid
   while [[ -n "${found// /}" ]]; do
     for pid in $found; do kill -STOP "$pid" 2>/dev/null || true; done
-    # Slim images have no ps; Linux says the same in /proc, where a process that ends as it is read fails sed: keep the rest.
-    found="$({ ps -A -o pid= -o ppid= 2>/dev/null || sed 's/^\([0-9]*\) .*) . \([0-9]*\) .*/\1 \2/' /proc/[0-9]*/stat 2>/dev/null || :; } \
+    # Slim images have no ps; Linux says the same in /proc, where a process that ends as it is read fails cat: keep the rest.
+    found="$({ ps -A -o pid= -o ppid= 2>/dev/null || { cat /proc/[0-9]*/stat 2>/dev/null || :; } | sed 's/^\([0-9]*\) .*) . \([0-9]*\) .*/\1 \2/'; } \
       | awk -v tree=" $tree " 'index(tree, " " $2 " ") && !index(tree, " " $1 " ") { print $1 }' | tr '\n' ' ')" || found=""
     tree="$tree $found"
   done

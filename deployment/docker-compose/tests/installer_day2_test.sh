@@ -748,8 +748,9 @@ check_exact "twenty quick starts: nothing on stderr" "$(bash "$quick" 2>&1)" ""
 echo "== The watch and what it runs are ended on a machine without ps =="
 if [[ -r /proc/self/stat ]]; then
   nops="$TMP_ROOT/nops.sh"
+  # The cat that fails: some other process ended while the list was read.
   { printf 'set -euo pipefail\n'; fn_text stop_watch
-    printf '%s\n' 'ps() { return 127; }' '( sleep 30 & echo $! >"$1"; wait ) &' 'tree=$!; sleep 1; stop_watch "$tree"; sleep 1' \
+    printf '%s\n' 'ps() { return 127; }' 'cat() { command cat "$@"; return 1; }' '( sleep 30 & echo $! >"$1"; wait ) &' 'tree=$!; sleep 1; stop_watch "$tree"; sleep 1' \
       'kill -0 "$(cat "$1")" 2>/dev/null && echo left || echo gone'
   } >"$nops"
   check_exact "the command the watch was waiting for is gone too" "$(bash "$nops" "$TMP_ROOT/nops.pid" 2>/dev/null)" gone
