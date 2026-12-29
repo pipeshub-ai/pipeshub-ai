@@ -30,15 +30,7 @@ env:
   SEMGREP_IMAGE: semgrep/semgrep@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
 
 jobs:
-  rerun-gate:
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/rerun-gate.yml
-
   semgrep:
-    needs: rerun-gate
-    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"semgrep"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
