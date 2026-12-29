@@ -51,6 +51,7 @@ export class MemoryIndexAuthority {
   ): Promise<IndexedPart[]> {
     if (authorOfPartition(partitionKey) === null || itemIds.length === 0)
       return [];
+    await this.refuseDeleted(orgId);
     const rows = (
       await this.deps.registry.byContentKeys(
         orgId,
@@ -102,6 +103,15 @@ export class MemoryIndexAuthority {
   }
 
   /**
+   * For a pass that was already running when its org was deleted. Refused, not answered with nothing: the pass would
+   * record that the org has no part, and a restored org would stay unindexed.
+   */
+  private async refuseDeleted(orgId: string): Promise<void> {
+    if (await this.deps.orgDeleted(orgId))
+      throw new Error('the org is deleted: its parts are not for the index');
+  }
+
+  /**
    * For a deleted org nothing ever changed, although its chats are still stored: the projector then does nothing for a
    * wake-up that arrives late, and does not index again what its round deleted.
    */
@@ -121,6 +131,7 @@ export class MemoryIndexAuthority {
     cursor: string | null,
     limit: number,
   ): Promise<PartitionListing> {
+    await this.refuseDeleted(orgId);
     const page = Math.min(Math.max(limit, 1), MEMORY_ITEMS_PAGE);
     // Before the listing: changes after it are past this sequence, so the projector's next catch-up reads them.
     const seq = await this.deps.feed.seq(orgId, partitionKey);

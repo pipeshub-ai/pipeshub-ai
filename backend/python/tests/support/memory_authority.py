@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from app.modules.memory_index.authority import ChangeFeed, PartitionPage
+from app.modules.memory_index.node_authority import MemoryAuthorityUnavailable
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -62,6 +63,7 @@ class InMemoryMemoryAuthority:
         self.reads += 1
         if self.on_read is not None:
             await self.on_read(self.reads)
+        self._refuse_deleted(org_id)
         live = self.items.get((org_id, partition), {})
         return {i: live[i] for i in item_ids if i in live}
 
@@ -75,6 +77,7 @@ class InMemoryMemoryAuthority:
         return ChangeFeed(self.head(org_id, partition), ids)
 
     async def list_partition(self, org_id: str, partition: PartitionKey, cursor: str | None, limit: int) -> PartitionPage:
+        self._refuse_deleted(org_id)
         ordered = sorted(self.items.get((org_id, partition), {}).values(), key=lambda i: i.item_id)
         remaining = [i for i in ordered if cursor is None or i.item_id > cursor]  # a keyset cursor, as the port requires
         page = remaining[:limit]
@@ -86,6 +89,10 @@ class InMemoryMemoryAuthority:
 
     async def existing(self, org_id: str, partitions: Sequence[PartitionKey]) -> set[PartitionKey]:
         return {p for p in partitions if (org_id, p) not in self.gone_owners}
+
+    def _refuse_deleted(self, org_id: str) -> None:
+        if org_id in self.deleted:
+            raise MemoryAuthorityUnavailable("Node answered 503")
 
     async def deleted_orgs(self) -> list[str]:
         return sorted(self.deleted)

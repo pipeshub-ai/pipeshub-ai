@@ -4,6 +4,8 @@ The real host, projector and index over the in-memory vector store; only the swi
 """
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import logging
 from typing import TYPE_CHECKING
 
@@ -147,6 +149,49 @@ async def test_a_clean_up_cut_short_does_not_keep_an_org_restored_right_after_ou
         down.setattr(ProjectionWatermarks, "_move_generation", refused)
         await two.host.round()
     assert await _held(two, GONE) == (BOTH if written == 0 else set())
+    two.node.deleted = set()
+    await two.host.round()
+    assert await _held(two, GONE) == BOTH
+
+
+async def test_a_delete_that_raises_late_vouches_for_nothing_an_org_restored_meanwhile_indexed(
+    two: Install, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    delete, calls = two.world.service.delete_points, []
+
+    async def raises_late(*args: object, **kw: object) -> None:
+        calls.append(1)
+        if len(calls) == 1:  # restored, and indexed by another worker, while the delete runs
+            two.node.deleted = set()
+            assert (await two.host.catch_up(GONE, PERSON)).complete
+            await delete(*args, **kw)
+            raise ConnectionError("store down")
+        await delete(*args, **kw)
+
+    two.node.deleted = {GONE}
+    with monkeypatch.context() as down:
+        down.setattr(two.world.service, "delete_points", raises_late)
+        await two.host.round()
+    await two.host.round()
+    assert await _held(two, GONE) == BOTH
+
+
+async def test_a_wake_up_paused_over_the_clean_up_indexes_nothing_and_a_restore_does(
+    two: Install, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    projector = two.host._projector
+
+    async def after_the_clean_up() -> object:
+        paused.undo()
+        two.node.deleted = {GONE}
+        await asyncio.create_task(two.host.round(), context=contextvars.Context())  # another worker's
+        return await projector()
+
+    with monkeypatch.context() as paused, for_org(GONE, job="t"):
+        paused.setattr(two.host, "_projector", after_the_clean_up)
+        with pytest.raises(MemoryAuthorityUnavailable):
+            await two.host.catch_up(GONE, PERSON)
+    assert await _held(two, GONE) == set()
     two.node.deleted = set()
     await two.host.round()
     assert await _held(two, GONE) == BOTH

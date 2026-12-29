@@ -212,8 +212,10 @@ class MemoryIndexHost:
                 return  # restored since the round listed it
         with for_org(org_id, job="memory_projection"):
             await index.finish_reset(org_id)
-            await delete_filtered(self._logger, org_id, registry, vector_db, types=FIXED_NAME_TYPES)
-            await index.finish_reset(org_id)
+            try:
+                await delete_filtered(self._logger, org_id, registry, vector_db, types=FIXED_NAME_TYPES)
+            finally:
+                await index.finish_reset(org_id)
             if left := await count_fixed_name_points(org_id, registry, vector_db):
                 raise RuntimeError(f"{left} memory entries of a deleted org are left")
 

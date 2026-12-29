@@ -297,6 +297,9 @@ describe('memory index wiring (MEM-V2 V1.3)', () => {
       expect(changes?.contentKeys).to.have.length(2);
       orgDeleted = true;
       expect(await authority.changes(ORG, PERSON, 0)).to.deep.equal({ seq: 0, contentKeys: [] });
+      // Refused, not "nothing": a pass already running must not record that the org has no part.
+      for (const read of [authority.list(ORG, PERSON, null, 10), authority.read(ORG, PERSON, changes?.contentKeys ?? [])])
+        expect(await read.then(() => null, (error: Error) => error.message)).to.contain('deleted');
       orgDeleted = false;
       expect(await authority.changes(ORG, PERSON, 0)).to.deep.equal(changes);
     });
