@@ -10,11 +10,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[4]
 FIRST = "tests/unit/test_indexing_main.py"
 SECOND = "tests/unit/modules/indexing/test_stored_content_cleanup.py"
 
 
+@pytest.mark.timeout(180)  # a whole pytest run of its own: 33 to 55 seconds on CI, whose limit is 60
 def test_the_cleanup_tests_pass_after_the_indexing_main_tests_in_one_process() -> None:
     run = subprocess.run(
         [sys.executable, "-m", "pytest", FIRST, SECOND, "-q", "-n", "0", "-p", "no:randomly", "-p", "no:cacheprovider", "--no-cov"],
