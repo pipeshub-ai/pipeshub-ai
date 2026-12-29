@@ -1310,23 +1310,67 @@ done
 work="$TMP_ROOT/back-last"; rollback_install "$work"; before="$(state_sum "$work")"; : >"$DOCKER_LOG"
 printf '2026-01-01T00:00:00Z 1.3.0\n' >"$work/.pipeshub-image-history"
 rb "$work" ""; back_refused "rollback.sh with no version, after an upgrade from 1.3.0" "$work"
-work="$TMP_ROOT/back-1x"; rollback_install "$work"; printf 'IMAGE_TAG=1.3.0\nAPP_PORT=3000\n' >"$work/.env"
-rb "$work" 1.2.0; check_exact "an install that is still on 1.x goes back within 1.x" "$rc $(val "$work" IMAGE_TAG)" "0 1.2.0"
-for on in 2.0.0 2.0.0-rc.1-slim slim; do
-  work="$TMP_ROOT/back-inner-$on"; new_install "$work" "$on"; before="$(state_sum "$work")"
-  run_in "$work" --upgrade --version 1.3.0 --yes; back_refused "./install.sh on $on" "$work"
+# 2.x records in .env which Qdrant opened the data. A rolling tag, or one from before an upgrade that stopped, says nothing.
+opened_by_2x="QDRANT_STORAGE_VERSION=1.20.2"
+for on in slim 1.3.0; do
+  work="$TMP_ROOT/back-rb-$on"; rollback_install "$work"; printf 'IMAGE_TAG=%s\n%s\n' "$on" "$opened_by_2x" >"$work/.env"
+  before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rb "$work" 1.2.0; back_refused "rollback.sh on $on, data opened by 2.x" "$work"
 done
-work="$TMP_ROOT/back-built"; new_install "$work" 2.0.0; echo IMAGE_SOURCE=local >>"$work/.env"
+for on in 1.3.0 "'1.3.0'" slim; do
+  work="$TMP_ROOT/back-1x"; rm -rf "${work:?}"; rollback_install "$work"; printf 'IMAGE_TAG=%s\nAPP_PORT=3000\n' "$on" >"$work/.env"
+  rb "$work" 1.2.0; check_exact "an install on $on whose data is from 1.x goes back within 1.x" "$rc $(val "$work" IMAGE_TAG)" "0 1.2.0"
+done
+work="$TMP_ROOT/back-rb-built"; rollback_install "$work"; echo IMAGE_SOURCE=local >>"$work/.env"
+rb "$work" 1.3.0; check_exact "rollback.sh: a tag that names an image built here is not a release" "$rc" 0
+work="$TMP_ROOT/back-race"; rollback_install "$work"; printf 'IMAGE_TAG=1.3.0\n' >"$work/.env"; mkdir -p "$work/scripts"; : >"$DOCKER_LOG"
+printf '#!/bin/sh\nprintf "IMAGE_TAG=2.0.0\\n" >"%s/.env"\n' "$work" >"$work/scripts/pipeshub-updater.sh"
+rb "$work" 1.2.0; before="$(state_sum "$work")"; back_refused "rollback.sh when an upgrade to 2.0 ends as it takes the lock" "$work"
+check_exact "leaving the upgraded version" "$(val "$work" IMAGE_TAG) $(cat "$work/.pipeshub-release")" "2.0.0 v9.9.9"
+for on in 2.0.0 2.0.0-rc.1-slim slim 1.3.0; do
+  work="$TMP_ROOT/back-inner-$on"; new_install "$work" "$on"
+  [[ "$on" == 2.* ]] || echo "$opened_by_2x" >>"$work/.env"
+  before="$(state_sum "$work")"; run_in "$work" --upgrade --version 1.2.0 --yes; back_refused "./install.sh on $on" "$work"
+done
+work="$TMP_ROOT/back-inner-1x"; new_install "$work" slim
+run_in "$work" --upgrade --version 1.2.0 --print-env-only --yes; refute "a rolling tag whose data is from 1.x is not refused" "$out" "cannot go back"
+work="$TMP_ROOT/back-built"; new_install "$work" local; printf 'IMAGE_SOURCE=local\n%s\n' "$opened_by_2x" >>"$work/.env"; before="$(state_sum "$work")"
+PIPESHUB_IMAGE_SOURCE=prebuilt run_in "$work" --upgrade --version 1.3.0 --yes; back_refused "from an image built here to the published 1.3.0" "$work"
 run_in "$work" --upgrade --version 1.3.0 --print-env-only --yes
 refute "a tag that names an image built here is not a release" "$out" "cannot go back"
-work="$TMP_ROOT/back-stop"; new_install "$work" 2.0.0; PIPESHUB_VERSION=1.3.0 run_in "$work" --stop
-check_exact "--stop goes on" "$rc" 0
+work="$TMP_ROOT/back-build-now"; new_install "$work" 2.0.0
+PIPESHUB_IMAGE_SOURCE=local run_in "$work" --upgrade --version 1.3.0 --print-env-only --yes
+refute "nor is one that will be built on this run" "$out" "cannot go back"
+work="$TMP_ROOT/back-wizard"; new_install "$work" 2.0.0; before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rc=0
+out="$(cd "$work" && yes 1.3.0 | head -30 | PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_GRAPH_DB=neo4j PIPESHUB_BROKER=redis PIPESHUB_KV_STORE=redis \
+  PIPESHUB_STORES=classic PIPESHUB_IMAGE_SOURCE=prebuilt bash ./install.sh --reconfigure 2>&1)" || rc=$?
+check "the wizard asks for the tag" "$out" "Image tag to deploy?"; back_refused "1.3.0 as the wizard's answer" "$work"
 old_1x="$TMP_ROOT/release-1x"; make_release "$old_1x"; sed 's/pipeshub-qdrant-version/x/' "$old_1x/docker-compose.yml" >"$old_1x/c" && mv "$old_1x/c" "$old_1x/docker-compose.yml"
 for ask in "--upgrade --version 1.3.0" "--upgrade"; do
   work="$TMP_ROOT/back-one-line${ask//[^0-9]/}"; wrapper_install "$work"; : >"$DOCKER_LOG"
   cp "$COMPOSE_DIR/docker-compose.yml" "$work/pipeshub/"; printf 'IMAGE_TAG=2.0.0-rc.1\n' >"$work/pipeshub/.env"; before="$(state_sum "$work/pipeshub")"
   # With no version, a candidate's next release is the latest one, which can still be a 1.x.
   LATEST=v1.3.0 TREE="$old_1x" wrapper "$work" $ask --yes; back_refused "the one-line installer, $ask" "$work/pipeshub"
+done
+on_2x() { # args: dir IMAGE_TAG -> a standalone install that runs a candidate of 2.0
+  new_install "$1" "$2"; echo "$opened_by_2x" >>"$1/.env"; echo v2.0.0-rc.1 >"$1/.pipeshub-release"; before="$(state_sum "$1")"
+}
+for ask in "2.0.0-rc.1 --upgrade --version latest" "2.0.0-rc.1 --upgrade --version slim" "slim --upgrade" "latest --upgrade"; do
+  work="$TMP_ROOT/back-latest-${ask//[^a-z0-9]/}"; on_2x "$work" "${ask%% *}"
+  LATEST=v1.3.0 RELEASE_TREE="$old_1x" run_in "$work" ${ask#* } --yes; back_refused "./install.sh ${ask#* } on ${ask%% *}, latest release 1.3.0" "$work"
+  check_exact "with nothing left of the download" "$(find "$work" -maxdepth 1 -name '.download*')" ""
+done
+for leave in --stop --doctor; do
+  for by in inner one-line one-line-ref; do
+    work="$TMP_ROOT/leave$leave-$by"; on_2x "$work/pipeshub" 2.0.0; cp "$ROOT_INSTALLER" "$work/install.sh"; : >"$CURL_LOG"
+    case "$by" in
+      inner) PIPESHUB_VERSION=1.3.0 RELEASE_TREE="$old_1x" run_in "$work/pipeshub" "$leave" ;;
+      one-line) PIPESHUB_VERSION=1.3.0 TREE="$old_1x" wrapper "$work" "$leave" ;;
+      one-line-ref) PIPESHUB_REF=v1.3.0 TREE="$old_1x" wrapper "$work" "$leave" ;;
+    esac
+    [[ "$leave" == --doctor ]] || check_exact "$leave with a version named goes on ($by)" "$rc" 0
+    check_exact "$leave leaves the files of this install ($by)" "$(state_sum "$work/pipeshub") $(cat "$work/pipeshub/.pipeshub-release")" "$before v2.0.0-rc.1"
+    refute "$leave downloads none ($by)" "$(cat "$CURL_LOG")" "/v1.3.0/"
+  done
 done
 work="$TMP_ROOT/back-new"; wrapper_install "$work"; rm "$work/pipeshub/.env" "$work/pipeshub/docker-compose.yml"
 TREE="$old_1x" wrapper "$work" --version 1.3.0 --yes; refute "a new install of 1.x is not refused" "$out" "cannot go back"

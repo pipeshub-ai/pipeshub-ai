@@ -337,10 +337,11 @@ run_installer() { # args: the installer's arguments
   fi
 }
 
-# An existing install, and nothing asked that changes its version: its own files run, and no newer image is pulled
+# An existing install, and nothing asked that changes its version (stopping, removing and --doctor never do, whatever version
+# is named): its own files run, and no newer image is pulled
 # (an installer from an earlier release re-pulls a rolling tag unless told not to).
 if [[ -f "$DEST/.env" && -f "$DEST/install.sh" && -f "$DEST/docker-compose.yml" \
-      && "$_upgrade" == false && -z "$_version" && -z "${PIPESHUB_REF:-}" ]]; then
+      && ( "$_leaving" == true || ( "$_upgrade" == false && -z "$_version" && -z "${PIPESHUB_REF:-}" ) ) ]]; then
   note "PipesHub is already installed in $DEST; running it as it is."
   note "To upgrade, run this again with: --upgrade --version X.Y.Z"
   export PIPESHUB_NO_PULL="${PIPESHUB_NO_PULL:-1}"
@@ -413,7 +414,7 @@ base_url="$RAW_BASE/$REPO/$REF/$INNER_SUBPATH"
 stage docker-compose.yml ""
 stage install.sh ""
 # Only the files of 2.0 and later keep the record that stops an older Qdrant from opening newer data.
-if ! $_leaving && [[ -f "$DEST/.env" ]] && grep -q pipeshub-qdrant-version "$DEST/docker-compose.yml" 2>/dev/null \
+if [[ -f "$DEST/.env" ]] && grep -q pipeshub-qdrant-version "$DEST/docker-compose.yml" 2>/dev/null \
    && ! grep -q pipeshub-qdrant-version "$_stage/docker-compose.yml"; then
   err "This install cannot go back to $REF. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
 fi

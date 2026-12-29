@@ -304,43 +304,59 @@ The installer prints this when it detects the old pinned names.
 
 There is no way back from 2.0 to a 1.x release without a backup from before the upgrade. 2.0 converts the search data to a newer Qdrant, which cannot be undone, and the older Qdrant of 1.x opens the converted data without an error, so search could be wrong with nothing to show it. `./rollback.sh`, `./install.sh --version` and the one-line installer therefore refuse to go back. Going back from one 2.x release to another works as before.
 
-1.x has no backup script, so copy the volumes and the install folder yourself **before you upgrade**. This stops PipesHub while it copies. Run it in the install folder; `P` is the `COMPOSE_PROJECT_NAME` in `.env`, or `pipeshub-ai` if there is none:
+1.x has no backup script, so copy the volumes and the install folder yourself **before you upgrade**. It stops PipesHub while it copies. Run it in the install folder while PipesHub is running; `P` is the `COMPOSE_PROJECT_NAME` in `.env`, or `pipeshub-ai` if there is none:
 
 ```bash
 cd ~/pipeshub
 P=pipeshub-ai
 B="$HOME/pipeshub-1.x-backup"
-mkdir -m 700 "$B"
-docker ps -q --filter "label=com.docker.compose.project=$P" > "$B/containers"
-xargs docker stop < "$B/containers"
-cp -a . "$B/files"
-for v in $(docker volume ls -q --filter "label=com.docker.compose.project=$P"); do
-  docker run --rm --entrypoint tar -v "$v:/data:ro" -v "$B:/backup" redis:7.4-bookworm -C /data -Sczf "/backup/$v.tar.gz" . \
-    || { echo "copying $v failed: do not upgrade"; break; }
-done
+(
+  set -e
+  mkdir -m 700 "$B"
+  docker ps -q --filter "label=com.docker.compose.project=$P" > "$B/containers"
+  xargs docker stop < "$B/containers"
+  cp -a . "$B/files"
+  rm "$B/files/.env"
+  cp -pL .env "$B/files/.env"
+  for v in $(docker volume ls -q --filter "label=com.docker.compose.project=$P"); do
+    docker run --rm --entrypoint tar -v "$v:/data:ro" -v "$B:/backup" redis:7.4-bookworm -C /data -Sczf "/backup/$v.tar.gz" .
+  done
+  ls -lh "$B"
+  echo "Backup complete"
+)
 xargs docker start < "$B/containers"
-ls -lh "$B"
 ```
 
-The last line must list one `.tar.gz` for each volume, `mongodb_data`, `qdrant_storage` and the graph database's among them. The backup holds your passwords and data: keep it where others cannot read it. A database that runs outside this install needs its own backup from the same moment.
+Upgrade only if it printed `Backup complete` and listed one `.tar.gz` for each volume, `mongodb_data`, `qdrant_storage` and the graph database's among them. After a failure, remove the backup folder and run it again. The backup holds your passwords and data: keep it where others cannot read it. A database that runs outside this install needs its own backup from the same moment.
 
 To go back, put the copies in place of the upgraded data. **Everything added since the backup is lost.**
 
 ```bash
 cd ~/pipeshub
 B="$HOME/pipeshub-1.x-backup"
-./install.sh --stop
-for f in "$B"/*.tar.gz; do
-  v="$(basename "$f" .tar.gz)"
-  docker run --rm --entrypoint sh -v "$v:/data" -v "$B:/backup:ro" redis:7.4-bookworm \
-    -c 'gzip -t "/backup/$1" && find /data -mindepth 1 -delete && tar -C /data -xzf "/backup/$1"' sh "$v.tar.gz" \
-    || { echo "restoring $v failed: do not start PipesHub"; break; }
-done
-cd ~ && mv pipeshub pipeshub-2.x && cp -a "$B/files" pipeshub && cd pipeshub
+(
+  set -e
+  ./install.sh --stop
+  for f in "$B"/*.tar.gz; do
+    v="$(basename "$f" .tar.gz)"
+    docker run --rm --entrypoint sh -v "$v:/data" -v "$B:/backup:ro" redis:7.4-bookworm \
+      -c 'gzip -t "/backup/$1" && find /data -mindepth 1 -delete && tar -C /data -xzf "/backup/$1"' sh "$v.tar.gz"
+  done
+  cd ..
+  mv pipeshub pipeshub-2.x
+  cp -a "$B/files" pipeshub
+  echo "Restore complete"
+)
+```
+
+If it did not print `Restore complete`, do not start PipesHub: some data can be from before the upgrade and some from after. Correct what the last line says and run it again. Then look at the version in the restored folder:
+
+```bash
+cd ~/pipeshub
 grep '^IMAGE_TAG=' .env
 ```
 
-If `IMAGE_TAG` is `latest` or `slim`, it now means 2.x: change it in `.env` to the release you ran, such as `1.3.0` or `1.3.0-slim`. Then start it with `./install.sh`.
+If it is `latest` or `slim`, it now means 2.x: change it in `.env` to the release you ran, such as `1.3.0` or `1.3.0-slim`. Then start it with `./install.sh`.
 
 ## One-click upgrades from the update notice
 

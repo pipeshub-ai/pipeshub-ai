@@ -4861,6 +4861,15 @@ give_to_dir_owner() { # args: path...
   chown -R "$(stat -c '%u:%g' "$SCRIPT_DIR" 2>/dev/null || stat -f '%u:%g' "$SCRIPT_DIR")" "$@" 2>/dev/null || true
 }
 
+# Set by 2.x for data that its Qdrant has opened (1.x ran 1.15 and has no such record); the saved release covers a start
+# that did not get that far, and a Qdrant outside this install.
+refuse_return_to_1x() { # args: the version asked for
+  local here opened
+  here="$(_unquote "$(_saved_env_val IMAGE_TAG)")"; opened="$(_unquote "$(_saved_env_val QDRANT_STORAGE_VERSION)")"
+  [[ "$1" =~ ^v?[01]\.[0-9] && ( ( -n "$opened" && "$opened" != 1.15* ) || "$here" =~ ^([2-9]|[1-9][0-9]+)\. ) ]] || return 0
+  die "This install cannot go back from ${here} to ${1#v}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+}
+
 update_release_files() {
   [[ -f "$RELEASE_MARKER" && -f "$ENV_FILE" && -z "${PIPESHUB_KEEP_FILES:-}" ]] || return 0
   # Whoever is replacing the files now has chosen them.
@@ -4891,6 +4900,8 @@ update_release_files() {
     warn "Nothing is downloaded on this run, so the deployment files stay at ${old}. Copy ${ref}'s deployment/docker-compose files here to move them with the image."
     return 0
   fi
+  # Also when a rolling tag led here: the latest release can be a 1.x while this install runs a candidate of 2.0.
+  refuse_return_to_1x "$ref"
   header "Deployment files: ${old} -> ${ref}"
   _RELEASE_STAGE="$(mktemp -d "${SCRIPT_DIR}/.download.XXXXXX")" || die "Cannot write to ${SCRIPT_DIR}."
   if ! stage_release "$ref"; then
@@ -5145,17 +5156,12 @@ if [[ -f "$ENV_FILE" ]] && ! $FLAG_STOP && ! $FLAG_UNINSTALL && ! $FLAG_DOCTOR; 
    [[ -z "${PIPESHUB_ENV_EXTRA:-}" || ! -f "${PIPESHUB_ENV_EXTRA}" ]] || load_env_file "$PIPESHUB_ENV_EXTRA" append)
 fi
 
-# Not where the tag names an image built here, which can be called anything.
-refuse_return_to_1x() {
-  local want="${CLI_VERSION:-${PIPESHUB_VERSION:-}}" here
-  here="$(_unquote "$(_saved_env_val IMAGE_TAG)")"
-  [[ "$want" =~ ^[01]\.[0-9] && -n "$here" && ! "$here" =~ ^[01]\.[0-9] ]] || return 0
-  ! $FLAG_BUILD && [[ "$(_unquote "$(_saved_env_val IMAGE_SOURCE)")" != local ]] || return 0
-  die "This install cannot go back from ${here} to ${want}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
-}
-$FLAG_STOP || $FLAG_UNINSTALL || $FLAG_DOCTOR || refuse_return_to_1x
-
-update_release_files
+# Stopping, removing and --doctor change neither the version nor the files. The tag of an image built here can be any name.
+if ! $FLAG_STOP && ! $FLAG_UNINSTALL && ! $FLAG_DOCTOR; then
+  $FLAG_BUILD || [[ "${PIPESHUB_IMAGE_SOURCE:-$(_unquote "$(_saved_env_val IMAGE_SOURCE)")}" == local ]] \
+    || refuse_return_to_1x "${CLI_VERSION:-${PIPESHUB_VERSION:-}}"
+  update_release_files
+fi
 
 # ==============================================================================
 # 1. BANNER
@@ -6342,6 +6348,7 @@ if ! ${SKIP_WIZARD:-false}; then
       printf "  - A specific version (e.g. 0.7.0) for reproducible deployments.\n"
       printf "    Available tags: https://hub.docker.com/r/pipeshubai/pipeshub-ai/tags\n\n"
       prompt_input IMAGE_TAG "Image tag to deploy?" "${_saved_tag:-$DEFAULT_IMAGE_TAG}"
+      refuse_return_to_1x "$IMAGE_TAG"
     fi
   fi
 

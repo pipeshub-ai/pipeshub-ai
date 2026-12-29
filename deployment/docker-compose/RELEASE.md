@@ -295,7 +295,7 @@ one is perfect.
 cd ~/pipeshub
 ./rollback.sh --list      # what this deployment has run
 ./rollback.sh             # back to the previous tag
-./rollback.sh 0.6.0       # back to a specific version
+./rollback.sh 2.0.0       # back to a specific version
 ./rollback.sh --dry-run   # show what would happen
 ```
 
