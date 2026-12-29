@@ -1750,6 +1750,37 @@ describe('agent-harness projection: RunStreamService', () => {
           expect(sink.body).to.not.include('"awaiting"');
         });
 
+        for (const state of ['nothing lost', 'lost'] as const) {
+          for (const after of [0, 100, 3000]) {
+            it(`${audience}: ${state}, approved ${after} ms after the card: ${after === 0 ? 'it reads on, and the answer comes once' : 'it had ended at the card, and says no more'}`, async () => {
+              const world = parked();
+              const opened = state === 'lost' ? await lostBefore(world) : open(world, { audience });
+              const { sink, handle } = opened;
+              world.commit(SUSPENDED);
+              if (after > 0) await later(after);
+              // A stream that ends at the card has done so by the time the card is decided, never later.
+              expect(sink.ended).to.equal(after > 0);
+              if (after > 0) await handedOff(opened);
+              const said = sink.body;
+              await goesOn(world);
+              if (state === 'lost') world.hidden.resolves(true);
+              world.commit(Number.MAX_SAFE_INTEGER);
+              await later(6000);
+              await handle.done;
+              if (after > 0) {
+                expect(sink.body).to.equal(said);
+                return;
+              }
+              const frames = sink.frames();
+              expect(sink.body).to.not.include('"awaiting"');
+              expect(frames.filter((f) => f.type === 'RUN_FINISHED')).to.have.length(1);
+              expect(JSON.stringify(frames.at(-1))).to.include('The answer [1] [2].');
+              if (audience === 'slack') expect(text(frames)).to.equal(state === 'lost' ? '' : 'You get 25 days of paid leave a year.');
+              if (state === 'lost') expect(JSON.stringify(frames.slice(0, -1))).to.not.match(NEW);
+            });
+          }
+        }
+
         it(`${audience}: suspended while no check answers: what waited is left out and it ends at the card`, async () => {
           const world = parked();
           const opened = open(world, { audience });

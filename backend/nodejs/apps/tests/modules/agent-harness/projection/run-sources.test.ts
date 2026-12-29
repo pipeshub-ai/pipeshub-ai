@@ -2,16 +2,34 @@ import { expect } from 'chai';
 import type { JournalEvent } from '../../../../src/modules/agent-harness/domain/journal';
 import { RunJournals } from '../../../../src/modules/agent-harness/projection/run-sources';
 
-const event = (seq: number) => ({ runId: 'run-1', seq, type: 'model.response', data: {} }) as unknown as JournalEvent;
+const event = (seq: number) =>
+  ({
+    runId: 'run-1',
+    seq,
+    type: 'model.response',
+    data: {},
+  }) as unknown as JournalEvent;
 
 describe('RunJournals: reads that overlap', () => {
   /** Every read waits for its own `settles`; `after` of each is kept. */
   const following = () => {
-    const settles: Array<{ after: number; done: (events: JournalEvent[]) => void; fail: (error: Error) => void }> = [];
-    const journals = new RunJournals((_runId, after) => new Promise((done, fail) => settles.push({ after, done, fail })));
+    const settles: Array<{
+      after: number;
+      done: (events: JournalEvent[]) => void;
+      fail: (error: Error) => void;
+    }> = [];
+    const journals = new RunJournals(
+      (_runId, after) =>
+        new Promise((done, fail) => settles.push({ after, done, fail })),
+    );
     journals.follow('run-1');
     const seen: number[] = [];
-    return { journals, settles, seen, next: () => journals.next(({ seq }) => seen.push(seq)) };
+    return {
+      journals,
+      settles,
+      seen,
+      next: () => journals.next(({ seq }) => seen.push(seq)),
+    };
   };
 
   it('one that began before a failure does not make up for it; one that began after it does', async () => {
