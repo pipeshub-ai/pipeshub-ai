@@ -2,6 +2,7 @@
 
 import React, { useMemo } from 'react';
 import { Box, Button, Flex, RadioGroup, Select, Switch, Text, TextField } from '@radix-ui/themes';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { PickedModelExtraFields } from '@/config';
 import type { AIModelProviderField, DiscoveredModel, PickedModel } from '../types';
@@ -25,9 +26,28 @@ export interface PickedDefaults {
 /** The select's own value for "no default set", saved as a blank: a select cannot offer a blank option. */
 export const PLATFORM_DEFAULT_EFFORT = 'platform';
 
-/** The default effort choices, the platform's own first. */
-export function effortOptions(field: AIModelProviderField): { value: string; label: string }[] {
-  return [{ value: PLATFORM_DEFAULT_EFFORT, label: field.placeholder ?? '' }, ...(field.options ?? [])];
+const EFFORT_LABEL_KEYS: Record<string, string> = {
+  low: 'chat.reasoningEffort.low',
+  medium: 'chat.reasoningEffort.medium',
+  high: 'chat.reasoningEffort.high',
+  max: 'chat.reasoningEffort.max',
+};
+
+/** The provider's default effort field in the user's language, the platform's own default as its first choice. */
+export function localizedEffortField(field: AIModelProviderField, t: TFunction): AIModelProviderField {
+  const platformDefault = t('chat.reasoningEffort.modelDefaultLabel', { level: t('chat.reasoningEffort.high') });
+  return {
+    ...field,
+    displayName: t('agentBuilder.defaultReasoningEffortLabel'),
+    description: t('agentBuilder.defaultReasoningEffortHint'),
+    options: [
+      { value: PLATFORM_DEFAULT_EFFORT, label: platformDefault },
+      ...(field.options ?? []).map(({ value, label }) => ({
+        value,
+        label: EFFORT_LABEL_KEYS[value] ? t(EFFORT_LABEL_KEYS[value]) : label,
+      })),
+    ],
+  };
 }
 
 /**
@@ -70,7 +90,7 @@ interface PickedModelsListProps {
   onDefaultChange: (modelId: string) => void;
   flagFields: PerModelFlagField[];
   contextLengthLabel?: string;
-  /** The provider's default reasoning effort setting, for rows with Reasoning on. */
+  /** From `localizedEffortField`, for rows with Reasoning on. */
   effortField?: AIModelProviderField;
   /** Names of the provider's form fields. */
   fieldNames?: readonly string[];
@@ -281,7 +301,7 @@ function PickedModelRow({
                 })}
               />
               <Select.Content>
-                {effortOptions(effortField).map((option) => (
+                {effortField.options?.map((option) => (
                   <Select.Item key={option.value} value={option.value}>
                     {option.label}
                   </Select.Item>

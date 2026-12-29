@@ -27,7 +27,7 @@ import { useBatchAddModels } from '../hooks/use-batch-add-models';
 import { EmbeddingDownloadProgress } from './embedding-download-progress';
 import {
   PLATFORM_DEFAULT_EFFORT,
-  effortOptions,
+  localizedEffortField,
   PickedModelsList,
   customPicked,
   pickedFromDiscovered,
@@ -870,6 +870,10 @@ export function ModelConfigDialog({
   );
   const contextLengthLabel = fields.find((f) => f.name === 'contextLength')?.displayName;
   const fieldNames = useMemo(() => fields.map((f) => f.name), [fields]);
+  const pickedEffortField = useMemo(() => {
+    const field = fields.find((f) => f.name === 'defaultReasoningEffort');
+    return field && localizedEffortField(field, t);
+  }, [fields, t]);
   const pickerDefaults = useMemo<PickedDefaults>(
     () => ({
       isReasoning: flagFields.some((f) => f.name === 'isReasoning') && boolValue(values.isReasoning),
@@ -1218,7 +1222,7 @@ export function ModelConfigDialog({
           onDefaultChange={setDefaultModelId}
           flagFields={flagFields}
           contextLengthLabel={contextLengthLabel}
-          effortField={fields.find((f) => f.name === 'defaultReasoningEffort')}
+          effortField={pickedEffortField}
           fieldNames={fieldNames}
           disabled={saving || batch.running}
         />
@@ -1626,10 +1630,7 @@ function ModelConfigFormBody({
             </Flex>
             {effortField ? (
               <SchemaFormField
-                field={toSchemaField({
-                  ...effortField,
-                  options: effortOptions(effortField),
-                })}
+                field={toSchemaField(localizedEffortField(effortField, t))}
                 value={values[effortField.name] || PLATFORM_DEFAULT_EFFORT}
                 onChange={(name, value) => onFieldChange(name, value === PLATFORM_DEFAULT_EFFORT ? '' : value)}
                 disabled={saving}

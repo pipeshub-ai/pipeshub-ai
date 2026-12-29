@@ -1022,9 +1022,9 @@ describe('ModelConfigDialog default reasoning effort', () => {
   const effortField = field('defaultReasoningEffort', {
     fieldType: 'SELECT',
     displayName: 'Default reasoning effort',
-    placeholder: 'Platform default (High)',
+    placeholder: 'from the server',
     options: [
-      { value: 'low', label: 'Low' },
+      { value: 'low', label: 'from the server' },
       { value: 'medium', label: 'Medium' },
     ],
     showWhen: { field: 'isReasoning', equals: 'true' },
@@ -1059,7 +1059,7 @@ describe('ModelConfigDialog default reasoning effort', () => {
 
   it('shows with Reasoning on only', () => {
     renderDialog(vi.fn(), vi.fn(), { provider });
-    expect(effort()!.textContent).toBe('Platform default (High)');
+    expect(effort()!.textContent).toBe('Default (High)');
     fireEvent.click(screen.getByRole('switch', { name: 'Reasoning' }));
     expect(effort()).toBeNull();
   });
@@ -1083,7 +1083,7 @@ describe('ModelConfigDialog default reasoning effort', () => {
     addModelIds(['model-a', 'model-b', 'model-c']);
     const row = (id: string) => screen.queryByRole('combobox', { name: `Default reasoning effort for ${id}` });
     await pick('Medium', row('model-b')!);
-    await pick('Platform default (High)', row('model-c')!);
+    await pick('Default (High)', row('model-c')!);
     fireEvent.click(screen.getByRole('switch', { name: 'Reasoning for model-a' }));
     expect(row('model-a')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
@@ -1103,7 +1103,7 @@ describe('ModelConfigDialog default reasoning effort', () => {
   it('shows the saved effort and can go back to the platform default', async () => {
     renderDialog(vi.fn(), vi.fn(), { provider, mode: 'edit', editModel: saved('low') });
     expect(effort()!.textContent).toBe('Low');
-    await pick('Platform default (High)');
+    await pick('Default (High)');
     expect((await configurationSent()).defaultReasoningEffort).toBe('');
   });
 });

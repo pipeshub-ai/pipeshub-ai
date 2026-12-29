@@ -3,10 +3,10 @@
 # ruff: noqa: ANN401 - models and servers of any kind
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
-import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any
@@ -192,22 +192,21 @@ def test_a_recovered_refusal_is_not_a_failed_send(serve: Any) -> None:
 def test_a_client_shared_by_models_built_at_once_is_wrapped_once(serve: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     server = serve(refusal="invalid reasoning_effort")
     client = httpx.Client()
-    wrap, together = refused_effort._wrap_send, threading.Barrier(2)
+    wrap, both_wrapping, wrapped = refused_effort._wrap_send, threading.Barrier(2), []
 
-    def slow_wrap(shared: httpx.Client) -> None:
+    def wrap_with_the_other_thread(shared: httpx.Client) -> None:
+        wrapped.append(shared)
+        with contextlib.suppress(threading.BrokenBarrierError):  # what happens when the other is kept out
+            both_wrapping.wait(timeout=0.5)
         wrap(shared)
-        time.sleep(0.05)  # the other thread is at the check by now
 
-    def install() -> None:
-        together.wait()
-        refused_effort._install(client)
-
-    monkeypatch.setattr(refused_effort, "_wrap_send", slow_wrap)
-    threads = [threading.Thread(target=install) for _ in range(2)]
+    monkeypatch.setattr(refused_effort, "_wrap_send", wrap_with_the_other_thread)
+    threads = [threading.Thread(target=refused_effort._install, args=(client,)) for _ in range(2)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
+    assert wrapped == [client]
     with client:
         client.post(f"{server.url}/chat/completions", json={"model": "m", "reasoning_effort": "high"})
     assert len(server.efforts) == 1 + refused_effort._MAX_RESENDS
