@@ -990,12 +990,14 @@ def identity(rendered: list[dict[str, Any]]) -> dict[str, Any]:
             out[key] = d["spec"]
         elif d["kind"] in {"Deployment", "StatefulSet"}:
             spec = d["spec"]["template"]["spec"]
-            refs = sorted({ref(e["valueFrom"]) for c in [*(spec.get("initContainers") or []), *spec["containers"]]
+            containers = [*(spec.get("initContainers") or []), *spec["containers"]]
+            mounted = {m["name"] for c in containers for m in c.get("volumeMounts") or []}
+            refs = sorted({ref(e["valueFrom"]) for c in containers
                            for e in c.get("env", []) if "secretKeyRef" in e.get("valueFrom", {})
                            and not e["valueFrom"]["secretKeyRef"].get("optional")}
-                          # A key a release moved from a variable to a file is still read from the same Secret.
+                          # A key a release moved from a variable to a file is still read from the same Secret, if a container mounts it.
                           | {(v["secret"]["secretName"], item["key"]) for v in spec.get("volumes", [])
-                             for item in v.get("secret", {}).get("items", []) if not v["secret"].get("optional")})
+                             for item in v.get("secret", {}).get("items", []) if v["name"] in mounted and not v["secret"].get("optional")})
             out[key] = {
                 "selector": d["spec"]["selector"],
                 "claims": d["spec"].get("volumeClaimTemplates"),
@@ -1005,6 +1007,15 @@ def identity(rendered: list[dict[str, Any]]) -> dict[str, Any]:
                 "secretRefs": refs,
             }
     return out
+
+
+class SecretFileIdentity(unittest.TestCase):
+    def test_a_secret_file_counts_only_where_a_container_mounts_it(self) -> None:
+        for mounts, refs in (([{"name": "secret-key", "mountPath": "/run/key"}], [("s", "secret-key")]), ([], [])):
+            pod = {"containers": [{"name": "app", "volumeMounts": mounts}],
+                   "volumes": [{"name": "secret-key", "secret": {"secretName": "s", "items": [{"key": "secret-key", "path": "k"}]}}]}
+            app = {"kind": "Deployment", "metadata": {"name": "app"}, "spec": {"selector": {}, "template": {"spec": pod}}}
+            self.assertEqual(identity([app])["Deployment/app"]["secretRefs"], refs)
 
 
 @needs_helm
