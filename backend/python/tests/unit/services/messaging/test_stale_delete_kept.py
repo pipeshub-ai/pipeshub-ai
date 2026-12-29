@@ -59,7 +59,7 @@ class Broker:
         self.handler.event_processor.graph_provider.get_document = AsyncMock(return_value=None)
         self.queue = MagicMock(dead=AsyncMock(return_value=True), ack=AsyncMock(), nack=AsyncMock())
 
-    async def refuse(self, message: dict[str, Any]) -> None:
+    async def refuse(self, message: dict[str, Any], attempts: int = 1) -> None:
         """Read the message, which must not be handed on. Raises where the consumer leaves it for another read."""
         if self.name == "kafka":
             assert await on_kafka._parse(on_kafka._consumer(fair=True, sink=self.handler), on_kafka._record(message)) is None
@@ -72,7 +72,7 @@ class Broker:
             )
             consumer.message_handler = AsyncMock()
             consumer.queue = self.queue
-            await consumer._run_one(Delivery(topic=TOPIC, message_id=1, attempts=1, value=json.dumps(message), key=None))
+            await consumer._run_one(Delivery(topic=TOPIC, message_id=1, attempts=attempts, value=json.dumps(message), key=None))
             consumer.message_handler.assert_not_called()
 
     @property
@@ -127,8 +127,8 @@ async def test_a_delete_that_cannot_be_saved_is_read_again(broker: str) -> None:
     save, world.kv.create_config_if_absent = world.kv.create_config_if_absent, AsyncMock(side_effect=ConnectionError("store down"))
 
     if broker == "postgres":
-        await world.refuse(message)
-        world.queue.nack.assert_awaited_once()
+        await world.refuse(message, attempts=3)      # the last one: the attempt is given back
+        assert world.queue.nack.await_args.kwargs["refund"] is True
         world.queue.dead.assert_not_awaited()
     else:
         with pytest.raises(ConnectionError):

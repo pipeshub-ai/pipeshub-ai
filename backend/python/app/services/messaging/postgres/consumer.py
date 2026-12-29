@@ -191,6 +191,13 @@ class DatabaseUnavailable(RequeueWithoutAttempt):
     pauses_consumer = False
 
 
+class StaleDeleteNotSaved(DatabaseUnavailable):
+    """A ``deleteRecord`` refused for its age whose entry for the janitor could not be stored: handed back until it can, without a
+    limit, since dead-lettering it would leave what the record left in storage for good."""
+
+    counts_toward_backstop = False
+
+
 def _database_unavailable(e: BaseException) -> bool:
     """Whether ``e`` is a lost connection or a pool wait, itself or through explicit ``raise ... from`` wrappers that say nothing else.
 
@@ -1036,9 +1043,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                     try:
                         await keep_stale_delete(self.disposition_sink, d.topic, raw, e)
                     except Exception as failed:
-                        if _database_unavailable(failed):
-                            raise                    # the outage, not the message: handed back below
-                        return False, False, None, f"stale delete could not be saved: {type(failed).__name__}"
+                        raise StaleDeleteNotSaved(type(failed).__name__, delay_s=compute_retry_backoff_seconds(1)) from failed
                     stale = await self._read_stale_for_sink(d, raw) if e.reason == "stale" else None
                     return False, True, stale, f"envelope rejected: {e.reason}"
                 if parsed is None:
