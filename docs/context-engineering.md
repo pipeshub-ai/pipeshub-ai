@@ -40,7 +40,7 @@ Stored run history (`ContextManager`) is never changed by shaping. Each model ca
 | Layer | Fires when | Does |
 |---|---|---|
 | image injectors | current-turn attachments | put images on a **copy of the current request** |
-| L1 `budget_reduction` | always | cap each tool result (`fetch_record` has its own cap; `navigate` is told the cap and lists the rows that fit, and a listing cut later keeps whole rows from the first) |
+| L1 `budget_reduction` | always | cap each tool result (`fetch_record` has its own cap; `navigate` is told the cap and lists the rows that fit, and a listing cut later keeps whole rows from the first and still says that it is not the whole list) |
 | L2 `artifact_compaction` | above trigger(.5) | old artifacts become references |
 | L3 `tool_result_clearing` | above trigger(.5) | tool results older than 3 turns become references |
 | L4 `loop_compaction` | above trigger(.6) | each run of unprotected messages becomes one deterministic summary |
@@ -142,6 +142,8 @@ In a Private mode (`app/agents/chat_modes/private_mode.py::ChatProfile`, read on
 ## 5. Citations across turns
 
 `refN` ids are numbered per request. Anything replayed has its `refN`/`refN.xyz` rewritten to the URL it stood for, or to `earlier-turn source` when unknown (`utils/citations.py::rewrite_request_refs`). That covers tool-result previews, transcript parts and durable artifacts. A copied ref therefore never resolves to a different record in a later turn.
+
+The next page of a list is asked for with a short handle (`cursor="after29-7f3a2c"`), not with the knowledge hub's signed cursor of about a thousand characters, which a model copies wrongly. The cursor stays in the run's tool state (`agents/actions/knowledge_graph/ops/page_handles.py`), with the list it goes on with. A handle printed in an earlier turn, or by a process that is gone, is looked up by reading the same list again up to the row it names; when the rows up to there are no longer the same, it is refused with the call that starts the list again. A page asked for by its number in a turn that did not read the pages before it is counted in limits, and says so. It is held to its own rows only (`after51-100-7f3a2c`), and the page that follows it in a later turn says that the others were not checked. The cursor carried the list's filters, the handle does not: so every call printed for a list names its filters and its limit, and a handle in a call for another list is refused. A page asked for by its number, without the depth or a filter that this run opened the list with, goes on with that list and says so; where two open lists fit, the tool asks which one and prints both calls. Whenever the call fits another list that this run showed, the page says which one it is of.
 
 `retrieve_artifact_content(offset, limit)` pages large artifacts. A page is sized so L1 never cuts it, and the footer says which characters are shown.
 
