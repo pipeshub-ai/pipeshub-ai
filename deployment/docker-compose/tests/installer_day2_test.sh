@@ -1434,7 +1434,7 @@ done
 # nothing. $PPID alone is not the run that replaced the files: bash 3.2 puts a subshell between them and bash 5 does not.
 killing_release() { # args: dir shell-line
   make_release "$1"
-  awk -v line="$2" '{ print } $0 == "update_release_files" { print "[[ -z \"${PIPESHUB_STARTED_MARK:-}\" ]] || { " line "; }" }' \
+  awk -v line="$2" '{ print } $0 ~ /^ *update_release_files$/ { print "[[ -z \"${PIPESHUB_STARTED_MARK:-}\" ]] || { " line "; }" }' \
     "$INSTALLER" >"$1/install.sh"
 }
 # Killed while the new installer runs, before it starts anything: the next run has the old files back.
