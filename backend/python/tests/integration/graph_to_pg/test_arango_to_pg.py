@@ -365,8 +365,8 @@ async def test_a_planted_difference_is_named_and_fails_the_verify_unless_accepte
         WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2""", rig.org, rec), write=True)
     await rig.pg(lambda tx: tx.execute("""UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object('isDeleted', NOT coalesce((n.doc->>'isDeleted')::boolean, false))
         WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2""", rig.org, deleted), write=True)                   # a record shown or hidden
-    await rig.pg(lambda tx: tx.execute("""DELETE FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = $2 AND e.from_id = $3
-        AND e.to_coll = $4 AND e.to_id = $5""", rig.org, *gf, *gt), write=True)                                       # an under-share
+    lost = await rig.pg(lambda tx: tx.fetch("""DELETE FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = $2 AND e.from_id = $3
+        AND e.to_coll = $4 AND e.to_id = $5 RETURNING e.ekey, e.doc""", rig.org, *gf, *gt), write=True)                                       # an under-share
     await rig.pg(lambda tx: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
         VALUES ($1, 'permission', 'users', 'planted-user', 'records', $2, 'USER', '{"type": "USER", "role": "OWNER"}'::jsonb)""", rig.org, rec), write=True)   # an over-share
     await rig.pg(lambda tx: tx.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES ($1, 'pgOnlyProbe', 'p1', '{"id": "p1"}'::jsonb)""",
@@ -377,6 +377,11 @@ async def test_a_planted_difference_is_named_and_fails_the_verify_unless_accepte
     assert sum(d["diff"] == "changed" for d in report["diffs"]) == 2
     entries = [e for d in report["diffs"] for e in d["entries"]]
     code, report = await rig.run(capsys, "verify", "--accept", _accept(tmp_path / "a.json", entries))
+    assert code == 3 and [(json.loads(d["row"])[1], d["diff"]) for d in report["diffs"] if not d["accepted"]] == [("permission", "missing")], report
+    for r in lost:      # a missing grant is never accepted: it has to be there
+        await rig.pg(lambda tx, r=r: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            VALUES ($1, 'permission', $2, $3, $4, $5, $6, $7::jsonb)""", rig.org, *gf, *gt, r["ekey"], r["doc"]), write=True)
+    code, report = await rig.run(capsys, "verify", "--accept", str(tmp_path / "a.json"))
     assert code == 0 and report["accepted_rows"] == 5, report
     await rig.pg(lambda tx: tx.execute("""UPDATE graph.nodes n SET doc = n.doc || '{"recordName": "planted again"}'::jsonb
         WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2""", rig.org, rec), write=True)
