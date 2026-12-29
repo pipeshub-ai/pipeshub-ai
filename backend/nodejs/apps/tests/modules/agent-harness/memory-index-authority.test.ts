@@ -160,6 +160,7 @@ describe('memory index wiring (MEM-V2 V1.3)', () => {
       conversations: store,
       feed,
       erasedAuthors: (_org, ids) => Promise.resolve(new Set(ids.filter((id) => erased.has(id)))),
+      deletedOrgs: () => Promise.resolve(['deleted-org']),
     });
   });
 

@@ -242,6 +242,12 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
       index.orgs,
     );
     router.get(
+      '/memory-index/deleted-orgs',
+      worker,
+      ValidationMiddleware.validate(memoryIndexOrgsSchema),
+      index.deletedOrgs,
+    );
+    router.get(
       '/memory-index/orgs/:orgId/partitions',
       worker,
       ValidationMiddleware.validate(memoryIndexPartitionsSchema),

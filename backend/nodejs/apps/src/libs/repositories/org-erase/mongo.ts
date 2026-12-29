@@ -182,6 +182,20 @@ export class MongoOrgEraseRepository implements OrgEraseRepository {
     this.dueFilter = opts.dueFilter ?? {};
   }
 
+  async listDeleted(): Promise<string[]> {
+    const rows = await Org.find(
+      {
+        isDeleted: true,
+        pendingCreate: { $ne: true },
+        [this.paths.deleted.erasedAt]: { $exists: false },
+      },
+      { _id: 1 },
+    )
+      .lean()
+      .exec();
+    return rows.map((row) => String(row._id));
+  }
+
   async stampMissingDeletedAt(now: Date, limit: number): Promise<number> {
     const ids = (
       await Org.find(

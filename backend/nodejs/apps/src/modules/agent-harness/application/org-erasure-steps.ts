@@ -1,12 +1,14 @@
 import { HarnessConflictError } from '../domain/errors';
 import { TERMINAL_RUN_STATUSES } from '../domain/execution';
 import {
+  ORG_MEMORY_ENTRIES_POLL_MS,
   ORG_SESSIONS_PER_PASS,
   ORG_SESSIONS_POLL_MS,
   type OrgErasureStep,
   type PrincipalErasureJob,
 } from '../domain/principal-erasure';
 import { DAY_MS } from '../domain/session-retention';
+import { harnessLogMeta } from './harness-log';
 import type {
   OrgErasureParts,
   OrgErasureSteps,
@@ -40,7 +42,8 @@ export const auditRemovableAt = (now: number, retentionDays: number): number =>
  * its own session erasure job: journal, payloads, workspaces, artifacts), the
  * query service's and the sandboxes' data of the org, its principal stores,
  * its documents and Redis keys, its data keys, and its audit chain after the
- * job's audit retention (none unless the request set one). The deletion
+ * job's audit retention (none unless the request set one) and once the memory
+ * index holds none of its entries. The deletion
  * request has already announced the org's deletion, so `org_event` does
  * nothing here. Every step is idempotent; the shared runner moves the job on.
  * `steps` lets an extension replace single steps and keep the rest.
@@ -94,11 +97,9 @@ export class ImmediateOrgErasureSteps<Tx> implements OrgErasureSteps {
         },
       }),
       audit_retention: (job, now) =>
-        Promise.resolve(
-          job.auditRemoveAfter !== null && now < job.auditRemoveAfter
-            ? { kind: 'wait', at: job.auditRemoveAfter }
-            : { kind: 'done' },
-        ),
+        job.auditRemoveAfter !== null && now < job.auditRemoveAfter
+          ? Promise.resolve({ kind: 'wait', at: job.auditRemoveAfter })
+          : this.memoryEntries(job, now),
       audit: async (job) => ({
         kind: 'done',
         counts: { auditRecords: await parts.org.eraseAudit(job.orgId) },
@@ -184,6 +185,24 @@ export class ImmediateOrgErasureSteps<Tx> implements OrgErasureSteps {
         counts: add(job.counts, { sessions: ids.length }),
       },
     };
+  }
+
+  /** Waits while the memory index holds entries of the org: the job never ends with some left. */
+  private async memoryEntries(
+    job: PrincipalErasureJob,
+    now: number,
+  ): Promise<Outcome> {
+    const left =
+      (await this.parts.queryService?.memoryEntriesLeft(job.orgId)) ?? 0;
+    if (left === 0) return { kind: 'done' };
+    this.parts.logger.warn(
+      'principal_erasure.memory_entries_left',
+      harnessLogMeta('principal_erasure.memory_entries_left', {
+        orgId: job.orgId,
+        left,
+      }),
+    );
+    return { kind: 'wait', at: now + ORG_MEMORY_ENTRIES_POLL_MS };
   }
 
   private async queryService(

@@ -75,6 +75,9 @@ class FakeAuthority:
     async def orgs(self) -> list[str]:
         return [ON, OFF]
 
+    async def deleted_orgs(self) -> list[str]:
+        return []
+
     async def changes_since(self, org_id: str, partition: PartitionKey, after_seq: int) -> ChangeFeed | None:
         self.calls.append("changes_since")
         if self.down:

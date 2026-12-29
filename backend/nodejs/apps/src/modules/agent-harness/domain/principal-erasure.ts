@@ -107,6 +107,8 @@ export function nextPrincipalStep(
 export const ORG_SESSIONS_PER_PASS = 200;
 /** How soon an org's erasure looks again at its sessions still being erased. */
 export const ORG_SESSIONS_POLL_MS = 30_000;
+/** How soon an org's erasure looks again at its memory index entries, which an hourly round deletes. */
+export const ORG_MEMORY_ENTRIES_POLL_MS = 10 * 60_000;
 
 /** Principal erasure jobs one sweep runs. */
 export const PRINCIPAL_ERASURES_PER_TICK = 5;

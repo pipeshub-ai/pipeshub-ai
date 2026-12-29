@@ -29,6 +29,8 @@ export interface MemoryIndexAuthorityDeps {
     orgId: string,
     authorIds: readonly string[],
   ) => Promise<ReadonlySet<string>>;
+  /** The orgs whose own record says deleted; throws when it cannot list them all. */
+  deletedOrgs: () => Promise<string[]>;
 }
 
 /**
@@ -180,5 +182,10 @@ export class MemoryIndexAuthority {
       this.deps.feed.orgs(),
     ]);
     return [...new Set([...held, ...marked])].sort();
+  }
+
+  /** The orgs the projector deletes every entry of. An org is here by its own deleted record, never for being absent. */
+  deletedOrgs(): Promise<string[]> {
+    return this.deps.deletedOrgs();
   }
 }

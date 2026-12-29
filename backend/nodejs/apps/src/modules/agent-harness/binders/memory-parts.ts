@@ -9,6 +9,7 @@ import { MemoryIndexAuthority } from '../application/memory-index/memory-index-a
 import { MemoryIndexMarks } from '../application/memory-index/memory-index-marks';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getOrgRepository } from '../../../libs/repositories/org';
+import { getOrgEraseRepository } from '../../../libs/repositories/org-erase';
 import { getUserRepository } from '../../../libs/repositories/user';
 import type { UserRepository } from '../../../libs/repositories/user/types';
 import type { PartRegistry } from '../ports/part-registry';
@@ -121,6 +122,8 @@ export const bindMemoryParts: HarnessBinder = ({
           conversations,
           feed,
           erasedAuthors,
+          deletedOrgs: async () =>
+            (await getOrgEraseRepository()?.listDeleted()) ?? [],
         }),
         registry,
         feed,

@@ -54,6 +54,17 @@ describe('E7 HarnessArtifactEraser', () => {
     expect(claims).to.not.have.property('userId');
   });
 
+  it('counts the org\'s memory index entries; an answer without a count throws, never reads as none', async () => {
+    const answer = { statusCode: 200, data: { left: 4 } as unknown };
+    const calls = capture(answer);
+    const eraser = new HarnessArtifactEraser(() => config);
+    expect(await eraser.memoryEntriesLeft('org-1')).to.equal(4);
+    expect((calls[0] as unknown as { uri: string }).uri).to.equal('http://query:8000/api/v1/chat/org/memory-entries');
+    answer.data = {};
+    const failed = await eraser.memoryEntriesLeft('org-1').catch((error: unknown) => error);
+    expect(failed).to.be.instanceOf(ArtifactErasureFailedError);
+  });
+
   it("a record delete's artifacts: every page of the org, the run ids in turns, and a failure throws", async () => {
     const pages = [
       { artifacts: 2, blobs: 2, next: 'art-50' },

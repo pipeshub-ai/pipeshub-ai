@@ -68,6 +68,7 @@ const ROUTE_ROLES: Record<string, readonly HarnessCredentialRole[]> = {
   'GET /control-plane/orgs/:orgId/live': ['worker'],
   // MEM-V2 V1.3: the memory projector in the worker reads its authority.
   'GET /memory-index/orgs': ['worker'],
+  'GET /memory-index/deleted-orgs': ['worker'],
   'GET /memory-index/orgs/:orgId/partitions': ['worker'],
   'POST /memory-index/orgs/:orgId/owners': ['worker'],
   'POST /memory-index/orgs/:orgId/items': ['worker'],
@@ -151,6 +152,7 @@ describe('C-26: every agent-harness internal route declares its guard', () => {
         'GET /control-plane/orgs/:orgId/live',
         // MEM-V2 V1.3: the memory projector in the worker.
         'GET /memory-index/orgs',
+        'GET /memory-index/deleted-orgs',
         'GET /memory-index/orgs/:orgId/partitions',
         'POST /memory-index/orgs/:orgId/owners',
         'POST /memory-index/orgs/:orgId/items',

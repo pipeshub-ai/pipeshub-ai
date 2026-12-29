@@ -23,6 +23,7 @@ class InMemoryMemoryAuthority:
         self.log: dict[tuple[str, PartitionKey], list[tuple[int, str]]] = {}
         self.gone_owners: set[tuple[str, PartitionKey]] = set()
         self.feed_from: dict[tuple[str, PartitionKey], int] = {}
+        self.deleted: set[str] = set()   # the orgs whose record says deleted
         self.reads = 0
         self.on_read: Callable[[int], Awaitable[None]] | None = None
 
@@ -83,3 +84,6 @@ class InMemoryMemoryAuthority:
 
     async def existing(self, org_id: str, partitions: Sequence[PartitionKey]) -> set[PartitionKey]:
         return {p for p in partitions if (org_id, p) not in self.gone_owners}
+
+    async def deleted_orgs(self) -> list[str]:
+        return sorted(self.deleted)

@@ -42,6 +42,10 @@ export class AgentHarnessMemoryIndexController {
 
   orgs = this.answer(async () => ({ orgIds: await this.authority.orgs() }));
 
+  deletedOrgs = this.answer(async () => ({
+    orgIds: await this.authority.deletedOrgs(),
+  }));
+
   partitions = this.answer(async (req) => ({
     partitionKeys: await this.authority.partitions(String(req.params['orgId'])),
   }));
