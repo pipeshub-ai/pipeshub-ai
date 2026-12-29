@@ -962,6 +962,7 @@ describe('Signed uploads over HTTP: local disk', () => {
       let status = 0
       await until(async () => (status = await put(link.url, link.headers, [PDF])) !== 429)
       expect(status).to.equal(200)
+      expect(staged()).to.have.length(0)
     })
 
     it('takes only so many sends of one org at once, whatever another org does', async () => {
