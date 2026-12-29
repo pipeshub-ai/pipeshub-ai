@@ -23,6 +23,7 @@ from app.sources.client.box import box as box_client
 
 from ..write_path_support import ORG, TS, _seed_app, _suffix
 from .test_box_walk_write_path import (  # noqa: F401
+    BoxWorld,
     Enterprise,
     FakeBoxApi,
     VirtualClock,
@@ -339,3 +340,316 @@ async def test_the_repair_marker_survives_the_platform_full_syncs_prep(box: Ente
     await box.backend.provider.delete_sync_points_by_connector_id(connector_id=connector.connector_id)
 
     assert await connector._walk_state.repair_done() is True
+
+
+# ---- An item moved into the folder of an owner the app cannot act as ----------------------------------------------
+
+MOVERS = ["ann", "bob", "cat", "dee", "erin", "frank"]
+MOVED = ["fold-q", "file-r", "file-top", "fold-sub", "file-s1", "fold-deep", "file-s2", "fold-board", "fold-contracts"]
+
+
+def moved_event(api: FakeBoxApi, item_id: str, by: str) -> None:
+    """The MOVE Box logs: the moved item only, owned by its owner after the move, with the folder it is now in."""
+    item = api.items[item_id]
+    owner = api.users[item["owner"]]
+    api.add_event(
+        "MOVE",
+        {"item_type": item["type"], "item_id": item_id, "item_name": item["name"],
+         "owned_by": {"type": "user", "id": owner["id"], "login": owner["login"]},
+         "parent": {"type": "folder", "id": item["parent"] or "0"}},
+        created_by={"type": "user", "id": by, "login": api.users[by]["login"]},
+    )
+
+
+async def inactive_owners_world(box: BoxWorld, *, keep: bool, active: bool = False) -> None:
+    """ann's Q4 (bob and erin read it) holds report.pdf and Drafts (a.txt, Old > b.txt), and plan.pdf sits at her root;
+    dee's Board (cat edits it) holds Contracts. dee is inactive, with his content kept available or not (``active``: not
+    yet, the caller makes him inactive after the full sync)."""
+    api = box.api
+    for name in MOVERS:
+        await box.account(name)
+    if not active:
+        api.set_status("u-dee", "inactive", keep_available=keep)
+    api.add_folder("fold-q", "Q4", "u-ann")
+    api.collaborate("fold-q", "u-bob")
+    api.collaborate("fold-q", "u-erin")
+    api.add_file("file-r", "report.pdf", "u-ann", parent="fold-q")
+    api.add_file("file-top", "plan.pdf", "u-ann")
+    api.add_folder("fold-sub", "Drafts", "u-ann", parent="fold-q")
+    api.add_file("file-s1", "a.txt", "u-ann", parent="fold-sub")
+    api.add_folder("fold-deep", "Old", "u-ann", parent="fold-sub")
+    api.add_file("file-s2", "b.txt", "u-ann", parent="fold-deep")
+    api.add_folder("fold-board", "Board", "u-dee")
+    api.add_folder("fold-contracts", "Contracts", "u-dee", parent="fold-board")
+    api.collaborate("fold-board", "u-cat", role="editor")
+
+
+@pytest.mark.parametrize("keep", [True, False], ids=["kept", "hidden"])
+async def test_a_file_moved_from_its_owners_root_into_an_inactive_owners_folder_leaves_her_drive(
+    box: BoxWorld, keep: bool,
+) -> None:
+    """plan.pdf, at ann's root, has its access from her drive. Moved into dee's Contracts, ann reads it no more in Box,
+    and nobody the run can act as reads it: it is stored out of her drive, and nobody reads it through that drive. With
+    dee's content kept, cat's walk stored Contracts, and plan.pdf is stored under it, where its move put it."""
+    await inactive_owners_world(box, keep=keep)
+    connector = await box.connector()
+    await box.sync(connector)
+    assert await box.reads("ann", ["file-top"]) == {"file-top"}
+    move_across_owners(box.api, "file-top", "fold-contracts")
+    moved_event(box.api, "file-top", "u-ann")
+
+    await box.sync(connector)
+
+    assert await box.extra(MOVERS, MOVED) == {}
+    record = await box.backend.provider.get_record_by_external_id(box.connector_id, "file-top")
+    assert record is not None and record.parent_external_record_id == ("fold-contracts" if keep else None)
+
+
+async def test_a_kept_file_read_by_its_own_collaborator_keeps_no_old_access(box: BoxWorld) -> None:
+    """bob collaborates on report.pdf itself. Moved into dee's kept Contracts, Box shows it to bob and cat only; the run
+    writes it from bob's read, and a complete full sync gives it to cat."""
+    await inactive_owners_world(box, keep=True)
+    box.api.collaborate("file-r", "u-bob")
+    connector = await box.connector()
+    await box.sync(connector)
+    assert await box.reads("erin", ["file-r"]) == {"file-r"}
+    move_across_owners(box.api, "file-r", "fold-contracts")
+    moved_event(box.api, "file-r", "u-ann")
+
+    await box.sync(connector)
+
+    assert await box.extra(MOVERS, MOVED) == {}
+    assert await box.reads("bob", ["file-r"]) == {"file-r"}
+    await box.complete_full_sync(connector)
+    assert await box.differences(MOVERS, MOVED) == {}
+
+
+@pytest.mark.parametrize("keep", [True, False], ids=["kept", "hidden"])
+async def test_a_folder_moved_into_an_inactive_owners_tree_keeps_a_child_for_its_own_collaborator_only_if_kept(
+    box: BoxWorld, keep: bool,
+) -> None:
+    """frank collaborates on a.txt alone, inside Drafts. Drafts moves into dee's Board: with dee's content kept, Box still
+    shows a.txt to frank; hidden, to nobody. Nobody else reads anything of Drafts through Q4 or ann's drive."""
+    await inactive_owners_world(box, keep=keep)
+    box.api.collaborate("file-s1", "u-frank")
+    connector = await box.connector()
+    await box.sync(connector)
+    assert await box.reads("frank", ["file-s1"]) == {"file-s1"}
+    move_across_owners(box.api, "fold-sub", "fold-board")
+    moved_event(box.api, "fold-sub", "u-ann")
+
+    await box.sync(connector)
+
+    assert await box.extra(MOVERS, MOVED) == {}
+    assert await box.reads("frank", ["file-s1"]) == ({"file-s1"} if keep else set())
+    for external_id in ("fold-sub", "file-s1", "fold-deep", "file-s2"):
+        assert await box.backend.provider.get_record_by_external_id(box.connector_id, external_id) is not None
+
+
+async def test_a_folder_moved_into_the_stored_drive_of_an_owner_made_inactive_takes_what_is_under_it_along(
+    box: BoxWorld,
+) -> None:
+    """dee is active at the full sync, so his drive is stored; then he is made inactive, his content kept. Drafts moves
+    into his Board: what is stored under it goes to his drive with it, and ann, bob and erin read none of it."""
+    await inactive_owners_world(box, keep=True, active=True)
+    box.api.collaborate("file-s1", "u-frank")
+    connector = await box.connector()
+    await box.sync(connector)
+    box.api.set_status("u-dee", "inactive", keep_available=True)
+    move_across_owners(box.api, "fold-sub", "fold-board")
+    moved_event(box.api, "fold-sub", "u-ann")
+
+    await box.sync(connector)
+
+    assert await box.extra(MOVERS, MOVED) == {}
+    assert await box.reads("frank", ["file-s1"]) == {"file-s1"}
+
+
+async def test_a_child_of_a_folder_moved_into_a_kept_owners_tree_is_hidden_with_the_rest_of_his_content(
+    box: BoxWorld,
+) -> None:
+    """frank collaborates on a.txt alone. Drafts moves into dee's Board while his content is kept available, and nobody the
+    run can act as reads it, so frank keeps a.txt. Then dee's content is no longer kept available (Box logs no event):
+    Box shows a.txt to nobody, and the next run takes it from frank with the rest of dee's content."""
+    await inactive_owners_world(box, keep=True)
+    box.api.collaborate("file-s1", "u-frank")
+    connector = await box.connector()
+    await box.sync(connector)
+    move_across_owners(box.api, "fold-sub", "fold-board")
+    moved_event(box.api, "fold-sub", "u-ann")
+    await box.sync(connector)
+    await box.sync(connector)
+    assert await box.reads("frank", ["file-s1"]) == {"file-s1"}
+
+    box.api.set_status("u-dee", "inactive", keep_available=False)
+    await box.sync(connector)
+
+    assert await box.extra(MOVERS, MOVED) == {}
+
+
+async def test_a_hidden_detach_whose_grant_strip_fails_is_finished_by_a_later_run(
+    box: BoxWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """dee's content is hidden. Drafts moves into his Board, and the graph refuses the strip of its grants once: Box shows
+    a.txt to nobody, so a later run still takes it from frank."""
+    await inactive_owners_world(box, keep=False)
+    box.api.collaborate("file-s1", "u-frank")
+    connector = await box.connector()
+    await box.sync(connector)
+    move_across_owners(box.api, "fold-sub", "fold-board")
+    moved_event(box.api, "fold-sub", "u-ann")
+    processor = connector.data_entities_processor
+    real, target, refused = processor.remove_grants_from_records, await box.record_id("fold-sub"), []
+
+    async def refuse_once(record_ids: list[str], connector_id: str) -> int:
+        if target in record_ids and not refused:
+            refused.append(target)
+            raise RuntimeError("store unavailable")
+        return await real(record_ids, connector_id)
+
+    monkeypatch.setattr(processor, "remove_grants_from_records", refuse_once)
+    await box.sync(connector)
+    assert refused
+    await box.sync(connector)
+
+    assert await box.extra(MOVERS, MOVED) == {}
+
+
+async def test_a_folder_detach_cut_short_after_its_own_write_leaves_nothing_under_it_to_the_old_owner(
+    box: BoxWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """dee's drive is stored (active at the full sync), then he is made inactive, his content kept. Drafts moves into his
+    Board, and the graph refuses the first write of its children after Drafts itself is written: a later run sees Drafts
+    in dee's drive and does not detach it again, so nothing under it may be left in ann's drive."""
+    await inactive_owners_world(box, keep=True, active=True)
+    connector = await box.connector()
+    await box.sync(connector)
+    box.api.set_status("u-dee", "inactive", keep_available=True)
+    await box.sync(connector)
+    move_across_owners(box.api, "fold-sub", "fold-board")
+    moved_event(box.api, "fold-sub", "u-ann")
+    processor = connector.data_entities_processor
+    real, state = processor.on_new_records, {"folder": False, "refused": False}
+
+    async def refuse_after_the_folder(batch: list[Any], *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        if state["folder"] and not state["refused"] and {r.external_record_id for r, _ in batch} & {"file-s1", "fold-deep"}:
+            state["refused"] = True
+            raise RuntimeError("store unavailable")
+        await real(batch, *args, **kwargs)
+        state["folder"] = state["folder"] or any(
+            r.external_record_id == "fold-sub" and r.external_record_group_id == "u-dee" for r, _ in batch)
+
+    monkeypatch.setattr(processor, "on_new_records", refuse_after_the_folder)
+    await box.sync(connector)
+    assert state["refused"]
+    monkeypatch.setattr(processor, "on_new_records", real)
+    await box.sync(connector)
+
+    assert await box.extra(MOVERS, MOVED) == {}
+
+
+async def test_a_hidden_detach_cut_short_after_its_own_write_leaves_no_grant_that_run(
+    box: BoxWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """dee's content is hidden. Drafts moves into his Board (frank collaborates on a.txt in it), and the graph refuses
+    the first write of its children after Drafts itself is written. Box shows Drafts to nobody: its grants go before any
+    write, so at the end of that run nobody reads any of it, not only after the next run."""
+    await inactive_owners_world(box, keep=False)
+    box.api.collaborate("file-s1", "u-frank")
+    connector = await box.connector()
+    await box.sync(connector)
+    move_across_owners(box.api, "fold-sub", "fold-board")
+    moved_event(box.api, "fold-sub", "u-ann")
+    processor = connector.data_entities_processor
+    real, state = processor.on_new_records, {"folder": False, "refused": False}
+
+    async def refuse_after_the_folder(batch: list[Any], *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        if state["folder"] and not state["refused"] and {r.external_record_id for r, _ in batch} & {"file-s1", "fold-deep"}:
+            state["refused"] = True
+            raise RuntimeError("store unavailable")
+        await real(batch, *args, **kwargs)
+        state["folder"] = state["folder"] or any(
+            r.external_record_id == "fold-sub" and r.external_record_group_id == "u-dee" for r, _ in batch)
+
+    monkeypatch.setattr(processor, "on_new_records", refuse_after_the_folder)
+    await box.sync(connector)
+    assert state["refused"]
+    assert await box.extra(MOVERS, MOVED) == {}
+
+    monkeypatch.setattr(processor, "on_new_records", real)
+    await box.sync(connector)
+    assert await box.extra(MOVERS, MOVED) == {}
+
+
+async def test_a_folder_hidden_by_its_move_comes_back_whole_when_its_owner_returns(box: BoxWorld) -> None:
+    """Drafts is moved into hidden dee's Board, out of Q4, and its grants are taken. dee is made active again: cat reads
+    all of Drafts through Board, and frank reads a.txt again, each as the same record."""
+    await inactive_owners_world(box, keep=False)
+    box.api.collaborate("file-s1", "u-frank")
+    connector = await box.connector()
+    await box.sync(connector)
+    ids = await box.record_ids(["fold-sub", "file-s1", "fold-deep", "file-s2"])
+    move_across_owners(box.api, "fold-sub", "fold-board")
+    moved_event(box.api, "fold-sub", "u-ann")
+    await box.sync(connector)
+    assert await box.extra(MOVERS, MOVED) == {}
+    drafts = await box.backend.provider.get_record_by_external_id(box.connector_id, "fold-sub")
+    assert drafts is not None and drafts.parent_external_record_id is None
+
+    box.api.set_status("u-dee", "active")
+    user = box.api.users["u-dee"]
+    box.api.add_event("EDIT_USER", {"type": "user", "id": "u-dee", "login": user["login"], "name": user["name"]})
+    await box.sync(connector)
+    await box.sync(connector)
+
+    assert await box.record_ids(["fold-sub", "file-s1", "fold-deep", "file-s2"]) == ids
+    assert await box.differences(MOVERS, MOVED) == {}
+
+
+async def test_a_folder_moved_back_out_of_a_hidden_owners_folder_gives_a_childs_own_collaborator_back(
+    box: BoxWorld,
+) -> None:
+    """Drafts is moved into hidden dee's Board, and frank's grant on a.txt is taken with the rest. ann moves Drafts back
+    into Q4: in Box bob and erin read all of Drafts again, and frank a.txt."""
+    await inactive_owners_world(box, keep=False)
+    box.api.collaborate("file-s1", "u-frank")
+    connector = await box.connector()
+    await box.sync(connector)
+    move_across_owners(box.api, "fold-sub", "fold-board")
+    moved_event(box.api, "fold-sub", "u-ann")
+    await box.sync(connector)
+    assert await box.reads("frank", ["file-s1"]) == set()
+    move_across_owners(box.api, "fold-sub", "fold-q")
+    moved_event(box.api, "fold-sub", "u-ann")
+
+    await box.sync(connector)
+
+    assert await box.differences(MOVERS, MOVED) == {}
+
+
+@pytest.mark.parametrize("came,then", [("COPY", "a file is moved into it"), ("UPLOAD", "a share in it is taken away")], ids=["a copy", "handed over"])
+async def test_a_folder_that_comes_with_all_that_is_in_it_arrives_whole_whatever_is_read_first(box: BoxWorld, came: str, then: str) -> None:
+    """Whole is copied into ann's Team, which bob reads, or comes to the top of her files, handed over by an admin. cat has a share on a file in
+    it. Box logs one event for all of it. What may take access away is read before that, and stores Whole alone."""
+    await team(box, "bob", "cat")
+    api = box.api
+    api.collaborate("fold-t", "u-bob")
+    connector = await box.connector()
+    await box.sync(connector)
+    for folder, parent in (("whole", "fold-t" if came == "COPY" else "0"), ("w-in", "whole")):
+        api.add_folder(folder, folder, "u-ann", parent=parent)
+    api.add_file("w-1", "one.txt", "u-ann", parent="whole")
+    api.add_file("w-2", "two.txt", "u-ann", parent="w-in")
+    api.collaborate("w-1", "u-cat")
+    owner = {"type": "user", "id": "u-ann", "login": api.users["u-ann"]["login"]}
+    api.add_event(came, {"item_type": "folder", "item_id": "whole", "item_name": "whole", "owned_by": owner,
+                         "parent": {"type": "folder", "id": api.items["whole"]["parent"]}}, created_by=owner)
+    if then == "a file is moved into it":
+        api.items["doc"]["parent"] = "whole"
+        moved_event(api, "doc", "u-ann")
+    else:
+        collab_event(box, "COLLABORATION_REMOVE", "w-2", user="u-bob")
+
+    await box.sync(connector)
+
+    assert await box.differences(["ann", "bob", "cat"], [*TREE, "whole", "w-in", "w-1", "w-2"]) == {}

@@ -23,6 +23,7 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
     SharePointSubscriptionManager,
     SiteMetadata,
 )
+from app.connectors.sources.microsoft.sharepoint_online.draft_visibility import CURRENT
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
 )
@@ -260,6 +261,8 @@ class TestGetSignedUrl:
     async def test_get_signed_url_success(self):
         connector = _make_connector()
         connector._reinitialize_credential_if_needed = AsyncMock()
+        # The library shows readers the current version (draft_visibility).
+        connector._shown_file_version = AsyncMock(return_value=CURRENT)
         connector.msgraph_client = MagicMock()
         connector.msgraph_client.get_signed_url = AsyncMock(return_value="https://signed.url/file")
 
@@ -291,6 +294,8 @@ class TestGetSignedUrl:
     async def test_get_signed_url_raises_on_error(self):
         connector = _make_connector()
         connector._reinitialize_credential_if_needed = AsyncMock()
+        # The library shows readers the current version (draft_visibility).
+        connector._shown_file_version = AsyncMock(return_value=CURRENT)
         connector.msgraph_client = MagicMock()
         connector.msgraph_client.get_signed_url = AsyncMock(side_effect=Exception("token expired"))
 
@@ -303,6 +308,8 @@ class TestGetSignedUrl:
     async def test_get_signed_url_expired_token_is_not_reported_as_deleted(self):
         connector = _make_connector()
         connector._reinitialize_credential_if_needed = AsyncMock()
+        # The library shows readers the current version (draft_visibility).
+        connector._shown_file_version = AsyncMock(return_value=CURRENT)
         connector.msgraph_client = MagicMock()
 
         class _ODataError(Exception):
@@ -733,6 +740,8 @@ class TestCheckAndFetchUpdatedPageRecord:
         updated_page = _make_page_record()
         connector._create_page_record = AsyncMock(return_value=updated_page)
         connector._get_page_permissions = AsyncMock(return_value=[])
+        # The library shows readers the current version (draft_visibility).
+        connector._shown_page_version = AsyncMock(return_value=(CURRENT, None))
 
         record = _make_page_record(external_revision_id="etag-page-1")
         result = await connector._check_and_fetch_updated_page_record(record)

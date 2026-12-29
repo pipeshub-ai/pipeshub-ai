@@ -12,9 +12,11 @@ from box_behaviour_fakes import (
     FakeBoxApi,
     FakeBoxRecordsDb,
     FakeCheckpointStore,
+    ends_partial,
 )
 
 from app.config.constants.arangodb import AppStatus
+from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_runner import run_sync_task
 
 if TYPE_CHECKING:
@@ -89,10 +91,28 @@ def runner_graph(db: FakeBoxRecordsDb) -> AsyncMock:
         gone = [e for e, r in db.records.items() if r.id not in seen and e not in db.unlinked]
         for external_id in gone:
             db.unlink(external_id)
+        # A group node the run did not see loses its member edges, and with them what its members read through it.
+        seen_groups = by_collection.get("groups", set())
+        for group_id, group in db.user_groups.items():
+            if group.id not in seen_groups:
+                db.group_members[group_id] = []
+        # So does a drive (a record group): the grant of the account it belongs to goes, and with it all that account
+        # reads through its drive.
+        seen_drives = by_collection.get("recordGroups", set())
+        for group_id, group in db.record_groups.items():
+            if group.id not in seen_drives:
+                db.record_group_permissions[group_id] = []
         return len(gone), True
 
     graph.unlink_nodes_missed_by_full_sync = AsyncMock(side_effect=unlink)
     return graph
+
+
+def stored_outcome(graph: AsyncMock) -> str:
+    """How the platform stored the end of the run it wrote to ``graph`` (``runner_graph``)."""
+    key = ConnectorStateKeys.LAST_SYNC_OUTCOME
+    [outcome] = [c.args[2][key] for c in graph.update_node.await_args_list if key in c.args[2]]
+    return outcome
 
 
 async def platform_full_sync(connector: BoxConnector, checkpoints: FakeCheckpointStore, db: FakeBoxRecordsDb) -> AsyncMock:
@@ -103,3 +123,11 @@ async def platform_full_sync(connector: BoxConnector, checkpoints: FakeCheckpoin
         connector, CONNECTOR_ID, graph, logging.getLogger("test.box.runner"), start_status=AppStatus.FULL_SYNCING.value
     )
     return graph
+
+
+async def platform_full_sync_ends(
+    connector: BoxConnector, checkpoints: FakeCheckpointStore, db: FakeBoxRecordsDb, *, partial: bool = False,
+) -> AsyncMock:
+    """``platform_full_sync``, and how it ends: it read all of Box, or (``partial``) it says that it could not."""
+    with ends_partial(connector, partial):
+        return await platform_full_sync(connector, checkpoints, db)

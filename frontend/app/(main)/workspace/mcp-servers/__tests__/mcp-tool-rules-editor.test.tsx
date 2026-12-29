@@ -1,9 +1,12 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 import type { McpRuleTool } from '../tool-rules';
+import type { McpToolRuleCaps } from '../tool-rule-caps';
+import type { McpToolRule } from '../types';
 import { refusal } from '../../__tests__/refusal';
 
 const api = vi.hoisted(() => ({
@@ -165,5 +168,156 @@ describe('the tool rules editor', () => {
 
     expect(await screen.findByRole('radiogroup', { name: 'archive_issue' })).toBeTruthy();
     expect(screen.getByTestId('tool-group-notOffered')).toBeTruthy();
+  });
+});
+
+describe('the tool rules editor under rules a person can only tighten', () => {
+  const describeCap = (rule: McpToolRule) => `Set for everyone: ${rule}`;
+
+  function caps(rules: Record<string, McpToolRule>, more: Partial<McpToolRuleCaps> = {}): McpToolRuleCaps {
+    return { loading: false, error: null, rules, describe: describeCap, ...more };
+  }
+
+  function CappedHarness({ capped, onSaved }: { capped: McpToolRuleCaps; onSaved: () => void }) {
+    const editor = useToolRulesEditor('inst-1', TOOLS, true, { caps: capped });
+    return (
+      <>
+        <McpToolRulesList editor={editor} />
+        <button type="button" onClick={() => void editor.save().then((ok) => ok && onSaved())}>
+          Save
+        </button>
+      </>
+    );
+  }
+
+  function openCapped(capped: McpToolRuleCaps) {
+    const onSaved = vi.fn();
+    renderInTheme(<CappedHarness capped={capped} onSaved={onSaved} />);
+    return onSaved;
+  }
+
+  function disabled(name: string, label: string): boolean {
+    return ruleRow(name).getByRole('radio', { name: label }).getAttribute('aria-disabled') === 'true';
+  }
+
+  it('shows the stricter rule, says why, and turns off the looser choices', async () => {
+    api.getMyToolRules.mockResolvedValue({ tools: { search: 'allow' } });
+    const onSaved = openCapped(caps({ create_issue: 'block', search: 'ask' }, { note: 'Some rules are set for everyone.' }));
+
+    await screen.findByRole('radiogroup', { name: 'create_issue' });
+    expect(chosen('create_issue')).toBe('Deny');
+    expect(chosen('search')).toBe('Allow on approval');
+    expect(disabled('create_issue', 'Pre-approved')).toBe(true);
+    expect(disabled('create_issue', 'Allow on approval')).toBe(true);
+    expect(disabled('create_issue', 'Deny')).toBe(false);
+    expect(disabled('search', 'Pre-approved')).toBe(true);
+    expect(disabled('search', 'Deny')).toBe(false);
+    expect(screen.getByText('Set for everyone: block')).toBeTruthy();
+    expect(screen.getByText('Some rules are set for everyone.')).toBeTruthy();
+    // The caption is what a screen reader reads for the row's choices.
+    const describedBy = screen.getByRole('radiogroup', { name: 'create_issue' }).getAttribute('aria-describedby');
+    expect(document.getElementById(describedBy ?? '')?.textContent).toBe('Set for everyone: block');
+    // A tool without a cap is as before.
+    expect(disabled('delete_issue', 'Pre-approved')).toBe(false);
+    expect(screen.getByRole('radiogroup', { name: 'delete_issue' }).hasAttribute('aria-describedby')).toBe(false);
+
+    // A looser choice is not taken.
+    fireEvent.click(ruleRow('create_issue').getByRole('radio', { name: 'Pre-approved' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(api.updateMyToolRules).toHaveBeenCalledWith('inst-1', expect.objectContaining({ tools: { search: 'allow' } }));
+  });
+
+  it('shows an Allow set for everyone with every choice still open', async () => {
+    openCapped(caps({ delete_issue: 'allow' }));
+
+    await screen.findByRole('radiogroup', { name: 'delete_issue' });
+    expect(chosen('delete_issue')).toBe('Pre-approved');
+    expect(screen.getByText('Set for everyone: allow')).toBeTruthy();
+    for (const label of ['Pre-approved', 'Allow on approval', 'Deny']) expect(disabled('delete_issue', label)).toBe(false);
+  });
+
+  it("lists a capped tool the server doesn't offer now", async () => {
+    openCapped(caps({ archive_issue: 'ask' }));
+    expect(await screen.findByRole('radiogroup', { name: 'archive_issue' })).toBeTruthy();
+  });
+
+  it('keeps a stricter rule the person set under an Allow, though it equals where the tool starts', async () => {
+    api.getMyToolRules.mockResolvedValue({ tools: { create_issue: 'ask' } });
+    const onSaved = openCapped(caps({ create_issue: 'allow' }));
+
+    await screen.findByRole('radiogroup', { name: 'create_issue' });
+    expect(chosen('create_issue')).toBe('Allow on approval');
+    fireEvent.click(ruleRow('search').getByRole('radio', { name: 'Deny' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(api.updateMyToolRules).toHaveBeenCalledWith('inst-1', expect.objectContaining({ tools: { create_issue: 'ask', search: 'block' } }));
+  });
+
+  it("keeps the person's own Deny where the cap is a Deny too, though it equals where the tool starts", async () => {
+    api.getMyToolRules.mockResolvedValue({ tools: { delete_issue: 'block' } });
+    const onSaved = openCapped(caps({ delete_issue: 'block' }));
+
+    await screen.findByRole('radiogroup', { name: 'delete_issue' });
+    fireEvent.click(ruleRow('search').getByRole('radio', { name: 'Deny' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(api.updateMyToolRules).toHaveBeenCalledWith('inst-1', expect.objectContaining({ tools: { delete_issue: 'block', search: 'block' } }));
+  });
+
+  it('refuses to save while the caps load or after they failed, and saves once they are known', async () => {
+    api.getMyToolRules.mockResolvedValue({ tools: { create_issue: 'ask' } });
+    const onSaved = vi.fn();
+    const loading = caps({}, { loading: true });
+    const failed = caps({}, { error: "Couldn't load the rules set for everyone." });
+    const known = caps({ create_issue: 'allow' });
+    const view = renderInTheme(<CappedHarness capped={loading} onSaved={onSaved} />);
+    await waitFor(() => expect(api.getMyToolRules).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    // The person is told why nothing was saved.
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenLastCalledWith("Couldn't save the tool approvals", {
+        description: 'The rules for these tools are still loading. Try again in a moment.',
+      })
+    );
+    view.rerender(
+      <Theme>
+        <CappedHarness capped={failed} onSaved={onSaved} />
+      </Theme>
+    );
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenLastCalledWith("Couldn't save the tool approvals", {
+        description: "Couldn't load the rules set for everyone.",
+      })
+    );
+    expect(api.updateMyToolRules).not.toHaveBeenCalled();
+
+    view.rerender(
+      <Theme>
+        <CappedHarness capped={known} onSaved={onSaved} />
+      </Theme>
+    );
+    await screen.findByRole('radiogroup', { name: 'create_issue' });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    // The person's Ask under the Allow survives, which a save made without the caps would have dropped.
+    expect(api.updateMyToolRules).toHaveBeenCalledTimes(1);
+    expect(api.updateMyToolRules).toHaveBeenCalledWith('inst-1', expect.objectContaining({ tools: { create_issue: 'ask' } }));
+  });
+
+  it('shows no rules to edit while the caps load, or when they fail', async () => {
+    openCapped(caps({}, { loading: true }));
+    expect(await screen.findByText('Loading…')).toBeTruthy();
+    expect(screen.queryByRole('radiogroup')).toBeNull();
+    cleanup();
+
+    openCapped(caps({}, { error: "Couldn't load the rules set for everyone." }));
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't load the rules set for everyone.");
+    expect(screen.queryByRole('radiogroup')).toBeNull();
   });
 });

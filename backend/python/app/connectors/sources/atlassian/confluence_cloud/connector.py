@@ -214,7 +214,7 @@ from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import log_skipped_failure, log_skipped_part
+from app.utils.error_class import error_text, log_skipped_failure, log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.url_redaction import redact_urls_in_text
 
@@ -1648,7 +1648,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     if email and user_data.get("accountId"):
                         self._listed_accounts[email.lower()].add(user_data["accountId"])
                     if not email:
-                        self.logger.warning(f"Skipping user creation with name : {user_data.get('displayName')}, Reason: No email found for the user")
+                        self.logger.warning(f"Skipping user {user_data.get('accountId')}: it has no email")
                         total_skipped += 1
                         continue
 
@@ -1861,7 +1861,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     if "rate limit" in error_msg.lower() or "429" in error_msg:
                         raise
                     else:
-                        self.logger.debug(f"Failed to link platform user {email} via Jira: {e}")
+                        self.logger.debug(f"Failed to link a platform user via Jira: {error_text(e)}")
                         failed_count += 1
                         return None
 
@@ -1939,13 +1939,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             )
                         except Exception as migrate_err:
                             self.logger.warning(
-                                "Failed to migrate pseudo-group permissions for %s: %s",
-                                email,
+                                "Failed to migrate pseudo-group permissions for user %s: %s",
+                                account_id,
                                 migrate_err,
                             )
                         
                         linked_count += 1
-                        self.logger.debug(f"Linked platform user {email} via Jira (accountId={account_id})")
+                        self.logger.debug(f"Linked a platform user via Jira (accountId={account_id})")
                 
                 except Exception as save_err:
                     log_skipped_part(self.logger, save_err, f"Failed to save batch of linked users: {save_err}")
@@ -2043,7 +2043,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 except Exception as e:
                     # Log error but continue with other users
                     self.logger.warning(
-                        f"Failed to migrate pseudo-group permissions for user {user.email}: {e}",
+                        f"Failed to migrate pseudo-group permissions for user {user.source_user_id}: {e}",
                         exc_info=True
                     )
 

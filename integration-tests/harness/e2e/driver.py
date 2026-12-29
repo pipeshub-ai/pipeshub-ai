@@ -38,6 +38,8 @@ WEB_CLIENT = {"client-name": "pipeshub-ai"}
 LEAVE = "leave"
 # How Node refuses to regenerate a reply that ran an action (started-actions.ts).
 RAN_ACTION = "This reply ran an action."
+# How long a run that asked for an approval may work on before it suspends for the answer.
+SUSPEND_LIMIT_S = 300
 # A webhook's credential headers (schedule-routes.ts TRIGGER_*_HEADER).
 TOKEN_HEADER = "x-pipeshub-trigger-token"
 SIGNATURE_HEADER, TIMESTAMP_HEADER = "x-pipeshub-signature", "x-pipeshub-timestamp"
@@ -184,8 +186,8 @@ class Driver:
         stream = self.stack.api.stream("POST", self.paths.regenerate(str(first.session_id), message_id), body,
                                        headers={"x-request-id": record.request_id, **WEB_CLIENT},
                                        stop=self._stop(drop_on_content=False))
-        if stream.status == 400 and RAN_ACTION in (stream.error or ""):
-            first.refused = stream.error
+        first.refused = _refusal(stream)
+        if first.refused is not None:
             return first
         self._follow(record, stream)
         return record
@@ -212,6 +214,9 @@ class Driver:
         for _ in range(8):
             last = record.frames[-1] if record.frames else None
             if last is None or last.type in TERMINAL:
+                return
+            if stream.overdue:
+                record.notes.append(f"the turn did not end: {stream.error}")
                 return
             if record.run_id is None:
                 record.notes.append("the stream stopped before a terminal frame on a turn with no run to reattach to")
@@ -246,7 +251,7 @@ class Driver:
         if decision == LEAVE:
             return
         if decision == "expire":
-            self._expire(record)
+            self._expire(record, run_id)
             record.decisions.append("expire")
             return
         if decision not in DECISIONS:
@@ -260,11 +265,29 @@ class Driver:
                                   f"{interaction}/decision", body)
         record.decisions.append(verdict)
 
-    def _expire(self, record: TurnRecord) -> None:
+    def _expire(self, record: TurnRecord, run_id: str) -> None:
+        """The deadline of ``run_id``'s wait for its approval passes, and with it every run of the conversation due at
+        that moment: a firing's whole tree keeps its schedule's one deadline (AP-1), a chat's parents are due after
+        the run they wait on (WAITCHILD).
+
+        A run that still works is waited for, since suspending sets the wait's own deadline: an engine holds its call
+        open for two minutes first (harness_core/interactions/hold.py)."""
+        conversation = {"sessionId": record.session_id}
+        due: list[Any] = []
+
+        def waiting() -> bool:
+            # EJSON: a deadline MongoDB computed is a 64-bit integer, which plain JSON would write as two halves.
+            runs = json.loads(self.stack.mongo(
+                f"print(EJSON.stringify(d.agentRuns.find({json.dumps(conversation)}, "
+                "{_id: 0, runId: 1, status: 1, absoluteDeadlineAt: 1}).toArray()))"))
+            due[:] = [r["absoluteDeadlineAt"] for r in runs if (r["runId"], r["status"]) == (run_id, "waiting_approval")]
+            return bool(due)
+
+        wait_until(waiting, timeout=SUSPEND_LIMIT_S, what=f"run {run_id} to wait for its approval", every=2)
+        # Milliseconds as a number, as Node stores them: its sweeper passes over any other type (isNotAfterNow).
+        passed = {"$set": {"absoluteDeadlineAt": int(time.time() * 1000) - 1000}}
         self.stack.mongo(
-            f"d.agentRuns.updateOne({{runId: {json.dumps(record.run_id)}}}, "
-            f"{{$set: {{absoluteDeadlineAt: new Date(Date.now() - 1000)}}}})"
-        )
+            f"d.agentRuns.updateMany({json.dumps({**conversation, 'absoluteDeadlineAt': due[0]})}, {json.dumps(passed)})")
 
     def _legacy_rest(self, record: TurnRecord) -> None:
         """A legacy turn whose stream the client dropped: what the saved conversation shows once it settles."""
@@ -327,6 +350,15 @@ class Driver:
                                        stop=self._stop(drop_on_content=False))
         self._follow(record, stream)
         return record
+
+
+def _refusal(stream: Stream) -> str | None:
+    """Node's refusal to regenerate a reply that ran an action: an HTTP 400 where the run is admitted before the
+    stream opens, the stream's last frame on today's loop, whose stream is open by then (es_controller.ts)."""
+    said = stream.error if stream.status == 400 else None
+    if said is None and stream.frames and stream.frames[-1].type == "RUN_ERROR":
+        said = str(stream.frames[-1].data.get("message"))
+    return said if RAN_ACTION in (said or "") else None
 
 
 def webhook_headers(created: Json, body: Json, now: float | None = None) -> dict[str, str]:

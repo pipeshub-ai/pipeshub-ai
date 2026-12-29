@@ -36,6 +36,7 @@ from app.connectors.services.late_write_sweep import (
     LateWriteSweepIntentError,
     record_pending_late_write_sweep,
 )
+from app.connectors.services.owed_files import save_then_send
 from app.connectors.services.storage_release import (
     StorageReleaseIntentError,
     record_pending_storage_release,
@@ -939,8 +940,7 @@ class KnowledgeBaseService:
                     return {"success": False, "code": 409, "reason": REPLACED_KB_EXISTS_REASON}
 
             requester_key = user.get('id') or user.get('_key')
-            user_name = user.get('fullName') or f"{user.get('firstName', '')} {user.get('lastName', '')}".strip() or 'Unknown'
-            self.logger.info(f"✅ Found user: {user_name} (key: {requester_key})")
+            self.logger.info(f"✅ Found user (key: {requester_key})")
 
             created_by = user_id
             owner_key = requester_key
@@ -1657,10 +1657,10 @@ class KnowledgeBaseService:
         org_id: Optional[str] = None,
         record_ids: Optional[List[str]] = None,
     ) -> Optional[Dict]:
-        """Publish the removal of the uploaded files a delete will take, before the delete.
+        """Save and publish the removal of the uploaded files a delete will take, before the delete.
 
-        After the graph delete nothing points at these files, so a lost event
-        would strand them for good. The consumer purges only files no record
+        After the graph delete nothing points at these files, so they are saved
+        as owed first (``owed_files``). The consumer purges only files no record
         lists any more, and retries while the records are still there. With
         ``record_ids``, only those records and what they contain count; without
         it, the whole knowledge base. Returns the 503 to send back when the
@@ -1682,22 +1682,32 @@ class KnowledgeBaseService:
                 "code": 503,
                 "reason": "We couldn't list these files, so nothing was deleted. Please try again.",
             }
-        for event in build_stored_document_cleanup_events(
-            org_id=org_id, document_ids=files, connector_id=kb_id
+        if not await self._save_and_send(
+            build_stored_document_cleanup_events(org_id=org_id, document_ids=files, connector_id=kb_id), kb_id,
         ):
-            try:
-                await self._publish_with_retry(event, kb_id)
-            except Exception as e:
-                log_cleanup_publish_failure(self.logger, event, f"KB {kb_id}", e)
-                return {
-                    "success": False,
-                    "code": 503,
-                    "reason": (
-                        "We couldn't schedule the removal of these files, so nothing was "
-                        "deleted. Please try again."
-                    ),
-                }
+            return {
+                "success": False,
+                "code": 503,
+                "reason": (
+                    "We couldn't schedule the removal of these files, so nothing was "
+                    "deleted. Please try again."
+                ),
+            }
         return None
+
+    async def _save_and_send(self, events: list[dict], kb_id: str) -> bool:
+        """``save_then_send`` for stored files. False, once logged, when that failed: nothing may be deleted then."""
+        try:
+            await save_then_send(
+                self.config_service, events, lambda event: self._publish_with_retry(event, kb_id), self.logger,
+            )
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "kb.file_removal_not_scheduled", e, include_error_text=False, connector_id=kb_id,
+                files=sum(len(event["payload"]["documentIds"]) for event in events),
+            )
+            return False
+        return True
 
     async def abandon_uploads(
         self, kb_id: str, user_id: str, org_id: str, document_ids: list[str]
@@ -1743,21 +1753,18 @@ class KnowledgeBaseService:
                 "Ignoring %d of %d abandoned upload id(s) for KB %s: gone, or not uploaded to it by the caller",
                 len(ids) - len(owned), len(ids), kb_id,
             )
-        for event in build_stored_document_cleanup_events(
+        events = build_stored_document_cleanup_events(
             org_id=org_id,
             document_ids=owned,
             connector_id=kb_id,
             reason=STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
-        ):
-            try:
-                await self._publish_with_retry(event, kb_id)
-            except Exception as e:
-                log_cleanup_publish_failure(self.logger, event, f"KB {kb_id}", e)
-                return {
-                    "success": False,
-                    "code": 503,
-                    "reason": "We couldn't schedule the removal of these files. Please try again.",
-                }
+        )
+        if not await self._save_and_send(events, kb_id):
+            return {
+                "success": False,
+                "code": 503,
+                "reason": "We couldn't schedule the removal of these files. Please try again.",
+            }
         return {"success": True, "code": 202, "count": len(owned)}
 
     async def _org_of_records(self, kb_id: str, record_ids: List[str]) -> str:

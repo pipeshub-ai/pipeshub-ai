@@ -65,7 +65,7 @@ DURATIONS = HERE / "pg_runtime_shard_durations.json"
 SELECT = ["-m", "integration and not stress"]
 
 # The `shard` list of the workflow's matrix is exactly 1..SHARDS (scripts/test_pg_runtime_shards.py checks).
-SHARDS = 15
+SHARDS = 16
 # The budget is derived, not chosen: a shard's job has JOB_LIMIT_MINUTES; SETUP_MINUTES go to set-up and the two collections (measured:
 # 4-5 min of set-up, a collection each for the shard and the assert_no_skips list), and the same cases took up to RUNNER_SPREAD times as long
 # on one runner as on another (python (17, 4): 17.9 and 31.1 min for 365 cases). So the tests may be predicted at
@@ -308,6 +308,13 @@ def _collect(args: list[str]) -> tuple[list[str], str]:
     return collect(args, cwd=PYTHON)
 
 
+def left_out(folder: list[str]) -> list[str]:
+    """The folder's cases without the integration marker: `SELECT` leaves them out, so no shard would run them."""
+    every, problem = _collect([SUITE, "-m", "not stress"])
+    chosen = set(folder)
+    return [problem] if problem else [f"no integration marker, so no shard runs it: {i}" for i in every if i not in chosen]
+
+
 def collected_problems() -> list[str]:
     """Collect the folder and each shard as the workflow runs them; every case must run in exactly one shard, within the budget."""
     from assert_no_skips import shard_problems
@@ -316,7 +323,7 @@ def collected_problems() -> list[str]:
     folder, problem = _collect([SUITE, *SELECT])
     if problem:
         return [problem]
-    found = problems(folder, load())
+    found = problems(folder, load()) + left_out(folder)
 
     def one(k: int) -> tuple[list[str], str]:
         return _collect([SUITE, *SELECT, "-p", "pg_runtime_shards", "--pg-shard", str(k)])

@@ -17,6 +17,7 @@ import { senderHistoryCheck } from '../../../../../../src/modules/enterprise_sea
 import { configureHeldSources, sourcesGivenBy, viewerOf } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend } from '../../../controller/chat-test-harness';
+import { answersWithoutLabels } from '../../../helpers/unlabelled-store';
 
 /**
  * Another person's answer that comes after one hidden from the reader. Its run may have been given the hidden answer, so
@@ -62,6 +63,8 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
     let rows: Row[];
     let opens: Record<string, string[]>;
     let deleted: string[];
+    /** The deleted records whose removal is through. */
+    let removed: string[];
     let silent: string[];
 
     const add = (messageType: string, over: Fields = {}): void => {
@@ -122,6 +125,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
       project = undefined;
       agent = {};
       deleted = [];
+      removed = [];
       silent = [];
       opens = { [DANA]: [OPEN, CLOSED], [CAROL]: [OPEN] };
       accessCheckBreakers.reset();
@@ -161,7 +165,8 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
           return (q.order === 'desc' ? upTo.reverse() : upTo).slice(0, q.limit ?? 999).map((dto) => ({ dto: structuredClone(dto) }));
         },
         listMessageLabels: async () => new Map(),
-        listRedactedRecordIds: async () => [],
+        listLabelledAnswers: answersWithoutLabels,
+        listRedactedRecordIds: async (_org: string, ids: string[]) => ids.filter((id) => removed.includes(id)),
         sourcesReadOf: async () => new Map(),
       } as never);
     });
@@ -570,6 +575,75 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
           return answers(CAROL);
         });
         expect(limited).to.deep.equal(['no_access', 'no_access']);
+      });
+    });
+
+    describe('after an answer a deleted source emptied', () => {
+      const emptiedTurn = (over: Fields = {}): void => {
+        deleted = removed = [CLOSED];
+        const { citationId, citationData } = cite(CLOSED);
+        const citation = { citationId, citationData: { ...citationData, metadata: { ...citationData.metadata, recordDeleted: true } } };
+        closedTurn({ content: '', sourceRemoved: true, citations: [citation], ...over });
+      };
+      const olderText = { ...list(OPEN), readCut: true, olderText: true };
+
+      it('one that could not be confirmed stays unconfirmed, and no later list is a way past it', async () => {
+        emptiedTurn();
+        ask();
+        // Made with a memory, and nothing here can say whether its reader may see that.
+        say([], list(), { label: { complete: true, sources: [], memories: ['m1'] }, sourcesRead: list() });
+        ask();
+        say([OPEN], list());
+        const [emptied, middle, later] = await answers(CAROL);
+        expect([emptied, middle], 'an emptied one is not hidden itself').to.deep.equal(['open', 'access_check_unavailable']);
+        expect(later).to.not.equal('open');
+        expect(await last()).to.not.equal('open');
+      });
+
+      it("the asker's own that was given older text, with a token limited to some sources, goes with one of someone else before it", async () => {
+        const limited = (): Promise<string[]> =>
+          runWithRequestContext({ rootId: 'r' }, () => {
+            setContextIdentity({ userId: CAROL, orgId: ORG });
+            setContextKnowledgeLimit({ apps: ['app-1'], recordGroups: [], records: [] });
+            return answers(CAROL);
+          });
+        const own = { requestedBy: CAROL, senderId: CAROL };
+        const later = (): void => {
+          ask();
+          say([OPEN], olderText);
+          ask({ authorUserId: CAROL, senderId: CAROL });
+          say([OPEN], olderText, own);
+        };
+        ask();
+        say([OPEN], list());
+        later();
+        expect((await limited()).at(-1), 'nothing emptied').to.equal('open');
+        rows = [];
+        emptiedTurn();
+        later();
+        const [emptied, , itsAskers] = await limited();
+        expect(emptied, 'an emptied one is not hidden itself').to.equal('open');
+        expect(itsAskers, 'limited').to.not.equal('open');
+        expect((await answers(CAROL)).at(-1), 'not limited').to.equal('open');
+      });
+
+      it("in a copy, its owner's own that names nothing goes with a listed one of someone else before it", async () => {
+        owner = CAROL;
+        const copied = (said: string): Fields => ({ requestedBy: undefined, copied: true, metadata: { partAuthorId: said } });
+        const turns = (): void => {
+          ask(copied(DANA));
+          add('bot_response', { ...copied(DANA), sourcesRead: list(OPEN) });
+          ask(copied(CAROL));
+          add('bot_response', copied(CAROL));
+        };
+        turns();
+        expect(await answers(CAROL), 'nothing emptied').to.deep.equal(['open', 'open']);
+        rows = [];
+        emptiedTurn(copied(CAROL));
+        turns();
+        const [emptied, theirs, own] = await answers(CAROL);
+        expect(emptied, 'an emptied one is not hidden itself').to.equal('open');
+        expect([theirs, own]).to.not.include('open');
       });
     });
 

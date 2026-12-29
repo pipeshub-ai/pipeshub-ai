@@ -232,6 +232,8 @@ out="$(LOCAL_PLANE=1 bash "$RB/rollback.sh" --dry-run 0.6.0 2>&1)"
 check "warns when the target is older than this sandbox plane" "$out" "0.6.0 is older than the release that put the sandbox"
 check "says code execution stops and the app keeps working" "$out" "the app, chat and search keep"
 check "says how to keep code execution" "$out" "git checkout v0.6.0 -- deployment/docker-compose"
+out="$(LOCAL_PLANE=1 bash "$RB/rollback.sh" --dry-run 0.6.0-slim 2>&1)"
+check "a slim image comes from the same release tag" "$out" "git checkout v0.6.0 -- deployment/docker-compose"
 out="$(LOCAL_PLANE= bash "$RB/rollback.sh" --dry-run 0.6.0 2>&1)"
 check "an image with no label is older" "$out" "0.6.0 is older than the release"
 out="$(REGISTRY_CONFIG='{"config":{"Labels":{"'"$plane_label"'": "2"}}}' bash "$RB/rollback.sh" --dry-run 0.6.0 2>&1)"
@@ -448,7 +450,7 @@ if bash -n "$SMOKE" 2>/dev/null; then pass "published_hub_smoke.sh parses"; else
 ROOT_INSTALLER="$COMPOSE_DIR/../../install.sh"
 STAGE_FN="$(sed -n '/^stage_install_downloads() {/,/^}/p' "$SMOKE")"
 stage() { bash -c "$STAGE_FN; stage_install_downloads '$ROOT_INSTALLER' '$1' '$2' '$3'" 2>&1; }
-listed() { bash -c "$(sed -n '/^compose_download_files() {/,/^}/p' "$ROOT_INSTALLER"); compose_download_files '$1'"; }
+listed() { bash -c "$(sed -n '/^compose_download_files() {/,/^}/p;/^store_override_files() {/,/^}/p' "$ROOT_INSTALLER"); { compose_download_files '$1'; store_override_files '$COMPOSE_DIR/install.sh'; } | sort"; }
 
 STAGE_WORK="$(mktemp -d)"
 if [[ -n "$STAGE_FN" ]] && stage "$COMPOSE_DIR" "$COMPOSE_DIR/docker-compose.yml" "$STAGE_WORK" >/dev/null; then

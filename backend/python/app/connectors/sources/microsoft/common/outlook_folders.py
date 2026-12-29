@@ -34,6 +34,7 @@ from app.connectors.core.registry.filters import SyncFilterKey
 from app.connectors.core.sync.run_context import note_unread_parts, unread_parts
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.connectors.sources.microsoft.common.outlook_constants import (
+    SHARED_MAILBOX_PREFIX,
     OutlookDefaults,
     OutlookSyncConfig,
     OutlookSyncPointKeys,
@@ -49,7 +50,12 @@ from app.services.notification.types import NotificationSeverity, NotificationTy
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.client.microsoft.send_safe_middleware import ONE_MAILBOX
 from app.sources.client.resilience import ResiliencePolicy
-from app.utils.error_class import classify_error, log_failure, log_skipped_part
+from app.utils.error_class import (
+    classify_error,
+    failure_reason,
+    log_failure,
+    log_skipped_part,
+)
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import datetime_to_epoch_ms
 
@@ -518,6 +524,12 @@ async def close_graph_client(client: MSGraphClient | None, logger: Logger) -> No
         logger.debug(f"Closing a Graph client failed: {e}")
 
 
+def mailbox_log_id(user: AppUser) -> str:
+    """The mailbox's source user id for a log line; a shared mailbox's holds its address, so it is not named."""
+    source_id = user.source_user_id or ""
+    return "(shared mailbox)" if source_id.startswith(SHARED_MAILBOX_PREFIX) else source_id
+
+
 class OutlookFolderInventoryMixin:
     """Removes folders and mail deleted in Outlook, and mail a full folder read did not see.
     Needs ``email_delta_sync_point``, ``sync_filters``, ``data_entities_processor``,
@@ -604,7 +616,7 @@ class OutlookFolderInventoryMixin:
         holds the folders that may still exist, the stored ones keep their stored subtree.
         """
         if not self._folder_listing_complete:
-            self.logger.warning(f"The folder listing of {user.email} was not complete; no folder is removed this run")
+            self.logger.warning(f"The folder listing of user {mailbox_log_id(user)} was not complete; no folder is removed this run")
             self._full_sync_incomplete = True
             return
         key = generate_record_sync_point_key(
@@ -624,7 +636,7 @@ class OutlookFolderInventoryMixin:
                 candidates = await self._folders_listed_before_upgrade(user, listed or [])
             except Exception as e:
                 # The inventory is not saved, so the next run looks again.
-                self.logger.warning(f"Could not check {user.email} for folders synced before the upgrade: {e}")
+                self.logger.warning(f"Could not check user {mailbox_log_id(user)} for folders synced before the upgrade: {failure_reason(e)}")
                 return
             for folder_id in candidates - current_folder_ids:
                 if await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, folder_id):
@@ -639,11 +651,11 @@ class OutlookFolderInventoryMixin:
                     if await self._keep_stored_folder_tree(fid)
                 }
             except Exception as e:
-                self.logger.warning(f"Could not keep the stored folders Graph did not return for {user.source_user_id}: {e}")
+                self.logger.warning(f"Could not keep the stored folders Graph did not return for {mailbox_log_id(user)}: {failure_reason(e)}")
                 kept = set(self._folders_maybe_present)
         if kept:
             # Their mail was not read this run, so a full sync did not see it.
-            self.logger.warning(f"Keeping folders {sorted(kept)} of {user.email}: Graph did not return them this run")
+            self.logger.warning(f"Keeping folders {sorted(kept)} of user {mailbox_log_id(user)}: Graph did not return them this run")
             self._full_sync_incomplete = True
         failed: set[str] = set()
         for folder_id in gone:

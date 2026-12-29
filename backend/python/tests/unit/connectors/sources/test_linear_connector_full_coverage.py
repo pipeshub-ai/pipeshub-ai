@@ -31,6 +31,7 @@ from app.connectors.sources.linear.connector import (
     LinearConnector,
     file_record_id,
 )
+from app.connectors.sources.linear.discussion import with_stamp
 from app.models.blocks import (
     BlockComment,
     BlockGroup,
@@ -562,6 +563,7 @@ class TestProjectToRecords:
             connector_name=Connectors.LINEAR, connector_id=connector.connector_id,
             external_record_group_id="team-1", record_group_type=RecordGroupType.PROJECT,
             source_updated_at=same if stored_updated_at == "same" else stored_updated_at,
+            external_revision_id=with_stamp(str(same), project),
         )
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(
             side_effect=lambda connector_id, external_record_id: existing if external_record_id == "proj-1" else None)

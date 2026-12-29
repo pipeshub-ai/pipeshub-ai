@@ -57,6 +57,16 @@ class TestMessageType:
         assert broker_events.stream_entry_ms(b"1700000000123-0") == 1700000000123
         assert broker_events.stream_entry_ms("abc") is None
 
+    def test_a_planned_retry_wait_is_no_lag(self) -> None:
+        now = time.time()
+        published = (now - 900) * 1000
+        assert 5000 <= broker_events.lag_ms(published, now - 5) < 30_000  # due 5 s ago
+        assert broker_events.lag_ms(published, now + 60) == 0  # not due yet
+        assert broker_events.lag_ms(published, now - 5000) >= 900_000  # due before it was published: the later of the two
+        for malformed in (None, 0, "", "soon", "nan", float("inf"), {}, MagicMock(spec=object)):
+            assert broker_events.lag_ms(published, malformed) >= 900_000, malformed
+        assert broker_events.lag_ms(None, now - 5) is None
+
 
 class TestPublished:
     def _kafka(self, producer: MagicMock) -> KafkaMessagingProducer:

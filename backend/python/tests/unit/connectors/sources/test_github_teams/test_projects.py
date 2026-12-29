@@ -9,7 +9,7 @@ Covers:
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -214,6 +214,47 @@ class TestPermissionsWithoutCollaborators:
 
         assert sync._permissions_without_collaborators(repo, self._err(500)) is None
         assert sync._permissions_without_collaborators(repo, RuntimeError("API down")) is None
+
+
+class TestGrantOfAnEarlierVisibility:
+    """A repository whose readers cannot be listed keeps its stored grants, but not those it gave while it was public or
+    internal once GitHub says it no longer is."""
+
+    @pytest.mark.parametrize(("visibility", "status", "taken_back"), [
+        ("private", 403, {"readers_too": True}),    # an account that may only read it: refused on every sync
+        ("private", 502, {"readers_too": False}),   # the list may come back, but it is not open to everyone now
+        ("internal", 502, {"readers_too": False}),
+        ("public", 502, None),
+    ])
+    async def test_it_goes_as_soon_as_the_repository_has_another_one(
+        self, visibility: str, status: int, taken_back: dict[str, bool] | None,
+    ) -> None:
+        c = make_mock_connector()
+        c.users.org_member_emails = lambda: {"alice@corp.com"}
+        sync = ProjectsSync(c)
+        sync._sync_repo_members = AsyncMock(side_effect=CollaboratorsUnavailable("refused", status_code=status))
+        repo = make_repo(repo_id=7)
+        repo.visibility = visibility
+
+        assert await sync._repo_permissions("acme", "widgets", repo) is None  # skipped: nothing else is rewritten
+
+        remove = c.data_entities_processor.remove_open_access_from_record_group
+        assert remove.await_args_list == ([] if taken_back is None else [call(c.connector_id, "7", **taken_back)])
+        c.data_entities_processor.on_new_record_groups.assert_not_awaited()
+
+    async def test_an_internal_repository_with_no_member_known_keeps_its_grants(self) -> None:
+        """Nobody resolved this time: a failed user sync must not close it for everyone."""
+        c = make_mock_connector()
+        c.users.org_member_emails = set
+        sync = ProjectsSync(c)
+        sync._sync_repo_members = AsyncMock(side_effect=CollaboratorsUnavailable("refused", status_code=403))
+        repo = make_repo(repo_id=7)
+        repo.visibility = "internal"
+
+        assert await sync._repo_permissions("acme", "widgets", repo) is None
+
+        remove = c.data_entities_processor.remove_open_access_from_record_group
+        remove.assert_awaited_once_with(c.connector_id, "7", readers_too=False)
 
 
 class TestVisibilityPermissions:

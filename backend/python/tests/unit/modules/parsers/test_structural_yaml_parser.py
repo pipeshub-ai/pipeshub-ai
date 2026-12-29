@@ -2,6 +2,7 @@
 
 import re
 import time
+import tracemalloc
 
 import pytest
 
@@ -9,6 +10,8 @@ from app.models.blocks import BlockType, DataFormat, GroupSubType, GroupType
 from app.modules.parsers.yaml.structural_yaml_parser import (
     MAX_BLOCK_LINES,
     MAX_NAMED_SCOPES,
+    MAX_PATH_SEGMENT_CHARS,
+    MAX_PATH_SEGMENTS,
     MAX_SCOPE_LABEL_CHARS,
     StructuralYAMLParser,
 )
@@ -218,6 +221,66 @@ class TestScopeContextIsBounded:
         blocks = [b.data for b in result.container.blocks]
         assert f"{{{{ {condition} }}}}" in blocks[0]
         assert blocks[1].split("\n")[0] == f"# scope: {condition[:MAX_SCOPE_LABEL_CHARS - 3]}..."
+
+    def test_open_scopes_are_not_copied_into_every_document(self, parser) -> None:
+        opener = "{{ if " + "a" * MAX_SCOPE_LABEL_CHARS + " }}\n"
+        text = opener * MAX_NAMED_SCOPES + "\n---\n".join(["a"] * 5_000)
+        blocks = [b.data for b in parser.parse_text(text, "open.yaml", TemplateDialect.GO).container.blocks]
+        assert len(blocks) == 5_000
+        assert sum(map(len, blocks)) < 3 * len(text)
+        # The scopes are named while the allowance lasts; after that a block is its source alone.
+        assert blocks[1].startswith("# scope: if aaa")
+        assert blocks[-1] == "a"
+
+    def test_a_small_file_names_its_scope_in_every_document(self, parser) -> None:
+        text = "{{ if .Values.enabled }}\n" + "\n---\n".join(["a: 1"] * 100) + "\n{{ end }}\n"
+        blocks = [b.data for b in parser.parse_text(text, "small.yaml", TemplateDialect.GO).container.blocks]
+        assert len(blocks) == 100
+        assert all(b.startswith("# scope: if .Values.enabled\n") for b in blocks[1:])
+
+
+class TestPathIsBounded:
+
+    def test_lines_are_given_the_path_of_their_key_or_item(self, parser) -> None:
+        text = "a:\n  b:\n  - c: 1\n    d: 2\n\n  - e\n  f: 3\n- - g\n  - h: 4\n---\ni: 5"
+        paths = [line.path for line in parser._analyze(text, None)]
+        assert paths == [
+            "a", "a.b", "a.b[0]", "a.b[0].d", "a.b[0].d", "a.b[1]", "a.f", "a[0][0]", "a[0][1]", "", "i",
+        ]
+
+    def test_keys_past_the_limit_take_the_path_of_the_last_named_one(self, parser) -> None:
+        depth = MAX_PATH_SEGMENTS + 5
+        text = "\n".join([" " * i + f"k{i}:" for i in range(depth)] + ["", " after: 1"])
+        lines = parser._analyze(text, None)
+        deepest = ".".join(f"k{i}" for i in range(MAX_PATH_SEGMENTS))
+        assert [line.path for line in lines[MAX_PATH_SEGMENTS - 1:]] == [deepest] * 7 + ["k0.after"]
+
+    def test_a_long_key_is_shortened_in_the_path_only(self, parser) -> None:
+        key = "k" * (2 * MAX_PATH_SEGMENT_CHARS)
+        body = "".join(f"    key_{i}: {i}\n" for i in range(MAX_BLOCK_LINES))
+        container = parser.parse_text(f"top:\n  {key}:\n{body}", "long.yaml", None).container
+        path = f"top.{key[:MAX_PATH_SEGMENT_CHARS - 3]}..."
+        assert container.block_groups[-1].name == path
+        assert container.blocks[-1].data.split("\n")[0] == f"# {path}"
+        assert f"  {key}:" in _joined(container).split("\n")
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "a:\n  " + "k" * 20_000 + ":\n" + "\n" * 10_000,
+            "a:\n  " + "k" * 20_000 + ":\n" + "    x: 1\n" * 5_000,
+            "- " * 2_000 + "x\n" + "\n" * 10_000,
+            "".join(" " * n + "k" * 200 + ":\n" for n in range(32)) + (" " * 32 + "x: 1\n") * 10_000,
+        ],
+        ids=["blank-lines-under-a-long-key", "keys-under-a-long-key", "list-markers", "keys-under-many-keys"],
+    )
+    def test_lines_share_a_long_path(self, parser, text: str) -> None:
+        tracemalloc.start()
+        try:
+            parser.parse_text(text, "paths.yaml", None)
+            assert tracemalloc.get_traced_memory()[1] < 32 * 1024 * 1024
+        finally:
+            tracemalloc.stop()
 
 
 class TestTagsThatSpanLines:

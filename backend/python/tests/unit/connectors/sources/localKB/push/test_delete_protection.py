@@ -14,6 +14,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.sources.localKB.push.contract import PushRefusal
 from app.connectors.sources.localKB.push.service import KbPushService
 from app.services.graph_db.push_claim import PushClaim
+from tests.support.in_memory_config import InMemoryConfigService
 
 KB, ORG, KEY = "kb1", "org1", "rec-key"
 
@@ -63,6 +64,19 @@ async def test_a_failed_read_of_the_kb_is_not_taken_for_a_live_kb() -> None:
         await svc._undo_create_in_deleted_kb(KEY, KB, ORG, "doc-1")
 
     svc.graph.delete_nodes_and_edges.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_document_whose_cleanup_is_not_sent_stays_on_the_saved_list() -> None:
+    """The record no longer names it, so nothing else holds its id."""
+    svc = service({})
+    svc.kb_service.config_service = InMemoryConfigService()
+    svc.publish_event = AsyncMock(side_effect=ConnectionError("broker down"))
+
+    await svc._cleanup(ORG, KB, ["doc-1"])
+
+    (entry,) = svc.kb_service.config_service.values.values()
+    assert entry["payload"]["documentIds"] == ["doc-1"]
 
 
 def processor(kb: dict | None) -> DataSourceEntitiesProcessor:

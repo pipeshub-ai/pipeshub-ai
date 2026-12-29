@@ -125,6 +125,8 @@ class _Salesforce:
         self.connector.salesforce_instance_url = "https://acme.my.salesforce.com"
         self.connector._get_api_version = AsyncMock(return_value="59.0")
         self.connector._sync_accounts = AsyncMock(return_value=set())
+        # Everybody may see every field; test_salesforce_field_security.py has the rights.
+        self.connector._field_rights = AsyncMock(return_value=(frozenset(), frozenset()))
         for name in (
             "_reinitialize_token_if_needed", "_notify", "_sync_user_list", "_sync_roles", "_sync_user_groups",
             "_sync_contacts", "_sync_leads", "_sync_products", "_sync_sold_in_edges", "_sync_permissions_edges",
