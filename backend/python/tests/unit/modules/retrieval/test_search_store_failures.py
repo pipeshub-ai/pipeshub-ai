@@ -5,13 +5,17 @@ the provider's ``query_nearest_points`` (and the embedding model) is faked, so
 these show what a caller sees when the store times out under load.
 """
 
+import asyncio
 import logging
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import asyncpg
 import grpc
 import pytest
+from opensearchpy.exceptions import ConnectionError as OpenSearchConnectionError
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 import app.modules.retrieval.retrieval_service as mod
 from app.connectors.sources.custom_source import watch
@@ -28,9 +32,16 @@ from app.services.graph_db.interface.graph_db_provider import (
     AccessCheck,
     AccessibleContainers,
 )
+from app.services.vector_db import collection_registry, search_retry
+from app.services.vector_db.collection_manifest import CollectionManifestStore
+from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.filters import FilterTooLarge
-from app.services.vector_db.models import VectorDBCapabilities
+from app.services.vector_db.models import CollectionConfig, VectorDBCapabilities
+from app.services.vector_db.opensearch.errors import classify_opensearch_search_error
+from app.services.vector_db.pgvector.errors import classify_pg_search_error
 from app.services.vector_db.qdrant.errors import classify_qdrant_search_error
+from app.services.vector_db.redis.errors import classify_redis_search_error
+from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from tests.support.log_capture import logged_line
 
 pytestmark = pytest.mark.asyncio
@@ -616,3 +627,90 @@ async def test_the_model_readers_raise_when_the_real_settings_service_cannot_rea
     for read in (service.get_llm_instance, service.get_embedding_model_instance, service.get_current_embedding_model_name):
         with pytest.raises(ConfigStoreUnavailable):
             await read()
+
+
+# Before a search asks the store anything, the registry asks it whether the collection is there (kept for a minute).
+# These run the real registry in front of the real search, with a store that is down for both.
+
+
+async def _never(*_args: object, **_kwargs: object) -> None:
+    await asyncio.Event().wait()
+
+
+def _with_real_registry(svc: RetrievalService, store: Any, manifest: list | None = None) -> None:  # noqa: ANN401
+    kept = MagicMock(spec=CollectionManifestStore)
+    kept.list = AsyncMock(return_value=manifest or [])
+    kept.kept = MagicMock(return_value={})
+    svc.collection_registry = CollectionRegistry(
+        vector_db_service=store, strategy=SingleCollectionStrategy(),
+        collection_config_factory=lambda size: CollectionConfig(embedding_size=size),
+        manifest_store=kept, logger=MagicMock(),
+    )
+
+
+_REFUSED_CONNECTIONS = {
+    "qdrant": (classify_qdrant_search_error, lambda: _rpc_error(grpc.StatusCode.UNAVAILABLE)),
+    "redis": (classify_redis_search_error, lambda: RedisConnectionError("Connection refused")),
+    "opensearch": (classify_opensearch_search_error, lambda: OpenSearchConnectionError("N/A", "refused", Exception())),
+    "pgvector": (classify_pg_search_error, lambda: asyncpg.CannotConnectNowError("starting up")),
+}
+
+
+@pytest.mark.parametrize("store", list(_REFUSED_CONNECTIONS))
+async def test_a_store_that_is_down_at_the_first_check_is_said_to_be_down(service, mock_vector_db_service, store: str) -> None:
+    classify, error = _REFUSED_CONNECTIONS[store]
+    mock_vector_db_service.transient_search_error = MagicMock(side_effect=classify)
+    mock_vector_db_service.collection_exists = AsyncMock(side_effect=lambda *_: (_ for _ in ()).throw(error()))
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=lambda **_: (_ for _ in ()).throw(error()))
+    _with_real_registry(service, mock_vector_db_service)
+
+    result = await _search(service)
+
+    assert (result["status"], result["message"]) == (Status.SEARCH_INDEX_UNAVAILABLE.value, SEARCH_INDEX_UNREACHABLE_MESSAGE)
+
+
+async def test_a_store_that_never_answers_the_first_check_is_said_to_be_down(
+    service, mock_vector_db_service, monkeypatch,
+) -> None:
+    monkeypatch.setattr(collection_registry, "_READ_CHECK_SECONDS", 0.05, raising=False)
+    monkeypatch.setattr(search_retry, "SEARCH_RETRY_BUDGET_SECONDS", 0.1)
+    mock_vector_db_service.collection_exists = AsyncMock(side_effect=_never)
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=_never)
+    _with_real_registry(service, mock_vector_db_service)
+
+    result = await asyncio.wait_for(_search(service), timeout=5)
+
+    assert (result["status"], result["message"]) == (Status.SEARCH_INDEX_UNAVAILABLE.value, SEARCH_INDEX_TIMEOUT_MESSAGE)
+
+
+async def test_a_slow_first_check_does_not_cost_a_search_the_store_can_answer(
+    service, mock_vector_db_service, monkeypatch,
+) -> None:
+    monkeypatch.setattr(collection_registry, "_READ_CHECK_SECONDS", 0.05, raising=False)
+    mock_vector_db_service.collection_exists = AsyncMock(side_effect=_never)
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point()]])
+    _with_real_registry(service, mock_vector_db_service)
+
+    result = await asyncio.wait_for(_search(service), timeout=5)
+
+    assert [r["metadata"]["recordId"] for r in result["searchResults"]] == ["rec1"]
+
+
+@pytest.mark.parametrize(("read", "message"), [
+    (_never, SEARCH_INDEX_TIMEOUT_MESSAGE),
+    (AsyncMock(side_effect=_rpc_error(grpc.StatusCode.UNAVAILABLE)), SEARCH_INDEX_UNREACHABLE_MESSAGE),
+], ids=["hangs", "refuses"])
+async def test_a_store_down_when_an_unlabelled_index_is_checked_is_said_to_be_down(
+    service, mock_vector_db_service, monkeypatch, read, message: str,
+) -> None:
+    """An index whose entry names no model is searched only once the store says it holds nothing: with no answer, no search."""
+    monkeypatch.setattr(collection_registry, "_READ_CHECK_SECONDS", 0.05, raising=False)
+    monkeypatch.setattr(collection_registry, "same_embedder", lambda *_: False)
+    mock_vector_db_service.get_collection_info = read
+    mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[_point()]])
+    _with_real_registry(service, mock_vector_db_service)
+
+    result = await asyncio.wait_for(_search(service), timeout=5)
+
+    assert (result["status"], result["message"]) == (Status.SEARCH_INDEX_UNAVAILABLE.value, message)
+    mock_vector_db_service.query_nearest_points.assert_not_awaited()

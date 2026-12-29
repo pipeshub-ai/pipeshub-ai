@@ -44943,6 +44943,59 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /users/invite-readiness:
+    get:
+      tags:
+        - Users
+      summary: Check that an invitation can go out
+      description: |
+        Ask whether an invitation would be accepted beyond the email settings, before the invite panel opens, so
+        the person is asked for what is missing first. An invitation needs an embedding model that somebody chose:
+        a member cannot set one up, so a member invited without one would meet a card they cannot act on.
+
+        **Answer:** `200` with `ready: true` when an embedding model is set up, or when the setting cannot be
+        read (as on the invite routes). Otherwise `424` `SETUP_REQUIRED` with `details.missing` of `["embedding"]`.
+        Nothing is stored. Email is checked by the invite routes themselves, not here.
+      operationId: getInviteReadiness
+      security:
+        - bearerAuth: []
+        - oauth2: [user:invite]
+      responses:
+        '200':
+          description: An invitation would not be refused for lack of an embedding model
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - ready
+                properties:
+                  ready:
+                    type: boolean
+                    enum:
+                      - true
+        '401':
+          description: Unauthorized - Valid bearer token required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            An OAuth access token without the `user:invite` scope (`Insufficient scope. Required: user:invite`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          $ref: '#/components/responses/SetupRequired'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /users/health:
     get:
       tags:
@@ -46771,6 +46824,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          description: |
+            Nothing was sent: no embedding model is set up yet (`SETUP_REQUIRED`, `details.missing` is `["embedding"]`). An admin
+            sets one up first, and a member cannot. Checked after the email settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error. Possible reasons:
@@ -47027,6 +47088,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          description: |
+            Nothing was sent: no embedding model is set up yet (`SETUP_REQUIRED`, `details.missing` is `["embedding"]`). An admin
+            sets one up first, and a member cannot. Checked after the email settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -47133,6 +47202,14 @@ paths:
             An OAuth access token without the `user:invite` scope (`Insufficient scope. Required: user:invite`).
             Checked right after authentication, before the request is validated. Session tokens are
             never scope-restricted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          description: |
+            Nothing was sent: no embedding model is set up yet (`SETUP_REQUIRED`, `details.missing` is `["embedding"]`). An admin
+            sets one up first, and a member cannot. Checked after the email settings.
           content:
             application/json:
               schema:

@@ -62,6 +62,12 @@ export class InMemoryMemoryIndexFeed implements MemoryIndexFeed {
     return contentKeys.length > limit ? null : { seq, contentKeys };
   }
 
+  async orgs(): Promise<string[]> {
+    return [
+      ...new Set([...this.partitions.values()].map((p) => p.orgId)),
+    ].sort();
+  }
+
   async eraseOrg(orgId: string): Promise<number> {
     let n = 0;
     for (const [key, p] of this.partitions)

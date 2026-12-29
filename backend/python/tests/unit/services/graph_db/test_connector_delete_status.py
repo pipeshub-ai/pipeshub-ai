@@ -74,7 +74,7 @@ class TestNeo4jPartialDelete:
 
         result = await provider.delete_connector_instance("c1", "org1")
 
-        assert result == {"success": False, "partial": True, "error": "Failed to delete connector instance: memory limit"}
+        assert result == {"success": False, "partial": True, "error_class": "internal", "error": "Failed to delete connector instance: memory limit"}
 
     @pytest.mark.asyncio
     async def test_delete_failure_before_blocks_not_partial(self) -> None:

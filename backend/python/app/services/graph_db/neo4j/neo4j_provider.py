@@ -104,6 +104,7 @@ from app.utils.db_query_log import CALLER_FRAME, caller_origin, expecting
 
 if TYPE_CHECKING:
     from collections.abc import (
+        AsyncIterator,
         Awaitable,
         Callable,
         Collection,
@@ -234,6 +235,8 @@ from app.services.graph_db.common.app_visibility import (
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
+    CONNECTOR_DELETE_STATEMENT_SECONDS,
+    ended_by_lock_or_limit,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.connector_delete import Emptied
@@ -556,6 +559,7 @@ from app.utils.env_config import env_int, env_seconds
 from app.utils.env_utils import env_bool
 from app.utils.logging_fields import log_event, log_once, shown_id
 from app.utils.request_deadline import seconds_left
+from app.utils.store_deadline import statement_limit
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
 from app.utils.user_messages import action_failed, folder_in_trash
@@ -2103,9 +2107,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 raise Exception("Failed to connect to Neo4j")
 
             self.logger.info("Neo4j provider connected successfully")
-            timeout = getattr(self.client, "_transaction_timeout", 0)
-            log_event(self.logger, "graph.reaper.horizon", horizon_ms=self._reap_horizon_ms(),
-                      source="transaction_timeout" if isinstance(timeout, (int, float)) and timeout > 0 else "NEO4J_REAP_HORIZON_SECONDS")
+            horizon = self._reap_horizon_ms()
+            log_event(self.logger, "graph.reaper.horizon", horizon_ms=horizon,
+                      source="transaction_timeout" if horizon and horizon == self._transaction_limit_ms() else "NEO4J_REAP_HORIZON_SECONDS")
             return True
 
         except Exception as e:
@@ -7566,7 +7570,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         """See :meth:`IGraphDBProvider.create_node_if_absent`."""
         label = collection_to_label(collection)
         self.validator.validate_node(collection, {**node, "id": key})
-        await self._require_unique_id(label)
+        await self._require_unique_id(label, transaction)
         props = self._arango_to_neo4j_node({**node, "id": key}, collection)
         props.pop("_key", None)
         # The conversion copies a `_key` in `node` into `id`; the requested key is the one created.
@@ -7603,11 +7607,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             raise
         return bool(rows and rows[0].get("created"))
 
-    async def _require_unique_id(self, label: str) -> None:
+    async def _require_unique_id(self, label: str, transaction: str | None = None) -> None:
         """Refuse to create-if-absent on a label without its unique id constraint.
 
         MERGE alone does not stop two concurrent creates of one key; the constraint does. ensure_schema
-        only logs a constraint it could not create, so it is checked here, once per label and process.
+        only logs a constraint it could not create, so it is checked here, once per label and process. In the
+        caller's ``transaction``, which may hold the last free connection of the pool.
         """
         if label in self._unique_id_verified:
             return
@@ -7616,6 +7621,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             "WHERE $label IN labelsOrTypes AND properties = ['id'] AND type CONTAINS 'UNIQUENESS' "
             "RETURN count(*) AS found",
             {"label": label},
+            txn_id=transaction,
         )
         if not rows or not rows[0]["found"]:
             raise RuntimeError(f"the unique constraint on {label}.id is missing")
@@ -14137,6 +14143,40 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         except Exception:
             raise
 
+    # ==================== One user node per address ====================
+
+    async def _lock_user_emails(self, emails: list[str], org_id: str, transaction: str, *, only_new: bool = False) -> None:
+        """Holds each address until ``transaction`` ends: the next writer of a user of it waits here, and then finds this one's. The lock is the
+        one on the unique id of a user node that this statement makes and takes away again, so nobody ever reads it. In one order, so two
+        writers of overlapping sets never wait in a cycle. ``only_new``: the addresses without a user, so that a sync whose people are all
+        there holds nobody up. Where each statement commits alone (NEO4J_EXPLICIT_TRANSACTIONS=false) the lock ends with this one."""
+        await self.client.execute_query(
+            """
+            MATCH (u:User {orgId: $org_id})
+            WITH collect(DISTINCT toLower(u.email)) AS known
+            UNWIND $emails AS email
+            WITH known, toLower(email) AS address WHERE NOT ($only_new AND address IN known)
+            WITH DISTINCT address ORDER BY address
+            MERGE (u:User {id: 'address:' + $org_id + ':' + address})
+            DELETE u
+            """,
+            parameters={"emails": [email for email in emails if email], "org_id": org_id, "only_new": only_new},
+            txn_id=transaction,
+        )
+
+    @contextlib.asynccontextmanager
+    async def user_email_unit(self, org_id: str, email: str) -> AsyncIterator[str]:
+        """A transaction holding the address, as ``batch_upsert_app_users`` holds those it writes: a user looked up and written in it finds the
+        connector's user of the address that committed meanwhile, instead of being written beside it."""
+        transaction = await self.begin_transaction([], [CollectionNames.USERS.value], explicit=True)
+        try:
+            await self._lock_user_emails([email], org_id, transaction)
+            yield transaction
+        except BaseException:
+            await self.rollback_transaction(transaction)
+            raise
+        await self.commit_transaction(transaction)
+
     # ==================== Batch/Bulk Operations ====================
 
     async def batch_upsert_app_users(
@@ -14160,6 +14200,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             if not app:
                 raise Exception(f"App {connector_id} not found: app users are written for an existing connector only")
 
+            if transaction:
+                await self._lock_user_emails([user.email for user in users], org_id, transaction, only_new=True)
             for user in users:
                 # Check if user exists
                 user_record = await self.get_user_by_email(user.email, transaction, org_id=org_id)
@@ -15550,6 +15592,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return (targets, True)
 
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_collect_isoftype_targets")
             return ([], False)
@@ -15911,6 +15955,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return (deleted_count, True)
 
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_delete_nodes_by_connector_id", collection=collection)
             return (0, False)
@@ -16038,6 +16084,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 if len(rows) < _STAGE_STATE_DELETE_BATCH:
                     return (total, True)
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_delete_stage_states_by_connector_id", connector_id=connector_id)
             return (total, False)
@@ -16273,14 +16321,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         retry's result still names everything the connector had, not only what the failed
         attempt left. With one, all of it is in that transaction, which has to hold it.
         """
-        result = await self._delete_connector_instance(connector_id, org_id, transaction)
-        if result.get("success") and transaction is None:
-            try:
-                await self.kh_scope_forget(connector_id)
-            except Exception as e:
-                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                        op="delete_connector_instance", step="kh_scope_drop", connector_id=connector_id)
-        return result
+        with statement_limit(CONNECTOR_DELETE_STATEMENT_SECONDS):
+            result = await self._delete_connector_instance(connector_id, org_id, transaction)
+            if result.get("success") and transaction is None:
+                try:
+                    await self.kh_scope_forget(connector_id)
+                except Exception as e:
+                    error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                            op="delete_connector_instance", step="kh_scope_drop", connector_id=connector_id)
+            return result
 
     async def _delete_connector_instance(
         self,
@@ -16607,6 +16656,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return {
                 "success": False,
                 "partial": emptied.started,
+                "error_class": error_class.classify_error(e),
                 "error": f"Failed to delete connector instance: {str(e)}"
             }
 
@@ -23817,6 +23867,14 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         except Exception:
             raise
 
+    #: Seconds a reaper's mark waits, unless NEO4J_REAP_HORIZON_SECONDS names another wait (``_reap_horizon_ms``).
+    _REAP_HORIZON_SECONDS = 120.0
+    #: Added to every wait that ends with the last transaction open at the mark: a mark carries the clock of the process that set it, the sweep
+    #: its own, and how long a transaction lasts is the server's (``_reap_cutoff_ms``).
+    _REAP_CLOCK_SLACK_MS = 5_000
+    #: Seconds the question about open transactions may take, the wait for a second connection beside the caller's included.
+    _REAP_QUESTION_SECONDS = 5.0
+
     async def reap_stale_external_app_relations(
         self,
         connector_id: str,
@@ -23891,12 +23949,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             RETURN reaped_people, removed
             """
 
-            horizon = self._reap_horizon_ms()
             now = get_epoch_timestamp_in_ms()
             results = await self.client.execute_query(
                 query,
-                # no horizon (no transaction timeout configured): mark, never remove
-                parameters={"connector_id": connector_id, "now": now, "cutoff": now - horizon if horizon else -1,
+                parameters={"connector_id": connector_id, "now": now, "cutoff": await self._reap_cutoff_ms(now),
                             "hold_lock": self._REAPER_HOLDS_APP_LOCK},
                 txn_id=transaction,
             )
@@ -23921,16 +23977,42 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                                     op="reap_stale_external_app_relations", connector_id=connector_id)
             return 0
 
-    def _reap_horizon_ms(self) -> int:
-        """How old a reaper's mark must be before the edge is removed: the transaction timeout this provider opens its transactions with
-        (NEO4J_TRANSACTION_TIMEOUT), so no transaction open at the mark is still open. Without one, NEO4J_REAP_HORIZON_SECONDS (default 600):
-        the app's lock, not the horizon, keeps a grant open at the second pass, so the horizon is a grace, and never removing would keep a
-        stale membership opening the app's org-wide grants (design note of the external-collaborator reaper). 0 or less there: never remove."""
+    def _transaction_limit_ms(self) -> int:
+        """How long a transaction this provider opens can last (NEO4J_TRANSACTION_TIMEOUT); 0: no limit."""
         timeout = getattr(self.client, "_transaction_timeout", 0)
-        if isinstance(timeout, (int, float)) and timeout > 0:
-            return int(timeout * 1000)
-        seconds = env_seconds("NEO4J_REAP_HORIZON_SECONDS", 600.0)
+        return int(timeout * 1000) if isinstance(timeout, (int, float)) and timeout > 0 else 0
+
+    def _reap_horizon_ms(self) -> int:
+        """How old a reaper's mark must be at least before the edge is removed: NEO4J_REAP_HORIZON_SECONDS (default 120), but no longer than a
+        transaction can last. So a longer limit for one write does not keep a stale membership, which opens the app's org-wide grants, that much
+        longer. Without a limit the default is 600: the app's lock, not the horizon, keeps a grant open at the second pass, so the horizon is a
+        grace (design note of the external-collaborator reaper). 0 or less there: never remove."""
+        limit = self._transaction_limit_ms()
+        seconds = env_seconds("NEO4J_REAP_HORIZON_SECONDS", self._REAP_HORIZON_SECONDS if limit else 600.0)
+        if limit:
+            return min(limit, int((seconds if seconds > 0 else self._REAP_HORIZON_SECONDS) * 1000))
         return int(seconds * 1000) if seconds > 0 else 0
+
+    async def _reap_cutoff_ms(self, now: int) -> int:
+        """Up to when a mark may be swept; -1: none. No transaction open at the mark may still be open: one that writes its grant after the sweep
+        would commit it without the membership. Where a transaction can last longer than the horizon, the server says how old its oldest one is
+        (``now`` was read before that, and clocks may differ by ``_REAP_CLOCK_SLACK_MS``), asked beside the caller's transaction, which a refusal
+        would end. When it cannot say, or not in time because every connection is taken, a mark waits as long as a transaction can last. Without
+        a transaction timeout it is not asked, and the horizon alone is the grace."""
+        horizon, limit = self._reap_horizon_ms(), self._transaction_limit_ms()
+        if not horizon:
+            return -1
+        if limit > horizon:
+            try:
+                rows = await asyncio.wait_for(self.client.execute_query(
+                    "SHOW TRANSACTIONS YIELD elapsedTime, currentQuery WHERE NOT currentQuery STARTS WITH 'SHOW TRANSACTIONS' "
+                    "RETURN max(elapsedTime.milliseconds) AS oldest"), self._REAP_QUESTION_SECONDS)
+                horizon = min(limit, max(horizon, rows[0]["oldest"] or 0))
+            except Exception as e:
+                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING,
+                                        op="_reap_cutoff_ms", step="open_transactions")
+                horizon = limit
+        return now - horizon - (self._REAP_CLOCK_SLACK_MS if limit else 0)
 
     async def check_connector_name_exists(
         self,

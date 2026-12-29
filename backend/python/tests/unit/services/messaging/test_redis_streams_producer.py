@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.services.messaging.config import RedisStreamsConfig
+from app.services.messaging.interface.producer import SEND_UNCONFIRMED
 from app.services.messaging.redis_streams.producer import RedisStreamsProducer
 
 
@@ -359,6 +360,18 @@ class TestPipelinedSendMessages:
         )
 
         assert results == [False, False]
+        # Nothing was executed, so nothing can have reached the stream.
+        assert all(result is False for result in results)
+
+    async def test_a_lost_reply_is_reported_as_unconfirmed(self, producer) -> None:
+        pipeline = MagicMock()
+        pipeline.execute = AsyncMock(side_effect=ConnectionError("reply lost"))
+        producer.redis.pipeline = MagicMock(return_value=pipeline)
+
+        results = await producer.send_messages("record-events", [(None, {"a": 1}), (None, {"b": 2})])
+
+        assert not any(results)
+        assert all(result is SEND_UNCONFIRMED for result in results)
 
     async def test_empty_batch_does_no_work(self, producer):
         producer.redis.pipeline = MagicMock()

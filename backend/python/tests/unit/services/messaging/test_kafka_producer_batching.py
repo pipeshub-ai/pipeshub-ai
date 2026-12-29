@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from app.services.messaging.interface.producer import SEND_UNCONFIRMED
 from app.services.messaging.kafka.producer.producer import KafkaMessagingProducer
 
 
@@ -70,6 +71,14 @@ async def test_enqueue_error_does_not_sink_the_rest():
     p = make(fake)
     acked = await p.send_messages("t", [(f"k{i}", {"i": i}) for i in range(5)])
     assert acked == [True, True, False, True, True]
+    assert acked[2] is False  # never buffered, so definitely not sent
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delivery_is_reported_as_unconfirmed() -> None:
+    p = make(FakeAIOProducer(fail_on={0}))
+    acked = await p.send_messages("t", [("k", {"i": 0})])
+    assert acked[0] is SEND_UNCONFIRMED
 
 
 @pytest.mark.asyncio

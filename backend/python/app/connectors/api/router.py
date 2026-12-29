@@ -235,7 +235,12 @@ from app.connectors.core.sync.sync_runner import (
     stop_was_requested,
     write_app_status,
 )
-from app.connectors.services.connector_delete_request import request_connector_delete
+from app.connectors.services.connector_delete_request import (
+    REQUEST_WAIT_SECONDS,
+    ConnectorBusyError,
+    ConnectorLeftMarkedError,
+    request_connector_delete,
+)
 from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.kafka_service import KafkaService
 from app.connectors.services.owed_files import save_then_send
@@ -431,8 +436,10 @@ from app.utils.pdf_stream_conversion import (
 )
 from app.utils.render_budget import FETCH_MAX_CHARS
 from app.utils.request_context import current_request_id
+from app.utils.request_deadline import PersonWaiting, person_waits
 from app.utils.retry import retry_async
 from app.utils.spool import SpoolFull, SpoolHandle
+from app.utils.store_deadline import limit_statements_from_here
 from app.utils.streaming import create_stream_record_response, start_streaming_response
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -9858,6 +9865,10 @@ async def get_connector_instance_filters(
 
 # Saved values one filter options call may look up (``ids``).
 MAX_FILTER_LABEL_IDS = 100
+# How long a filter list waits for a source that does not answer, before it says so. Only for these types,
+# whose calls retry for minutes and read it (``person_waits``).
+FILTER_OPTIONS_WAIT_SECONDS = 15.0
+_FILTER_OPTIONS_WAIT_TYPES = frozenset({"github", "github teams", "gitlab", "gitlab personal"})
 
 
 @router.get("/api/v1/connectors/{connector_id}/filters/{filter_key}/options", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
@@ -9988,19 +9999,24 @@ async def get_filter_field_options(
         # Get or initialize connector from container
         # get connector from container, if not found, initialize it
         connector = _get_connector_from_container(container, connector_id)
+        waiting = (
+            PersonWaiting(FILTER_OPTIONS_WAIT_SECONDS) if connector_type.casefold() in _FILTER_OPTIONS_WAIT_TYPES
+            else contextlib.nullcontext()
+        )
         if not connector:
             # Connector not in container, try to initialize it
-            connector = await _ensure_connector_initialized(
-                container=container,
-                connector_id=connector_id,
-                connector_type=connector_type,
-                connector_registry=connector_registry,
-                graph_provider=graph_provider,
-                user_id=user_context["user_id"],
-                org_id=user_context["org_id"],
-                is_admin=user_context["is_admin"],
-                logger=logger
-            )
+            with waiting:
+                connector = await _ensure_connector_initialized(
+                    container=container,
+                    connector_id=connector_id,
+                    connector_type=connector_type,
+                    connector_registry=connector_registry,
+                    graph_provider=graph_provider,
+                    user_id=user_context["user_id"],
+                    org_id=user_context["org_id"],
+                    is_admin=user_context["is_admin"],
+                    logger=logger
+                )
 
             # If still None, it means Gmail/Drive which don't support filter options via this endpoint
             if not connector:
@@ -10032,13 +10048,14 @@ async def get_filter_field_options(
             if wanted:
                 response = await _filter_option_labels(connector, filter_key, wanted, limit)
             else:
-                response = await connector.get_filter_options(
-                    filter_key=filter_key,
-                    page=page,
-                    limit=limit,
-                    search=search,
-                    cursor=cursor,
-                )
+                with waiting:
+                    response = await connector.get_filter_options(
+                        filter_key=filter_key,
+                        page=page,
+                        limit=limit,
+                        search=search,
+                        cursor=cursor,
+                    )
         except HTTPException:
             raise
         except Exception as e:
@@ -10416,7 +10433,14 @@ async def _ensure_connector_initialized(
     if hasattr(container, "connectors_map") and connector_id in container.connectors_map:
         return container.connectors_map.get(connector_id)
 
-    async with connector_init_lock(connector_id):
+    lock = connector_init_lock(connector_id)
+    try:
+        # Another caller may be starting it, with nobody waiting there. Giving up here leaves that start alone.
+        async with asyncio.timeout(person_waits()):
+            await lock.acquire()
+    except TimeoutError as e:
+        raise connection_failure(e) from e
+    try:
         return await _build_and_store_connector(
             container=container,
             connector_id=connector_id,
@@ -10429,6 +10453,8 @@ async def _ensure_connector_initialized(
             logger=logger,
             for_file_read=for_file_read,
         )
+    finally:
+        lock.release()
 
 
 def _changed_while_loading() -> HTTPException:
@@ -11231,7 +11257,18 @@ async def toggle_connector_instance(
         ) from e
 
 
-@router.delete("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
+# The gateway shows these two as they are only because its reader-friendly.ts lists them.
+CONNECTOR_BUSY = "This connector is busy right now, so it was not removed. Please try again in a moment."
+# 35 minutes: the storage-release loop clears a mark after GRACE_MS, SEARCH_SECONDS and one TICK_SECONDS at the latest.
+CONNECTOR_LEFT_MARKED = "This connector was not removed. It can show as being removed for up to 35 minutes; after that, please try again."
+
+
+async def _limit_delete_statements() -> None:
+    """Route dependency, first in the list: no graph statement of a delete request keeps the person waiting longer than this."""
+    limit_statements_from_here(REQUEST_WAIT_SECONDS)
+
+
+@router.delete("/api/v1/connectors/{connector_id}", dependencies=[Depends(_limit_delete_statements), Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def delete_connector_instance(
     connector_id: str,
     request: Request,
@@ -11409,6 +11446,20 @@ async def delete_connector_instance(
 
     except HTTPException:
         raise
+    except ConnectorBusyError as e:
+        log_failure(logger, "connector_delete.connector_busy", e, level=logging.WARNING, include_error_text=False,
+                    org_id=org_id, connector_id=connector_id)
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value,
+            detail=CONNECTOR_BUSY,
+            headers={"Retry-After": "30"},
+        ) from e
+    except ConnectorLeftMarkedError as e:
+        log_failure(logger, "connector_delete.left_marked", e, level=logging.WARNING, include_error_text=False,
+                    org_id=org_id, connector_id=connector_id)
+        if isinstance(e.__cause__, HTTPException):
+            raise e.__cause__ from None  # refused: why it was matters more
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=CONNECTOR_LEFT_MARKED) from e
     except Exception as e:
         logger.error(f"❌ Failed to initiate deletion for connector {connector_id}: {e}", exc_info=True)
         raise HTTPException(

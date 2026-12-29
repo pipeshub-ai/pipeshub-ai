@@ -78,7 +78,7 @@ from app.services.model_identity.errors import (
 from app.services.spend_guard.retry_policy import clamp_retry_after
 from app.utils.error_class import log_failure, quotes_content
 from app.utils.indexing_timing import note
-from app.utils.user_errors import ENRICHMENT_FAILED, GENERIC_FAILURE
+from app.utils.user_errors import GENERIC_FAILURE, enrichment_failed_reason
 
 # Called once a stage's headline is final on the records it updated, e.g. to release the
 # records' QUEUED md5 copies, which wait for the enrichment to end. Raising makes the
@@ -93,7 +93,7 @@ _DID_NOTHING = {
 }
 
 
-def _failed_reason_for_users(headline: HeadlineField) -> str:
+def _failed_reason_for_users(headline: HeadlineField, reason: str | None = None) -> str:
     """What a record shows when a stage that owns ``headline`` fails.
 
     The stage's own reason is an internal error (a validation error can quote the model's
@@ -101,7 +101,7 @@ def _failed_reason_for_users(headline: HeadlineField) -> str:
     ``reason`` is read by users, so it says what the failure means for the file.
     """
     if headline is HeadlineField.EXTRACTION:
-        return ENRICHMENT_FAILED
+        return enrichment_failed_reason(reason)
     return GENERIC_FAILURE
 
 class StagePaused(RequeueWithoutAttempt):
@@ -723,7 +723,7 @@ class StageJobHandler:
         if stage.headline is not None:
             updated = await self._headlines.set_headline(
                 job.record_ids, stage.headline, ProgressStatus.FAILED, rev=job.rev,
-                reason=_failed_reason_for_users(stage.headline),
+                reason=_failed_reason_for_users(stage.headline, reason),
             )
             try:
                 await self._headline_settled(job, updated, ProgressStatus.FAILED)

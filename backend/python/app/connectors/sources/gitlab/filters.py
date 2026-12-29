@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any, Callable
 
+from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import FilterOption, FilterOptionsResponse
 from app.utils.api_call import ApiCallError
 
@@ -199,6 +200,7 @@ class FiltersHelper:
         c = self.c
         by_id: dict[int, Any] = {}
         any_has_more = False
+        failures: list[GitLabResponse] = []
 
         if search:
             needle = search.casefold()
@@ -214,6 +216,7 @@ class FiltersHelper:
                     gres = await c.runtime.ds_call(c.data_source.list_group_projects, gp, **gp_kwargs)
                     if not gres.success:
                         self.logger.warning("Could not list projects for group %s (filter options): %s", gp, gres.error)
+                        failures.append(gres)
                         break
                     items = list(gres.data or [])
                     group_matches.extend(p for p in items if _local_match_project(p, needle))
@@ -239,6 +242,7 @@ class FiltersHelper:
             for gp, gres in results:
                 if not gres.success:
                     self.logger.warning("Could not list projects for group %s (filter options): %s", gp, gres.error)
+                    failures.append(gres)
                     continue
                 items = list(gres.data or [])
                 if len(items) > per_page:
@@ -247,6 +251,10 @@ class FiltersHelper:
                 for p in items:
                     by_id[int(p.id)] = p
 
+        # An empty list is only trustworthy if a group answered, and a list without a group that was cut off is not one.
+        cut_off = next((f for f in failures if f.status_code == HttpStatusCode.GATEWAY_TIMEOUT.value), None)
+        if cut_off or (len(failures) == len(scope_paths) and not by_id):
+            raise _failed_call(cut_off or failures[-1])
         projects = list(by_id.values())
         projects.sort(key=lambda p: (p.path_with_namespace or "").lower())
         start = (page_n - 1) * per_page if search else 0

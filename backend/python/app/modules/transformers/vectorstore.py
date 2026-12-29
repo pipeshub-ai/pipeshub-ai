@@ -650,6 +650,11 @@ _TEXT_PROCESSING_TIMEOUT_S = 300  # 5 min for sentence-splitting a full record
 # loop waiting seconds for the GIL. The GIL runs one of them at a time anyway, so two threads take as
 # long in total and leave the loop its turn.
 _RECORD_CPU = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="record-cpu")
+# Two large files hold both for as long as they take to cut (about 3 s per MB), so small records have two that take
+# nothing else: each of their steps is a fraction of a second. Two, as a step can wait on the embedding server's token count.
+_SMALL_RECORD_CPU = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="record-cpu-small")
+_SMALL_RECORD_CHARS = 50_000
+_CHARS_PER_ITEM = 40  # what a block or document costs beside its text, so that many short ones are not a small record
 # BM25 sparse vectors (Qdrant, pgvector), one call per embedding batch, are pure-Python too: bounded the same way,
 # but on threads of their own, so a batch of a record already embedding never queues behind the chunking of records
 # just started.
@@ -665,6 +670,29 @@ _REMOTE_EMBEDDING_BATCH_TIMEOUT_S = 120  # 2 min per embedding batch via hosted 
 # discards the embeddings of every other batch already upserted for the record,
 # which only a full re-index restores.
 _EMBEDDING_BATCH_MAX_ATTEMPTS = 3
+
+
+def _record_cpu(data: Iterable[object]) -> concurrent.futures.Executor:
+    """The threads for one step of a record's CPU work, by the text or block data that step reads."""
+    chars = 0
+    for item in data:
+        # A table row's data is a dict that holds its text.
+        for text in item.values() if isinstance(item, dict) else (item,):
+            chars += (len(text) if isinstance(text, str) else 0) + _CHARS_PER_ITEM
+        if chars > _SMALL_RECORD_CHARS:
+            return _RECORD_CPU
+    return _SMALL_RECORD_CPU
+
+
+def _code_step_data(blocks: Iterable[Block], class_groups: Iterable[BlockGroup], context: str) -> Iterator[object]:
+    """What ``code_documents_for_record`` reads: the blocks, each class's signature and docstring, and the line that leads each unit."""
+    for block in blocks:
+        yield block.data
+        yield _code_header(context, block)
+    for group in class_groups:
+        yield _code_header(context, group)
+        meta = group.code_metadata
+        yield {"signature": meta.signature, "docstring": meta.docstring} if meta else None
 
 
 def _batch_documents_by_size(
@@ -754,7 +782,7 @@ _INLINE_PLAN_MAX_CHARS = 16_000
 
 def _plans_inline(documents: list[Document]) -> bool:
     """Whether the batches of *documents* are cheap enough to plan on the event loop."""
-    return len(documents) < _INLINE_PLAN_MAX_DOCUMENTS and sum(len(d.page_content) for d in documents) < _INLINE_PLAN_MAX_CHARS
+    return len(documents) < _INLINE_PLAN_MAX_DOCUMENTS and sum(len(_indexed_text(d)) for d in documents) < _INLINE_PLAN_MAX_CHARS
 
 
 def _plan_batches(
@@ -2487,10 +2515,11 @@ class VectorStore(Transformer):
         class_groups = [g for g in container.block_groups if g.sub_type == GroupSubType.CODE_CLASS]
         if not code_blocks and not class_groups:
             return frozenset()
+        context = _record_context_line(record)
         documents = await to_thread_in(
-            _RECORD_CPU,
+            _record_cpu(_code_step_data(container.blocks, class_groups, context)),
             code_documents_for_record, code_blocks, class_groups, record.virtual_record_id, record.org_id,
-            _record_context_line(record), member_blocks=container.blocks,
+            context, member_blocks=container.blocks,
         )
         return frozenset(d.metadata["blockId"] for d in documents)
 
@@ -4329,7 +4358,10 @@ class VectorStore(Transformer):
                 if progress is not None:
                     progress.call_start()  # waiting for a _RECORD_CPU slot is not a stall of this record's embedding
                 try:
-                    batches = await to_thread_in(_RECORD_CPU, _plan_batches, langchain_document_chunks, **plan_kwargs)
+                    batches = await to_thread_in(
+                        _record_cpu(_indexed_text(d) for d in langchain_document_chunks),
+                        _plan_batches, langchain_document_chunks, **plan_kwargs,
+                    )
                 finally:
                     if progress is not None:
                         progress.call_end()
@@ -4912,8 +4944,9 @@ class VectorStore(Transformer):
                         {code_residue_block_id(virtual_record_id)}, virtual_record_id, collection_name, org_id=org_id)
                     if not any(map(_is_code_block, blocks)) and not any(
                             g.sub_type == GroupSubType.CODE_CLASS for g in block_groups):
-                        residue = await to_thread_in(_RECORD_CPU, code_residue_documents, code_members,
-                                                     virtual_record_id, org_id, _record_context_line(record))
+                        context = _record_context_line(record)
+                        residue = await to_thread_in(_record_cpu(_code_step_data(code_members, (), context)), code_residue_documents,
+                                                     code_members, virtual_record_id, org_id, context)
                         if residue:
                             await embed_section(residue)
 
@@ -4978,13 +5011,14 @@ class VectorStore(Transformer):
             # ── Code blocks and classes ──
             class_groups = [g for g in block_groups if g.sub_type == GroupSubType.CODE_CLASS]
             if code_blocks or class_groups:
+                context = _record_context_line(record)
                 # Tokenizing every block is CPU work, kept off the loop the consumers share.
                 documents_to_embed.extend(
                     await to_thread_in(
-                        _RECORD_CPU,
+                        _record_cpu(_code_step_data(member_blocks or code_blocks, class_groups, context)),
                         code_documents_for_record,
                         code_blocks, class_groups, virtual_record_id, org_id,
-                        _record_context_line(record), member_blocks=member_blocks,
+                        context, member_blocks=member_blocks,
                     )
                 )
                 self.logger.debug("Added code documents for embedding")
@@ -5022,7 +5056,7 @@ class VectorStore(Transformer):
                                 "B" if is_repo_doc_file(*repo_record) else None,
                             ),
                             _TEXT_PROCESSING_TIMEOUT_S,
-                            _RECORD_CPU,
+                            _record_cpu([*(b.data for b in text_blocks), *headings.values()]),
                         )
                     if progress is not None:
                         progress.note_packed(packed)
@@ -5261,14 +5295,18 @@ class VectorStore(Transformer):
             if _point_policy() == "C":
                 # Counting tokens is a blocking request to the embedding server.
                 documents_to_embed = await to_thread_in(
-                    _RECORD_CPU,
+                    _record_cpu(getattr(d, "page_content", None) for d in documents_to_embed),
                     _group_table_row_documents, documents_to_embed, self.model_window
                 )
             # From the record's full lists: a partial update passes only the changed blocks.
             full = getattr(record, "block_containers", None)
             full = full if isinstance(full, BlocksContainer) else block_containers
             await to_thread_in(
-                _RECORD_CPU, _add_index_context, documents_to_embed, _own_record_name(record), full, self.model_window,
+                # It reads every block of the record, also those a partial update leaves alone, and the text of the
+                # points made from groups (table summaries, DDL), which no block holds.
+                _record_cpu([*(b.data for b in full.blocks), *(
+                    d.page_content for d in documents_to_embed if isinstance(d, Document) and d.metadata.get("isBlockGroup"))]),
+                _add_index_context, documents_to_embed, _own_record_name(record), full, self.model_window,
             )
 
             # Record summary (only on fresh full index, not reconciliation/partial update)

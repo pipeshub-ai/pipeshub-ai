@@ -188,6 +188,7 @@ from app.modules.indexing.parse_now_marker import PARSE_NOW_STATUS
 from app.modules.indexing.record_diagnostics import (
     FIRST_QUEUED_AT,
     INDEXING_ATTEMPTS,
+    REBUILD_CLAIM,
     WriteKind,
 )
 from app.modules.indexing.record_diagnostics import reference as run_reference
@@ -227,6 +228,7 @@ from app.services.graph_db.push_claim import (
     PushSet,
 )
 from app.services.messaging.config import Topic
+from app.services.messaging.interface.producer import SEND_UNCONFIRMED
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.record_titles import (
     DELETE as TITLE_DELETE,
@@ -3206,6 +3208,8 @@ class DataSourceEntitiesProcessor:
             patch = run_reference(stored_run, WriteKind.QUEUE, now)
             record.first_queued_at = patch.get(FIRST_QUEUED_AT)
             record.indexing_attempts = patch.get(INDEXING_ATTEMPTS)
+            held = getattr(stored, "_stored_run", None)
+            record.clear_rebuild_claim = bool(held and held.get(REBUILD_CLAIM))
 
     @classmethod
     def _content_changed(cls, new_record: Record, old_record: Record) -> bool:
@@ -4896,6 +4900,7 @@ class DataSourceEntitiesProcessor:
         *,
         replace_permissions: bool = ...,
         report: Literal[False] = ...,
+        sent_again_if_failed: bool = ...,
     ) -> list[Record]: ...
 
     @overload
@@ -4905,6 +4910,7 @@ class DataSourceEntitiesProcessor:
         *,
         replace_permissions: bool = ...,
         report: Literal[True],
+        sent_again_if_failed: bool = ...,
     ) -> SavedRecords: ...
 
     # Its timeouts are retried slice by slice below, so the decorator does not run the whole call again on one.
@@ -4915,6 +4921,7 @@ class DataSourceEntitiesProcessor:
         *,
         replace_permissions: bool = False,
         report: bool = False,
+        sent_again_if_failed: bool = False,
     ) -> list[Record] | SavedRecords:
         """Returns the records it saved: written, or found already up to date. A record it
         quarantined (schema rejection) or skipped (in the trash, owned elsewhere, not content)
@@ -4922,7 +4929,10 @@ class DataSourceEntitiesProcessor:
 
         With ``report``, returns ``SavedRecords``, which also names the quarantined records: a
         caller that must not keep serving what such a record would have replaced can tell it from
-        one skipped on purpose."""
+        one skipped on purpose.
+
+        ``sent_again_if_failed``: the caller sends the records again one by one when this call
+        raises, so none of them is counted failed here."""
         # Records this attempt committed or quarantined: the rest count failed if it fails for good.
         settled = 0
         saved: list[Record] = []
@@ -5017,7 +5027,9 @@ class DataSourceEntitiesProcessor:
             if not will_retry(self, e):
                 # A retry re-runs the whole call, so after a partial commit this also counts
                 # records an earlier attempt stored (docs/logging.md, "Connector sync runs").
-                _stats_sink().records[RecordOutcome.FAILED] += len(records_with_permissions) - settled
+                _stats_sink().records[RecordOutcome.FAILED] += (
+                    -len(quarantined) if sent_again_if_failed else len(records_with_permissions) - settled
+                )
             self._log_failure(f"Transaction on_new_records failed: {str(e)}", e)
             raise e
 
@@ -5345,10 +5357,17 @@ class DataSourceEntitiesProcessor:
             record.take_from_stored("storage_document_id", existing_record.storage_document_id)
 
     @retry_on_deadlock()
-    async def on_record_metadata_update(self, record: Record, *, content_follows: bool = False) -> None:
+    async def on_record_metadata_update(
+        self, record: Record, *, existing_only: bool = False, content_follows: bool = False,
+    ) -> None:
         """Persist source-metadata changes (timestamps, name, url) for an existing record.
 
         Leaves the indexing lifecycle untouched — see ``_preserve_indexing_state``.
+
+        ``existing_only``: for a caller refreshing a record it read earlier, without
+        new content. Nothing is written when the record is no longer stored (purged
+        since), instead of adding it with no indexing event, and the checksum and size
+        stay as stored now, as indexing may have written them since that read.
 
         ``content_follows``: the content changed too and ``on_record_content_update`` is called next; it alone
         stores the new content's revision and checksums.
@@ -5363,6 +5382,11 @@ class DataSourceEntitiesProcessor:
             await tx_store.lock_stored_records([record], self.org_id or record.org_id)
             existing_record = await tx_store.get_record_by_external_id(connector_id=record.connector_id,
                                                                    external_id=record.external_record_id)
+            if existing_only:
+                if existing_record is None:
+                    return
+                record.take_from_stored("md5_hash", existing_record.md5_hash)
+                record.take_from_stored("size_in_bytes", existing_record.size_in_bytes)
             if content_follows:
                 await self._keep_stored_content(record, tx_store)
             processed_record, process_moves = await self._process_record(
@@ -5590,9 +5614,22 @@ class DataSourceEntitiesProcessor:
                         # re-pointed at the surviving vertex (old_record.id, about
                         # to become new_record.id) before the duplicate is gone, or
                         # the children are silently orphaned from the tree.
+                        # Strict: read as empty, a failure would delete the duplicate with its children's edges.
                         duplicate_children = await tx_store.get_edges_from_node(
                             f"{CollectionNames.RECORDS.value}/{duplicate.id}",
                             CollectionNames.NODE_RELATIONS.value,
+                            raise_on_error=True,
+                        )
+                        # Those children reach the user through the duplicate too:
+                        # search walks INHERIT_PERMISSIONS up to the group, so a
+                        # child left pointing at a deleted vertex is found by nobody.
+                        # Both reads come before any write: a failed one raises before
+                        # anything changes, so the children keep the edges they had and
+                        # none are left on a record whose move did not happen.
+                        inheriting = await tx_store.get_edges_to_node(
+                            f"{CollectionNames.RECORDS.value}/{duplicate.id}",
+                            CollectionNames.INHERIT_PERMISSIONS.value,
+                            raise_on_error=True,
                         )
                         for edge in duplicate_children:
                             if edge.get("relationshipType") != RecordRelations.PARENT_CHILD.value:
@@ -5602,16 +5639,6 @@ class DataSourceEntitiesProcessor:
                                 await tx_store.create_record_relation(
                                     old_record.id, child_id, RecordRelations.PARENT_CHILD.value
                                 )
-                        # Those children reach the user through the duplicate too:
-                        # search walks INHERIT_PERMISSIONS up to the group, so a
-                        # child left pointing at a deleted vertex is found by nobody.
-                        # A failed read raises before the duplicate is deleted, so
-                        # the children keep the edge they had rather than losing it.
-                        inheriting = await tx_store.get_edges_to_node(
-                            f"{CollectionNames.RECORDS.value}/{duplicate.id}",
-                            CollectionNames.INHERIT_PERMISSIONS.value,
-                            raise_on_error=True,
-                        )
                         for edge in inheriting:
                             child_id = _edge_source_record_id(edge)
                             if child_id and child_id != old_record.id and not await self._unlicensed(new_record.connector_id, tx_store=tx_store):
@@ -6763,6 +6790,7 @@ class DataSourceEntitiesProcessor:
         stages: list[str] | None = None,
         stage_revisions: Mapping[str, str | None] | None = None,
         automatic: bool = False,
+        unconfirmed: set[str] | None = None,
     ) -> list[str]:
         """
         Publish reindex events for existing records without DB operations.
@@ -6780,6 +6808,8 @@ class DataSourceEntitiesProcessor:
                 indexing reads the event is left to that revision's own stages.
             automatic: Nobody asked for these runs: a record whose automatic indexing is
                 turned off before its event is read is left off.
+            unconfirmed: When given, filled with the ids whose event may or may not
+                have reached the broker; they are not among the returned ids.
 
         Returns:
             The ids whose reindex event reached the broker.
@@ -6847,6 +6877,8 @@ class DataSourceEntitiesProcessor:
             # QUEUED; marking a failed publish would strand the record, since nothing
             # consumes QUEUED.
             published_ids = [r.id for r, ok in zip(to_publish, acked) if ok]
+            if unconfirmed is not None:
+                unconfirmed.update(r.id for r, ok in zip(to_publish, acked) if ok is SEND_UNCONFIRMED)
             if not stages:
                 # A stage re-run leaves the record searchable; only its stages are queued.
                 await self._mark_queued_after_publish(published_ids)

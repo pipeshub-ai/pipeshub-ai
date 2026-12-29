@@ -150,12 +150,12 @@ async def test_saved_filters_apply_and_a_row_nobody_can_read_is_skipped_as_befor
 
 # ---------------------------------------------------------------------- the loader
 
-async def test_without_required_a_store_that_is_down_still_reads_as_no_filters() -> None:
+@pytest.mark.parametrize("required", [False, True])
+async def test_a_store_that_is_down_never_reads_as_no_filters(required: bool) -> None:
     store = Store(SAVED)
     store.down = True
-    assert await load_connector_filters(store, "any", "conn-1") == await load_connector_filters(Store(None), "any", "conn-1")
     with pytest.raises(FilterSettingsUnavailableError):
-        await load_connector_filters(store, "any", "conn-1", required=True)
+        await load_connector_filters(store, "any", "conn-1", required=required)
 
 
 async def test_required_reads_the_filters_of_a_connector_marked_disabled() -> None:
