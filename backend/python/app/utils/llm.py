@@ -593,11 +593,9 @@ async def is_local_cpu_embedding_configured(
             "The AI model settings cannot be read (%s); assuming a local CPU embedding model", e.reason,
         )
         return True
-    except Exception:
-        logger.warning(
-            "Could not resolve the embedding provider; assuming a local CPU model",
-            exc_info=True,
-        )
+    except Exception as e:
+        # A failed settings read already has its line: this one is then written at debug level.
+        log_failure(logger, "embedding.provider_unresolved", e, level=logging.WARNING, include_error_text=False, assumed="local_cpu")
         return True
 
 
