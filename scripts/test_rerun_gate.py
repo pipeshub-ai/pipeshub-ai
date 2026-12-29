@@ -66,8 +66,14 @@ class Decision(unittest.TestCase):
 
     def test_a_job_waiting_for_a_label_does_not_run_the_one_before_it(self) -> None:
         jobs = {"check": {}, "install": {"needs": "check", "if": "contains(labels, 'ci:full')"}}
-        self.assertEqual(rerun_gate.to_skip(jobs, {"check": True}), ["check"])
+        self.assertEqual(rerun_gate.to_skip(jobs, {"check": True, "install": None}), ["check"])
         self.assertEqual(rerun_gate.to_skip(jobs, {"check": True, "install": False}), [], "GitHub would skip install with check")
+
+    def test_a_job_the_new_commit_adds_runs_with_the_one_it_needs(self) -> None:
+        results = rerun_gate.last_results(JOBS, [{"id": 1, "head_sha": "a"}], lambda _: [
+            {"name": "Lint the code", "conclusion": "success"}, {"name": "coverage", "conclusion": "skipped"}])
+        self.assertEqual(results, {"lint": True, "coverage": None})
+        self.assertEqual(rerun_gate.to_skip(JOBS | {"new": {"needs": ["rerun-gate", "lint"]}}, results), [])
 
     def test_the_most_specific_name_wins(self) -> None:
         jobs = {"matrix": {"name": "${{ matrix.suite }} · ${{ matrix.backend }}", "strategy": {}},

@@ -40,9 +40,11 @@ def _job_id(name: str, jobs: dict[str, dict]) -> str | None:
     return max(fits)[1] if fits else None
 
 
-def last_results(jobs: dict[str, dict], runs: Iterable[dict], jobs_of: Callable[[int], list[dict]]) -> dict[str, bool]:
-    """Whether each job passed on the newest commit whose runs (newest first) say anything. A job without a result is left out."""
+def last_results(jobs: dict[str, dict], runs: Iterable[dict], jobs_of: Callable[[int], list[dict]]) -> dict[str, bool | None]:
+    """Whether each job passed on the newest commit whose runs (newest first) say anything: None for one that was skipped
+    and had not passed before. A job the commit did not have yet is left out."""
     results: dict[str, list[bool]] = {}
+    listed: set[str] = set()
     said: set[str] = set()
     commit = None
     for run in runs:
@@ -58,9 +60,12 @@ def last_results(jobs: dict[str, dict], runs: Iterable[dict], jobs_of: Callable[
                 if step["name"].startswith(PASSED_STEP):
                     said.update(re.findall(r'"([^"]+)"', step["name"]))
         for job_id, job in ran:
-            if job_id not in (None, GATE) and job["conclusion"] != "skipped":
-                results.setdefault(job_id, []).append(job["conclusion"] == "success")
-    return dict.fromkeys(said & jobs.keys(), True) | {job_id: all(passed) for job_id, passed in results.items()}
+            if job_id not in (None, GATE):
+                listed.add(job_id)
+                if job["conclusion"] != "skipped":
+                    results.setdefault(job_id, []).append(job["conclusion"] == "success")
+    return (dict.fromkeys(listed) | dict.fromkeys(said & jobs.keys(), True)
+            | {job_id: all(passed) for job_id, passed in results.items()})
 
 
 def _needs(job: dict) -> list[str]:
@@ -68,20 +73,20 @@ def _needs(job: dict) -> list[str]:
     return [needs] if isinstance(needs, str) else needs
 
 
-def _cannot_do_without(job: dict, needed: dict, ran_before: bool) -> bool:
+def _cannot_do_without(job: dict, needed: dict, held_back: bool) -> bool:
     if needed.get("outputs") or any("actions/download-artifact@" in str(step.get("uses")) for step in job.get("steps") or []):
         return True
-    # One that never ran here is held back by its own condition (a label, say), so nothing runs for its sake.
-    return ran_before and not _STATUS_CHECK.search(str(job.get("if", "")))
+    # GitHub skips a job together with one it needs. A job held back by its own condition (a label, say) is skipped anyway.
+    return not held_back and not _STATUS_CHECK.search(str(job.get("if", "")))
 
 
-def to_skip(jobs: dict[str, dict], results: dict[str, bool]) -> list[str]:
+def to_skip(jobs: dict[str, dict], results: dict[str, bool | None]) -> list[str]:
     skip = {job_id for job_id, passed in results.items() if passed}
     todo = [job_id for job_id in jobs if job_id not in skip]
     while todo:
         job_id = todo.pop()
         for needed in _needs(jobs[job_id]):
-            if needed in skip and _cannot_do_without(jobs[job_id], jobs[needed], job_id in results):
+            if needed in skip and _cannot_do_without(jobs[job_id], jobs[needed], results.get(job_id, False) is None):
                 skip.remove(needed)
                 todo.append(needed)
     return sorted(skip)

@@ -422,8 +422,8 @@ secrets: it still runs only the helper tests, and a maintainer runs the suite on
 skipped; one that failed, was cancelled, has not finished or has not run yet runs. A matrix job runs again with all its
 shards, and a job that passed runs again when one that failed needs its outputs or files. The first job of every workflow
 (`rerun-gate`, `.github/workflows/rerun-gate.yml`) decides, and `scripts/test_rerun_gate.py` fails for a new job that does
-not ask it. A skipped check there means "passed on an earlier commit", not that this commit was tested: a push can break
-something that passed before. To run a workflow in full on the latest commit, open its run for that commit (a skipped
+not ask it. The gate's last step lists the jobs it skips. They passed on an earlier commit and did not test this one, and
+a push can break something that passed before. Other skipped jobs are held back by their own conditions. To run a workflow in full on the latest commit, open its run for that commit (a skipped
 check on the pull request links to it) and use *Re-run all jobs*. Re-running an older run tests the older commit again.
 
 **Which checks gate a merge.** The checks listed in `.github/required-checks.txt` (job check names, as branch
