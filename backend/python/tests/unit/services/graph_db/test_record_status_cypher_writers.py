@@ -35,6 +35,7 @@ EXEMPT = {            # cannot write a record's status or reason, and why
     "stage_states_delete_unheld_revisions": "stage states",
     "update_edge": "edges",
     "backfill_role_carriers": "the connector app's role-carrier state, not a record",
+    "_carry_role_carriers_forward": "the connector app's role-carrier state, not a record",
     "update_knowledge_base": "a record group",
     "update_sync_point_if": "sync points",
     "remove_orphan_owed_markers": "removes the owed markers of a copy that is not COMPLETED; neither the status nor the reason is written",

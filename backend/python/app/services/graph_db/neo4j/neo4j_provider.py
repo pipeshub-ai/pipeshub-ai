@@ -31272,7 +31272,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 timeout=ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
             )
         except Exception as exc:  # too large for one statement, or the store failed: the full backfill is always safe
-            self.logger.debug("role carriers: carry-forward probe not finished app=%s (%s)", app_id, type(exc).__name__)
+            log_event(self.logger, "graph.role_carriers.carry_forward_unfinished", level=logging.DEBUG, app_id=app_id,
+                      error_class=error_class.classify_error(exc), error_type=type(exc).__name__)
             return None
         written = await self.client.execute_query(
             f"""

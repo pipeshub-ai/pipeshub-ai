@@ -382,6 +382,7 @@ class TestAbstractMethodInventory:
         "get_recent_record_keys",
         "get_record_query_rows",
         "get_role_carriers",
+        "get_commenter_backfill_stamps",
         "get_connector_declarations",
         "set_connector_declaration",
         "backfill_role_carriers",

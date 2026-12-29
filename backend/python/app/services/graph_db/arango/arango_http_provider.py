@@ -28832,7 +28832,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 max_runtime=ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS,
             )
         except Exception as exc:  # too large for one statement, or the store failed: the full backfill is always safe
-            self.logger.debug("role carriers: carry-forward probe not finished app=%s (%s)", app_id, type(exc).__name__)
+            log_event(self.logger, "graph.role_carriers.carry_forward_unfinished", level=logging.DEBUG, app_id=app_id,
+                      error_class=error_class.classify_error(exc), error_type=type(exc).__name__)
             return None
         return True if rows and rows[0]["mine"] else None
 
