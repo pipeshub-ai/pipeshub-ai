@@ -32,7 +32,7 @@ describe('RunJournals: reads that overlap', () => {
     };
   };
 
-  it('one that began before a failure does not make up for it; one that began after it does', async () => {
+  it('one that began before the one that fails does not make up for it; one that began after it does', async () => {
     const { journals, settles, seen, next } = following();
     const older = next();
     const newer = next();
@@ -46,5 +46,18 @@ describe('RunJournals: reads that overlap', () => {
     settles[2]!.done([event(2)]);
     await last;
     expect([journals.isUnread, seen]).to.deep.equal([false, [1, 2]]);
+  });
+
+  it('one that began after the one that fails has read all it could have', async () => {
+    const { journals, settles, seen, next } = following();
+    const older = next();
+    const newer = next();
+    expect(settles.map(({ after }) => after)).to.deep.equal([0, 0]);
+    settles[0]!.fail(new Error('down'));
+    await older;
+    expect(journals.isUnread).to.equal(true);
+    settles[1]!.done([event(1)]);
+    await newer;
+    expect([journals.isUnread, seen]).to.deep.equal([false, [1]]);
   });
 });

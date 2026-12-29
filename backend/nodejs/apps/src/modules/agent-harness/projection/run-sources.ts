@@ -86,8 +86,8 @@ export class RunJournals {
   }
 
   /**
-   * One read of `what`, or undefined when it fails. Reads can overlap: only one that began after a failure says what
-   * that one could not.
+   * One read of `what`, or undefined when it fails. Reads can overlap: only one that began after the read that failed
+   * says what that one could not.
    */
   async reading<T>(
     what: string,
