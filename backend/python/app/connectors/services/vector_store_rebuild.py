@@ -548,7 +548,7 @@ async def start_vector_store_cleanup(
     except Exception:
         logger.exception("Vector-store cleanup failed")
         try:
-            if await get_cleanup_phase(redis) == PHASE_DROPPING:
+            if await get_cleanup_phase(redis) in (PHASE_DROPPING, PHASE_CHECKED):
                 await set_cleanup_phase(redis, PHASE_FAILED)
         except Exception:
             logger.exception("Failed to mark vector-store cleanup failed")

@@ -1079,6 +1079,7 @@ class TestDeleteVectorCollectionEvent:
         sink = MagicMock()
         sink.vector_store = MagicMock(spec=VectorStore)
         sink.vector_store.get_embedding_model_instance = AsyncMock(return_value=False)
+        sink.vector_store.dense_embeddings = AsyncMock()
         sink.vector_store.embedding_size = embedding_size
         sink.vector_store.model_name = "BAAI/bge-m3"
         sink.entity_vector_store = MagicMock(reset_collection=AsyncMock(return_value=True))
@@ -1239,10 +1240,16 @@ class TestDeleteVectorCollectionEvent:
         return [e.event for e in events], [call.args[1] for call in mark.await_args_list]
 
     @pytest.mark.asyncio
-    async def test_a_model_that_does_not_answer_does_not_stop_the_cleanup(self) -> None:
+    @pytest.mark.parametrize("client_from_before", [False, True])
+    async def test_a_model_that_does_not_answer_does_not_stop_the_cleanup(self, client_from_before) -> None:
         """The model is gone and cannot be replaced while vectors exist, so the cleanup must run without it."""
         handler, sink, _ = self._handler_with_vector_store()
-        sink.vector_store.get_embedding_model_instance = AsyncMock(side_effect=RuntimeError("404: no such model"))
+        store = sink.vector_store
+        gone = AsyncMock(side_effect=RuntimeError("404: no such model"))
+        if client_from_before:  # built while the model was there, so only asking the model shows that it is gone
+            store.dense_embeddings.aembed_query = gone
+        else:
+            store.get_embedding_model_instance = gone
         registry, vdb = await self._with_real_registry(handler)
 
         _, phases = await self._cleanup_event(handler)
