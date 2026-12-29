@@ -820,6 +820,43 @@ class TestAnEntryThatNamesItsModelIsNeverLost:
         assert await _store(kv).list(fresh=True, strict=True) == [right]
 
 
+class TestAnEntrysNameMatchesItsKey:
+    """A caller acts on the collection an entry names, so a value that names another than its key is no entry."""
+
+    MISPLACED = {
+        "another-name": ("memory", "entities", "memory"),
+        "another-type-under-a-fixed-name": ("memory", "memory", "records"),
+        "a-fixed-type-under-another-name": ("records", "records", "memory"),
+        "a-type-that-is-no-word": ("memory", "memory", ["memory"]),
+    }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("legacy", [False, True], ids=["own-key", "whole-map-value-only"])
+    @pytest.mark.parametrize(("key", "name", "ctype"), MISPLACED.values(), ids=MISPLACED)
+    async def test_it_is_not_listed_and_a_strict_reader_refuses(self, key, name, ctype, legacy) -> None:
+        kv = FakeKV()
+        value = asdict(_entry(name, ctype=ctype))
+        kv.data[MANIFEST_CONFIG_KEY if legacy else MANIFEST_ENTRY_PREFIX + key] = {key: value} if legacy else value
+
+        assert await _store(kv).list(fresh=True) == []
+        with pytest.raises(ValueError, match="name must match its key"):
+            await _store(kv).list(fresh=True, strict=True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("key", "name", "ctype"), MISPLACED.values(), ids=MISPLACED)
+    async def test_one_that_names_a_model_is_kept_as_its_keys_own_type(self, key, name, ctype) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_ENTRY_PREFIX + key] = asdict(ManagedCollection(name, ctype, 1024, "single", "BAAI/bge-m3"))
+        store = _store(kv)
+        await store.list(fresh=True)
+
+        assert [(k, e.name, e.collection_type) for k, e in store.kept().items()] == [(key, key, key)]
+        # So the collection's own writer can still replace it.
+        right = ManagedCollection(key, key, 768, "single", "another-model")
+        assert await store.record(right) is True
+        assert await _store(kv).list(fresh=True, strict=True) == [right]
+
+
 class TestAKeptEntryIsWarnedAboutOnce:
     @pytest.mark.asyncio
     async def test_one_warning_per_value_not_per_read(self, caplog) -> None:
