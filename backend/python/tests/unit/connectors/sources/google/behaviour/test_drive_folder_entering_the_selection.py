@@ -3,14 +3,22 @@ list may be behind Drive: each item we don't hold is read by its id before it is
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock
 
 import pytest
 from google_behaviour_fakes import google_error
 from test_drive_individual_sync_behaviour import Harness as PersonalDrive
-from test_drive_workspace_sync_behaviour import Workspace, no_pacing_delays  # noqa: F401
+from test_drive_workspace_sync_behaviour import (  # noqa: F401
+    Workspace,
+    no_pacing_delays,
+    stopped_sync,
+)
+
+from app.connectors.sources.google.drive.utils import id_queue
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -400,6 +408,80 @@ async def test_a_file_that_could_not_be_read_is_read_again_after_a_later_write_f
     await drive.harness.sync()
     await drive.harness.sync()
     assert drive.stored("f") == [True]
+
+
+@pytest.mark.parametrize("meanwhile", ["nothing", "the folder is renamed"])
+@pytest.mark.parametrize("stopped", ["on the same page", "on a later page"])
+async def test_a_file_that_could_not_be_read_is_read_again_after_a_stopped_sync(
+    selection: Callable[..., Selection], stopped: str, meanwhile: str,
+) -> None:
+    drive = selection("f", "g", "h")
+    await drive.harness.sync()
+    drive.world.move("box", "picked")
+    drive.world.change_page_size = 1
+    drive.world.rename("picked", "Picked")
+    drive.harness.connector.batch_size = 1
+    drive.http.fail("GET", "/drive/v3/files/f", 503, "backendError")
+    at = "/files/h" if stopped == "on the same page" else "/changes"
+    await stopped_sync(drive.harness, lambda r: bool(drive.reads("f")) and drive.stored("box")[0] and r.path.endswith(at))
+    assert drive.stored("box", "f") == [True, False]
+    if meanwhile != "nothing":
+        drive.world.rename("box", "Box")
+    await drive.harness.sync()
+    await drive.harness.sync()
+    assert drive.stored("f") == [True]
+
+
+class _Queue:
+    """A sync point store of one queue; ``held`` keeps a write waiting."""
+
+    def __init__(self, ids: list[str], error: Exception | None = None) -> None:
+        self.point, self.error, self.held = {"ids": ids, "parts": 2, "gen": 3}, error, asyncio.Event()
+        self.writing = asyncio.Event()
+
+    async def rewrite_sync_point(self, key: str, change: Callable[[dict], dict]) -> dict:
+        assert key == "queue"
+        self.writing.set()
+        await self.held.wait()
+        if self.error:
+            raise self.error
+        self.point = {**self.point, **change(self.point)}
+        return self.point
+
+
+@pytest.mark.parametrize("meanwhile", ["another run writes the list", "a second stop", "the write fails", "the write hangs"])
+async def test_what_a_stopped_sync_saves_joins_the_list_and_never_holds_the_stop(
+    monkeypatch: pytest.MonkeyPatch, meanwhile: str,
+) -> None:
+    monkeypatch.setattr(id_queue, "SAVE_WHEN_STOPPED_SECONDS", 0.05 if meanwhile == "the write hangs" else 5)
+    store, logger = _Queue(["old"], RuntimeError("no database") if meanwhile == "the write fails" else None), Mock()
+
+    async def sync() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await id_queue.save_when_stopped(store, "queue", {"b", "a", "old"}, logger)
+            raise
+
+    run = asyncio.ensure_future(sync())
+    await asyncio.sleep(0)
+    run.cancel()
+    await store.writing.wait()
+    if meanwhile == "another run writes the list":
+        store.point = {"ids": ["newer"], "parts": 1, "gen": 4}
+    elif meanwhile == "a second stop":
+        run.cancel()
+    if meanwhile != "the write hangs":
+        store.held.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(run, 3)
+    await asyncio.sleep(0.01)
+    assert store.point == {
+        "another run writes the list": {"ids": ["newer", "a", "b", "old"], "parts": 1, "gen": 4},
+        "a second stop": {"ids": ["old", "a", "b"], "parts": 2, "gen": 3},
+    }.get(meanwhile, {"ids": ["old"], "parts": 2, "gen": 3})
+    assert logger.warning.called == (meanwhile in ("the write fails", "the write hangs"))
+    store.held.set()
 
 
 @pytest.mark.parametrize("reason", ["insufficientFilePermissions", "someNewReason"])

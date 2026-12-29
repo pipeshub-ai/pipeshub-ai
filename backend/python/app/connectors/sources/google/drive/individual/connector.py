@@ -155,7 +155,11 @@ from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     seeds_with_new_parent,
     sharing_refused,
 )
-from app.connectors.sources.google.drive.utils.id_queue import read_id_queue, write_id_queue
+from app.connectors.sources.google.drive.utils.id_queue import (
+    read_id_queue,
+    save_when_stopped,
+    write_id_queue,
+)
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.models.entities import (
     AppUser,
@@ -1352,6 +1356,10 @@ class GoogleDriveIndividualConnector(BaseConnector):
             await self._read_children_again(sync_point_key, user_id, user_email, drive_id)
             try:
                 await self._perform_incremental_sync(sync_point_key, org_id, user_id, user_email, page_token, drive_id)
+            except asyncio.CancelledError:
+                await save_when_stopped(
+                    self.drive_delta_sync_point, f"{UNREAD_CHILDREN_SYNC_POINT_PREFIX}{sync_point_key}", self._unread_children, self.logger)
+                raise
             except Exception:
                 await self._keep_unread_children(sync_point_key)
                 raise
@@ -2299,6 +2307,10 @@ class GoogleDriveIndividualConnector(BaseConnector):
                 await self._incremental_sync_shared_drive(
                     drive_id, sync_key, page_token, user_id, user_email
                 )
+            except asyncio.CancelledError:
+                await save_when_stopped(
+                    self.drive_delta_sync_point, f"{UNREAD_CHILDREN_SYNC_POINT_PREFIX}{sync_key}", self._unread_children, self.logger)
+                raise
             except Exception:
                 await self._keep_unread_children(sync_key)
                 raise

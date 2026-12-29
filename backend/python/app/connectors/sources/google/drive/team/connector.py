@@ -186,7 +186,11 @@ from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     static_data_source_provider,
     sharing_refused,
 )
-from app.connectors.sources.google.drive.utils.id_queue import read_id_queue, write_id_queue
+from app.connectors.sources.google.drive.utils.id_queue import (
+    read_id_queue,
+    save_when_stopped,
+    write_id_queue,
+)
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.ee.permission_sync.google_drive_workspace import (
     ALL_MEMBERS_GROUP_ID,
@@ -5815,7 +5819,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             removal_retry_error: Exception | None = None
             feed_failed = self._track_failed_items()
             kept_failed: set[str] = set()
-            feed_retry = [str(i) for i in sync_point.get(FEED_FAILED_ITEMS) or []]
+            feed_retry = [str(i) for i in sync_point.get(FEED_FAILED_ITEMS) or []] or (
+                await self._read_id_queue(self._feed_queue_key(user)))[:MAX_FAILED_ITEMS]      # as a stopped sync left them
             failures_before_retry = self._sync_ledger.item_failures
             if feed_retry:
                 retried = [
@@ -5856,9 +5861,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 """A feed read again lists the contents of a folder that is stored only where it checks their sharing, so
                 an item of it that failed could be lost if this feed is held or stops."""
                 if feed_failed - kept_failed:
-                    kept_failed.update(feed_failed)
                     carried, _ = await self._failed_ids_to_carry(user, feed_failed | set(feed_retry), relisted=False)
                     await self.drive_delta_sync_point.update_sync_point(sync_point_key, {FEED_FAILED_ITEMS: carried})
+                    kept_failed.update(feed_failed)
 
             while True:
                 # Prepare changes_list parameters
@@ -5967,13 +5972,17 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                             drive_data_source=user_drive_data_source,
                             tracked_folder_ids=tracked_folder_ids,
                         )
+                    await keep_failed()
+                except asyncio.CancelledError:
+                    await save_when_stopped(
+                        self.drive_delta_sync_point, self._feed_queue_key(user), feed_failed - kept_failed, self.logger)
+                    raise
                 except Exception:
                     try:
                         await keep_failed()
                     except Exception as e:  # the failure that stopped the page is the one to report
                         self.logger.warning(f"The items to read again could not be saved: {error_text(e)}")
                     raise
-                await keep_failed()
 
                 # Get next page token
                 next_page_token = changes_response.get("nextPageToken")
@@ -6992,6 +7001,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         continue
 
                     await self._note_kept_shared_drive(drive_id)
+                    drive_failed: set[str] = set()
                     try:
                         self.logger.debug(f"Syncing shared drive '{drive_name}' (ID: {drive_id}) for user {user.source_user_id}")
 
@@ -7390,6 +7400,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
                         synced_drive_ids.add(drive_id)
 
+                    except asyncio.CancelledError:
+                        await save_when_stopped(
+                            self.drive_delta_sync_point, self._feed_queue_key(user, drive_id), drive_failed, self.logger)
+                        raise
                     except Exception as e:
                         self._sync_ledger.note_skipped_drive()
                         error_reason = None

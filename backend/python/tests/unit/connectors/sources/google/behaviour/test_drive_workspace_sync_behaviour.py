@@ -1104,6 +1104,48 @@ def _folder_of_a_suspended_owner(ws: Workspace, *, doc_perms: Optional[list[dict
         ws.world.files[file_id].perm_access = "sharers"
 
 
+async def stopped_sync(harness: Any, when: Callable[[ApiRequest], bool]) -> None:  # noqa: ANN401
+    """A sync stopped at the first request ``when`` names, as the product stops one: its task is cancelled."""
+    loop, run = asyncio.get_running_loop(), asyncio.ensure_future(harness.sync())
+
+    def stop(request: ApiRequest) -> bool:
+        if when(request):
+            loop.call_soon_threadsafe(run.cancel)
+        return False
+
+    harness.http.fail("GET", "/drive/v3/.*", 500, "backendError", when=stop)
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    harness.connector = None      # as after a restart: only what was saved counts
+    harness.http.clear_faults()
+
+
+@pytest.mark.parametrize("meanwhile", ["nothing", "the folder is renamed"])
+@pytest.mark.parametrize("run", ["stopped", "finished"])
+async def test_an_item_below_a_folder_shared_with_fewer_people_follows_it_though_it_could_not_be_read(
+    ws: Workspace, run: str, meanwhile: str,
+) -> None:
+    """The folder's change is all Drive reports, so the item is owed a reading of its own."""
+    guest = "guest@partner.example"
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(guest)])
+    for name in ("doc", "last"):
+        ws.world.add_item(name, f"{name}.txt", parent="dir", owner=ALICE)
+    await ws.sync()
+    assert guest in ws.records.perm_emails("doc")
+    ws.world.unshare("dir", guest)
+    ws.http.fail("GET", "/drive/v3/files/doc(/permissions)?", 503, "backendError")
+    if run == "stopped":
+        await stopped_sync(ws, lambda r: "/files/last" in r.path)
+    else:
+        await ws.sync()
+        ws.http.clear_faults()
+    assert guest not in ws.records.perm_emails("dir") and guest in ws.records.perm_emails("doc")
+    if meanwhile != "nothing":
+        ws.world.rename("dir", "Renamed")
+    await ws.sync()
+    assert guest not in ws.records.perm_emails("doc")
+
+
 async def test_unsharing_a_folder_whose_items_nobody_can_reread_removes_the_access_on_the_next_sync(ws: Workspace) -> None:
     _folder_of_a_suspended_owner(ws)
     await ws.sync()
