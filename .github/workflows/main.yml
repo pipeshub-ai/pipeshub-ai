@@ -454,16 +454,32 @@ jobs:
           COMPOSE_FLOOR_DOWNLOAD: '1'
         run: bash deployment/docker-compose/tests/compose_floor_test.sh
 
-      # installer_test.sh has existed with ~184 assertions and was not run by
-      # any workflow. It needs neither Docker nor network, so there is no
-      # reason for it not to gate a deployment change.
-      - name: Installer unit tests
+      # The four longest suites, side by side: each works in a temporary directory of its own with a docker of its own on
+      # PATH, so none needs Docker, the network or a port. One after another they took most of an hour.
+      - name: Installer, day-2 command, coding-engine and backup tests
         if: steps.changes.outputs.changed == 'true'
-        run: bash deployment/docker-compose/tests/installer_test.sh
-
-      - name: Installer upgrade and day-2 command tests
-        if: steps.changes.outputs.changed == 'true'
-        run: bash deployment/docker-compose/tests/installer_day2_test.sh
+        run: |
+          suites=(
+            'bash deployment/docker-compose/tests/installer_test.sh'
+            'bash deployment/docker-compose/tests/installer_day2_test.sh'
+            'bash deployment/docker-compose/tests/engines_installer_test.sh'
+            'python3 deployment/docker-compose/tests/pipeshub_backup_test.py'
+          )
+          pids=()
+          for i in "${!suites[@]}"; do
+            (began=$SECONDS; rc=0; ${suites[$i]} || rc=$?; echo "exit $rc after $((SECONDS - began))s"; exit "$rc") \
+              >"$RUNNER_TEMP/suite-$i.log" 2>&1 &
+            pids+=("$!")
+          done
+          failed=0
+          for i in "${!suites[@]}"; do
+            rc=0; wait "${pids[$i]}" || rc=$?
+            echo "::group::${suites[$i]}: $(tail -n 1 "$RUNNER_TEMP/suite-$i.log")"
+            cat "$RUNNER_TEMP/suite-$i.log"
+            echo '::endgroup::'
+            (( rc == 0 )) || { echo "::error::${suites[$i]} failed"; failed=1; }
+          done
+          exit "$failed"
 
       - name: Image signature and digest pin tests
         if: steps.changes.outputs.changed == 'true'
@@ -472,10 +488,6 @@ jobs:
       - name: One-click upgrade helper tests
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/updater_test.sh
-
-      - name: Backup and restore tests
-        if: steps.changes.outputs.changed == 'true'
-        run: python3 deployment/docker-compose/tests/pipeshub_backup_test.py
 
       # install.sh promises bash 3.2 (macOS /bin/bash), which the runner does not have. bash 3.2 cannot parse a
       # `case` inside `$( )` whose patterns have no leading "(", and one such line stopped every macOS install
@@ -494,10 +506,6 @@ jobs:
       - name: Installer sandbox-plane tests
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/sandbox_plane_test.sh
-
-      - name: Installer coding-engine tests
-        if: steps.changes.outputs.changed == 'true'
-        run: bash deployment/docker-compose/tests/engines_installer_test.sh
 
       - name: Release tooling unit tests
         if: steps.changes.outputs.changed == 'true'
