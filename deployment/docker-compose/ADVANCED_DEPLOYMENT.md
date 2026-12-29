@@ -1817,7 +1817,11 @@ cd pipeshub-ai
 ./install.sh --build
 ```
 
-Equivalent Compose command if you prefer to drive the build file yourself:
+The installer runs `docker-compose.yml`, the file that prebuilt images use. A Compose file passes only the `.env` settings
+it lists to the app; any other needs an override file.
+
+For development on Neo4j there is also a Compose file of its own. It passes the same tuning settings (memory, indexing,
+embedding and search) but not those of features it does not run, such as the sandbox broker, TLS for Redis and ArangoDB:
 
 ```bash
 cd pipeshub-ai/deployment/docker-compose
