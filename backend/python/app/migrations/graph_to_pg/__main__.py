@@ -8,6 +8,9 @@
     python -m app.migrations.graph_to_pg reset --yes
     python -m app.migrations.graph_to_pg reset --wipe-target --confirm ORG_ID
 
+Order when the documents move from MongoDB too: the documents first (``deployment/docker-compose/scripts/migrate-to-postgres.sh``),
+then the graph. The copy goes into the org PostgreSQL holds; preflight reports ``identity_org`` while it holds none.
+
 After the copy, switch ``DATA_STORE`` to ``postgres`` (Docker Compose; the Helm chart always sets ``DATA_STORE`` to Neo4j or
 ArangoDB, so it cannot run on the copy). The app records which stores an install runs on: where that record already names
 the old graph store, that first start stops and prints a code; set ``PIPESHUB_STORES_CHANGE`` to it in ``.env`` and start again.
