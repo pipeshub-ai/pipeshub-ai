@@ -90,7 +90,7 @@ _NODE_CHECK = (f"MATCH (n:`{{l}}`) RETURN count(CASE WHEN {_BAD_ID} THEN 1 END) 
                "count(CASE WHEN coalesce(n.orgId, n.org_id) <> $org THEN 1 END) AS foreign")
 _NODES = "MATCH (n:`{l}`) WHERE {i} > $after WITH n ORDER BY {i} LIMIT $k RETURN {i} AS id, properties(n) AS doc, labels(n) AS labels"
 # Two points under one id or one key would lose one; relationships name a node by the id it stores.
-_POINT_CHECK = (f"MATCH (n:`{{l}}`) WITH {_NODE_ID['syncPoints']} AS i, n.syncPointKey AS k, n.id IS NULL AND EXISTS {{{{ (n)--() }}}} AS tied "
+_POINT_CHECK = ("MATCH (n:`{l}`) WITH {i} AS i, n.syncPointKey AS k, n.id IS NULL AND EXISTS {{ (n)--() }} AS tied "
                 "RETURN count(i) - count(DISTINCT i) AS ids, count(k) - count(DISTINCT k) AS keys, count(CASE WHEN tied THEN 1 END) AS tied")
 _EDGES = """MATCH (n:`{l}`) WHERE n.id > $after AND EXISTS {{ (n)-[:`{t}`]->() }} WITH n ORDER BY n.id LIMIT $k
     MATCH (n)-[r:`{t}`]->(m) RETURN n.id AS f, labels(n) AS fl, m.id AS t, labels(m) AS tl, properties(r) AS p ORDER BY n.id"""
@@ -333,7 +333,7 @@ class Neo4jReader:
             if got["foreign"]:
                 problems.append(Problem("foreign_org", f"{c}: {got['foreign']} nodes name another org"))
         if "syncPoints" in nodes:
-            got = (await self._read(_POINT_CHECK.format(l=collection_to_label("syncPoints"))))[0]
+            got = (await self._read(_POINT_CHECK.format(l=collection_to_label("syncPoints"), i=_NODE_ID["syncPoints"])))[0]
             if any(got.values()):
                 problems.append(Problem("sync_point", f"syncPoints: {got['ids']} share an id with another, {got['keys']} share a syncPointKey, "
                                         f"{got['tied']} have relationships and no id"))
