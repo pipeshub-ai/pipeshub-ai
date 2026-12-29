@@ -536,6 +536,82 @@ describe('the sources a running answer names to its asker', () => {
       })
     })
   })
+
+  // The AI backend names the sources of the answer only when they change: a copy without them has those before it.
+  const said = { read: undefined, readSoFar: undefined, asAgent: false }
+  const nothingBrought = () => Promise.resolve(new Set<string>())
+  const copy = (answer: string, citations?: unknown[]) => {
+    const { delta } = numbered(answer, citations ?? [])
+    return `event: STATE_DELTA\ndata: ${JSON.stringify({ delta: citations ? delta : delta.slice(1) })}\n\n`
+  }
+  const sourcesIn = (frames: string[]) =>
+    frames.map((frame) => (JSON.parse(frame.split('\ndata: ')[1]!) as { delta: Array<{ path: string; value: unknown }> }).delta.find((op) => op.path === '/citations')?.value)
+
+  it('a source confirmed after its frame went out is in the next copy, though the AI backend does not name it again', async () => {
+    let confirm!: (said: OwnSources) => void
+    const frames: string[] = []
+    const relay = new CheckedRelay((text) => frames.push(text), new LiveSources(() => new Promise((resolve) => { confirm = resolve }), nothingBrought))
+    relay.send(copy('Bo', [KEPT]), said)
+    await relay.written()
+    confirm({ open: new Set(['kept']), denied: new Set() })
+    await wait(5)
+    relay.send(copy('Both'), said)
+    relay.send(copy('Both.'), said)
+    await relay.written()
+    expect(sourcesIn(frames)).to.deep.equal([[placeOf(1)], [KEPT], undefined])
+    expect(frames[2]).to.equal(copy('Both.'))
+    relay.close()
+  })
+
+  it('a source closed as the answer is written is taken out of it, though the AI backend does not name it again, and no word follows', async () => {
+    let now = 0
+    let can = ['kept', 'lost']
+    const frames: string[] = []
+    const relay = new CheckedRelay(
+      (text) => frames.push(text),
+      new LiveSources(
+        (ids) => Promise.resolve({ open: new Set(ids.filter((id) => can.includes(id))), denied: new Set(ids.filter((id) => !can.includes(id))) }),
+        nothingBrought,
+        () => now,
+      ),
+    )
+    relay.send(copy('B', [KEPT, LOST]), said)
+    await relay.written()
+    relay.send(copy('Bo'), said)
+    can = ['kept']
+    now = 5000
+    relay.send(copy('Both'), said)
+    await wait(5)
+    relay.send(copy('Both.'), said)
+    await relay.written()
+    expect(sourcesIn(frames)).to.deep.equal([[KEPT, LOST], undefined, undefined, [KEPT, placeOf(2)]])
+    expect(frames[3]).to.include(JSON.stringify(TAKE_BACK)).and.to.not.include('Both.')
+  })
+
+  it('a copy that names its sources and one that does not, both out in a pause: they go in order, the second as it came', async () => {
+    const clock = sinon.useFakeTimers()
+    let isDown = true
+    const frames: string[] = []
+    const sources = new LiveSources((ids) => (isDown ? Promise.reject(new Error('down')) : Promise.resolve({ open: new Set(ids), denied: new Set() })), nothingBrought)
+    const relay = new CheckedRelay((text) => frames.push(text), sources)
+    try {
+      sources.watch(['r1'])
+      sources.brought()
+      await clock.tickAsync(0)
+      expect(sources.isPaused).to.equal(true)
+      relay.send(copy('Bo', [KEPT]), said)
+      relay.send(copy('Both'), said)
+      await clock.tickAsync(5000)
+      expect(frames).to.deep.equal([])
+      isDown = false
+      await clock.tickAsync(20_000)
+      expect(sourcesIn(frames)).to.deep.equal([[KEPT], undefined])
+      expect(frames[1]).to.equal(copy('Both'))
+    } finally {
+      relay.close()
+      clock.restore()
+    }
+  })
 })
 
 describe('a source of a running answer its asker can no longer open', () => {
@@ -1103,81 +1179,5 @@ describe('a source of a running answer its asker can no longer open', () => {
       relay.close()
       expect(clock.countTimers()).to.equal(0)
     })
-  })
-
-  // The AI backend names the sources of the answer only when they change: a copy without them has those before it.
-  const said = { read: undefined, readSoFar: undefined, asAgent: false }
-  const nothingBrought = () => Promise.resolve(new Set<string>())
-  const copy = (answer: string, citations?: unknown[]) => {
-    const { delta } = numbered(answer, citations ?? [])
-    return `event: STATE_DELTA\ndata: ${JSON.stringify({ delta: citations ? delta : delta.slice(1) })}\n\n`
-  }
-  const sourcesIn = (frames: string[]) =>
-    frames.map((frame) => (JSON.parse(frame.split('\ndata: ')[1]!) as { delta: Array<{ path: string; value: unknown }> }).delta.find((op) => op.path === '/citations')?.value)
-
-  it('a source confirmed after its frame went out is in the next copy, though the AI backend does not name it again', async () => {
-    let confirm!: (said: OwnSources) => void
-    const frames: string[] = []
-    const relay = new CheckedRelay((text) => frames.push(text), new LiveSources(() => new Promise((resolve) => { confirm = resolve }), nothingBrought))
-    relay.send(copy('Bo', [KEPT]), said)
-    await relay.written()
-    confirm({ open: new Set(['kept']), denied: new Set() })
-    await wait(5)
-    relay.send(copy('Both'), said)
-    relay.send(copy('Both.'), said)
-    await relay.written()
-    expect(sourcesIn(frames)).to.deep.equal([[placeOf(1)], [KEPT], undefined])
-    expect(frames[2]).to.equal(copy('Both.'))
-    relay.close()
-  })
-
-  it('a source closed as the answer is written is taken out of it, though the AI backend does not name it again, and no word follows', async () => {
-    let now = 0
-    let can = ['kept', 'lost']
-    const frames: string[] = []
-    const relay = new CheckedRelay(
-      (text) => frames.push(text),
-      new LiveSources(
-        (ids) => Promise.resolve({ open: new Set(ids.filter((id) => can.includes(id))), denied: new Set(ids.filter((id) => !can.includes(id))) }),
-        nothingBrought,
-        () => now,
-      ),
-    )
-    relay.send(copy('B', [KEPT, LOST]), said)
-    await relay.written()
-    relay.send(copy('Bo'), said)
-    can = ['kept']
-    now = 5000
-    relay.send(copy('Both'), said)
-    await wait(5)
-    relay.send(copy('Both.'), said)
-    await relay.written()
-    expect(sourcesIn(frames)).to.deep.equal([[KEPT, LOST], undefined, undefined, [KEPT, placeOf(2)]])
-    expect(frames[3]).to.include(JSON.stringify(TAKE_BACK)).and.to.not.include('Both.')
-  })
-
-  it('a copy that names its sources and one that does not, both out in a pause: they go in order, the second as it came', async () => {
-    const clock = sinon.useFakeTimers()
-    let isDown = true
-    const frames: string[] = []
-    const sources = new LiveSources((ids) => (isDown ? Promise.reject(new Error('down')) : Promise.resolve({ open: new Set(ids), denied: new Set() })), nothingBrought)
-    const relay = new CheckedRelay((text) => frames.push(text), sources)
-    try {
-      sources.watch(['r1'])
-      sources.brought()
-      await clock.tickAsync(0)
-      expect(sources.isPaused).to.equal(true)
-      relay.send(copy('Bo', [KEPT]), said)
-      relay.send(copy('Both'), said)
-      await clock.tickAsync(5000)
-      expect(frames).to.deep.equal([])
-      isDown = false
-      await clock.tickAsync(20_000)
-      expect(sourcesIn(frames)).to.deep.equal([[KEPT], undefined])
-      expect(frames[1]).to.equal(copy('Both'))
-    } finally {
-      relay.close()
-      clock.restore()
-    }
   })
 })
