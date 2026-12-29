@@ -5883,7 +5883,7 @@ async def test_a_queue_write_that_fails_part_way_leaves_the_earlier_queue_whole(
     monkeypatch.setattr(drive_connector, "MAX_FAILED_ITEMS", 1)
     await ws.sync()
     connector, store = ws.connector, ws.sync_points
-    await connector._write_id_queue("q", ["a", "b", "c"])
+    await connector._write_id_queue("q", ["a", "b", "c"], read=[])
     write = store.update_sync_point
 
     async def failing(key: str, data: dict) -> None:
@@ -5893,10 +5893,42 @@ async def test_a_queue_write_that_fails_part_way_leaves_the_earlier_queue_whole(
 
     monkeypatch.setattr(store, "update_sync_point", failing)
     with contextlib.suppress(RuntimeError):
-        await connector._write_id_queue("q", ["x", "y", "z"])
+        await connector._write_id_queue("q", ["x", "y", "z"], read=["a", "b", "c"])
     monkeypatch.setattr(store, "update_sync_point", write)
 
     assert await connector._read_id_queue("q") == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("saved", ["once the list is read", "once the checkpoint is written"])
+async def test_an_id_saved_late_stays_on_the_list_the_next_run_replaces(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, saved: str,
+) -> None:
+    """The save of a stopped sync may end only when the next run is at work."""
+    import app.connectors.sources.google.drive.team.connector as drive_connector
+
+    monkeypatch.setattr(drive_connector, "MAX_FAILED_ITEMS", 1)
+    await ws.sync()
+    connector, user = ws.connector, next(u for u in ws.connector.synced_users if u.email == ALICE)
+    key, read = connector._feed_queue_key(user), connector._read_id_queue
+    await connector._write_id_queue(key, ["a", "b"], read=[])
+
+    async def save() -> None:
+        await drive_connector.save_when_stopped(connector.drive_delta_sync_point, key, {"late"}, connector.logger)
+
+    async def read_and_save(of: str) -> list[str]:
+        waiting = await read(of)
+        await save()
+        return waiting
+
+    if saved == "once the list is read":
+        monkeypatch.setattr(connector, "_read_id_queue", read_and_save)
+    carried, rest = await connector._failed_ids_to_carry(user, {"c"}, relisted=False, answered={"a"})
+    if saved != "once the list is read":
+        await save()
+    await connector._trim_feed_queue(user, carried, rest)
+
+    assert carried == ["b"]
+    assert await read(key) == ["c", "late"], "and the ids that were answered or carried are gone"
 
 
 async def test_an_item_read_again_by_id_then_reported_removed_in_the_same_run_is_not_written(ws: Workspace) -> None:

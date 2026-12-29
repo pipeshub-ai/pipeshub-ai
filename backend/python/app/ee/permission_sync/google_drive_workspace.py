@@ -2737,6 +2737,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                 await self._store_new_records([(update.record, update.new_permissions)])
             elif update is not None:
                 await self._handle_record_updates(update)
+            else:  # nothing was written: settled only for one the date or file type filter leaves out
+                return not (self._pass_date_filters(metadata) and self._pass_extension_filter(metadata))
         except HttpError as e:
             if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
                 return unshown

@@ -187,6 +187,7 @@ from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     sharing_refused,
 )
 from app.connectors.sources.google.drive.utils.id_queue import (
+    finish_when_stopped,
     read_id_queue,
     save_when_stopped,
     write_id_queue,
@@ -2235,6 +2236,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
         try:
             found = await self._fetch_failed_items(ids, source, refused)
+        except asyncio.CancelledError:
+            await finish_when_stopped(save(), "The count of refused items", self.logger)
+            raise
         except Exception:
             try:
                 await save()
@@ -2288,13 +2292,15 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         if not waiting and len(ordered) <= MAX_FAILED_ITEMS:
             return ordered, None
         if ordered != waiting:
-            await self._write_id_queue(key, ordered)
+            await self._write_id_queue(key, ordered, read=waiting)
         return ordered[:MAX_FAILED_ITEMS], ordered[MAX_FAILED_ITEMS:]
 
-    async def _trim_feed_queue(self, user: AppUser, rest: list[str] | None, drive_id: str = "") -> None:
-        """After the checkpoint has the ids it reads next: the queue keeps only the rest."""
+    async def _trim_feed_queue(
+        self, user: AppUser, carried: list[str], rest: list[str] | None, drive_id: str = ""
+    ) -> None:
+        """After the checkpoint has the ids it reads next (``carried``): the queue keeps only the rest."""
         if rest is not None:
-            await self._write_id_queue(self._feed_queue_key(user, drive_id), rest)
+            await self._write_id_queue(self._feed_queue_key(user, drive_id), rest, read=carried)
 
     @staticmethod
     def _feed_queue_key(user: AppUser, drive_id: str = "") -> str:
@@ -2303,8 +2309,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
     async def _read_id_queue(self, key: str) -> list[str]:
         return await read_id_queue(self.drive_delta_sync_point, key)
 
-    async def _write_id_queue(self, key: str, ids: list[str]) -> None:
-        await write_id_queue(self.drive_delta_sync_point, key, ids, MAX_FAILED_ITEMS)
+    async def _write_id_queue(self, key: str, ids: list[str], *, read: list[str]) -> None:
+        await write_id_queue(self.drive_delta_sync_point, key, ids, MAX_FAILED_ITEMS, read=read)
 
     async def _keep_failed_items(self, key: str, failed: set[str]) -> bool:
         """False when too many items failed to keep by id: the drive is then listed again in full next run."""
@@ -5803,7 +5809,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 {"pageToken": start_page_token, **holds.checkpoint_changes(), **stale_removals,
                  **reseeded, FEED_FAILED_ITEMS: carried, **released(sync_point)}
             )
-            await self._trim_feed_queue(user, rest)
+            await self._trim_feed_queue(user, carried, rest)
 
             self.logger.info(f"✅ Full sync completed for user {user.source_user_id}. Processed {total_files} files. Saved page token: {start_page_token[:20]}...")
 
@@ -6091,7 +6097,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, reseeded)
             else:
                 self.logger.debug("Sync point not updated (token unchanged)")
-            await self._trim_feed_queue(user, rest)
+            await self._trim_feed_queue(user, carried, rest)
 
     async def _process_shared_with_me_items(
         self,
@@ -7333,7 +7339,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                 if carried:
                                     await self.drive_delta_sync_point.update_sync_point(
                                         sync_point_key, {FAILED_ITEMS: carried})
-                                await self._trim_feed_queue(user, rest, drive_id)
+                                await self._trim_feed_queue(user, carried, rest, drive_id)
                                 raise
 
                             # Update sync point with latest page token, unless a change on it
@@ -7396,7 +7402,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                                         sync_point_key, {FAILED_ITEMS: [*sorted(drive_failed - children), *carried]}
                                     )
                                 self.logger.debug(f"Sync point not updated for drive '{drive_name}'")
-                            await self._trim_feed_queue(user, rest, drive_id)
+                            await self._trim_feed_queue(user, carried, rest, drive_id)
 
                         synced_drive_ids.add(drive_id)
 

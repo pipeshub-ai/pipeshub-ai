@@ -625,6 +625,41 @@ async def test_an_item_that_could_not_be_filed_back_stays_listed_until_drive_ans
         assert ws.records.records["f"].external_record_group_id == "sd-1" and ws.records.records["f"].inherit_permissions
 
 
+@pytest.mark.parametrize("file_type", ["selected", "left out by the filter"])
+async def test_an_item_that_was_read_but_not_written_stays_listed_unless_a_filter_leaves_it_out(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, file_type: str,
+) -> None:
+    """Bob is shown it in its old drive; the read that confirms the move then names the drive it is stored in."""
+    ws = drives  # noqa: F811
+    ws.world.drives["sd-1"]["members"] = {BOB: "organizer"}
+    ws.world.add_item("f", "f.txt", parent="sd-1", drive_id="sd-1")
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == BOB)
+    await _met(ws, ALICE, {**ws.world._for_viewer(ws.world.files["f"], BOB), "driveId": "sd-2", "parents": ["sd-2"]})
+    ws.http.clear_faults()
+    reads, answers = [], ws.world._files_get
+
+    def moving(request: ApiRequest) -> object:
+        found = answers(request)
+        if request.identity != BOB or request.query.get("fields") == "driveId,parents":
+            return found
+        reads.append(request)
+        return {**found, "driveId": "sd-2", "parents": ["sd-2"]} if len(reads) == 2 else found
+
+    ws.http.route("GET", "/drive/v3/files/f", moving)
+    if file_type != "selected":
+        monkeypatch.setattr(ws.connector, "_pass_extension_filter", lambda _: False)
+    await ws.connector._place_owed_items()
+    listed = "f" in json.loads(ws.sync_points.value("drive_places_owed")["items"])
+    assert listed == (file_type == "selected")
+    assert ws.records.records["f"].external_record_group_id == "sd-2" and not ws.records.records["f"].inherit_permissions
+    if listed:
+        assert len(reads) >= 2
+        await ws.connector._place_owed_items()
+        assert ws.records.records["f"].external_record_group_id == "sd-1" and ws.records.records["f"].inherit_permissions
+        assert json.loads(ws.sync_points.value("drive_places_owed")["items"]) == {}
+
+
 @pytest.mark.parametrize(("before", "after"), [("one", "two"), ("sd-1", "two"), ("one", "sd-1")])
 @pytest.mark.parametrize("shown_to", ["the reader", "somebody else"])
 async def test_an_item_back_in_another_folder_of_its_drive_is_stored_there(

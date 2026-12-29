@@ -437,16 +437,19 @@ class _Queue:
 
     def __init__(self, ids: list[str], error: Exception | None = None) -> None:
         self.point, self.error, self.held = {"ids": ids, "parts": 2, "gen": 3}, error, asyncio.Event()
-        self.writing = asyncio.Event()
+        self.writing, self.done = asyncio.Event(), asyncio.Event()
 
     async def rewrite_sync_point(self, key: str, change: Callable[[dict], dict]) -> dict:
         assert key == "queue"
         self.writing.set()
         await self.held.wait()
-        if self.error:
-            raise self.error
-        self.point = {**self.point, **change(self.point)}
-        return self.point
+        try:
+            if self.error:
+                raise self.error
+            self.point = {**self.point, **change(self.point)}
+            return self.point
+        finally:
+            self.done.set()
 
 
 @pytest.mark.parametrize("meanwhile", ["another run writes the list", "a second stop", "the write fails", "the write hangs"])
@@ -475,13 +478,75 @@ async def test_what_a_stopped_sync_saves_joins_the_list_and_never_holds_the_stop
         store.held.set()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(run, 3)
-    await asyncio.sleep(0.01)
+    if meanwhile == "the write hangs":
+        assert not store.done.is_set(), "the stop did not wait for it"
+        store.held.set()
+    await asyncio.wait_for(store.done.wait(), 3)
+    joined = {"ids": ["old", "a", "b"], "parts": 2, "gen": 3}
     assert store.point == {
         "another run writes the list": {"ids": ["newer", "a", "b", "old"], "parts": 1, "gen": 4},
-        "a second stop": {"ids": ["old", "a", "b"], "parts": 2, "gen": 3},
-    }.get(meanwhile, {"ids": ["old"], "parts": 2, "gen": 3})
+        "the write fails": {"ids": ["old"], "parts": 2, "gen": 3},
+    }.get(meanwhile, joined)
     assert logger.warning.called == (meanwhile in ("the write fails", "the write hangs"))
-    store.held.set()
+
+
+@pytest.mark.parametrize("selection", [h for h in HOMES if not h.startswith("Workspace")], indirect=True)
+async def test_an_id_saved_late_stays_on_the_list_a_personal_drives_next_run_replaces(
+    selection: Callable[..., Selection], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.connectors.sources.google.drive.individual.connector as individual
+
+    drive = selection("f", "g")
+    await drive.harness.sync()
+    drive.world.move("box", "picked")
+    drive.http.fail("GET", "/drive/v3/files/f", 503, "backendError")
+    await drive.harness.sync()
+    drive.http.clear_faults()
+    read, late = id_queue.read_id_queue, []
+
+    async def read_then_a_stopped_syncs_save_ends(sync_point: object, key: str) -> list[str]:
+        waiting = await read(sync_point, key)
+        if waiting and not late:
+            late.append(key)
+            await id_queue.save_when_stopped(sync_point, key, {"late"}, Mock())
+        return waiting
+
+    monkeypatch.setattr(individual, "read_id_queue", read_then_a_stopped_syncs_save_ends)
+    await drive.harness.sync()
+    assert drive.stored("f") == [True]
+    assert late and await read(drive.harness.connector.drive_delta_sync_point, late[0]) == ["late"]
+
+
+async def test_a_file_drive_showed_in_between_is_not_given_up_though_that_sync_was_stopped(
+    selection: Callable[..., Selection],
+) -> None:
+    """Five refusals in a row end the asking. Four, one reading that worked in a sync stopped after it, and one more
+    are not in a row."""
+    drive = selection("f", "g")
+    await drive.harness.sync()
+    drive.world.move("box", "picked")
+    points = drive.harness.sync_points
+
+    def refusals() -> str:
+        return str([v["refused_reads"] for v in points.sync_points.values() if v.get("refused_reads")])
+
+    drive.http.fail("GET", "/drive/v3/files/g", 503, "backendError")
+    drive.http.fail("GET", "/drive/v3/files/f", 403, "someNewReason")
+    for _ in range(8):
+        await drive.harness.sync()
+        if ":4'" in refusals():
+            break
+    assert ":4'" in refusals() and drive.stored("f", "g") == [False, False]
+    drive.http.clear_faults()
+    asked = len(drive.reads("f"))
+    await stopped_sync(drive.harness, lambda r: len(drive.reads("f")) > asked and r.path.endswith("/files/g"))
+    assert drive.stored("f") == [False]
+    drive.http.fail("GET", "/drive/v3/files/f", 403, "someNewReason")
+    await drive.harness.sync()
+    drive.http.clear_faults()
+    await drive.harness.sync()
+    await drive.harness.sync()
+    assert drive.stored("f") == [True]
 
 
 @pytest.mark.parametrize("reason", ["insufficientFilePermissions", "someNewReason"])
@@ -609,7 +674,7 @@ async def test_files_that_only_wait_on_the_queue_are_read_though_nothing_changed
     [key] = [k for k in points if k.endswith(TEAM) and points[k].get("failed_items") == ["f"]]
     points[key]["failed_items"] = []
     connector, user_id = drive.harness.connector, drive.world.users[ALICE].user_id
-    await connector._write_id_queue(f"feed_failed_queue_{user_id}_{TEAM}", ["f"])
+    await connector._write_id_queue(f"feed_failed_queue_{user_id}_{TEAM}", ["f"], read=[])
     drive.http.clear_faults()
     await drive.harness.sync()
     await drive.harness.sync()

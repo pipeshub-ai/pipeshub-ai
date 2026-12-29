@@ -156,6 +156,7 @@ from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     sharing_refused,
 )
 from app.connectors.sources.google.drive.utils.id_queue import (
+    finish_when_stopped,
     read_id_queue,
     save_when_stopped,
     write_id_queue,
@@ -956,24 +957,10 @@ class GoogleDriveIndividualConnector(BaseConnector):
         files: list[dict] = []
         self._unread_children, self._refused_children = set(), set()
         refused = FolderFailureRuns((await self.drive_delta_sync_point.read_sync_point(sync_key) or {}).get(REFUSED_READS))
-        for entry in waiting[:MAX_CHILDREN_READ_AGAIN]:
-            file_id, _, item_drive_id = entry.partition(":")
-            try:
-                await self._get_fresh_datasource()
-                item = await read_returned(
-                    self.drive_data_source, {"id": file_id, "driveId": item_drive_id or None, LISTED_IN_FOLDER: True},
-                    DRIVE_PERSONAL_SYNC_FILE_RESOURCE_FIELDS,
-                )
-            except Exception as e:
-                log_skipped_part(self.logger, e, f"Item {file_id} could not be read by id: {e}")
-                self._sync_ledger.fail_item(file_id)
-                self._note_unread_child(entry, e)
-                continue
-            if item:
-                files.append(item)
+        asked: list[str] = []
 
         async def count_refusals() -> None:
-            for entry in waiting[:MAX_CHILDREN_READ_AGAIN]:
+            for entry in asked:
                 if entry not in self._refused_children:  # read, or failed otherwise: the refusals are not in a row
                     refused.clear(entry)
                 elif refused.record_failure(entry) >= MAX_UNRECOGNISED_403_RUNS:
@@ -988,7 +975,26 @@ class GoogleDriveIndividualConnector(BaseConnector):
 
         # Counted after the items are stored, which may be refused too (their sharing); also when that stops early.
         try:
+            for entry in waiting[:MAX_CHILDREN_READ_AGAIN]:
+                file_id, _, item_drive_id = entry.partition(":")
+                try:
+                    await self._get_fresh_datasource()
+                    item = await read_returned(
+                        self.drive_data_source, {"id": file_id, "driveId": item_drive_id or None, LISTED_IN_FOLDER: True},
+                        DRIVE_PERSONAL_SYNC_FILE_RESOURCE_FIELDS,
+                    )
+                except Exception as e:
+                    log_skipped_part(self.logger, e, f"Item {file_id} could not be read by id: {e}")
+                    self._sync_ledger.fail_item(file_id)
+                    self._note_unread_child(entry, e)
+                else:
+                    if item:
+                        files.append(item)
+                asked.append(entry)
             await self._consume_files(files, user_id, user_email, drive_id)
+        except asyncio.CancelledError:      # the list itself is as it was: those read and not stored are read again
+            await finish_when_stopped(count_refusals(), "The count of refused items", self.logger)
+            raise
         except Exception:
             try:
                 await count_refusals()
@@ -997,7 +1003,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
             raise
         await count_refusals()
         # Those still unread wait behind the ones no run has asked for yet.
-        await self._write_unread_children(key, [*waiting[MAX_CHILDREN_READ_AGAIN:], *sorted(self._unread_children)])
+        await self._write_unread_children(
+            key, [*waiting[MAX_CHILDREN_READ_AGAIN:], *sorted(self._unread_children)], read=waiting)
 
     async def _keep_unread_children(self, sync_key: str) -> None:
         """After each page, so a feed that is held or stops later loses none."""
@@ -1005,19 +1012,20 @@ class GoogleDriveIndividualConnector(BaseConnector):
             return
         key = f"{UNREAD_CHILDREN_SYNC_POINT_PREFIX}{sync_key}"
         waiting = await read_id_queue(self.drive_delta_sync_point, key)
-        await self._write_unread_children(key, list(dict.fromkeys([*waiting, *sorted(self._unread_children)])))
+        await self._write_unread_children(
+            key, list(dict.fromkeys([*waiting, *sorted(self._unread_children)])), read=waiting)
 
     def _note_unread_child(self, entry: str, error: Exception) -> None:
         self._unread_children.add(entry)
         if isinstance(error, HttpError) and (is_permission_denied_403(error) or is_unrecognised_403(error)):
             self._refused_children.add(entry)
 
-    async def _write_unread_children(self, key: str, waiting: list[str]) -> None:
+    async def _write_unread_children(self, key: str, waiting: list[str], *, read: list[str]) -> None:
         if waiting:
             self.logger.warning(
                 f"{len(waiting)} item(s) wait to be read again by id, {MAX_CHILDREN_READ_AGAIN} a run, in turn"
             )
-        await write_id_queue(self.drive_delta_sync_point, key, waiting, MAX_CHILDREN_READ_AGAIN)
+        await write_id_queue(self.drive_delta_sync_point, key, waiting, MAX_CHILDREN_READ_AGAIN, read=read)
         self._unread_children, self._refused_children = set(), set()
 
     async def _delete_on_scope_exit(
