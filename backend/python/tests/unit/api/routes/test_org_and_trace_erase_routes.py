@@ -10,6 +10,7 @@ Both take only Node's ``conversation:erase`` service token, and the org comes fr
 from __future__ import annotations
 
 import inspect
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -22,6 +23,8 @@ from app.agents.versions import AgentVersionStore
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import TokenScopes
 from tests.support.bound_org import authed
+from tests.support.in_memory_vector_db import InMemoryVectorDBService
+from tests.support.memory_index_contract import PERSON, World
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 CANDIDATES = CollectionNames.AGENT_SKILL_CANDIDATES.value
@@ -117,13 +120,35 @@ async def test_cleanup_g1_a_token_without_an_org_is_refused(route: str) -> None:
     assert refused.value.status_code == 400
 
 
+async def test_the_memory_entries_left_are_the_tokens_orgs_and_an_uncounted_store_is_never_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.routes.chatbot import org_memory_entries
+
+    world = World(InMemoryVectorDBService(), "in-memory")
+    org = world.org
+    world.authority.put(org, world.item(PERSON, 1))
+    await world.run(world.projector().catch_up(org, PERSON))
+    retrieval = SimpleNamespace(collection_registry=world.registry, vector_db_service=world.service)
+    count = authed(org_memory_entries)
+    assert (await count(retrieval, {"orgId": org}))["left"] > 0
+    assert await count(retrieval, {"orgId": "f" * 24}) == {"left": 0}
+
+    async def down(*_: object) -> int:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(world.service, "count_points", down)
+    for claims, status in (({"orgId": org}, 500), ({"scopes": ["conversation:erase"]}, 400)):
+        with pytest.raises(HTTPException) as refused:
+            await count(retrieval, claims)
+        assert refused.value.status_code == status
+
+
 def _token(user: dict[str, Any] | None) -> MagicMock:
     request = MagicMock()
     request.state.user = user
     return request
 
 
-@pytest.mark.parametrize("route", ["erase_org", "erase_traces"])
+@pytest.mark.parametrize("route", ["erase_org", "org_memory_entries", "erase_traces"])
 async def test_cleanup_g1_only_nodes_conversation_erase_service_token_may_call(route: str) -> None:
     from app.api.routes import chatbot
 

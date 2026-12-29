@@ -116,6 +116,10 @@ const orgErasedSchema = z
   })
   .strip();
 
+const memoryEntriesSchema = z
+  .object({ left: z.number().int().nonnegative() })
+  .strip();
+
 export class HarnessArtifactEraser
   implements
     ArtifactEraser,
@@ -252,6 +256,12 @@ export class HarnessArtifactEraser
     remaining: boolean;
   }> {
     return this.post(orgId, 'org/erase', {}, orgErasedSchema);
+  }
+
+  async memoryEntriesLeft(orgId: string): Promise<number> {
+    return (
+      await this.post(orgId, 'org/memory-entries', {}, memoryEntriesSchema)
+    ).left;
   }
 
   private erase(

@@ -338,6 +338,7 @@ export const CROSS_TENANT_ROUTES: Readonly<Record<string, CrossTenantRow>> = {
   [`GET ${INTERNAL}/control-plane/orgs/:orgId/live`]: { guard: 'deployment' },
   // MEM-V2 V1.3: the memory projector's authority; the deployment's worker credential reads any org's parts.
   [`GET ${INTERNAL}/memory-index/orgs`]: { guard: 'deployment' },
+  [`GET ${INTERNAL}/memory-index/deleted-orgs`]: { guard: 'deployment' },
   [`GET ${INTERNAL}/memory-index/orgs/:orgId/partitions`]: { guard: 'deployment' },
   [`POST ${INTERNAL}/memory-index/orgs/:orgId/owners`]: {
     guard: 'deployment',

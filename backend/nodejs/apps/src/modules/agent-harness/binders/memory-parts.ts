@@ -9,6 +9,7 @@ import { MemoryIndexAuthority } from '../application/memory-index/memory-index-a
 import { MemoryIndexMarks } from '../application/memory-index/memory-index-marks';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getOrgRepository } from '../../../libs/repositories/org';
+import { getOrgEraseRepository } from '../../../libs/repositories/org-erase';
 import { getUserRepository } from '../../../libs/repositories/user';
 import type { UserRepository } from '../../../libs/repositories/user/types';
 import type { PartRegistry } from '../ports/part-registry';
@@ -75,6 +76,8 @@ export const bindMemoryParts: HarnessBinder = ({
       );
       const conversations = getConversationRepository();
       const erasedAuthors = erasedAuthorsVia(getUserRepository);
+      const orgDeleted = async (orgId: string): Promise<boolean> =>
+        !(await getOrgRepository().isActive(orgId));
       const ingestion = new PartIngestion(
         conversations,
         registry,
@@ -109,8 +112,7 @@ export const bindMemoryParts: HarnessBinder = ({
           registry,
           conversations,
           orgs: activeOrgIds,
-          orgDeleted: async (orgId) =>
-            !(await getOrgRepository().isActive(orgId)),
+          orgDeleted,
           lease: createLeaderLease(),
           holderId: `${hostname()}:${String(process.pid)}:${randomUUID()}`,
           logger: log,
@@ -121,6 +123,9 @@ export const bindMemoryParts: HarnessBinder = ({
           conversations,
           feed,
           erasedAuthors,
+          orgDeleted,
+          deletedOrgs: async () =>
+            (await getOrgEraseRepository()?.listDeleted()) ?? [],
         }),
         registry,
         feed,

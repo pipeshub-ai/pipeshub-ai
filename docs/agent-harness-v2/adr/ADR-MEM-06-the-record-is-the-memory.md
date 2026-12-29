@@ -1013,6 +1013,13 @@ E3 and E8's change feed (the memory index's marks, which tell the projector what
   A deleted chat's or person's entries leave the index with the harness off too: a wake-up and the hourly round then run
   `MemoryRemover`, which deletes what the registry no longer holds, writes nothing and needs no embedding model. The
   round covers every org the feed ever marked (`MemoryIndexFeed.orgs`), an org whose last chat went included.
+- **A deleted org's entries go from its soft delete on**, not only by the org purge (a dry run by default). The hourly round
+  reads the orgs whose own record says deleted (`GET /memory-index/deleted-orgs`, `OrgEraseRepository.listDeleted`), indexes
+  none of them, and for each one that still has entries reads that list again, deletes by the exact org id and counts what is
+  left. What fails or is left is tried again by the next round; a list that cannot be read whole deletes nothing, and an org
+  that is only absent is never taken for deleted. A late wake-up of a deleted org is told nothing changed. The org's watermarks are outdated with the delete, so the round after a
+  restore indexes it whole. The org's erasure job does not end while entries are left. An org whose record was removed
+  completely has no deleted record, so this does not find it.
 - **Every registry that writes parts takes the marks** (`createPartRegistry(marks)` in the parts binder, the
   conversation erasure step and the person's erasure). The argument is required: the org's erasure, which changes no
   holder, passes `null`. The org's erasure deletes the feed's rows beside the registry's

@@ -83,6 +83,8 @@ export interface OrgQueryServiceEraser {
     skillCandidates: number;
     remaining: boolean;
   }>;
+  /** The org's entries still in the memory index; the harness worker's hourly round deletes a deleted org's. */
+  memoryEntriesLeft(orgId: string): Promise<number>;
 }
 
 /**
