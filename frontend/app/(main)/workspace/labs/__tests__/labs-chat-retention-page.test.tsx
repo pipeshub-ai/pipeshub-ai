@@ -27,6 +27,11 @@ vi.mock('@/lib/store/feature-flags-store', () => ({
   useFeatureFlagsStore: (selector: (s: { fetchFlags: () => void }) => unknown) => selector({ fetchFlags: () => undefined }),
 }));
 vi.mock('../../connectors/components/vector-store-actions', () => ({ VectorStoreActions: () => null }));
+// The edition slot under the feature flags is not what these tests are about.
+vi.mock('@/config', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  LabsExtras: () => null,
+}));
 
 const FLAGS: AvailableFlag[] = [
   { key: 'ENABLE_MCP', label: 'Enable MCP Servers', description: '', defaultEnabled: false },
