@@ -347,7 +347,9 @@ B="$HOME/pipeshub-1.x-backup"
   mkdir -p "$I-1.x"
   cp -a "$B/files/." "$I-1.x/"
   touch .restore-incomplete
-  PIPESHUB_PROJECT="$(cat "$B/project")" ./install.sh --stop
+  P="$(cat "$B/project")"
+  PIPESHUB_PROJECT="$P" ./install.sh --stop
+  [ -z "$(docker ps -q --filter "label=com.docker.compose.project=$P")" ] || { echo "$P is still running: stop it first"; exit 1; }
   for v in $(cat "$B/volumes"); do
     docker run --rm --entrypoint sh -v "$v:/data" -v "$B:/backup:ro" redis:7.4-bookworm \
       -c 'find /data -mindepth 1 -delete && tar -C /data -xzf "/backup/$1"' sh "$v.tar.gz"
