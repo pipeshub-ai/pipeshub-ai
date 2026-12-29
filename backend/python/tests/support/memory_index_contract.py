@@ -21,7 +21,11 @@ from app.core.org_context import OrgContext, for_org, spawn_detached
 from app.modules.memory_index.index import MemoryIndex, Outcome, SaidRange
 from app.modules.memory_index.items import MemoryItem, PartitionKey
 from app.modules.memory_index.passages import PASSAGE_CHARS, passages
-from app.modules.memory_index.projector import MemoryProjector, PassResult
+from app.modules.memory_index.projector import (
+    MemoryProjector,
+    MemoryRemover,
+    PassResult,
+)
 from app.modules.memory_index.search import MemorySearch, SearchOutcome
 from app.modules.memory_index.wakeup import MemoryWakeUpHandler
 from app.modules.memory_index.watermarks import ProjectionWatermarks
@@ -242,6 +246,21 @@ class MemoryIndexContract:
 
         world.embedder.before_embed = erase_now
         await world.run(world.projector(cls).catch_up(world.org, PERSON))
+
+    async def test_a_removal_pass_deletes_what_is_gone_and_writes_nothing(self, world: World) -> None:
+        for n in (1, 2):
+            world.authority.put(world.org, world.item(PERSON, n))
+        world.authority.put(world.org, world.item(OTHER, 3))
+        for p in (PERSON, OTHER):
+            await world.run(world.projector().catch_up(world.org, p))
+        world.authority.erase(world.org, PERSON, "item-1")
+        world.authority.put(world.org, world.item(PERSON, 4))
+        remover = MemoryRemover(world.index, world.authority, logger)
+        assert await world.run(remover.catch_up(world.org, PERSON)) == PassResult(complete=True, deleted=1)
+        assert await world.held(PERSON) == {"item-2": "v1"}
+        world.authority.erase_owner(world.org, PERSON)
+        await remover.tick([world.org])
+        assert await world.held(PERSON) == {} and await world.held(OTHER) == {"item-3": "v1"}
 
     async def test_t5_redelivered_and_reordered_wake_ups_converge(self, world: World) -> None:
         handler = MemoryWakeUpHandler(world.projector(), logger)
