@@ -304,7 +304,7 @@ The installer prints this when it detects the old pinned names.
 
 There is no way back from 2.0 to a 1.x release without a backup from before the upgrade. 2.0 converts the search data to a newer Qdrant, which cannot be undone, and the older Qdrant of 1.x opens the converted data without an error, so search could be wrong with nothing to show it. `./rollback.sh`, `./install.sh --version` and the one-line installer therefore refuse to go back. Going back from one 2.x release to another works as before.
 
-1.x has no backup script, so copy the volumes and the install folder yourself **before you upgrade**. It stops PipesHub while it copies. Run it while PipesHub is running. The first line goes to the install folder, so change it here and below if yours is elsewhere; `P` is the `COMPOSE_PROJECT_NAME` in `.env`, or `pipeshub-ai` if there is none:
+1.x has no backup script, so copy the volumes and the install folder yourself **before you upgrade**. It stops PipesHub while it copies. Run it while PipesHub is running, and do not start PipesHub or an upgrade until it has finished. The first line goes to the install folder, so change it here and below if yours is elsewhere; `P` is the `COMPOSE_PROJECT_NAME` in `.env`, or `pipeshub-ai` if there is none:
 
 ```bash
 cd ~/pipeshub
@@ -357,7 +357,7 @@ B="$HOME/pipeshub-1.x-backup"
 )
 ```
 
-If it did not print `Restore complete`, correct what the last line says and run it again. Until then some data can be from before the upgrade and some from after, so `.restore-incomplete` keeps the installer from starting PipesHub. Then look at the version in the restored folder:
+If it did not print `Restore complete`, correct what the last line says and run it again. If `~/pipeshub` is gone, only the last step is missing: `mv ~/pipeshub-1.x ~/pipeshub`. Until then some data can be from before the upgrade and some from after, so `.restore-incomplete` keeps the installer from starting PipesHub. Then look at the version in the restored folder:
 
 ```bash
 cd ~/pipeshub
