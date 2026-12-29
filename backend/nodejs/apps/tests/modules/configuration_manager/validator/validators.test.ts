@@ -548,6 +548,15 @@ describe('configuration_manager/validator/validators', () => {
     for (const value of ['true', 1, null]) expect(parse(value).success).to.equal(false)
   })
 
+  it('takes servedOnGpu of one model of a batch as true or false only', () => {
+    const parse = (servedOnGpu: unknown) =>
+      batchAddModelsRequestSchema.safeParse({
+        body: { modelType: 'embedding', provider: 'p', configuration: {}, models: [{ model: 'a', configuration: { servedOnGpu } }] },
+      })
+    for (const value of [true, false]) expect(parse(value).success).to.equal(true)
+    for (const value of ['true', 1, null]) expect(parse(value).success).to.equal(false)
+  })
+
   describe('rateLimit', () => {
     const parse = (rateLimit: unknown) => configurationSchema.safeParse({ model: 'text-embedding-3-small', rateLimit })
     const messagesOf = (rateLimit: unknown): string[] => {

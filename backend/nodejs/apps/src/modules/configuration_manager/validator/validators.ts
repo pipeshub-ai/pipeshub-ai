@@ -942,6 +942,13 @@ const batchModelSchema = z.object({
   configuration: z
     .record(z.string().max(64), z.unknown())
     .superRefine((configuration, ctx) => {
+      if ('servedOnGpu' in configuration && typeof configuration.servedOnGpu !== 'boolean') {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'servedOnGpu must be true or false.',
+          path: ['servedOnGpu'],
+        });
+      }
       if (!('rateLimit' in configuration)) return;
       const parsed = rateLimitSchema.safeParse(configuration.rateLimit);
       if (parsed.success) return;
