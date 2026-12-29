@@ -22,6 +22,7 @@ from typing import Any, Final
 import httpx
 
 from app.agent_loop_lib.transport.provider_conflicts import API_SHAPE_CONFLICT_MARKERS
+from app.services.llm_gateway.wire import forget_last_request
 from app.services.model_identity.transport.client_paths import iter_http_clients
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,10 @@ _LIST_START: Final = re.compile(r"\b(supported|allowed|permitted|accepted|valid|
 _LIST_CHARS: Final = 300
 _REFUSES_FIELD: Final = re.compile(
     r"unsupported parameter|unrecognized|unknown|unexpected keyword|extra (inputs|fields)|not permitted|not support"
+)
+# A strict server's words for a field it does not know, which may leave out the field's name.
+_UNKNOWN_FIELD: Final = re.compile(
+    r"(unsupported|unknown|unrecognized)( request)? (parameter|argument|field)|unexpected keyword|extra (inputs|fields)"
 )
 # "Reasoning is mandatory for this endpoint and cannot be disabled." (OpenRouter), "Disabling thinking is not supported."
 # (the chat template of Qwen 3.8 2.4T, which always thinks).
@@ -143,18 +148,27 @@ class _EffortCall:
         if self._sent is None or self._resends >= _MAX_RESENDS:
             return False
         self._refused.add(self._sent)
-        instead = self._instead(response.status_code, response.text.lower())
+        text = response.text.lower()
+        instead = self._instead(text)
         if instead is not None:
             self._sent = instead
-        elif self._asked == "none" and response.status_code != 500:
-            # No thinking was asked for, not a setting the server must have: any refusal is tried once without it.
-            self._sent = None
+        elif self._asked == "none" and (_NAMES_EFFORT.search(text) or _UNKNOWN_FIELD.search(text)):
+            self._sent = None  # no thinking was asked for, not a setting the server must have
         else:
             return False
         self._resends += 1
+        forget_last_request()  # a refusal recovered from is not a failed send
         return True
 
-    def _instead(self, status: int, text: str) -> str | None:
+    def answer(self, first: httpx.Response | None, last: httpx.Response) -> httpx.Response:
+        """What the caller gets: when no effort was taken, the refusal of the one that was asked for."""
+        if last.is_success:
+            self._remember()
+        elif first is not None and last.status_code in _REFUSAL_STATUSES and _NAMES_EFFORT.search(last.text.lower()):
+            return first
+        return last
+
+    def _instead(self, text: str) -> str | None:
         if any(marker in text for marker in API_SHAPE_CONFLICT_MARKERS):
             return None  # the transports' to recover from: tools and effort together, not the effort's value
         if self._asked == "none" and self._sent == "none" and _MUST_THINK.search(text):
@@ -165,13 +179,14 @@ class _EffortCall:
         listed = set(_VALUE.findall(text[start.end():start.end() + _LIST_CHARS])) if start else set()
         if listed - self._refused:
             return _nearest(self._asked, listed - self._refused)
+        # "… does not support reasoning_effort 'high'" can mean the field or the value: with the value named, others are tried.
         names_value = re.search(rf"\b{self._sent}\b", text) is not None
         if self._asked == "none" or (_REFUSES_FIELD.search(text) and not names_value):
             return None  # it takes no effort at all
         return _nearest(self._asked, {"low", "medium", "high", "xhigh"} - self._refused)
 
-    def finish(self, response: httpx.Response) -> None:
-        if not response.is_success or self._sent == self._known:
+    def _remember(self) -> None:
+        if self._sent == self._known:
             return
         REMEMBERED.put(self._key, self._sent)
         logger.info(
@@ -180,39 +195,48 @@ class _EffortCall:
         )
 
 
+_installing: Final = threading.Lock()
+
+
 def _install(client: httpx.Client | httpx.AsyncClient) -> None:
-    if getattr(client, _MARKER, False):
-        return
+    # Models are built on worker threads and can share a client; wrapped twice, one call would get two sets of resends.
+    with _installing:
+        if not getattr(client, _MARKER, False):
+            _wrap_send(client)
+            setattr(client, _MARKER, True)
+
+
+def _wrap_send(client: httpx.Client | httpx.AsyncClient) -> None:
     send = client.send
 
     async def send_async(request: httpx.Request, **options: Any) -> httpx.Response:  # noqa: ANN401 - httpx's own options
         call = _EffortCall.of(request)
         if call is None:
             return await send(request, **options)  # type: ignore[misc]
-        response = await send(call.request(), **options)  # type: ignore[misc]
+        first, response = None, await send(call.request(), **options)  # type: ignore[misc]
         while response.status_code in _REFUSAL_STATUSES:
             await response.aread()
             if not call.resend(response):
                 break
+            first = first or response
             response = await send(call.request(), **options)  # type: ignore[misc]
-        call.finish(response)
-        return response
+        return call.answer(first, response)
 
     def send_sync(request: httpx.Request, **options: Any) -> httpx.Response:  # noqa: ANN401 - httpx's own options
         call = _EffortCall.of(request)
         if call is None:
             return send(request, **options)  # type: ignore[return-value]
+        first: httpx.Response | None = None
         response: httpx.Response = send(call.request(), **options)  # type: ignore[assignment]
         while response.status_code in _REFUSAL_STATUSES:
             response.read()
             if not call.resend(response):
                 break
+            first = first or response
             response = send(call.request(), **options)  # type: ignore[assignment]
-        call.finish(response)
-        return response
+        return call.answer(first, response)
 
     client.send = send_async if isinstance(client, httpx.AsyncClient) else send_sync  # type: ignore[method-assign]
-    setattr(client, _MARKER, True)
 
 
 def recover_refused_efforts(model: Any) -> Any:  # noqa: ANN401 - LangChain models are duck-typed across providers

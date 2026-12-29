@@ -26,6 +26,8 @@ import { canFetchModels, useModelDiscovery } from '../hooks/use-model-discovery'
 import { useBatchAddModels } from '../hooks/use-batch-add-models';
 import { EmbeddingDownloadProgress } from './embedding-download-progress';
 import {
+  PLATFORM_DEFAULT_EFFORT,
+  effortOptions,
   PickedModelsList,
   customPicked,
   pickedFromDiscovered,
@@ -57,8 +59,6 @@ const PER_MODEL_FIELD_NAMES = new Set([
   ...PER_MODEL_FLAGS,
 ]);
 
-/** The select's own value for "no default set", saved as a blank: a select cannot offer a blank option. */
-const PLATFORM_DEFAULT_EFFORT = 'platform';
 
 const NO_HIDDEN_FIELDS: ReadonlySet<string> = new Set();
 
@@ -875,8 +875,11 @@ export function ModelConfigDialog({
       isReasoning: flagFields.some((f) => f.name === 'isReasoning') && boolValue(values.isReasoning),
       isMultimodal: flagFields.some((f) => f.name === 'isMultimodal') && boolValue(values.isMultimodal),
       contextLength: positiveIntOrNull(values.contextLength),
+      ...(values.defaultReasoningEffort
+        ? { configuration: { defaultReasoningEffort: values.defaultReasoningEffort } }
+        : {}),
     }),
-    [flagFields, values.isReasoning, values.isMultimodal, values.contextLength]
+    [flagFields, values.isReasoning, values.isMultimodal, values.contextLength, values.defaultReasoningEffort]
   );
 
   /** Configuration settings the provider has that each picked model sets for itself. */
@@ -996,6 +999,7 @@ export function ModelConfigDialog({
         isReasoning: item.isReasoning,
         isMultimodal: item.isMultimodal,
         contextLength: item.contextLength ?? null,
+        configuration: item.configuration,
       });
     });
     if (!changed) return;
@@ -1214,6 +1218,7 @@ export function ModelConfigDialog({
           onDefaultChange={setDefaultModelId}
           flagFields={flagFields}
           contextLengthLabel={contextLengthLabel}
+          effortField={fields.find((f) => f.name === 'defaultReasoningEffort')}
           fieldNames={fieldNames}
           disabled={saving || batch.running}
         />
@@ -1623,10 +1628,7 @@ function ModelConfigFormBody({
               <SchemaFormField
                 field={toSchemaField({
                   ...effortField,
-                  options: [
-                    { value: PLATFORM_DEFAULT_EFFORT, label: effortField.placeholder ?? '' },
-                    ...(effortField.options ?? []),
-                  ],
+                  options: effortOptions(effortField),
                 })}
                 value={values[effortField.name] || PLATFORM_DEFAULT_EFFORT}
                 onChange={(name, value) => onFieldChange(name, value === PLATFORM_DEFAULT_EFFORT ? '' : value)}

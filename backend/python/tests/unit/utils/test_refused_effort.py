@@ -6,13 +6,16 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
+from app.services.llm_gateway import wire
 from app.utils import refused_effort
 from app.utils.aimodels import background_settings, get_generator_model
 
@@ -160,6 +163,54 @@ def test_any_other_refusal_reaches_the_caller_after_one_request(serve: Any, refu
     with pytest.raises(Exception, match=refusal[:20]):
         model_of(server, "high").invoke("hi")
     assert server.efforts == ["high"]
+
+
+def test_an_error_about_something_else_is_not_asked_again_without_the_effort(serve: Any) -> None:
+    server = serve(None, refusal="Invalid image: unknown format")
+    with pytest.raises(Exception, match="Invalid image"):
+        model_of(server, "none", allowDisabledReasoning=True).invoke("hi")
+    assert server.efforts == ["none"]
+
+
+async def test_when_no_effort_is_taken_the_caller_sees_the_refusal_of_the_one_asked_for(serve: Any) -> None:
+    server = serve(refusal="This model does not support reasoning_effort '{}'")
+    with pytest.raises(Exception, match="reasoning_effort 'high'"):
+        model_of(server, "high").invoke("hi")
+    with pytest.raises(Exception, match="reasoning_effort 'high'"):
+        await model_of(server, "high").ainvoke("hi")
+
+
+def test_a_recovered_refusal_is_not_a_failed_send(serve: Any) -> None:
+    server = serve("xhigh")
+    model = model_of(server, "high")
+    wire.install_wire_hooks(model, "openAICompatible")
+    with wire.metered(wire.SendMeter(allowance=1)), wire.wire_scope() as outcome:
+        assert model.invoke("hi").content == "ok"
+    assert (server.efforts, outcome.requests, outcome.statuses) == (["high", "xhigh"], 1, [200])
+
+
+def test_a_client_shared_by_models_built_at_once_is_wrapped_once(serve: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = serve(refusal="invalid reasoning_effort")
+    client = httpx.Client()
+    wrap, together = refused_effort._wrap_send, threading.Barrier(2)
+
+    def slow_wrap(shared: httpx.Client) -> None:
+        wrap(shared)
+        time.sleep(0.05)  # the other thread is at the check by now
+
+    def install() -> None:
+        together.wait()
+        refused_effort._install(client)
+
+    monkeypatch.setattr(refused_effort, "_wrap_send", slow_wrap)
+    threads = [threading.Thread(target=install) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    with client:
+        client.post(f"{server.url}/chat/completions", json={"model": "m", "reasoning_effort": "high"})
+    assert len(server.efforts) == 1 + refused_effort._MAX_RESENDS
 
 
 def test_a_server_that_refuses_every_effort_is_not_asked_forever_and_nothing_is_remembered(serve: Any) -> None:

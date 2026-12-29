@@ -1044,8 +1044,8 @@ describe('ModelConfigDialog default reasoning effort', () => {
       configuration: { model: 'm1', defaultReasoningEffort },
       configuredFields: ['apiKey', 'model', 'defaultReasoningEffort'],
     }) as unknown as ConfiguredModel;
-  const pick = async (label: string) => {
-    fireEvent.keyDown(effort()!, { key: 'Enter' });
+  const pick = async (label: string, select = effort()!) => {
+    fireEvent.keyDown(select, { key: 'Enter' });
     const option = await screen.findByRole('option', { name: label });
     fireEvent.keyDown(option, { key: 'Enter' });
   };
@@ -1062,6 +1062,36 @@ describe('ModelConfigDialog default reasoning effort', () => {
     expect(effort()!.textContent).toBe('Platform default (High)');
     fireEvent.click(screen.getByRole('switch', { name: 'Reasoning' }));
     expect(effort()).toBeNull();
+  });
+
+  it('keeps an effort chosen before the model, for every model added', async () => {
+    renderDialog(vi.fn(), vi.fn(), { provider });
+    await pick('Low');
+    addModelIds(['model-a']);
+    expect(effort()!.textContent).toBe('Low');
+    addModelIds(['model-b']);
+    for (const id of ['model-a', 'model-b']) {
+      expect(screen.getByRole('combobox', { name: `Default reasoning effort for ${id}` }).textContent).toBe('Low');
+    }
+  });
+
+  it('sets the effort of each model when several are added', async () => {
+    api.batchAddModels.mockResolvedValue(undefined);
+    renderDialog(vi.fn(), vi.fn(), { provider });
+    fireEvent.change(screen.getByPlaceholderText('API key'), { target: { value: 'sk-1' } });
+    await pick('Low');
+    addModelIds(['model-a', 'model-b', 'model-c']);
+    const row = (id: string) => screen.queryByRole('combobox', { name: `Default reasoning effort for ${id}` });
+    await pick('Medium', row('model-b')!);
+    await pick('Platform default (High)', row('model-c')!);
+    fireEvent.click(screen.getByRole('switch', { name: 'Reasoning for model-a' }));
+    expect(row('model-a')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Add model' }));
+    await waitFor(() => expect(api.batchAddModels).toHaveBeenCalledTimes(1));
+    const body = api.batchAddModels.mock.calls[0][0];
+    expect(body.configuration).toEqual({ apiKey: 'sk-1' });
+    expect(body.models[1].configuration).toEqual({ defaultReasoningEffort: 'medium' });
+    expect(body.models[2].configuration?.defaultReasoningEffort).toBeUndefined();
   });
 
   it('saves the chosen effort', async () => {
