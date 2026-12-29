@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
     from app.modules.memory_index.items import PartitionKey
+    from app.services.vector_db.models import HybridSearchRequest, SearchResult
 
 logger = logging.getLogger("stale-model-recovery-test")
 
@@ -117,6 +118,22 @@ class _OrgSpaceVectorDB(InMemoryVectorDBService):
             elif current is None:
                 self.spaces[org] = wanted
         await super().upsert_points(collection_name, points, *args, **kwargs)
+
+    async def query_nearest_points(
+        self, collection_name: str, requests: list[HybridSearchRequest],
+    ) -> list[list[SearchResult]]:
+        try:
+            org = current_org_id()
+        except Exception:
+            org = None
+        space = self.spaces.get(org) if org else None
+        if space is not None:
+            for req in requests:
+                if req.dense_query is not None and len(req.dense_query) != space[1]:
+                    raise SpaceMismatch(
+                        f"the query has {len(req.dense_query)} dimensions; the organisation's embedding space has {space[1]}"
+                    )
+        return await super().query_nearest_points(collection_name, requests)
 
 
 def _projector(world: World, *, configured_model: Callable[[], Awaitable[str]] | None = None) -> MemoryProjector:
@@ -638,6 +655,7 @@ async def test_coverage_and_search_report_incomplete_on_stale_model_watermark() 
         answer = await searcher.search(world.org, PERSON, "line 1", authority_seq=head)
     assert answer.outcome is SearchOutcome.INCOMPLETE
     assert "index_rebuilding" in answer.reasons
+    assert "dense_unavailable" in answer.reasons
 
     # Legacy watermark without "model" field stays compatible and reports COMPLETE.
     key = world.watermarks.key(world.index.collection, world.org, PERSON)
