@@ -18,10 +18,11 @@ import pytest
 from app.agents.actions.knowledge_graph.ops import listing
 from app.agents.actions.knowledge_graph.ops.page_handles import PAGE_HANDLES_KEY
 from app.agents.actions.knowledge_graph.views import (
+    LISTING_RESERVE_CHARS,
     NOT_THE_WHOLE_LIST,
     render_navigation_view,
 )
-from harness_core.context.results import result_batch
+from harness_core.context.results import batch_result_cap, result_batch
 from tests.unit.agents.actions.knowledge_graph.test_navigate_rows_complete import (
     _graph,
     _node_row,
@@ -38,6 +39,8 @@ from tests.unit.agents.actions.knowledge_graph.test_page_handles import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
 
 _LISTED, _ALL = 127, 300
@@ -53,7 +56,8 @@ _NARROWED: dict[str, tuple[dict, dict, dict]] = {
     "modified after": ({"modified_after": _DAY}, {"updatedAt": _LATER}, {"updatedAt": _EARLIER}),
     "modified before": ({"modified_before": _DAY}, {"updatedAt": _EARLIER}, {"updatedAt": _LATER}),
     "node types": ({"node_types": ["record"]}, {"nodeType": "record"}, {"nodeType": "folder"}),
-    "people": ({"people": _ME}, {"author": "uk1"}, {"author": "someone"}),
+    # What someone wrote is listed at any depth.
+    "people": ({"people": _ME}, {"author": "uk1", "level": 3}, {"author": "someone"}),
     # Without it the list is the shorter one: the rows of the first level.
     "depth": ({"depth": 2}, {"level": 2}, {"level": 3}),
     "several": (
@@ -170,7 +174,7 @@ class TestThePrintedCall:
         of_records = {"node_id": "space-1", "node_types": ["record"]}
 
         third = await _call(tool, window=_WHOLE_PAGES, **of_records, page=3)
-        past = await _call(tool, window=_WHOLE_PAGES, **of_records, page=9)
+        past = await _call(_browsing("node types"), window=_WHOLE_PAGES, **of_records, page=9)
 
         assert 'navigate(node_id="space-1", node_types=["record"], page=2) to go back' in third
         assert 'Call navigate(node_id="space-1", node_types=["record"], page=1) for the first page' in past
@@ -213,6 +217,11 @@ class TestWhatACallLeavesOut:
 
         assert _listed(as_before) == list(range(60, 120)) and _listed(shorter) == list(range(60, 115))
         assert _printed(shorter) == {"node_id": "space-1", "limit": 55, "modified_after": _DAY, "cursor": _handle(shorter)}
+
+        # Left out after that, it is the one of the page before.
+        whole = await _call(tool, window=_WHOLE_PAGES, node_id="space-1", limit=60)
+        longer = await _call(tool, window=_WHOLE_PAGES, node_id="space-1", limit=100, cursor=_handle(whole))
+        assert _listed(await _call(tool, window=_WHOLE_PAGES, cursor=_handle(longer))) == list(range(160, 260))
 
     async def test_a_default_written_beside_the_cursor_asks_for_nothing_else(self) -> None:
         """A model was seen to send depth=1 with the cursor of a deeper list: refused, it would lose its place."""
@@ -298,6 +307,199 @@ class TestAnotherList:
         assert "cannot go on" in refused
 
 
+# What a model did in one answer, as it was recorded: it opened each of these projects with depth=2 and limit=200, saw a part
+# of the children it has, and asked for its page 2 with the same limit and without the depth.
+_PROJECTS = {"project-1": 127, "project-2": 94, "project-3": 41, "project-4": 50}
+
+
+def _projects(sizes: dict[str, int]) -> KnowledgeGraph:
+    """The tool over a store with a list of its own for each of these nodes."""
+    children = {node: [_stored_row(1_000 * at + i, 1) for i in range(size)] for at, (node, size) in enumerate(sizes.items())}
+
+    def page(*, start_id: str, limit: int, after: dict | None = None, **_: object) -> dict:
+        return _graph(children[start_id]).get_knowledge_hub_connector_page_v3.side_effect(limit=limit, after=after)
+
+    tool = _question([])
+    tool.state["graph_provider"].get_knowledge_hub_connector_page_v3.side_effect = page
+    return tool
+
+
+def _calls_to_choose(text: str) -> list[dict[str, Any]]:
+    calls = text.partition("Call the one you mean: ")[2].split("; or: ")
+    return [_printed(call) for call in calls]
+
+
+class TestAPageNumberWithoutWhatTheListWasOpenedWith:
+    async def test_goes_on_with_that_list_as_a_model_was_seen_to_ask(self) -> None:
+        tool = _projects(_PROJECTS)
+        opened = {node: await _call(tool, window=18_000, node_id=node, depth=2, limit=200) for node in _PROJECTS}
+        for at, (node, size) in enumerate(_PROJECTS.items()):
+            seen = _listed(opened[node])
+            # The scenario happened: a part of the list, though the limit was larger than all of it.
+            assert 0 < len(seen) < size
+
+            page = 2
+            while len(seen) < size:
+                text = await _call(tool, window=18_000, node_id=node, page=page, limit=200)
+                assert text.startswith(f"(Page {page} of the list opened with depth=2.)\n") and f"Children {len(seen) + 1}-" in text
+                seen += _listed(text)
+                page += 1
+            assert seen == [1_000 * at + i for i in range(size)] and NOT_THE_WHOLE_LIST not in text
+
+    async def test_never_starts_at_the_row_after_the_limit(self) -> None:
+        """With more rows than the limit there is a row 201 to jump to, and nobody would miss the rows before it."""
+        tool = _projects({"project-1": 500})
+        first = await _call(tool, node_id="project-1", depth=2, limit=200)
+
+        second = await _call(tool, node_id="project-1", page=2, limit=200)
+
+        assert _listed(second)[0] == len(_listed(first)) < 200
+
+    @narrowed
+    async def test_keeps_its_filters(self, name: str) -> None:
+        asked, *_ = _NARROWED[name]
+        tool = _browsing(name)
+        first = await _call(tool, node_id="space-1", limit=200, **asked)
+
+        second = await _call(tool, node_id="space-1", limit=200, page=2)
+
+        assert _listed(second)[0] == len(_listed(first)) and f" of {_LISTED}:" in second
+        assert _printed(second) == {"node_id": "space-1", "limit": 200, **asked, "cursor": _handle(second)}
+        # Said, since the call did not ask for them.
+        assert all(f"{given}=" in second.splitlines()[0] for given in asked)
+        third = await _call(_browsing(name), **_printed(second))
+        assert _listed(third) == list(range(len(_listed(first) + _listed(second)), _LISTED))
+
+    async def test_says_so_within_the_room_its_page_has(self) -> None:
+        """A line that is not counted is paid for with rows, which are then cut on their way."""
+        tool, people = _browsing("people"), [{"person": f"Person {i}", "roles": ["author"]} for i in range(60)]
+        await _call(tool, node_id="space-1", limit=200, people=people)
+
+        text = await _call(tool, node_id="space-1", limit=200, page=2)
+
+        assert text.startswith("(Page 2 of the list opened with people=[") and NOT_THE_WHOLE_LIST in text
+        assert len(text.splitlines()[0]) > 4 * LISTING_RESERVE_CHARS
+        assert len(text) <= batch_result_cap(1, _WINDOW) - LISTING_RESERVE_CHARS
+
+    @pytest.mark.parametrize("other", [{}, {"node_types": ["record"]}], ids=["the list without it", "another filter"])
+    async def test_that_can_mean_two_open_lists_is_asked_back(self, other: dict) -> None:
+        tool = _browsing("several")
+        dated = await _call(tool, node_id="space-1", limit=200, modified_after=_DAY)
+        second = await _call(tool, node_id="space-1", limit=200, **other)
+        reads = tool.state["graph_provider"].get_knowledge_hub_connector_page_v3.await_count
+
+        said = await _call(tool, node_id="space-1", limit=200, page=2)
+
+        assert said.startswith("Page 2 of which list? You opened 2 lists that this call can mean") and not _listed(said)
+        assert tool.state["graph_provider"].get_knowledge_hub_connector_page_v3.await_count == reads
+        plain = {"node_id": "space-1", "limit": 200}
+        calls = _calls_to_choose(said)
+        assert calls == [{**plain, "modified_after": _DAY, "cursor": _handle(dated)}, {**plain, **other, "cursor": _handle(second)}]
+        for call, opened in zip(calls, (dated, second), strict=True):
+            assert _listed(await _call(tool, **call))[0] == len(_listed(opened))
+
+    async def test_means_the_one_that_is_not_read_to_its_end(self) -> None:
+        tool = _browsing("modified after")
+        dated = await _call(tool, node_id="space-1", limit=200, modified_after=_DAY)
+        await _call(tool, window=_WHOLE_PAGES, node_id="space-1", limit=200, node_types=["record"])
+        assert NOT_THE_WHOLE_LIST not in await _call(tool, window=_WHOLE_PAGES, node_id="space-1", limit=200, node_types=["record"], page=2)
+
+        text = await _call(tool, node_id="space-1", limit=200, page=2)
+
+        assert text.startswith(f'(Page 2 of the list opened with modified_after="{_DAY}".)')
+        assert _listed(text)[0] == len(_listed(dated))
+
+    @narrowed
+    @pytest.mark.parametrize("whole", ["of an earlier question", "read to its end before it"])
+    async def test_does_not_mean_a_filtered_list_that_has_ended(self, name: str, whole: str) -> None:
+        """That it ended tells nothing of the list without the filter, whose next rows are asked for."""
+        asked, *_ = _NARROWED[name]
+        tool, plain = _browsing(name), {"node_id": "space-1", "limit": 200}
+        if whole == "read to its end before it":
+            page = 1
+            while NOT_THE_WHOLE_LIST in await _call(tool, window=_WHOLE_PAGES, **plain, page=page):
+                page += 1
+        ended = await _call(tool, window=_WHOLE_PAGES, **plain, **asked)
+        assert len(_listed(ended)) == _LISTED and NOT_THE_WHOLE_LIST not in ended
+
+        text = await _call(tool, window=_WHOLE_PAGES, **plain, page=2)
+
+        if name == "depth":
+            # The deeper list holds every row of the other one: what is said of it is true of both.
+            which = "" if whole == "read to its end before it" else " of the list opened with depth=2"
+            assert text == f"There is no page 2{which}: the list ended on an earlier page."
+        else:
+            assert _listed(text) == _listed(await _call(_browsing(name), window=_WHOLE_PAGES, **plain, page=2)) != []
+
+    async def test_of_two_lists_that_ended_means_the_one_it_names(self) -> None:
+        tool, plain = _browsing("depth"), {"node_id": "space-1", "limit": 60}
+        for asked, pages in ({}, 2), ({"depth": 2}, 3):
+            for page in range(1, pages + 1):
+                text = await _call(tool, window=_WHOLE_PAGES, **plain, **asked, page=page)
+            assert NOT_THE_WHOLE_LIST not in text
+
+        text = await _call(tool, window=_WHOLE_PAGES, **plain, page=2)
+
+        assert "Children 61-100 of 100:" in text and not text.startswith("(Page")
+
+    async def test_of_two_deeper_lists_that_ended_means_the_one_shown_last(self) -> None:
+        tool = _browsing("depth")
+        for depth in (2, 3, 2):
+            assert NOT_THE_WHOLE_LIST in await _call(tool, window=_WHOLE_PAGES, node_id="space-1", limit=100, depth=depth)
+            for page in range(2, 4):
+                text = await _call(tool, window=_WHOLE_PAGES, node_id="space-1", limit=100, depth=depth, page=page)
+        assert text == "There is no page 3: the list ended on an earlier page."
+
+        assert (await _call(tool, node_id="space-1", limit=100, page=2)).startswith("(Page 2 of the list opened with depth=2.)")
+
+    async def test_without_a_node_means_no_list_of_a_node_and_none_of_the_file_listing(self) -> None:
+        """It asks for the next of the sources themselves."""
+        tool = _budgets()
+        await _call(tool, node_id="space-1", limit=200, node_types=["record"])
+        assert NOT_THE_WHOLE_LIST in await _files_text(tool, source_ids=["conn-jira"], limit=50)
+
+        assert await _call(tool, limit=200, page=2) == await _call(_budgets(), limit=200, page=2)
+
+    async def test_never_means_a_list_that_was_not_shown(self) -> None:
+        tool = _browsing("modified after")
+        refused = await _call(tool, node_id="space-1", limit=200, node_types=["record"], cursor="after29-000000")
+        assert "cannot go on" in refused
+        first = await _call(tool, node_id="space-1", limit=200, modified_after=_DAY)
+
+        assert _listed(await _call(tool, node_id="space-1", limit=200, page=2))[0] == len(_listed(first))
+
+    @pytest.mark.parametrize(("window", "limit"), [(_WINDOW, 200), (_WHOLE_PAGES, 60)], ids=["after a cut page", "after a whole page"])
+    async def test_that_is_not_known_yet_is_answered_with_the_call_that_goes_on(self, window: int, limit: int) -> None:
+        """Counted in limits after a whole page, it would be page 3 of the list without the filter."""
+        tool = _browsing("modified after")
+        first = await _call(tool, window=window, node_id="space-1", limit=limit, modified_after=_DAY)
+
+        said = await _call(tool, window=window, node_id="space-1", limit=limit, page=3)
+
+        assert "Page 3 of this list is not known yet" in said and not _listed(said)
+        assert _printed(said) == {"node_id": "space-1", "limit": limit, "modified_after": _DAY, "cursor": _handle(first)}
+
+    async def test_is_of_its_own_list_where_it_names_something_else_or_another_node(self) -> None:
+        tool = _browsing("modified after")
+        await _call(tool, node_id="space-1", limit=200, modified_after=_DAY)
+
+        others = await _call(tool, window=_WHOLE_PAGES, node_id="space-1", limit=200, node_types=["record"], page=2)
+        elsewhere = await _call(tool, window=_WHOLE_PAGES, node_id="space-2", limit=200, page=2)
+        whole = await _call(tool, node_id="space-1", limit=200, modified_after=_DAY, page=2)
+
+        assert "Children 201-300 of 300:" in others and "Children 201-300 of 300:" in elsewhere
+        assert not any("of the list opened with" in text for text in (others, elsewhere, whole))
+
+    async def test_in_a_later_question_counts_in_limits_and_says_so(self) -> None:
+        """The run knows of no list then."""
+        await _call(_browsing("modified after"), node_id="space-1", limit=200, modified_after=_DAY)
+
+        text = await _call(_browsing("modified after"), window=_WHOLE_PAGES, node_id="space-1", limit=200, page=2)
+
+        assert text.startswith("(Page 2 is counted as if every page before it had shown as many rows as this call's limit. ")
+        assert "Children 201-300 of 300:" in text
+
+
 async def test_the_short_last_page_of_a_long_list_is_not_blamed_on_its_dates() -> None:
     dated = {"node_id": "space-1", "limit": 50, "modified_after": _DAY}
     hint = "retry without time filters"
@@ -324,6 +526,25 @@ async def _files_text(tool: KnowledgeGraph, **arguments: object) -> str:
     return (await tool.list_files(**arguments))[1]
 
 
+@pytest.fixture
+def bounded(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """From its call on, files are listed inside a bound that admits these rows: by page numbers, without a cursor."""
+    plan = listing.plan_listing
+
+    def admits(inside: Callable[[list[str]], set[str]] = set) -> None:
+        async def planned(*args: object, **kwargs: object) -> listing.ScopedListing:
+            return replace(await plan(*args, **kwargs), inside=AsyncMock(side_effect=inside))
+
+        monkeypatch.setattr(listing, "plan_listing", planned)
+
+    return admits
+
+
+def _asked_of_the_store(tool: KnowledgeGraph) -> list[dict[str, Any]]:
+    reads = tool.state["graph_provider"].get_knowledge_hub_connector_page_v3.await_args_list
+    return [{name: read.kwargs[name] for name in ("filters", "sort_field", "sort_dir")} for read in reads]
+
+
 class TestTheFileListing:
     @pytest.mark.parametrize("asked", [
         {"query": "budget"}, {"node_types": ["record"]}, {"record_types": ["TICKET"]}, {"sort_by": "name"},
@@ -337,8 +558,13 @@ class TestTheFileListing:
         # The run knows what a call leaves out, a later question what the printed call names.
         second = await _files_text(tool, cursor=_handle(first))
         assert _printed(second) == {**call, "cursor": _handle(second)}
-        third = await _files_text(_budgets(), **_printed(second))
+        third = await _files_text(later := _budgets(), **_printed(second))
         assert _files_listed(second) == list(range(50, 100)) and _files_listed(third)[0] == 100
+        # And it is the list that the store is asked for on every page. Its rows here are the same for any type and order.
+        asked_for = [*_asked_of_the_store(tool), *_asked_of_the_store(later)]
+        assert len(asked_for) >= 4 and all(one == asked_for[0] for one in asked_for)
+        await _files_text(plain := _budgets(), source_ids=["conn-jira"], limit=50)
+        assert _asked_of_the_store(plain)[0] != asked_for[0]
 
         for page in (first, second):
             refused = await _files_text(_budgets(), source_ids=["conn-jira"], cursor=_handle(page))
@@ -378,6 +604,35 @@ class TestTheFileListing:
         assert "cannot go on" in await _call(tool, cursor=_handle(found))
         assert "cannot go on" in await _files_text(tool, cursor=_handle(browsed))
 
+    async def test_a_page_number_goes_on_with_the_list_whose_words_it_leaves_out(self) -> None:
+        tool = _budgets()
+        first = await _files_text(tool, source_ids=["conn-jira"], limit=50, query="budget")
+
+        second = await _files_text(tool, page=2, limit=50)
+
+        assert _files_listed(first) == list(range(50)) and _files_listed(second) == list(range(50, 100))
+        assert second.startswith('(Page 2 of the list opened with query="budget", source_ids=["conn-jira"].)\n')
+        third = await _files_text(tool, page=3, limit=50)
+        assert _files_listed(third) == list(range(100, _LISTED)) and NOT_THE_WHOLE_LIST not in third
+
+        # Both are said where a page of the list was shown, but not its first.
+        assert (await _files_text(tool := _budgets(), source_ids=["conn-jira"], limit=30, query="budget", page=4)).startswith("(Page 4 is counted")
+        text = await _files_text(tool, page=2, limit=30)
+        assert _files_listed(text) == list(range(30, 60)) and text.startswith(
+            '(Page 2 of the list opened with query="budget", source_ids=["conn-jira"] is counted as if every page before it had shown '
+        )
+        tool = _budgets()
+        for page in (1, 2, 3):
+            await _files_text(tool, source_ids=["conn-jira"], limit=50, query="budget", page=page)
+
+        # Read to its end, it is no longer one of two that the number can mean.
+        await _files_text(tool, source_ids=["conn-jira"], limit=50, node_types=["record"])
+        assert (await _files_text(tool, page=2, limit=50)).startswith("(Page 2 of the list opened with source_ids")
+        await _files_text(tool, source_ids=["conn-jira"], limit=50, sort_by="name")
+        said = await _files_text(tool, page=2, limit=50)
+        assert said.startswith("Page 2 of which list?") and not _files_listed(said)
+        assert [call.get("sort_by") for call in _calls_to_choose(said)] == [None, "name"]
+
     async def test_is_another_one_under_the_turns_people(self) -> None:
         call = _printed(await _files_text(_budgets(), source_ids=["conn-jira"], limit=50))
         of_someone = {"filters": {"people": [{"roles": ["author"], "ids": ["p1"]}]}}
@@ -386,22 +641,53 @@ class TestTheFileListing:
 
         assert "cannot go on" in refused and _printed(refused) == {"source_ids": ["conn-jira"], "limit": 50}
 
-    async def test_with_rows_left_out_of_it_is_started_again_by_its_own_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_with_rows_left_out_of_it_is_started_again_by_its_own_call(self, bounded: Callable[..., None]) -> None:
         """Such a list goes by page numbers, so a handle can only be of the list without that limit."""
         call = _printed(await _files_text(_budgets(), source_ids=["conn-jira"], limit=50, query="budget"))
-        plan = listing.plan_listing
-
-        async def bounded(*args: object, **kwargs: object) -> listing.ScopedListing:
-            return replace(await plan(*args, **kwargs), inside=AsyncMock(side_effect=set))
-
-        monkeypatch.setattr(listing, "plan_listing", bounded)
+        bounded()
 
         refused = await _files_text(_budgets(), **call)
         assert "cannot go on" in refused and _printed(refused) == {"query": "budget", "source_ids": ["conn-jira"], "limit": 50}
         # Its own pages name the list as well.
-        first = await _files_text(_budgets(), **_printed(refused))
+        tool = _budgets()
+        first = await _files_text(tool, **_printed(refused))
         assert _printed(first) == {**_printed(refused), "page": 2}
         assert _files_listed(await _files_text(_budgets(), **_printed(first))) == list(range(50, 100))
+        assert _files_listed(await _files_text(tool, page=2, limit=50)) == list(range(50, 100))
+        # It goes on by numbers alone, and is still the one that is not read to its end.
+        assert len(_files_listed(await _files_text(tool, source_ids=["conn-jira"], limit=50, query="ticket 00001"))) == 1
+        assert _files_listed(await _files_text(tool, page=2, limit=50)) == list(range(50, 100))
+        # With another limit its pages are counted from the first one again, and not before that.
+        shorter = {"query": "budget", "source_ids": ["conn-jira"], "limit": 30}
+        said = await _files_text(tool, **shorter, page=2)
+        assert "Page 2 of this list is not known yet" in said and _printed(said) == shorter
+        assert _files_listed(await _files_text(tool, **_printed(said))) == list(range(30))
+        assert _files_listed(await _files_text(tool, **shorter, page=2)) == list(range(30, 60))
+
+
+class TestAFileListThatGoesByNumbersAlone:
+    async def test_names_no_cursor_that_nobody_printed(self, bounded: Callable[..., None]) -> None:
+        bounded()
+        call = _printed(await _files_text(_budgets(), source_ids=["conn-jira"], limit=50))
+        assert call == {"source_ids": ["conn-jira"], "limit": 50, "page": 2}
+
+        text = await _files_text(_budgets(), **call)
+
+        assert _files_listed(text) == list(range(50, 100)) and "cursor" not in text
+        assert text.startswith("(Page 2 is counted as if every page before it had shown as many rows as this call's limit.)\n")
+
+    async def test_has_not_ended_where_the_search_stopped(self, bounded: Callable[..., None]) -> None:
+        """The rows inside a bound are looked for in so many of the source, and more may follow."""
+        rows = _rows("node types")
+        rows += [{**rows[-1], **_stored_row(i, 1)} for i in range(_ALL, _ALL + 50)]
+        bounded(lambda ids: {i for i in ids if i in ("rec-00001", "rec-00320")})
+        tool = _filtering(_files(rows), rows)
+        stopped = "Stopped after checking 300 items; more may match."
+
+        first, second = [await _files_text(tool, source_ids=["conn-jira"], limit=50, page=page) for page in (1, 2)]
+
+        assert _files_listed(first) == [1] and stopped in first
+        assert second.startswith("No more items found.\n(Stopped after") and stopped in second
 
 
 def test_the_api_answers_as_before() -> None:

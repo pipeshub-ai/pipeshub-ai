@@ -75,6 +75,21 @@ def _read_on(request: ModelRequest, **asked: object) -> Reply:
         return _navigate(node_id=KNOWLEDGE_SOURCE_ID, limit=200, page=2)
     if more := _MORE.findall(answers[-1]):
         return _as_printed(more[-1])
+    return _count(answers)
+
+
+def _by_number(request: ModelRequest) -> Reply:
+    """A model that opens the list with ``depth=2`` and asks for its next pages by number, without the depth. One was seen
+    to do this."""
+    answers = [m.text for m in request.messages if m.role == "tool"]
+    if not answers:
+        return _navigate(node_id=KNOWLEDGE_SOURCE_ID, depth=2, limit=200)
+    if "NOT THE WHOLE LIST" in answers[-1]:
+        return _navigate(node_id=KNOWLEDGE_SOURCE_ID, limit=200, page=len(answers) + 1)
+    return _count(answers)
+
+
+def _count(answers: list[str]) -> Reply:
     # Only what was read since the list was last started counts.
     started = max((i + 1 for i, text in enumerate(answers) if _START_AGAIN.search(text)), default=0)
     rows = {row.group(1): row.group(0) for text in answers[started:] for row in _ROW.finditer(text)}
@@ -191,6 +206,13 @@ def _assert_read_once_and_counted_right(recording: Recording) -> int:
 @pytest.mark.parametrize("drive", [legacy_driver.drive, durable_driver.drive], ids=["in process", "durable"])
 async def test_a_list_cut_by_size_is_read_to_its_end_and_counted_right(drive: Callable[..., Any], store: _Store) -> None:
     result = await drive(_asked_for_a_count(*[_READ_ON] * _TURNS))
+
+    assert _assert_read_once_and_counted_right(result.recording) == store.reads
+
+
+@pytest.mark.parametrize("drive", [legacy_driver.drive, durable_driver.drive], ids=["in process", "durable"])
+async def test_page_numbers_without_the_depth_it_was_opened_with_read_the_same_list(drive: Callable[..., Any], store: _Store) -> None:
+    result = await drive(_asked_for_a_count(*[Turn(from_request=_by_number)] * _TURNS))
 
     assert _assert_read_once_and_counted_right(result.recording) == store.reads
 

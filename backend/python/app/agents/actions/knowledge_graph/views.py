@@ -464,7 +464,7 @@ def _render_navigation(
 ) -> tuple[str, list[str]]:
     """The listing within `target` bytes where shortening alone can do that, with the first `related_shown`
     related items."""
-    lines: list[str] = []
+    lines: list[str] = [view.said_first] if view.said_first else []
     ids: list[str] = []
     block_span: tuple[int, int] | None = None
     # A folder has no content of its own, so no read parses it whatever its status says.
@@ -558,6 +558,8 @@ def _render_navigation(
         lines.append("\n(nothing to show on this page; more children follow)")
     elif page > 1:
         lines.append(f"\n({_past_the_end(view)})")
+    elif view.rows_filtered:
+        lines.append("\n(no matching children)")
     elif view.current:
         lines.append("\n(no children)")
     else:

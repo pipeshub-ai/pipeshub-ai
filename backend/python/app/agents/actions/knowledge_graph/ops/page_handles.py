@@ -8,6 +8,8 @@ issued to, and for which place, sources and dates.
 
 A handle goes on with the list it was printed for, filters included. This run keeps that list with it, so a call that
 leaves the filters out still gets that list, and so does the next page's handle; a call that names others is refused.
+A page asked for by its number goes on in the same way with the list of this run that the call leaves something out of
+(``_meant``).
 
 The state ends with the run; the text stays in the conversation. For a handle this run did not print, ``reopen`` reads
 the listing the call names again, as the person may read it now, up to the row the handle names, and goes on from there
@@ -15,6 +17,10 @@ only when the rows up to it are still the ones the handle was printed for. The s
 person, the organization, the conversation, the listing with its filters, and those rows, so a handle of anyone or
 anything else is refused. That is why every printed call names the list's filters. The characters only tell handles
 apart: what may be read is decided by the listing, on every page.
+
+A page asked for by its number, in a run that did not read the pages before it, is counted in limits and says so. It can
+only be held to its own rows: its handle names the first of them, and the page it opens says that the rows above were not
+checked.
 """
 
 from __future__ import annotations
@@ -34,13 +40,16 @@ if TYPE_CHECKING:
 
 PAGE_HANDLES_KEY = "_kg_page_handles"
 
-# ``after29-7f3a2c``. Where the reader is shown no row numbers, ``next-7f3a2c001d``: the same place, not to be read as a
-# count. ``next-7f3a2c`` goes on from a page without a row, so nothing says where to find it again.
-_HANDLE = re.compile(r"after(\d+)-[0-9a-f]{6}|next-[0-9a-f]{6}([0-9a-f]{4,})?")
+# ``after29-7f3a2c``: after rows 1 to 29. ``after51-100-7f3a2c``: after rows 51 to 100, the only ones that were read.
+# Where the reader is shown no row numbers, ``next-7f3a2c001d`` says the same as the first, not to be read as a count.
+# ``next-7f3a2c`` does not say where to find its place again: after a page without a row or, there, as the second.
+_HANDLE = re.compile(r"after(?:(\d+)-)?(\d+)-[0-9a-f]{6}|next-[0-9a-f]{6}([0-9a-f]{4,})?")
 # Rows read at a time to reach a row by its number: the most a listing reads at once.
 _REREAD_ROWS = 200
 # How a file listing is sorted when its call does not say. One that writes this out asks for no other list.
 USUAL_SORT = {"sort_by": "updatedAt", "sort_order": "desc"}
+# Left out of a call, these leave out no row: a deeper list holds the rows of the others too, whatever their order.
+_LEAVE_OUT_NO_ROW = {"depth", "sort_by", "sort_order"}
 
 
 @dataclass
@@ -51,8 +60,14 @@ class _Listing:
     key: str  # a digest of everything that decides its rows
     call: dict[str, Any]  # the call's arguments without its page, None where one is not given
     opens: dict[int, str] = field(default_factory=dict)  # page number -> the handle that opens it
+    shown: set[int] = field(default_factory=set)  # the numbers of its pages that were shown
     end: int | None = None  # the number of the page the list ended with
-    cut: bool = False  # a page showed fewer rows than it read, so page numbers no longer count in limits
+    cut: bool = False  # not every page since the first is as long as one limit, so page numbers do not count in limits
+
+    def call_for(self, page: int) -> str:
+        """The call for page ``page``, or for the furthest page known before it."""
+        at = {"cursor": self.opens.get(page) or self.opens[max(self.opens)]} if self.opens else {"page": page}
+        return call_text(self.tool, **self.call, **at)
 
 
 @dataclass(frozen=True)
@@ -61,7 +76,7 @@ class _Printed:
 
     cursor: str
     listing: _Listing
-    before: tuple[str, ...] | None  # the ids of the rows it goes on after, None where not all of them were read
+    before: tuple[str, ...]  # the ids of the rows it goes on after: the ones that were read up to there without a gap
 
 
 @dataclass
@@ -74,10 +89,10 @@ def is_page_handle(cursor: str | None) -> bool:
     return bool(cursor and _HANDLE.fullmatch(cursor.strip()))
 
 
-def _place_of(handle: str) -> int:
-    """The number of the row a handle goes on after, 0 where it tells none."""
+def _rows_of(handle: str) -> tuple[int, int]:
+    """The numbers of the first and the last row a handle was printed for, the last one 0 where it tells none."""
     found = _HANDLE.fullmatch(handle)
-    return int(found[1] or 0) or int(found[2] or "0", 16) if found else 0
+    return (int(found[1] or 1), int(found[2] or 0) or int(found[3] or "0", 16)) if found else (1, 0)
 
 
 def arguments_text(**arguments: object) -> str:
@@ -104,47 +119,91 @@ def cannot_go_on(handle: str, tool: str, call: dict[str, Any]) -> str:
     )
 
 
-def _listing_of(state: dict[str, Any], tool: str, cursor: str | None, call: dict[str, Any]) -> _Listing | None:
-    """The list a handle of this run goes on with; None for any other cursor and for a call that asks for another list.
-    What the call leaves out is no difference: a cursor keeps its page's filters, as the tool's description says."""
-    run: _Run | None = state.get(PAGE_HANDLES_KEY)
-    printed = run.handles.get(cursor.strip()) if run and cursor else None
-    if printed is None or printed.listing.tool != tool:
-        return None
-    its = printed.listing.call
+def _names_no_other(call: dict[str, Any], its: dict[str, Any]) -> bool:
+    """Whether ``call`` names nothing that the list opened with the call ``its`` does not have. A limit is no difference."""
     asked = {name: value for name, value in call.items() if value is not None and name != "limit"}
-    if any(value != (its.get(name) or USUAL_SORT.get(name)) for name, value in asked.items()):
+    return all(value == (its.get(name) or USUAL_SORT.get(name)) for name, value in asked.items())
+
+
+def _left_out(call: dict[str, Any], its: dict[str, Any]) -> dict[str, Any]:
+    """What ``call`` leaves out of the call ``its``, with which a list of the same node was opened. A limit is no difference."""
+    return {name: value for name, value in its.items() if value is not None and call.get(name) is None and name not in ("node_id", "limit")}
+
+
+def _meant(state: dict[str, Any], tool: str, cursor: str | None, call: dict[str, Any], page: int) -> list[_Listing]:
+    """The lists of this run that a call can go on with; none where it opens the list of its own arguments.
+
+    What the call leaves out makes it no other list. A cursor keeps its page's filters, as the tool's description says: a
+    handle goes on with the list it was printed for. And models ask for page 2 without the ``depth`` they opened the list
+    with: a number goes on with a list of the same node that is not read to its end. One that is tells only of the rows it
+    holds: it is meant where the call names it, or leaves out nothing that would leave out a row."""
+    run: _Run | None = state.get(PAGE_HANDLES_KEY)
+    if run is None or (not cursor and page <= 1):
+        return []
+    if cursor:
+        printed = run.handles.get(cursor.strip())
+        return [printed.listing] if printed and printed.listing.tool == tool and _names_no_other(call, printed.listing.call) else []
+    lists = [
+        one for one in run.listings.values()
+        if one.shown and one.tool == tool and one.call.get("node_id") == call.get("node_id") and _names_no_other(call, one.call)
+    ]
+    if unread := [one for one in lists if one.end is None]:
+        return unread
+    ended = [one for one in reversed(lists) if _left_out(call, one.call).keys() <= _LEAVE_OUT_NO_ROW]
+    return sorted(ended, key=lambda one: len(_left_out(call, one.call)))[:1]
+
+
+def which_list(state: dict[str, Any], tool: str, cursor: str | None, call: dict[str, Any], page: int) -> str | None:
+    """Asked back, instead of a guess, where a page number can mean more than one list; None where it means one."""
+    lists = _meant(state, tool, cursor, call, page)
+    if len(lists) <= 1:
         return None
-    return printed.listing
+    return (
+        f"Page {page} of which list? You opened {len(lists)} lists that this call can mean, and none is read to its end. "
+        f"Call the one you mean: {'; or: '.join(one.call_for(page) for one in lists)}"
+    )
 
 
-def whole_call(state: dict[str, Any], tool: str, cursor: str | None, call: dict[str, Any]) -> dict[str, Any]:
-    """``call`` with what it leaves out of the list its handle goes on with, and without a usual sort it writes out."""
-    listing = _listing_of(state, tool, cursor, call)
-    its = listing.call if listing else {}
+def _filled(call: dict[str, Any], lists: list[_Listing]) -> dict[str, Any]:
+    its = lists[0].call if len(lists) == 1 else {}
     given = {name: value for name, value in call.items() if value is not None and value != USUAL_SORT.get(name)}
     return dict.fromkeys(call) | its | given
 
 
+def whole_call(state: dict[str, Any], tool: str, cursor: str | None, call: dict[str, Any], page: int = 1) -> dict[str, Any]:
+    """``call`` with what it leaves out of the list it goes on with, and without a usual sort it writes out."""
+    return _filled(call, _meant(state, tool, cursor, call, page))
+
+
 class ListingPages:
-    """The pages of the list a call reads: the one its handle was printed for in this run, or else the one its own
-    arguments (``call``) ask for. ``question`` is everything that decides which rows that one has."""
+    """The pages of the list a call reads: the one of this run that it goes on with (``_meant``), or else the one its own
+    arguments (``call``) ask for. ``question`` is everything that decides which rows that one has; ``cursors``: whether
+    its pages print any."""
 
     def __init__(
-        self, state: dict[str, Any], org_id: str, tool: str, question: Sequence[object], call: dict[str, Any], cursor: str | None,
+        self, state: dict[str, Any], org_id: str, tool: str, question: Sequence[object], call: dict[str, Any],
+        cursor: str | None, page: int = 1, *, cursors: bool = True,
     ) -> None:
         self._run: _Run = state.setdefault(PAGE_HANDLES_KEY, _Run())
         self._conversation = state.get("conversation_id")
-        self.call = whole_call(state, tool, cursor, call)
-        self._listing = _listing_of(state, tool, cursor, call) or self._known(tool, [
+        lists = _meant(state, tool, cursor, call, page)
+        self.call = _filled(call, lists)
+        self._listing = lists[0] if len(lists) == 1 else self._known(tool, [
             org_id, token_user_id_of(state), knowledge_user_id_of(state), self._conversation, tool, *question,
         ])
+        self._cursors = cursors
+        # Which list a page asked for by its number is of, where the call leaves out what it was opened with.
+        left_out = {} if cursor else _left_out(call, self._listing.call)
+        self._which = f" of the list opened with {arguments_text(**left_out)}" if left_out else ""
+        # The line above the page, where the call and the rows do not tell all: which list it is of, how it was counted, or
+        # what was not checked.
+        self.said_first = f"(Page {page}{self._which}.)" if self._which else ""
         # A full cursor carries filters of its own, which the call need not name: its pages are of a list only this run knows.
         full = cursor if cursor and not is_page_handle(cursor) else None
         self._shown = self._known(tool, [self._listing.key, full]) if full else self._listing
         # Of the page this call reads: the cursor it is read with, and the rows before it (``_Printed.before``).
         self._came_by: str | None = full
-        self._before: tuple[str, ...] | None = None
+        self._before: tuple[str, ...] = ()
         self._offered: dict[str, _Printed] = {}
 
     def _known(self, tool: str, question: Sequence[object]) -> _Listing:
@@ -154,14 +213,13 @@ class ListingPages:
     def _tag(self, *names: object) -> str:
         return canonical_sha256([self._shown.key, *names])[:6]
 
-    def _tag_of(self, rows: Sequence[str]) -> str:
-        """The check characters of a handle that goes on after these rows, whatever order they stand in: a row that only
-        moved among them was read."""
-        return self._tag(len(rows), sorted(rows))
-
-    def _tag_of_row(self, place: int, row_id: str) -> str:
-        """Those of a handle from a page asked for by its number, before the pages in front of it were read."""
-        return self._tag(place, row_id)
+    def _handle_after(self, place: int, rows: Sequence[str], *, numbered: bool) -> str:
+        """The handle that goes on after row ``place``, the last of ``rows``. Its check characters are of all of them,
+        whatever order they stand in: a row that only moved among them was read."""
+        first, tag = place - len(rows) + 1, self._tag(sorted(rows))
+        if numbered:
+            return f"after{place}-{tag}" if first == 1 else f"after{first}-{place}-{tag}"
+        return f"next-{tag}{place:04x}" if first == 1 else f"next-{tag}"
 
     def after(
         self, cursor: str | None, listed: Sequence[str], row_id: str | None, *, first: int | None, numbered: bool = True,
@@ -178,24 +236,32 @@ class ListingPages:
             handle = f"next-{self._tag(self._came_by)}"
         else:
             shown = listed[:listed.index(row_id) + 1]
-            place = first + len(shown) - 1
-            before = None if before is None else (*before, *shown)
-            tag = self._tag_of_row(place, row_id) if before is None else self._tag_of(before)
-            handle = f"after{place}-{tag}" if numbered else f"next-{tag}{place:04x}"
+            before = (*before, *shown)
+            handle = self._handle_after(first + len(shown) - 1, before, numbered=numbered)
         self._offered[handle] = _Printed(cursor, self._shown, before)
         return handle
 
-    def keep(self, handle: str | None, *, page: int | None, cut: bool) -> None:
+    def _another_limit(self) -> bool:
+        """Whether this call's limit is not the one of the list's page shown last."""
+        return bool(self._shown.shown) and self.call.get("limit") != self._shown.call.get("limit")
+
+    def keep(self, handle: str | None, *, page: int | None, cut: bool, more: bool = False) -> None:
         """Remember what a page printed for the rest of the list: one of the handles ``after`` gave, or None when the list
-        ended with it. ``page``: the page's number, None when it has none."""
+        ended with it, or goes on by numbers alone (``more``). ``page``: the page's number, None when it has none."""
+        its = self._shown
         if handle:
             self._run.handles[handle] = self._offered[handle]
-        self._shown.cut = self._shown.cut or cut
+        its.cut = cut or (page != 1 and (its.cut or self._another_limit()))
+        # A limit that a later call leaves out is the one of the page before it.
+        its.call = self.call
         if page is not None:
             # A page shown again may end at another row, and the pages known after it began where it ended before.
-            opens = {n: h for n, h in self._shown.opens.items() if n <= page}
-            self._shown.opens = opens | ({page + 1: handle} if handle else {})
-            self._shown.end = None if handle else page
+            opens = {n: h for n, h in its.opens.items() if n <= page}
+            its.opens = opens | ({page + 1: handle} if handle else {})
+            its.end = None if handle or more else page
+            its.shown = {n for n in its.shown if n < page} | {page}
+            # The list shown last comes last.
+            self._run.listings[its.key] = self._run.listings.pop(its.key)
 
     def resume(self, cursor: str | None, page: int) -> tuple[str | None, str | None, int | None]:
         """The page a call asks for, by ``cursor`` or else by number: its handle, the cursor to read it with and its
@@ -211,19 +277,32 @@ class ListingPages:
             page = next((number for number, opened_by in self._listing.opens.items() if opened_by == handle), 0)
         else:
             handle = self._listing.opens.get(page)
-            self._before = () if page <= 1 else None
+            if page > 1 and not handle and 1 not in self._listing.shown:
+                self.said_first = f"(Page {page}{self._which} is counted as if every page before it had shown as many rows as this call's limit." + (
+                    " If one showed fewer, rows may be missing in between: go on with the cursor printed with that one instead.)"
+                    if self._cursors else ")"
+                )
         printed = self._run.handles.get(handle) if handle else None
         if printed is None or printed.listing is not self._listing:
             return handle, None, page or None
         self._came_by, self._before = handle, printed.before
         return handle, printed.cursor, page or None
 
-    def cannot_count_to(self, page: int) -> bool:
-        """Whether nobody can say where page ``page`` starts: a page before it showed fewer rows than its limit. Past the
-        page the list ended with, its number says enough: there is nothing on it."""
-        if page <= 1 or page in self._listing.opens or (self._listing.end and page > self._listing.end):
-            return False
-        return self._listing.cut
+    def instead_of(self, page: int, *, filled: bool = False) -> tuple[bool, str] | None:
+        """What a tool answers instead of page ``page``; None where the page can be read by its number.
+
+        The list may have ended before it. Or nobody can say where it starts: the pages before it are not all as long as this
+        call's limit, or the call leaves out filters, and the tool does not fill them in (``filled``). Where pages cannot be
+        counted, the end tells something only when every page up to it was shown."""
+        its = self._listing
+        if page <= 1:
+            return None
+        counts = not (its.cut or self._another_limit())
+        if its.end and page > its.end and (counts or its.shown.issuperset(range(1, its.end))):
+            return True, f"There is no page {page}{self._which}: the list ended on an earlier page."
+        if not counts or (self._which and not filled):
+            return False, f"Page {page} of this list is not known yet: a page starts where the one before it ended. {self.way_on(None)}"
+        return None
 
     def way_on(self, failed: str | None) -> str:
         """What to do after a page that could not be read: go on from the furthest page known, unless its handle is the
@@ -238,10 +317,10 @@ class ListingPages:
         read: Callable[[str | None, int], Awaitable[tuple[Sequence[str], Callable[[str], str | None] | None, str | None]]],
     ) -> str | None:
         """The cursor that goes on from a handle printed for an earlier question or by another process; None when it is
-        not a handle of this listing or the rows up to its place are no longer the ones it was printed for.
+        not a handle of this listing or its rows are no longer the ones it was printed for.
         ``read(cursor, rows)`` reads a page of the listing (None: the first) and gives its row ids, what gives the cursor
         after one of them, and the cursor after the page. A page may hold fewer rows than asked for, or none."""
-        place = _place_of(handle)
+        first, place = _rows_of(handle)
         if not place or not self._conversation or place > MAX_PAGE_WALK * _REREAD_ROWS or handle in self._run.handles:
             return None
         rows: list[str] = []
@@ -253,14 +332,19 @@ class ListingPages:
                 break
         if len(rows) < place or cursor_after is None:
             return None
-        before = tuple(rows[:place])
-        tag = handle.partition("-")[2][:6]
-        if tag not in (self._tag_of(before), self._tag_of_row(place, before[-1])):
+        before = tuple(rows[first - 1:place])
+        if handle != self._handle_after(place, before, numbered=handle.startswith("after")):
             return None
+        if first > 1:
+            self.said_first = (
+                f"(Only rows {first}-{place} were checked for changes, not rows 1-{first - 1}. If the answer needs those too, "
+                f"start the list again: {call_text(self._listing.tool, **self.call)}.)"
+            )
         self._came_by, self._before = handle, before
         return cursor_after(before[-1])
 
 
 __all__ = [
-    "PAGE_HANDLES_KEY", "USUAL_SORT", "ListingPages", "arguments_text", "call_text", "cannot_go_on", "is_page_handle", "whole_call",
+    "PAGE_HANDLES_KEY", "USUAL_SORT", "ListingPages", "arguments_text", "call_text", "cannot_go_on", "is_page_handle", "which_list",
+    "whole_call",
 ]

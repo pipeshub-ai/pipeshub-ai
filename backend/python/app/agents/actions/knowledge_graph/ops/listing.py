@@ -28,6 +28,7 @@ from app.agents.actions.knowledge_graph.ops.page_handles import (
     call_text,
     cannot_go_on,
     is_page_handle,
+    which_list,
     whole_call,
 )
 from app.agents.actions.knowledge_graph.ops.time_range import (
@@ -186,8 +187,10 @@ def _render_flat_text(
     page: int = 1,
     more_matches: bool | None = None,
     call: dict[str, Any] | None = None,
+    stopped: bool = False,
 ) -> str:
     """Render list_files output in the same flat-text grammar as navigate(). ``call``: the arguments that asked for it.
+    ``stopped``: the search stopped before the end of the source, so that an empty page does not tell that the list has ended.
 
     ``more_matches`` is set when the items were narrowed after the page was read (the turn's people, the extension's choice): no total is
     shown, and when the page read had more after it, the next page is offered as one that may hold more matches.
@@ -210,7 +213,7 @@ def _render_flat_text(
     if not items and more_matches:
         return f"No matching items on this page. {_rest_line(call or {}, page, response, matches=True)}"
     if not items and page > 1:
-        return "No more items: this list ended on an earlier page."
+        return "No more items found." if stopped else "No more items: this list ended on an earlier page."
     if not items:
         if query:
             return f'No items found matching "{query}".'
@@ -654,7 +657,10 @@ async def execute_list_files(
             "limit": min(max(1, limit), 50) if limit != _LIST_FILES_DEFAULTS["limit"] else None,
         }
         given = {name: value or None for name, value in given.items()}
-        call = whole_call(state, _LIST_FILES_TOOL_NAME, cursor, given)
+        page = max(1, page)
+        if which := which_list(state, _LIST_FILES_TOOL_NAME, cursor, given, page):
+            return False, which
+        call = whole_call(state, _LIST_FILES_TOOL_NAME, cursor, given, page)
         asked = {name: value or _LIST_FILES_DEFAULTS.get(name) for name, value in call.items()}
         limit = asked.pop("limit")
         planned = await plan_listing(state, **asked, cursor=cursor)
@@ -662,7 +668,6 @@ async def execute_list_files(
             return planned
         graph_provider = state.get("graph_provider")
         org_id = state.get("org_id", "")
-        page = max(1, page)
         from app.agents.actions.knowledge_graph.ops.turn_people import (
             turn_people_clauses,
         )
@@ -670,8 +675,10 @@ async def execute_list_files(
         # The sources, dates and people are the turn's as much as the call's: a cursor of a turn with others is of another list.
         pages = ListingPages(state, org_id, _LIST_FILES_TOOL_NAME, [
             asked, sorted(planned.connector_ids), planned.dates, turn_people_clauses(state),
-        ], given, cursor)
+        ], given, cursor, page, cursors=planned.inside is None)
         handle, cursor, number = pages.resume(cursor, page)
+        if not (handle or cursor) and (said := pages.instead_of(page, filled=True)):
+            return said
 
         async def read_again(at: str | None, rows: int) -> tuple[list[str], Callable[[str], str | None], str | None]:
             again = await planned.fetch(1, rows, at)
@@ -778,18 +785,21 @@ async def execute_list_files(
                 next_cursor, listed_ids, listed_ids[-1] if listed_ids else None,
                 first=getattr(pagination, "startIndex", None), numbered=not narrowed,
             )
-            pages.keep(pagination.nextCursor, page=number, cut=False)
+        completed = response.success and not (not response.items and getattr(response, "preparing", None) is True)
+        if completed:
+            # Where there are no cursors the list goes on by numbers alone. Inside a bound the hint says that more follow or may.
+            more = bool(getattr(pagination, "hasNext", False) or hint)
+            pages.keep(getattr(pagination, "nextCursor", None), page=number, cut=False, more=more)
         text = _render_flat_text(
             response, planned.query, record_id_shortener, cite_refs, page=2 if cursor else page,
-            more_matches=more_pages if narrowed else None, call=call,
+            more_matches=more_pages if narrowed else None, call=call, stopped=bool(hint),
         )
         if unnamed_sources:
             text = f"{text}\n{unnamed_sources_note(unnamed_sources)}"
-        completed = response.success and not (not response.items and getattr(response, "preparing", None) is True)
         if planned.dates and completed and len(response.items or []) < 3:
             # "No items" inside the dates is not "no items"; a failed or unfinished read looked at nothing.
             text = f"{text}\n{TURN_DATES_NOTE}"
-        return True, "\n".join(part for part in (planned.note, text, hint, choice_note(choice).strip()) if part)
+        return True, "\n".join(part for part in (planned.note, pages.said_first, text, hint, choice_note(choice).strip()) if part)
 
     except Exception as exc:
         logger_instance = state.get("logger", logger) if state else logger

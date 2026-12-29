@@ -22,6 +22,7 @@ from app.agents.actions.knowledge_graph.ops.page_handles import (
 from app.agents.actions.knowledge_graph.views import (
     NAVIGATE_TOOL_NAME,
     NOT_THE_WHOLE_LIST,
+    PREPARING,
 )
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import MAX_PAGE_WALK
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
@@ -265,16 +266,6 @@ class TestALaterQuestionOrAnotherProcess:
 
         assert _listed(await _list(_question(rows), cursor=handle))[0] == shown
 
-    async def test_a_page_asked_for_by_its_number_alone_is_held_to_its_last_row(self) -> None:
-        """The rows in front of it were not read in that run, so it cannot tell them."""
-        text = await _list(_question(), window=1_000_000, limit=50, page=2)
-        rows = _rows()
-        rows[3] = _stored_row(900, 1)
-
-        assert _listed(await _list(_question(rows), window=1_000_000, limit=50, cursor=_handle(text)))[0] == 100
-        rows[99] = _stored_row(901, 1)
-        assert not (await _ask(_question(rows), cursor=_handle(text))).success
-
     async def test_on_a_store_whose_pages_come_short(self) -> None:
         """A scan over rows the reader may not open stops at a bound: its page is short, and the list has not ended."""
         def question() -> KnowledgeGraph:
@@ -378,7 +369,9 @@ class TestALaterQuestionOrAnotherProcess:
         assert _listed(again)[0] == shown
         assert not narrower.success and not undated.success
 
-    @pytest.mark.parametrize("invented", ["after29-000000", "after0-7f3a2c", "after1234567-7f3a2c", "next-7f3a2c"])
+    @pytest.mark.parametrize("invented", [
+        "after29-000000", "after0-7f3a2c", "after1234567-7f3a2c", "next-7f3a2c", "after51-100-7f3a2c", "after100-51-7f3a2c", "after0-51-7f3a2c",
+    ])
     async def test_an_invented_handle_is_refused(self, invented: str) -> None:
         refused = await _ask(_question(), cursor=invented)
 
@@ -392,6 +385,126 @@ class TestALaterQuestionOrAnotherProcess:
         text = await _list(tool, cursor=handle)
 
         assert text.startswith("Listing failed") and "cannot go on" not in text
+
+
+_COUNTED = (
+    "(Page 2 is counted as if every page before it had shown as many rows as this call's limit. If one showed fewer, rows may be "
+    "missing in between: go on with the cursor printed with that one instead.)"
+)
+
+
+class TestAPageAskedForByItsNumberInAQuestionOfItsOwn:
+    """The rows above it were not read in that question: its cursor is held to the rows that were, and the page after it
+    says so."""
+
+    @pytest.mark.parametrize("size", [264, _ROWS], ids=["with rows left out", "with nothing on it"])
+    async def test_says_how_it_was_counted_and_what_to_do_then(self, size: int) -> None:
+        """A first page may have shown fewer rows than its limit, and nothing else tells that rows are missing."""
+        rows = _rows(size)
+        first = await _list(_question(rows))
+
+        text = await self._page(rows, limit=200, page=2)
+
+        assert _listed(text) == list(range(200, size)) and text.splitlines()[0] == _COUNTED
+        assert _listed(await self._page(rows, limit=200, cursor=_handle(first))) == list(range(len(_listed(first)), min(size, 257)))
+
+    async def _page(self, rows: list[dict] | None = None, **asked: object) -> str:
+        return await _list(_question(rows), window=1_000_000, **{"limit": 50, **asked})
+
+    async def test_names_the_rows_it_is_held_to_and_the_next_page_says_which_were_not_checked(self) -> None:
+        handle = _handle(await self._page(page=2))
+        assert re.fullmatch(r"after51-100-[0-9a-f]{6}", handle)
+
+        text = await self._page(cursor=handle)
+
+        assert _listed(text) == list(range(100, _ROWS)) and "Children 101-127 of 127:" in text
+        call = f'{NAVIGATE_TOOL_NAME}(node_id="space-1")'
+        assert text.splitlines()[0] == (
+            f"(Only rows 51-100 were checked for changes, not rows 1-50. If the answer needs those too, start the list again: {call}.)"
+        )
+
+    async def test_says_so_again_for_the_page_before_it(self) -> None:
+        tool = _question(_rows(300))
+        for page in (3, 2):
+            assert "is counted as if every page before it" in await _list(tool, window=1_000_000, limit=50, page=page)
+        # The page after one that was shown is known.
+        assert (text := await _list(tool, window=1_000_000, limit=50, page=3)).startswith("\nChildren 101-150 of 300:"), text
+
+    @pytest.mark.parametrize("page", [3, 9], ids=["the last page", "a page past the end"])
+    async def test_does_not_tell_where_the_list_ends_in_another_limit(self, page: int) -> None:
+        """Rows 101 to 127 are its page 3. Page 4 has rows in a shorter limit, and nobody has seen those before them."""
+        tool = _question()
+        assert "for more" not in await _list(tool, window=1_000_000, limit=60, page=page)
+        assert await _list(tool, window=1_000_000, limit=60, page=page + 1) == f"There is no page {page + 1}: the list ended on an earlier page."
+
+        refused = await _ask(tool, window=1_000_000, limit=100, page=page + 1)
+
+        assert not refused.success and "is not known yet" in refused.error
+        assert refused.error.endswith(f'{_START_AGAIN}{NAVIGATE_TOOL_NAME}(node_id="space-1", limit=100)')
+
+    async def test_does_not_tell_it_by_pages_shown_before_the_list_was_started_again(self) -> None:
+        """Rows 181 to 300 were never shown: pages 1 to 3 were of the shorter limit."""
+        tool = _question(_rows(300))
+        for limit, page in ((60, 1), (60, 2), (60, 3), (100, 1), (100, 4)):
+            await _list(tool, window=1_000_000, limit=limit, page=page)
+
+        assert "is not known yet" in (await _ask(tool, window=1_000_000, limit=60, page=5)).error
+
+    async def test_does_not_tell_it_in_pages_of_two_limits_either(self) -> None:
+        tool = _question(_rows(210))
+        assert "for more" in await _list(tool, window=1_000_000, limit=100, page=2)
+        assert _listed(await _list(tool, window=1_000_000, limit=60, page=3)) == list(range(200, 210))
+
+        assert "is not known yet" in (await _ask(tool, window=1_000_000, limit=60, page=4)).error
+
+    @pytest.mark.parametrize("changed", [50, 55, 99], ids=["its first row", "one within it", "its last row"])
+    async def test_a_changed_row_of_it_is_noticed(self, changed: int) -> None:
+        handle, rows = _handle(await self._page(page=2)), _rows()
+        rows[changed] = _stored_row(900, 1)
+
+        refused = await _ask(_question(rows), limit=50, cursor=handle)
+
+        assert not refused.success and "cannot go on" in refused.error
+
+    @pytest.mark.parametrize("change", ["another in its place", "one more", "one fewer"])
+    async def test_a_change_above_it_is_noticed_where_it_moves_the_page_and_else_said_to_be_unchecked(self, change: str) -> None:
+        handle, rows = _handle(await self._page(page=2)), _rows()
+        rows[3:3 if change == "one more" else 4] = [] if change == "one fewer" else [_stored_row(900, 1)]
+
+        answer = await _ask(_question(rows), window=1_000_000, limit=50, cursor=handle)
+
+        if change == "another in its place":
+            assert _listed(answer)[0] == 100 and "not rows 1-50" in answer.splitlines()[0]
+        else:
+            assert not answer.success and "cannot go on" in answer.error
+
+    async def test_rows_that_only_changed_places_within_it_were_read(self) -> None:
+        handle, rows = _handle(await self._page(page=2)), _rows()
+        rows.insert(60, rows.pop(80))
+
+        assert _listed(await self._page(rows, cursor=handle))[0] == 100
+
+    @pytest.mark.parametrize("asked_in", ["one run", "questions of their own"])
+    async def test_the_pages_after_it_never_claim_the_rows_above(self, asked_in: str) -> None:
+        rows, tool = _rows(300), _question(_rows(300))
+        text = await _list(tool, window=1_000_000, limit=50, page=2)
+        for last in (150, 200):
+            tool = tool if asked_in == "one run" else _question(rows)
+            text = await _list(tool, window=1_000_000, limit=50, cursor=_handle(text))
+            assert re.fullmatch(rf"after51-{last}-[0-9a-f]{{6}}", _handle(text))
+        assert "not rows 1-50" in (await self._page(rows, cursor=_handle(text))).splitlines()[0]
+        rows[55] = _stored_row(900, 1)
+
+        assert not (await _ask(_question(rows), limit=50, cursor=_handle(text))).success
+
+    async def test_a_list_read_from_its_start_says_no_such_thing(self) -> None:
+        rows, tool = _rows(300), _question(_rows(300))
+        texts = [await _list(tool, window=1_000_000, limit=50, page=page) for page in (1, 2, 3)]
+        assert [_handle(text).split("-")[0] for text in texts] == ["after50", "after100", "after150"]
+
+        for text in texts:
+            later = await self._page(rows, cursor=_handle(text))
+            assert not any(said in text + later for said in ("checked for changes", "is counted as if"))
 
 
 _OF_SOMEONE = {"filters": {"people": [{"roles": ["author"], "ids": ["p1"]}]}}
@@ -434,6 +547,16 @@ class TestATurnFilteredByPeople:
         assert not (await _ask(_question(), cursor=handle)).success
         assert not (await _ask(_question(rows, **_OF_SOMEONE), cursor=handle)).success
 
+    async def test_a_page_asked_for_by_its_number_is_started_again_in_a_later_question(self, written: object) -> None:
+        """What was not checked could only be said in numbers that the reader is not shown."""
+        text = await _list(tool := _question(**_OF_SOMEONE), window=1_000_000, limit=50, page=2)
+        assert _listed(text) == list(range(51, 100, 3)) and re.fullmatch(r"next-[0-9a-f]{6}", handle := _handle(text))
+        assert _listed(await _list(tool, window=1_000_000, limit=50, cursor=handle)) == list(range(102, _ROWS, 3))
+
+        refused = await _ask(_question(**_OF_SOMEONE), limit=50, cursor=handle)
+
+        assert not refused.success and refused.error.endswith(f'{_START_AGAIN}{NAVIGATE_TOOL_NAME}(node_id="space-1")')
+
     async def test_the_file_listing_goes_on_as_well(self, written: object) -> None:
         _, first = await _list_files(_files(**_OF_SOMEONE))
         _, second = await _list_files(_files(**_OF_SOMEONE), cursor=_handle(first))
@@ -452,6 +575,15 @@ class TestATurnFilteredByPeople:
         assert not _listed(text) and "(no matching children on this page, and no page after it. Call navigate(" in text
         assert "page=1) for the first page)" in text
         assert str(_ROWS) not in text and "after row" not in text
+
+    async def test_a_node_with_none_of_theirs_is_not_said_to_have_no_children(
+        self, written: Callable[[Callable[[int], bool]], None],
+    ) -> None:
+        written(lambda _row: False)
+
+        text = await _list(_question(_rows(30), **_OF_SOMEONE), limit=50)
+
+        assert "(no matching children)" in text and "(no children)" not in text
 
 
 class TestEveryPageIsReadAsTheReader:
@@ -491,9 +623,9 @@ class TestPageNumbersCountWhatWasShown:
         pages = [_listed(await _list(tool, page=page)) for page in range(1, 4)]
         assert [row for page in pages for row in page] == list(range(_ROWS)) and all(pages)
 
-        after = await _list(tool, page=4)
-
-        assert not _listed(after) and "nothing on page 4" in after and "for more" not in after
+        for limit in (200, 60):
+            # Counted in its own limit, a page of the shorter one would show rows again.
+            assert await _list(tool, page=4, limit=limit) == "There is no page 4: the list ended on an earlier page."
 
     async def test_a_page_after_one_not_read_yet_is_answered_with_the_call_that_goes_on(self) -> None:
         tool = _question()
@@ -531,6 +663,22 @@ class TestPageNumbersCountWhatWasShown:
 
         assert _listed(await _list(tool, window=1_000_000, limit=200, page=2))[0] == 50
 
+    async def test_pages_of_more_than_one_limit_are_counted_by_nobody(self) -> None:
+        tool = _question(_rows(700))
+        await _list(tool, window=1_000_000, limit=60)
+        ahead = await _ask(tool, window=1_000_000, limit=100, page=3)
+        handle = _handle(await _list(tool, window=1_000_000, limit=100, page=2))
+
+        for refused in (ahead, await _ask(tool, window=1_000_000, limit=100, page=5)):
+            assert not refused.success and "is not known yet: a page starts where the one before it ended." in refused.error
+        assert refused.error.endswith(f'Go on with {NAVIGATE_TOOL_NAME}(node_id="space-1", limit=100, cursor="{handle}")')
+
+    async def test_a_limit_of_a_call_that_showed_nothing_is_no_other_limit(self) -> None:
+        tool = _question(_rows(700))
+        assert not (await _ask(tool, limit=200, cursor="after29-000000")).success
+
+        assert _listed(await _list(tool, window=1_000_000, limit=100, page=3))[0] == 200
+
 
 class TestAnEmptyPageOfAListWithRows:
     async def test_a_page_past_the_end_says_where_it_would_start(self) -> None:
@@ -544,6 +692,19 @@ class TestAnEmptyPageOfAListWithRows:
         text = await _list(_question([]))
 
         assert "(no children)" in text and NOT_THE_WHOLE_LIST not in text
+
+    async def test_a_source_that_is_still_being_prepared_has_not_ended(self) -> None:
+        answer = MagicMock(success=True, items=[], error=None, breadcrumbs=[], typed_records={}, preparing=True)
+        answer.pagination = MagicMock(
+            page=1, startIndex=0, limit=200, totalItems=0, totalCapped=False, hasNext=False, hasPrev=False, nextCursor=None,
+        )
+        tool = _question()
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes", AsyncMock(return_value=answer),
+        ) as get_nodes:
+            first, second = [await _list(tool, page=page) for page in (1, 2)]
+
+        assert PREPARING in first and PREPARING in second and get_nodes.await_count == 2
 
     async def test_a_page_whose_scan_found_nothing_yet_leads_on_with_a_handle_of_its_own(self) -> None:
         """A long scan over rows the reader may not open stops at a bound: such a page has no row, and more may follow."""
@@ -628,9 +789,10 @@ def test_the_view_the_api_answers_with_has_no_new_field() -> None:
     view = NavigationView(
         current=NodeRef(id="n", name="n", node_type="recordGroup", sub_type=None, is_record=False), breadcrumbs=[], rows=[],
         related=[], pagination=None, web_url=None, indexing_status=None, connector=None, list_arguments="limit=200",
+        said_first="(Page 2 of the list opened with depth=2.)",
     )
 
-    assert "list_arguments" not in view.model_dump() and "list_arguments" not in json.loads(view.model_dump_json())
+    assert not {"list_arguments", "said_first"} & (view.model_dump().keys() | json.loads(view.model_dump_json()).keys())
 
 
 _LIST_FILES = "knowledgegraph__list_files"
@@ -700,7 +862,28 @@ class TestListFiles:
             f'{_START_AGAIN}{_LIST_FILES}(source_ids=["conn-jira"], node_types=["record"], limit=50)'
         )
 
+    async def test_a_page_asked_for_by_its_number_in_a_question_of_its_own_is_held_to_its_rows(self) -> None:
+        _, second = await _list_files(_files(), page=2)
+        assert second.splitlines()[0] == _COUNTED and re.fullmatch(r"after51-100-[0-9a-f]{6}", handle := _handle(second))
+
+        rows = _rows()
+        rows[3] = _stored_row(900, 1)
+        _, text = await _list_files(_files(rows), cursor=handle)
+        assert _files_listed(text)[0] == 100 and text.splitlines()[0] == (
+            "(Only rows 51-100 were checked for changes, not rows 1-50. If the answer needs those too, start the list again: "
+            f'{_LIST_FILES}(source_ids=["conn-jira"], limit=50).)'
+        )
+        rows[55] = _stored_row(901, 1)
+        ok, text = await _list_files(_files(rows), cursor=handle)
+        assert not ok and "cannot go on" in text
+
     async def test_a_page_past_the_end_is_not_an_empty_list(self) -> None:
         _, text = await _list_files(_files(), page=9)
 
         assert "No items found" not in text and "ended on an earlier page" in text
+
+    async def test_a_list_that_ended_shows_no_row_again_on_a_page_of_another_limit(self) -> None:
+        tool = _files(_rows(45))
+        assert _files_listed((await _list_files(tool, limit=50))[1]) == list(range(45))
+
+        assert await _list_files(tool, limit=30, page=2) == (True, "There is no page 2: the list ended on an earlier page.")

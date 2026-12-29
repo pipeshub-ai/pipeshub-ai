@@ -76,6 +76,7 @@ from .ops.page_handles import (
     arguments_text,
     cannot_go_on,
     is_page_handle,
+    which_list,
     whole_call,
 )
 from .ops.people_args import people_parameter
@@ -761,24 +762,27 @@ class KnowledgeGraph:
             "node_id": node_id, "connector_ids": connector_ids or None, "depth": depth, "created_at": created_at,
             "updated_at": updated_at, "node_types": node_types, "author_ids": author_ids,
         }
-        pages = ListingPages(state, org_id, NAVIGATE_TOOL_NAME, [
-            listing | {"connector_ids": sorted(connector_ids or ()), "author_ids": sorted(author_ids or ())},
-            # What the turn picked holds for the list as well.
-            turn_people_clauses(state), sorted(selected_node_ids(state)),
-        ], {
+        call = {
             # The defaults read as left out, also where the call writes them: models put depth=1 beside the cursor of a deeper list.
             "node_id": node_id, "limit": limit if limit > MIN_PAGE_ROWS else None, "depth": depth if depth > 1 else None,
             "node_types": node_types, "created_after": created_after, "created_before": created_before,
             "modified_after": modified_after, "modified_before": modified_before, "people": people,
-        }, cursor)
+        }
+        if which := which_list(state, NAVIGATE_TOOL_NAME, cursor, call, page):
+            return ToolOutput(success=False, error=which, error_code=INVALID_CALL)
+        pages = ListingPages(state, org_id, NAVIGATE_TOOL_NAME, [
+            listing | {"connector_ids": sorted(connector_ids or ()), "author_ids": sorted(author_ids or ())},
+            # What the turn picked holds for the list as well.
+            turn_people_clauses(state), sorted(selected_node_ids(state)),
+        ], call, cursor, page)
         limit, listing["depth"] = pages.call["limit"] or MIN_PAGE_ROWS, pages.call["depth"] or 1
+        if pages.call["people"]:
+            # A cursor carries whose records are listed, but not that they are listed at any depth.
+            listing["everywhere"] = True
 
         handle, cursor, number = pages.resume(cursor, page)
-        if not (handle or cursor) and pages.cannot_count_to(page):
-            return ToolOutput(success=False, error_code=INVALID_CALL, error=(
-                f"Page {page} of this list is not known yet: its pages showed fewer rows than asked for, and a page starts "
-                f"where the one before it ended. {pages.way_on(handle)}"
-            ))
+        if not (handle or cursor) and (said := pages.instead_of(page)):
+            return said if said[0] else ToolOutput(success=False, error=said[1], error_code=INVALID_CALL)
         # A cursor printed in a dated turn names its dates: one from other dates (or none) resumes another listing.
         listing_window = turn_window(state) if state.get(TURN_TIME_RANGE_STATE_KEY) else None
         try:
@@ -888,7 +892,7 @@ class KnowledgeGraph:
             """What is printed for the cursor that goes on after ``row_id``."""
             return pages.after(next_cursor, listed_ids, row_id, first=first_place, numbered=not view.rows_filtered)
 
-        view.list_arguments = arguments_text(**pages.call | {"node_id": None})
+        view.list_arguments, view.said_first = arguments_text(**pages.call | {"node_id": None}), pages.said_first
         if view.pagination is not None:
             view.pagination.next_cursor = as_handle(view.pagination.next_cursor, listed_ids[-1] if listed_ids else None)
             if get_chat_extension().hit_choice(state) is not None:
@@ -898,7 +902,9 @@ class KnowledgeGraph:
             view.cursor_after = lambda row_id: as_handle(cursor_after(row_id), row_id)
         if not _keep_rows_that_fit(state, view, shown_page):
             return False, NO_ROOM_NOTE
-        if view.pagination is not None and (view.pagination.next_cursor or not view.pagination.has_next):
+        # A listing still being prepared looked at nothing yet: it has not ended, it says so itself, and no dates note goes with it.
+        preparing = bool(getattr(view, "preparing", False)) and not view.rows
+        if view.pagination is not None and not preparing and (view.pagination.next_cursor or not view.pagination.has_next):
             pages.keep(view.pagination.next_cursor, page=number, cut=len(view.rows) < rows_read)
         fetchable = set(_record_ids_in_view(view))
         facts = _listed_facts(view, fetchable)
@@ -947,8 +953,6 @@ class KnowledgeGraph:
         # actually applied, so a plain (unfiltered) empty/near-empty listing
         # isn't told to "retry without time filters" for no reason.
         had_time_filters = bool(created_at or updated_at)
-        # A listing still being prepared looked at nothing yet: it says so itself, and no dates note goes with it.
-        preparing = bool(getattr(view, "preparing", False)) and not view.rows
         if turn_dated and rows_read < 3 and not preparing:
             # Dropping the call's own dates cannot widen past the turn's: say what holds the listing instead.
             text += f"\n\n{TURN_DATES_NOTE}" + (

@@ -102,6 +102,8 @@ class NavigationView(BaseModel):
     # every call printed for another page of it repeats. That the list goes on is then the answer's last line too, not
     # only one hint among the others.
     list_arguments: str | None = Field(default=None, exclude=True, repr=False)
+    # A line above the page, for the agent (``ListingPages.said_first``).
+    said_first: str = Field(default="", exclude=True, repr=False)
 
 
 class LookupMatch(BaseModel):
