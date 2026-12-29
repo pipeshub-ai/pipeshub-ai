@@ -2198,6 +2198,8 @@
       "edit": "Modifica",
       "editBusy": "Invia o cancella il messaggio che stai scrivendo per modificare questo",
       "remove": "Rimuovi dalla coda",
+      "sendNow": "Invia ora",
+      "sendNowTitle": "Invia ora (Ctrl+X, poi Ctrl+S)",
       "retry": "Riprova",
       "heldAfterRefusal": "Non inviato: non è stato possibile rispondere al messaggio precedente.",
       "files_one": "{{count}} file",

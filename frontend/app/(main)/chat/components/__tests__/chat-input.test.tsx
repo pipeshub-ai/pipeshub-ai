@@ -750,6 +750,140 @@ describe('ChatInput — typing and sending', () => {
     expect(useChatStore.getState().slots[slotId].composerHasText).toBe(true);
   });
 
+  describe('Ctrl+X, then Ctrl+S sends the first queued question now', () => {
+    beforeEach(() => {
+      steering.steerRunningTask.mockReset();
+      steering.steerRunningTask.mockResolvedValue({ status: 'queued', messageSeq: 1 });
+    });
+
+    const ctrl = (key: string, init: Record<string, unknown> = {}) =>
+      fireEvent.keyDown(composer(), { key, ctrlKey: true, ...init });
+
+    function queuedWhileStreaming(queries = ['first', 'second']) {
+      const slotId = startStreamingSlot({ durableRun: { agentId: null, sessionId: 'conv-1', runId: 'run-1' } });
+      renderInput({ queueDuringRun: true });
+      act(() => {
+        for (const query of queries) queueSend(slotId, { query });
+      });
+      return slotId;
+    }
+
+    it('hands the first queued question to the running task without stopping it, and keeps the browser from saving the page', () => {
+      const slotId = queuedWhileStreaming();
+
+      ctrl('x');
+      const notPrevented = ctrl('s');
+
+      expect(steering.steerRunningTask).toHaveBeenCalledTimes(1);
+      expect(steering.steerRunningTask).toHaveBeenCalledWith(slotId, 'first', []);
+      expect(streaming.cancelStreamForSlot).not.toHaveBeenCalled();
+      expect(notPrevented).toBe(false);
+      expect(queueOf(useChatStore.getState().slots[slotId]).map((q) => q.query)).toEqual(['second']);
+    });
+
+    it('does not take Ctrl+X itself: a selection is still cut', () => {
+      queuedWhileStreaming();
+      expect(ctrl('x')).toBe(true);
+    });
+
+    it('lets the chord through Ctrl being pressed again between the two keys', () => {
+      queuedWhileStreaming();
+      ctrl('x');
+      fireEvent.keyDown(composer(), { key: 'Control', ctrlKey: true });
+      ctrl('s');
+      expect(steering.steerRunningTask).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves Ctrl+S to the browser on a classic answer, which cannot read a message midway', () => {
+      const slotId = startStreamingSlot();
+      renderInput({ queueDuringRun: true });
+      act(() => {
+        queueSend(slotId, { query: 'waits' });
+      });
+      ctrl('x');
+      expect(ctrl('s')).toBe(true);
+      expect(steering.steerRunningTask).not.toHaveBeenCalled();
+      expect(streaming.cancelStreamForSlot).not.toHaveBeenCalled();
+    });
+
+    it('leaves Ctrl+S to the browser when nothing is queued, or no answer runs', () => {
+      startStreamingSlot({ durableRun: { agentId: null, sessionId: 'conv-1', runId: 'run-1' } });
+      renderInput({ queueDuringRun: true });
+      ctrl('x');
+      expect(ctrl('s')).toBe(true);
+      expect(steering.steerRunningTask).not.toHaveBeenCalled();
+
+      cleanup();
+      const idle = startStreamingSlot({ isStreaming: false });
+      renderInput({ queueDuringRun: true });
+      act(() => {
+        queueSend(idle, { query: 'waits' });
+      });
+      ctrl('x');
+      expect(ctrl('s')).toBe(true);
+      expect(steering.steerRunningTask).not.toHaveBeenCalled();
+    });
+
+    it('needs Ctrl+X first: Ctrl+S alone does nothing', () => {
+      queuedWhileStreaming();
+      expect(ctrl('s')).toBe(true);
+      expect(steering.steerRunningTask).not.toHaveBeenCalled();
+    });
+
+    it('is broken by another key between the two', () => {
+      queuedWhileStreaming();
+      ctrl('x');
+      fireEvent.keyDown(composer(), { key: 'a' });
+      expect(ctrl('s')).toBe(true);
+      expect(steering.steerRunningTask).not.toHaveBeenCalled();
+    });
+
+    it('runs out after two seconds', () => {
+      queuedWhileStreaming();
+      const now = vi.spyOn(Date, 'now');
+      try {
+        now.mockReturnValue(1_000);
+        ctrl('x');
+        now.mockReturnValue(3_001);
+        expect(ctrl('s')).toBe(true);
+        expect(steering.steerRunningTask).not.toHaveBeenCalled();
+
+        now.mockReturnValue(10_000);
+        ctrl('x');
+        now.mockReturnValue(11_999);
+        ctrl('s');
+        expect(steering.steerRunningTask).toHaveBeenCalledTimes(1);
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it('does not fire for other modifiers, such as Ctrl+Shift+S or Cmd+S', () => {
+      queuedWhileStreaming();
+      ctrl('x');
+      ctrl('s', { shiftKey: true });
+      ctrl('x');
+      fireEvent.keyDown(composer(), { key: 's', metaKey: true });
+      expect(steering.steerRunningTask).not.toHaveBeenCalled();
+    });
+
+    it('does not steer a task that is being stopped already', () => {
+      const slotId = queuedWhileStreaming();
+      act(() => useChatStore.getState().updateSlot(slotId, { stopping: true }));
+      ctrl('x');
+      expect(ctrl('s')).toBe(true);
+      expect(steering.steerRunningTask).not.toHaveBeenCalled();
+    });
+
+    it('does not send Enter-style: the box keeps what was typed', () => {
+      queuedWhileStreaming();
+      type('half a thought');
+      ctrl('x');
+      ctrl('s');
+      expect(composer().value).toBe('half a thought');
+    });
+  });
+
   it('has its file back too, and the caret behind it, to go on typing', async () => {
     const slotId = startStreamingSlot();
     useChatStore.getState().updateSlot(slotId, { convId: 'conv-queue' });

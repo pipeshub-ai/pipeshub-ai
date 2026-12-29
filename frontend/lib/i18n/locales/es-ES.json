@@ -2176,6 +2176,8 @@
       "edit": "Editar",
       "editBusy": "Envía o borra el mensaje que estás escribiendo para editar este",
       "remove": "Quitar de la cola",
+      "sendNow": "Enviar ahora",
+      "sendNowTitle": "Enviar ahora (Ctrl+X, luego Ctrl+S)",
       "retry": "Reintentar",
       "heldAfterRefusal": "No enviado: el mensaje anterior no se pudo responder.",
       "files_one": "{{count}} archivo",

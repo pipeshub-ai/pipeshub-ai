@@ -985,6 +985,7 @@ class PipesHubAgentFactory:
             # `step()`'s per-tool-call check) when this is set, so those
             # callers are unaffected.
             cancellation_token=context.cancellation_token,
+            steer_inbox=context.tool_state.get("steer_inbox"),
             checkpoint_store=context.durable_checkpoint_store,
             invocation_journal=context.durable_checkpoint_store,
             piece_interval_s=PIECE_INTERVAL_S,

@@ -26,6 +26,7 @@ from app import platform_events
 from app.agents.agent_loop.cancellation.policy import CancelRequester
 from app.agents.agent_loop.cancellation.registry import (
     RunCancellationRegistry,
+    RunOwner,
 )
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
@@ -37,6 +38,7 @@ from app.agents.agent_loop.skills.graph_store import (
     erase_session_learned_skills,
     erase_session_skill_candidates,
 )
+from app.agents.agent_loop.steering import STEER_REGISTRY, SteeredInput
 from app.agents.agent_loop.stream_bridge import run_chat_stream
 from app.agents.agent_loop.turn_log import log_turn_end
 from app.agents.chat_modes import resolve_chat_mode_policy
@@ -353,6 +355,18 @@ class CancelRunRequest(BaseModel):
 
     runId: str
     conversationId: str | None = None
+
+    _validate_run_id = field_validator("runId")(validate_run_id)
+
+
+class SteerRunRequest(BaseModel):
+    """Body of `POST /chat/steer`: a question the user sent while run `runId` was answering.
+    `conversationId` is Node's already-checked path param, as in `CancelRunRequest`."""
+
+    runId: str
+    conversationId: str | None = None
+    clientMessageId: str = Field(min_length=1, max_length=128)
+    text: str = Field(min_length=1, max_length=20_000)
 
     _validate_run_id = field_validator("runId")(validate_run_id)
 
@@ -3440,3 +3454,26 @@ async def cancel_chat_stream(
     if outcome == "forbidden":
         raise HTTPException(status_code=403, detail="You do not own this run")
     return {"cancelled": outcome == "cancelled"}
+
+
+@router.post(
+    "/chat/steer",
+    dependencies=[Depends(require_scopes(OAuthScopes.CONVERSATION_CHAT, OAuthScopes.AGENT_EXECUTE))],
+)
+async def steer_chat_stream(request: Request) -> dict[str, str]:
+    """Hands a question to the run that is answering, for its loop to read before the next model call.
+
+    `not_active` (never a 4xx) when the run is done, is on another worker, or has no inbox: the
+    client keeps the question in its queue, which sends it after the answer. `full` likewise.
+    """
+    steer_request = await _parse_body(request, SteerRunRequest, "Invalid request parameters")
+    user = getattr(request.state, "user", {}) or {}
+    requester = RunOwner(
+        user_id=user.get("userId", ""), org_id=user.get("orgId", ""), conversation_id=steer_request.conversationId,
+    )
+    outcome = STEER_REGISTRY.steer(
+        steer_request.runId, requester, SteeredInput(id=steer_request.clientMessageId, text=steer_request.text),
+    )
+    if outcome == "forbidden":
+        raise HTTPException(status_code=403, detail="You do not own this run")
+    return {"status": outcome}

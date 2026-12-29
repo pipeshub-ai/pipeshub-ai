@@ -9,11 +9,13 @@ import type { QueueListExtension } from '@/app/(main)/chat/chat-extension';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { QueuedSend } from '@/app/(main)/chat/types';
 import { clearQueue, editQueued, queueOf, removeQueued, retryQueued } from '../../utils/queued-send';
+import { canSendNow, sendQueuedNow } from '../../utils/send-now';
+import { isPlainQuestion } from '../../utils/steer-classic';
 
 /**
  * The questions waiting their turn, above the box: the slot's, then its paired slot's, each in the order they go.
- * Each can be edited back into an empty box, removed, or tried again once refused. The list folds down to its title, so
- * a long queue never hides the chat.
+ * Each can be sent now (stopping the answer that runs), edited back into an empty box, removed, or tried again once
+ * refused. The list folds down to its title, so a long queue never hides the chat.
  */
 export function QueueList({ slotId }: { slotId: string | null }) {
   const { t } = useTranslation();
@@ -21,6 +23,10 @@ export function QueueList({ slotId }: { slotId: string | null }) {
   const ownQueue = useChatStore((s) => (slotId ? s.slots[slotId]?.queue : undefined));
   const pairedQueue = useChatStore((s) => (pairedId ? s.slots[pairedId]?.queue : undefined));
   const boxHasText = useChatStore((s) => (slotId ? s.slots[slotId]?.composerHasText === true : false));
+  const ownCanSendNow = useChatStore((s) => (slotId ? canSendNow(s.slots[slotId]) : false));
+  const pairedCanSendNow = useChatStore((s) => (pairedId ? canSendNow(s.slots[pairedId]) : false));
+  const ownDurable = useChatStore((s) => (slotId ? s.slots[slotId]?.durableRun != null : false));
+  const pairedDurable = useChatStore((s) => (pairedId ? s.slots[pairedId]?.durableRun != null : false));
   const view = chatSlots.useQueueList({ slotId, pairedSlotId: pairedId });
   const [open, setOpen] = useState(true);
   const listId = useId();
@@ -78,6 +84,8 @@ export function QueueList({ slotId }: { slotId: string | null }) {
             paired={paired}
             rowTags={view.rowTags}
             boxHasText={boxHasText}
+            canSendNow={(paired ? pairedCanSendNow : ownCanSendNow) && ((paired ? pairedDurable : ownDurable) || isPlainQuestion(item))}
+            onSendNow={() => sendQueuedNow(rowSlotId, item.clientMessageId)}
             onEdit={() => editQueued(rowSlotId, item.clientMessageId)}
             onRemove={() => removeQueued(rowSlotId, item.clientMessageId)}
             onRetry={() => retryQueued(rowSlotId, item.clientMessageId)}
@@ -94,12 +102,14 @@ interface QueueRowProps {
   paired: boolean;
   rowTags: QueueListExtension['rowTags'];
   boxHasText: boolean;
+  canSendNow: boolean;
+  onSendNow: () => void;
   onEdit: () => void;
   onRemove: () => void;
   onRetry: () => void;
 }
 
-function QueueRow({ item, text, paired, rowTags, boxHasText, onEdit, onRemove, onRetry }: QueueRowProps) {
+function QueueRow({ item, text, paired, rowTags, boxHasText, canSendNow: sendNowOk, onSendNow, onEdit, onRemove, onRetry }: QueueRowProps) {
   const { t } = useTranslation();
   const files = item.attachments?.length ?? 0;
   // An edit takes the text back into the box, which must be empty: it never mixes with a draft.
@@ -114,6 +124,21 @@ function QueueRow({ item, text, paired, rowTags, boxHasText, onEdit, onRemove, o
           paired,
           files: files > 0 ? <QueueTag icon="attach_file" text={String(files)} label={t('chat.queue.files', { count: files })} /> : null,
         })}
+        {/* A refused question is retried instead; with no answer running there is nothing to go ahead of. */}
+        {sendNowOk && !item.failed && (
+          <IconButton
+            size="1"
+            variant="ghost"
+            color="gray"
+            aria-label={t('chat.queue.sendNow')}
+            title={t('chat.queue.sendNowTitle')}
+            onClick={onSendNow}
+            data-testid="queued-send-now"
+            style={FLUSH}
+          >
+            <MaterialIcon name="arrow_upward" size={14} />
+          </IconButton>
+        )}
         <span title={editLabel} style={{ display: 'inline-flex' }}>
           <IconButton size="1" variant="ghost" color="gray" aria-label={editLabel} disabled={boxHasText} onClick={onEdit} style={FLUSH}>
             <MaterialIcon name="edit" size={14} />

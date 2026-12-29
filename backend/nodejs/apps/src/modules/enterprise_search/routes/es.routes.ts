@@ -129,6 +129,7 @@ import {
   getModelUsage,
   regenerateAgentAnswers,
   cancelConversationStream,
+  steerConversationStream,
   cancelAgentConversationStream,
   streamChatInternal,
   addMessageStreamInternal,
@@ -209,6 +210,7 @@ import {
   compareListParamsSchema,
   compareChooseParamsSchema,
   cancelConversationStreamParamsSchema,
+  steerConversationStreamParamsSchema,
   cancelAgentConversationStreamParamsSchema,
   updateFeedbackParamsSchema,
   searchShareParamsSchema,
@@ -1051,6 +1053,22 @@ export function createConversationalRouter(container: Container): Router {
     chatCancel,
     guards.authorize('cancel', 'chat'),
     cancelConversationStream(appConfig),
+  );
+
+  /**
+   * @route POST /api/v1/conversations/:conversationId/steer
+   * @desc Hand a question to the in-flight assistant run, for it to read before its next model call
+   * @access Private
+   * @param {string} conversationId - Conversation ID
+   * @body { runId: string (UUID), clientMessageId: string, text: string }
+   */
+  router.post(
+    '/:conversationId/steer',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONVERSATION_CHAT),
+    ValidationMiddleware.validate(steerConversationStreamParamsSchema),
+    guards.authorize('cancel', 'chat'),
+    steerConversationStream(appConfig),
   );
 
   /**

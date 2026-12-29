@@ -2163,6 +2163,8 @@
       "edit": "수정",
       "editBusy": "이 메시지를 수정하려면 입력 중인 메시지를 보내거나 지우세요",
       "remove": "대기열에서 제거",
+      "sendNow": "지금 보내기",
+      "sendNowTitle": "지금 보내기 (Ctrl+X, 이어서 Ctrl+S)",
       "retry": "다시 시도",
       "heldAfterRefusal": "보내지 않음: 이전 메시지에 답변할 수 없습니다.",
       "files_one": "파일 {{count}}개",

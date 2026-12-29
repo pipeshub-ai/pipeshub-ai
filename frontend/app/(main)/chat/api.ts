@@ -1428,6 +1428,26 @@ export const ChatApi = {
   },
 
   /**
+   * Hands a question to the classic answer that is streaming, for its loop to read before the next model call.
+   * Endpoint: POST /api/v1/conversations/:conversationId/steer
+   * `accepted` means the run took it (its stream then names it in a `steer_read` event); anything else, or a failed
+   * call, leaves the question in the queue.
+   */
+  async steerStream(
+    conversationId: string,
+    runId: string,
+    clientMessageId: string,
+    text: string,
+  ): Promise<{ status: 'accepted' | 'not_active' | 'full' }> {
+    const { data } = await apiClient.post<{ status: 'accepted' | 'not_active' | 'full' }>(
+      `${chatExtension.conversationPath(conversationId, null)}/steer`,
+      { runId, clientMessageId, text },
+      { suppressErrorToast: true },
+    );
+    return data;
+  },
+
+  /**
    * Search across knowledge bases and connectors.
    * Endpoint: POST /api/v1/search
    */

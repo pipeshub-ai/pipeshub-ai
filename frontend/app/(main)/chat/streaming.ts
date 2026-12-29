@@ -13,6 +13,7 @@
  *   silently — no React component subscribes to those fields.
  */
 
+import { STEER_READ_EVENT, steerRead, steerReadIds } from './utils/steer-classic';
 import { recordAsk } from '@/app/(main)/components/getting-started/store';
 import { liveSentCommand, useCommandCatalog } from './commands';
 import { ChatApi, type StreamMessageCallbacks } from './api';
@@ -1907,6 +1908,10 @@ export async function streamMessageForSlot(
         if (!slotIsOnRun(slotId, streamRunId)) return;
         if (name === TOOLS_UNAVAILABLE_EVENT) {
           liveToolsNotice = toolsUnavailableNotice(value) ?? liveToolsNotice;
+          return;
+        }
+        if (name === STEER_READ_EVENT) {
+          steerRead(slotId, steerReadIds(value));
           return;
         }
         chatExtension.stream.onCustomEvent(slotId, name, value);
