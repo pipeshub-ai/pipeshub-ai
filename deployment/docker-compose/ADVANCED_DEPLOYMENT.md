@@ -76,7 +76,7 @@ curl -fsSL https://get.pipeshub.com/install | bash
 [`https://raw.githubusercontent.com/pipeshub-ai/pipeshub-ai/main/install.sh`](https://raw.githubusercontent.com/pipeshub-ai/pipeshub-ai/main/install.sh)
 (the root [`install.sh`](../../install.sh) wrapper). No extra hosting is required.
 The wrapper then downloads `docker-compose.yml` and the in-tree installer for the
-latest GitHub **release** (or `PIPESHUB_REF`) into `./pipeshub` and runs the same
+latest GitHub **release** (or the one `--version` names, or `PIPESHUB_REF`) into `./pipeshub` and runs the same
 wizard. When the latest release cannot be read (no network, or GitHub's rate limit)
 it stops; it never installs from `main` unless `PIPESHUB_REF=main` says so.
 
@@ -87,11 +87,13 @@ nothing is downloaded or pulled. To upgrade with it:
 curl -fsSL https://get.pipeshub.com/install | bash -s -- --upgrade --version X.Y.Z
 ```
 
+Run it in the install folder or in the folder that holds it. On the slim image, name `X.Y.Z-slim`.
+
 Standalone-only overrides:
 
 | Variable | Values | Default |
 |----------|--------|---------|
-| `PIPESHUB_REF` | branch, tag, or commit SHA to install | the latest release |
+| `PIPESHUB_REF` | branch, tag, or commit SHA to install | the release `--version` names, else the latest |
 | `PIPESHUB_DIR` | directory to download deployment files into | `./pipeshub` |
 
 ```bash
