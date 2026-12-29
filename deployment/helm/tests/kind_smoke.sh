@@ -103,8 +103,9 @@ ROLLOUT_SCALE_ARGS=(
   --set replicaCount=2 --set persistence.enabled=false
   --set resources.requests.cpu=200m --set sandbox.dind.resources.requests.cpu=100m
   # The chart rolls surge first (pipeshub-ai.appRollout), so a third app pod runs during the rollout. The runner has 16 GB:
-  # each app container is held to 3Gi (values-local.yaml allows 6Gi), so three pods and their 1Gi DinD sidecars stay inside it.
-  --set resources.requests.memory=512Mi --set resources.limits.memory=3Gi
+  # each app container is held to 4Gi (values-local.yaml allows 6Gi). A starting app passes 3Gi for a moment and was killed
+  # there; three pods at their peak together with the stores used 10.4 GB.
+  --set resources.requests.memory=512Mi --set resources.limits.memory=4Gi
 )
 if [[ "${SMOKE_ROLLOUT:-}" == "1" && "$KIND_NODES" -lt 2 ]]; then KIND_NODES=2; fi
 
