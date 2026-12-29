@@ -103,10 +103,10 @@ def test_the_direction_tables_are_the_registry_split_by_stored_direction() -> No
     assert PERSON_EDGES_FROM_USER == tuple(e for e in record_fields.PERSON_EDGES if e in from_person)
 
 
-def test_the_roles_are_the_ones_find_records_by_person_offers_in_its_order() -> None:
+def test_the_roles_are_the_registry_in_its_order() -> None:
     assert list(record_fields.ROLE_EDGES) == [
         "assignee", "reporter", "creator", "author", "owner", "editor", "shared_with", "reviewer",
-        "recipient", "lead", "mentioned", "involved",
+        "recipient", "lead", "mentioned", "involved", "commenter",
     ]
 
 
@@ -116,7 +116,7 @@ def test_the_direction_tables_hold_the_edges_each_direction_has_always_held() ->
         EntityRelations.ASSIGNED_TO, EntityRelations.REPORTED_BY, EntityRelations.CREATED_BY,
         EntityRelations.LEAD_BY, EntityRelations.AUTHORED_BY, EntityRelations.OWNED_BY,
         EntityRelations.REVIEWED_BY, EntityRelations.ADDRESSED_TO, EntityRelations.LAST_MODIFIED_BY,
-        EntityRelations.SHARED_WITH,
+        EntityRelations.SHARED_WITH, EntityRelations.COMMENTED_BY,
     }
     assert len(PERSON_EDGES_TO_USER) == len(to_user) and set(PERSON_EDGES_TO_USER) == {r.value for r in to_user}
     assert PERSON_EDGES_FROM_USER == (EntityRelations.MENTIONED_IN.value, EntityRelations.INVOLVED_IN.value)
