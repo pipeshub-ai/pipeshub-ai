@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Text, TextArea } from '@radix-ui/themes';
+import { useUserStore } from '@/lib/store/user-store';
 import { ProfileApi } from '../api';
 import { SettingsSection } from './settings-section';
 
@@ -11,8 +12,12 @@ export const PERSONAL_INSTRUCTIONS_MAX = 1000;
 /** The person's own instructions for the assistant: saved on their account, read by the chat prompt. */
 export function PersonalInstructionsSection({ userId }: { userId: string | null }) {
   const { t } = useTranslation();
-  const [saved, setSaved] = useState<string | null>(null);
-  const [text, setText] = useState('');
+  // The profile read the app made when it opened (every page needs it): used as it is, so this page asks again only when
+  // that read did not give the text.
+  // A string, or null for "the account has none"; undefined while the read did not give it.
+  const known = useUserStore((s) => (s.profile?.userId === userId ? s.profile?.personalInstructions : undefined));
+  const [saved, setSaved] = useState<string | null>(known === undefined ? null : (known ?? ''));
+  const [text, setText] = useState(known === undefined ? '' : (known ?? ''));
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<'idle' | 'saved' | 'failed' | 'loadFailed'>('idle');
 
@@ -33,13 +38,14 @@ export function PersonalInstructionsSection({ userId }: { userId: string | null 
     }
   }, [userId]);
 
+  const haveIt = known !== undefined;
   useEffect(() => {
-    void read();
+    if (!haveIt) void read();
     // A read still on its way when this effect is undone (React runs effects twice in development) is dropped.
     return () => {
       reads.current += 1;
     };
-  }, [read]);
+  }, [haveIt, read]);
 
   const save = async () => {
     if (!userId || saving) return;
@@ -49,6 +55,7 @@ export function PersonalInstructionsSection({ userId }: { userId: string | null 
       const value = await ProfileApi.updatePersonalInstructions(userId, text);
       setSaved(value);
       setText(value);
+      useUserStore.getState().updateProfile({ personalInstructions: value === '' ? null : value });
       setStatus('saved');
     } catch {
       setStatus('failed');

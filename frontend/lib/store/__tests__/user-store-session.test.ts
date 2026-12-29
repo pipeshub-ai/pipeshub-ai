@@ -77,3 +77,25 @@ describe('the user profile at session end', () => {
     expect(useUserStore.getState().profile?.isAdmin).toBe(false);
   });
 });
+
+describe('the persisted profile', () => {
+  it('never carries the personal instructions or the language to localStorage', () => {
+    useUserStore.getState().setProfile({
+      userId: 'u1',
+      firstName: 'A',
+      lastName: 'B',
+      fullName: 'A B',
+      email: 'a@example.com',
+      isAdmin: false,
+      avatarUrl: null,
+      hasLoggedIn: true,
+      designation: 'Engineer',
+      language: 'hi-IN',
+      personalInstructions: 'Private text about how I want answers',
+    } as never);
+    const stored = JSON.stringify(JSON.parse(localStorage.getItem('user-profile-storage') ?? '{}'));
+    expect(stored).toContain('Engineer');
+    expect(stored).not.toContain('Private text');
+    expect(stored).not.toContain('personalInstructions');
+  });
+});

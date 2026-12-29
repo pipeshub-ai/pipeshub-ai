@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
+import { useUserStore, type UserProfile } from '@/lib/store/user-store';
 import en from '@/lib/i18n/locales/en-US.json';
 import '@/lib/i18n';
 
@@ -13,7 +14,11 @@ import { PersonalInstructionsSection } from '../personal-instructions-section';
 const t = en.workspace.profile.personalInstructions;
 
 afterEach(cleanup);
+const profile = (personalInstructions: string | null | undefined): UserProfile =>
+  ({ userId: 'u1', fullName: 'Asha', personalInstructions }) as UserProfile;
 beforeEach(() => {
+  // As the app leaves it before the profile read answers: nothing known.
+  useUserStore.setState({ profile: null });
   api.getUser.mockReset();
   api.updatePersonalInstructions.mockReset();
 });
@@ -29,6 +34,35 @@ const input = () => screen.getByTestId('personal-instructions-input') as HTMLTex
 const save = () => screen.getByTestId('personal-instructions-save') as HTMLButtonElement;
 
 describe('PersonalInstructionsSection', () => {
+  it('uses the profile read the app already made, with no second request', async () => {
+    useUserStore.setState({ profile: profile('Answer briefly.') });
+    show();
+    await waitFor(() => expect(input().value).toBe('Answer briefly.'));
+    expect(api.getUser).not.toHaveBeenCalled();
+    expect(input().disabled).toBe(false);
+  });
+
+  it('an account with none saved needs no request either', async () => {
+    useUserStore.setState({ profile: profile(null) });
+    show();
+    await waitFor(() => expect(input().disabled).toBe(false));
+    expect(input().value).toBe('');
+    expect(api.getUser).not.toHaveBeenCalled();
+  });
+
+  it('asks once when the profile read did not give it, and a save updates the shared profile', async () => {
+    useUserStore.setState({ profile: profile(undefined) });
+    api.getUser.mockResolvedValue({ personalInstructions: 'From the account' });
+    api.updatePersonalInstructions.mockResolvedValue('Changed');
+    show();
+    await waitFor(() => expect(input().value).toBe('From the account'));
+    expect(api.getUser).toHaveBeenCalledTimes(1);
+    fireEvent.change(input(), { target: { value: 'Changed' } });
+    fireEvent.click(save());
+    await waitFor(() => expect(screen.getByText(t.saved)).toBeTruthy());
+    expect(useUserStore.getState().profile?.personalInstructions).toBe('Changed');
+  });
+
   it('shows the saved text, saves a change and says so', async () => {
     api.getUser.mockResolvedValue({ personalInstructions: 'Answer briefly.' });
     api.updatePersonalInstructions.mockResolvedValue('Use bullet points.');

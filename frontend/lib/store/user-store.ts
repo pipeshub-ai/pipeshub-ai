@@ -43,6 +43,8 @@ export interface UserProfile {
   designation?: string | null;
   /** The screen language saved on the account. null = none saved; undefined = unknown. */
   language?: string | null;
+  /** The person's own instructions for the assistant, as the profile read gave them (never persisted). null = none; undefined = unknown. */
+  personalInstructions?: string | null;
 }
 
 interface UserProfileState {

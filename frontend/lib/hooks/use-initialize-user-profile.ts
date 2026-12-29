@@ -171,6 +171,7 @@ export function useInitializeUserProfile() {
           hasLoggedIn: user?.hasLoggedIn ?? false,
           designation: user ? (user.designation ?? null) : undefined,
           language: user ? (user.language ?? null) : undefined,
+          personalInstructions: user ? (user.personalInstructions ?? null) : undefined,
         };
 
         setProfile({ ...resolvedProfile, avatarUrl });
