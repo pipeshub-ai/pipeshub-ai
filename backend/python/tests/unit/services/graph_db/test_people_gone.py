@@ -10,6 +10,7 @@ import pytest
 from app.services.graph_db.common import people_gone
 from app.services.graph_db.neo4j.neo4j_client import LinkedPersonGone
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.log_capture import logged_line
 
 
 @pytest.fixture(autouse=True)
@@ -40,13 +41,13 @@ async def test_a_missing_person_is_a_conflict_once_and_then_only_logged(caplog: 
         await _save(provider)
     assert provider.is_transient_error(raised.value) is True and provider.is_write_conflict(raised.value) is True
     await _save(provider)
-    assert "saved without them" in caplog.text
+    logged_line(caplog.records, logging.WARNING, "saved without them")
 
 
 @pytest.mark.parametrize(("explicit", "transaction"), [(False, "txn"), (True, None)])
 async def test_where_the_caller_would_not_run_again_it_is_only_logged(explicit: bool, transaction: str | None, caplog: pytest.LogCaptureFixture) -> None:
     await _save(_provider(there=[], explicit=explicit), transaction)
-    assert "saved without them" in caplog.text
+    logged_line(caplog.records, logging.WARNING, "saved without them")
 
 
 async def test_a_person_who_is_there_and_a_record_without_one_are_saved_as_before() -> None:

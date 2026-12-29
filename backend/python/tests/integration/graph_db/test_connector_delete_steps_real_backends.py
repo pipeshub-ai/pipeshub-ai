@@ -392,11 +392,25 @@ def _owned_by(w: World, person: str) -> list[dict[str, Any]]:
     return [{"_from": f"{RECORDS}/{w.b}-r0", "_to": f"{PEOPLE}/{person}", "edgeType": "OWNED_BY", "origin": "INFERRED", "createdAtTimestamp": now, "updatedAtTimestamp": now}]
 
 
-async def test_a_person_removed_between_the_look_up_and_the_link_is_linked_all_the_same(graph) -> None:
+def _at_the_removal_of(graph: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch, person: str) -> asyncio.Event:
+    """Set when a delete begins to remove ``person``: found without a link, and about to be deleted."""
+    real, reached = graph._remove_people, asyncio.Event()
+
+    async def remove(org_id: str, ids: list[str]) -> None:
+        if person in ids:
+            reached.set()
+        await real(org_id, ids)
+
+    monkeypatch.setattr(graph, "_remove_people", remove)
+    return reached
+
+
+async def test_a_person_removed_between_the_look_up_and_the_link_is_linked_all_the_same(graph, monkeypatch) -> None:
     """Neo4j: the delete is through before the link is written, so the save runs again and makes the person anew. ArangoDB: the delete waits for the save."""
     w = await build(graph)
     author = f"{w.a}-r1-author"
     email = f"{author}@example.test"
+    removing = _at_the_removal_of(graph, monkeypatch, author)
     looked_up: list[str] = []
     deleting: asyncio.Task[dict[str, Any]] | None = None
 
@@ -406,7 +420,9 @@ async def test_a_person_removed_between_the_look_up_and_the_link_is_linked_all_t
         looked_up.append(found.id if found else await tx.upsert_person_by_email(Person(email=email, org_id=w.org), raise_on_error=True))
         if deleting is None:
             deleting = asyncio.create_task(graph.delete_connector_instance(w.a, w.org))
-            await asyncio.wait({deleting}, timeout=None if _is_neo4j(graph) else 5)
+            await asyncio.wait_for(removing.wait(), 60)
+            # ArangoDB: the removal has to stay held for as long as this transaction is open.
+            await asyncio.wait({deleting}, timeout=None if _is_neo4j(graph) else 1)
             assert deleting.done() is _is_neo4j(graph)
         await tx.replace_record_entity_relations(f"{w.b}-r0", [USERS, PEOPLE], "INFERRED", _owned_by(w, looked_up[-1]))
 
@@ -417,17 +433,22 @@ async def test_a_person_removed_between_the_look_up_and_the_link_is_linked_all_t
 
 
 @pytest.mark.neo4j_only
-async def test_a_link_an_open_transaction_wrote_to_a_person_of_many_links_stays(graph) -> None:
+async def test_a_link_an_open_transaction_wrote_to_a_person_of_many_links_stays(graph, monkeypatch) -> None:
     """A node that ever had many links is not locked by one more, so the delete can miss it until it deletes the node."""
     w = await build(graph)
     author = f"{w.a}-r1-author"
     many = {"id": author, "org": w.org}
     await graph.client.execute_query(f"MATCH (p:{label(PEOPLE)} {{id: $id}}) UNWIND range(1, 200) AS i CREATE (p)-[:MANY_IT]->(:ManyIt {{org: $org}})", parameters=many)
     await graph.client.execute_query("MATCH (n:ManyIt {org: $org}) DETACH DELETE n", parameters={"org": w.org})
+    removing = _at_the_removal_of(graph, monkeypatch, author)
     writer = await graph.begin_transaction(read=[], write=[], explicit=True)
     await graph.replace_record_entity_relations(f"{w.b}-r0", [USERS, PEOPLE], "INFERRED", _owned_by(w, author), writer)
     deleting = asyncio.create_task(graph.delete_connector_instance(w.a, w.org))
-    await asyncio.wait({deleting}, timeout=5)
+    async with asyncio.timeout(60):
+        await removing.wait()
+        # The removal has met the open link: it waits for the writer, or gave up on the person and the delete went on.
+        while not deleting.done() and not await graph.client.execute_query("SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' RETURN status"):
+            await asyncio.wait({deleting}, timeout=0.05)
     await graph.commit_transaction(writer)
     assert (await deleting)["success"] is True
     assert await _owners(graph, w) == [author]
