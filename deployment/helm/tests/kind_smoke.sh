@@ -370,37 +370,27 @@ PY
   else
   # The default profile's sandbox runs in the app pod's DinD sidecar, reached only through docker-proxy.
   kubectl exec -i -n "$NAMESPACE" "$APP_POD" -c pipeshub-ai -- sh -c "$APP_PYTHON" <<'PY' || die "sandbox run_code via DinD and docker-proxy failed"
-import os, sys
+import asyncio, os, sys
 os.environ.setdefault("DOCKER_HOST", "tcp://127.0.0.1:2375")
 import docker
 sys.path.insert(0, "/app/python")
+from app.sandbox.manager import get_executor
 try:  # The app's own client, which sends its credential to docker-proxy.
     from app.harness.sandbox.docker_client import proxied_docker_client as connect
 except ImportError:  # An image before 2.0: its docker-proxy asks for none.
     connect = docker.from_env
 client = connect()
 image = os.environ["SANDBOX_DOCKER_IMAGE"]
-client.images.pull(image)
-# docker-proxy refuses a create without memory, CPU and process limits.
+# The app's own runner, as when a chat runs code: it pulls the image and starts the container docker-proxy has to admit.
+result = asyncio.run(get_executor().execute("print(1+1)", "python", timeout_seconds=300))
+if not result.success or result.stdout.strip() != "2":
+    raise SystemExit(f"run_code: exit {result.exit_code} {result.error or ''} {result.stdout}{result.stderr}")
+print(result.stdout)
 limits = {"mem_limit": 512 * 2**20, "nano_cpus": 500_000_000, "pids_limit": 256}
-# create/start/wait/logs, as the app does: containers.run() returns no output
-# unless the log driver is json-file or journald.
-container = client.containers.create(image, ["python", "-c", "print(1+1)"], network_mode="none", **limits)
-try:
-    container.start()
-    status = container.wait(timeout=120).get("StatusCode")
-    text = container.logs(stdout=True, stderr=True).decode(errors="replace")
-finally:
-    container.remove(force=True)
-if status != 0:
-    raise SystemExit(f"sandbox container exited {status}: {text}")
-if "2" not in text:
-    raise SystemExit(text)
-print(text)
 try:
     client.containers.create(image, ["true"], privileged=True, network_mode="none", **limits)
 except docker.errors.APIError as exc:
-    if exc.status_code != 403:
+    if exc.status_code != 403 or "privileged" not in str(exc.explanation):
         raise
 else:
     raise SystemExit("docker-proxy admitted a privileged container")
