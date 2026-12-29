@@ -285,14 +285,14 @@ test.describe('Citation viewer cache', () => {
 
   test('a second user in the same browser gets no cached content', { tag: '@disposable' }, async ({ browser, apiContext }) => {
     test.setTimeout(420_000);
-    const secret = await upload(kbId, `private-${stamp}.txt`, MIME.txt, Buffer.from(`PRIVATE-${stamp} ${'confidential '.repeat(50)}`));
+    const secret = await upload(kbId, `two-users-${stamp}.txt`, MIME.txt, Buffer.from(`PRIVATE-${stamp} ${'confidential '.repeat(50)}`));
     await withTeammates(browser, apiContext, ['viewer-first', 'viewer-second'], async ([first, second]) => {
       await shareKbWith(apiContext, kbId, first.email);
       const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
       try {
         const page = await context.newPage();
         await loginViaUI(page, first.email, first.password);
-        // The page also shows the text an answer quotes, so only the file itself may hold the private words.
+        // The page also shows the file's name and the text an answer quotes, so only the file's content may hold the private words.
         await askCitedQuestion(page, [{ record: secret, claim: 'Claim private', content: 'The cited passage sits here.' }]);
         await jumpTo(page, 1);
         await expect(page.getByText(`PRIVATE-${stamp}`).first()).toBeVisible({ timeout: 60_000 });
