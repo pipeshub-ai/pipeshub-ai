@@ -3,7 +3,6 @@
 # ruff: noqa: ANN401 - models and servers of any kind
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import threading
@@ -189,24 +188,41 @@ def test_a_recovered_refusal_is_not_a_failed_send(serve: Any) -> None:
     assert (server.efforts, outcome.requests, outcome.statuses) == (["high", "xhigh"], 1, [200])
 
 
+class _WatchedLock:
+    """A lock that tells when a second thread has asked for it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._asked: list[int] = []
+        self.wanted_twice = threading.Event()
+
+    def __enter__(self) -> None:
+        self._asked.append(threading.get_ident())
+        if len(self._asked) > 1:
+            self.wanted_twice.set()
+        self._lock.acquire()
+
+    def __exit__(self, *_: object) -> None:
+        self._lock.release()
+
+
 def test_a_client_shared_by_models_built_at_once_is_wrapped_once(serve: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     server = serve(refusal="invalid reasoning_effort")
     client = httpx.Client()
-    wrap, both_wrapping, wrapped = refused_effort._wrap_send, threading.Barrier(2), []
+    lock, wrap, wrapped_while_wanted = _WatchedLock(), refused_effort._wrap_send, []
 
-    def wrap_with_the_other_thread(shared: httpx.Client) -> None:
-        wrapped.append(shared)
-        with contextlib.suppress(threading.BrokenBarrierError):  # what happens when the other is kept out
-            both_wrapping.wait(timeout=0.5)
+    def wrap_once_the_other_thread_asks(shared: httpx.Client) -> None:
+        wrapped_while_wanted.append(lock.wanted_twice.wait(timeout=5))
         wrap(shared)
 
-    monkeypatch.setattr(refused_effort, "_wrap_send", wrap_with_the_other_thread)
-    threads = [threading.Thread(target=refused_effort._install, args=(client,)) for _ in range(2)]
+    monkeypatch.setattr(refused_effort, "_installing", lock)
+    monkeypatch.setattr(refused_effort, "_wrap_send", wrap_once_the_other_thread_asks)
+    threads = [threading.Thread(target=refused_effort._install, args=(client,), daemon=True) for _ in range(2)]
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
-    assert wrapped == [client]
+        thread.join(timeout=10)
+    assert wrapped_while_wanted == [True]
     with client:
         client.post(f"{server.url}/chat/completions", json={"model": "m", "reasoning_effort": "high"})
     assert len(server.efforts) == 1 + refused_effort._MAX_RESENDS
