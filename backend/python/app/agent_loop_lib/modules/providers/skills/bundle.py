@@ -25,7 +25,7 @@ from pydantic import BaseModel
 
 from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.core.mounts import SKILLS_MOUNT_ROOT
-from app.agent_loop_lib.modules.providers.skills.loader import render_skill_md
+from app.agent_loop_lib.modules.providers.skills.loader import render_shared_skill_md
 from app.agent_loop_lib.modules.providers.skills.validator import resource_bytes
 
 if TYPE_CHECKING:
@@ -98,7 +98,7 @@ class SkillBundleResolver:
         except RegistryError:
             return
 
-        files: dict[str, bytes] = {"SKILL.md": render_skill_md(skill).encode("utf-8")}
+        files: dict[str, bytes] = {"SKILL.md": render_shared_skill_md(skill).encode("utf-8")}
         resources = await self._manager.get_resources(name)
         for path, content in resources.items():
             files[path] = resource_bytes(content)

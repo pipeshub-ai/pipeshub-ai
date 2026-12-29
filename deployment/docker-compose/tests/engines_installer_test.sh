@@ -1042,8 +1042,16 @@ lacks "a refused PIPESHUB_STORES stops it" "$RC" "0"
 contains "naming the request" "$OUT" "PIPESHUB_STORES=postgres cannot be applied"
 eq "and leaves the CA override as it was" "$(cat "$WORK/docker-compose.ca.yml")" "services: {}"
 : >"$DOCKER_LOG"
+# Removing it while COMPOSE_FILE still names it would leave .env naming a missing file (the next engine step, and every bare
+# `docker compose` here, would stop on it): refused, changing nothing, until COMPOSE_FILE no longer names it.
 run_install --upgrade --enable-engines --remove-ca-certs --no-pull
-eq "--remove-ca-certs with COMPOSE_FILE naming the CA override: exits 0" "$RC" "0"
+lacks "--remove-ca-certs with COMPOSE_FILE naming the CA override: refused" "$RC" "0"
+contains "saying what to change" "$OUT" "names ./docker-compose.ca.yml, the file --remove-ca-certs deletes. Nothing was changed."
+eq "and keeps it" "$(cat "$WORK/docker-compose.ca.yml")" "services: {}"
+sed -i.bak 's|:./docker-compose.ca.yml$||' "$WORK/.env" && rm -f "$WORK/.env.bak"
+: >"$DOCKER_LOG"
+run_install --upgrade --enable-engines --remove-ca-certs --no-pull
+eq "once COMPOSE_FILE no longer names it: exits 0" "$RC" "0"
 eq "and removes it" "$(ls "$WORK/docker-compose.ca.yml" 2>/dev/null)" ""
 eq "and no compose call names it" "$(compose_calls | grep -c -- 'docker-compose.ca.yml')" "0"
 # The stores a request is judged by are the ones those saved files set, for the upgrade and for the engine steps alone.

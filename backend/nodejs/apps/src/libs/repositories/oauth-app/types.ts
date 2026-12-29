@@ -160,6 +160,11 @@ export interface UpdateOwnedOptions {
   overAllowedGrantTypes?: string[];
   /** Save only while the app acts as this user (`null` for none); otherwise as with `overKnowledgeLimit`. */
   overTokenIdentityUserId?: string | null;
+  /**
+   * Save only while the stored client secret is still this ciphertext; otherwise as with `overKnowledgeLimit`. A new
+   * secret is written over the one it replaces, so a rotation that landed meanwhile (an offboarding's) is not undone.
+   */
+  overClientSecretEncrypted?: string;
   /** With any `over…` option: a stale save is skipped silently (a rollback must not overwrite a later edit). */
   ignoreStale?: boolean;
 }
@@ -246,6 +251,14 @@ export interface OAuthAppRepository {
     orgId: string,
     userId: string,
   ): Promise<string[]>;
+  /**
+   * The apps of `listOwned` the user created that allow `client_credentials`, bound to a service account or not: the
+   * ones whose secret they were given.
+   */
+  listClientCredentialsAppsCreatedBy(
+    orgId: string,
+    userId: string,
+  ): Promise<Array<{ _id: string; clientId: string }>>;
   /** Soft-deletes and revokes the apps `listClientIdsActingAsCreator` lists; `deletedBy` is null for a system actor. */
   softDeleteActingAsCreator(
     orgId: string,
