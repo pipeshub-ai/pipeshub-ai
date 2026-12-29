@@ -9,7 +9,8 @@ degree through an added grant, and back through its revocation, between two asks
 viewers with no grant, users of another org or none, deleted, limited and other-org Apps, Apps with no orgId of their own (their org is
 the one linking them), knowledge bases reached with and without a knowledge-base role, user-app relations, linked source accounts, and
 grantees holding many grants on records. Every world also holds a user above the switch with a role-less grant on a knowledge base
-and a team membership whose team holds an App, and a user whose only membership edge has no type. Needs the throwaway stores of ``tests/integration/graph_permissions/docker-compose.yml``.
+and a team membership whose team holds an App, a user whose only membership edge has no type, and one App for each other fault the
+broken gates below have, so that every one of them shows in every world whatever the seed. Needs the throwaway stores of ``tests/integration/graph_permissions/docker-compose.yml``.
 """
 
 from __future__ import annotations
@@ -94,10 +95,14 @@ class GateWorld:
             self.degree[src] = self.degree.get(src, 0) + 1
 
     def _build(self) -> None:
+        self.node("Organization", self.ns.org, name="Org", accountType="individual", isActive=True)
+        self.node("Organization", f"{self.ns.org}-elsewhere", name="Other", accountType="individual", isActive=True)
+        self._random_part()
+        self._fixed_part()
+
+    def _random_part(self) -> None:
         rng, org = self.rng, self.ns.org
         other = f"{org}-elsewhere"
-        self.node("Organization", org, name="Org", accountType="individual", isActive=True)
-        self.node("Organization", other, name="Other", accountType="individual", isActive=True)
         users = []
         for i in range(6):
             own = rng.choices([org, other, ""], [8, 1, 1])[0]
@@ -146,6 +151,12 @@ class GateWorld:
             # grants on records set the PERMISSION degree, the gate's switch
             for _ in range(rng.choice([0, 1, SWITCH - 2, SWITCH - 1, SWITCH, SWITCH + 1, SWITCH + 3])):
                 self.edge("PERMISSION", who, rng.choice(self.records), type="USER", role="READER")
+        if rng.random() < 0.6:
+            src = self.node("User", "src", orgId=org, userId=self._id("src"), email="src@x.example", fullName="src")
+            self.edge("AUTHENTICATED_AS", users[0], src, connectorId=rng.choice(apps), orgId=org)
+
+    def _fixed_part(self) -> None:
+        rng, org = self.rng, self.ns.org
         # Above the switch in every world: a role-less grant on a knowledge base (the gate refuses it to a user) and a team
         # membership whose team holds an App, so both rules are asked on the org's side too.
         heavy = self.node("User", "heavy", orgId=org, userId=self._id("heavy"), email="heavy@x.example", fullName="heavy")
@@ -162,6 +173,23 @@ class GateWorld:
         self.edge("PERMISSION", team, team_app, type="USER", role="READER")
         for _ in range(SWITCH + 1):
             self.edge("PERMISSION", heavy, rng.choice(self.records), type="USER", role="READER")
+        # In every world, one case per broken gate of `_mutants` that the random part shows only in some worlds. Each App is reached
+        # one way only: found by its own orgId, by the org's link, held while it is being deleted, through a user-app relation, and
+        # through a group with exactly SWITCH grants.
+        def held(name: str, org_id: Any = org, status: Any = ...) -> str:  # noqa: ANN401
+            return self.node("App", name, name=name, type="DRIVE", orgId=org_id, status=status, isActive=True, appGroup="Group",
+                             scope="team", createdAtTimestamp=TS)
+
+        for app in (held("own-orgid"), linked := held("linked-only", org_id=...), held("going", status="DELETING")):
+            self.edge("PERMISSION", heavy, app, type="USER", role="READER")
+        self.edge("ORG_APP_RELATION", org, linked)
+        self.edge("USER_APP_RELATION", heavy, held("related"), syncState="COMPLETED", lastSyncUpdate=TS)
+        at_switch = self.node("Group", "g-at-switch", orgId=org, name="g-at-switch")
+        self.edge("PERMISSION", heavy, at_switch, type="USER", role="READER")
+        self.memberships.append((heavy, at_switch))
+        self.edge("PERMISSION", at_switch, held("at-switch"), type="USER", role="READER")
+        for _ in range(SWITCH - 1):
+            self.edge("PERMISSION", at_switch, rng.choice(self.records), type="USER", role="READER")
         # In every world: a user whose only membership edge has no type, to a group of the org that holds an App. It makes no member.
         untyped = self.node("User", "untyped", orgId=org, userId=self._id("untyped"), email="untyped@x.example", fullName="untyped")
         self.users.append(untyped)
@@ -170,9 +198,6 @@ class GateWorld:
         self.edge("PERMISSION", untyped, untyped_group, role="READER")
         self.memberships.append((untyped, untyped_group))
         self.edge("PERMISSION", untyped_group, team_app, type="USER", role="READER")
-        if rng.random() < 0.6:
-            src = self.node("User", "src", orgId=org, userId=self._id("src"), email="src@x.example", fullName="src")
-            self.edge("AUTHENTICATED_AS", users[0], src, connectorId=rng.choice(apps), orgId=org)
 
     def viewers(self) -> list[str]:
         return [*self.users, self._id("nobody")]
@@ -185,6 +210,16 @@ class GateWorld:
     def near_switch(self) -> list[str]:
         """Grantees holding exactly SWITCH PERMISSION edges: one more grant moves them across."""
         return [g for g, d in self.degree.items() if d == SWITCH]
+
+
+class _FixedWorld(GateWorld):
+    """Only what every world holds: nothing in it depends on the seed but which record a grant is on."""
+
+    def _random_part(self) -> None:
+        self.records.append(self.node(
+            "Record", "r0", orgId=self.ns.org, connectorId=self._id("team-app"), recordName="r0", externalRecordId="ext-r0",
+            recordType="FILE", origin="CONNECTOR", createdAtTimestamp=TS, virtualRecordId=self._id("v-r0"), isDeleted=False,
+            isPlaceholder=False, isInternal=False, indexingStatus="COMPLETED"))
 
 
 async def _load(layer: GraphCheckLayer, world: GateWorld) -> None:
@@ -323,13 +358,14 @@ async def _gate(provider: Any, user: str, org: str, scan_max: int, monkeypatch: 
     }
 
 
-async def run(layer: GraphCheckLayer, monkeypatch: pytest.MonkeyPatch, *, seed: int | None = None) -> dict[str, int]:
+async def run(layer: GraphCheckLayer, monkeypatch: pytest.MonkeyPatch, *, seed: int | None = None, kind: type[GateWorld] = GateWorld,
+              worlds: int = WORLDS) -> dict[str, int]:
     seed = _seed() if seed is None else seed
     rng = random.Random(seed)
     tally = {"worlds": 0, "asks": 0, "gated": 0, "empty": 0, "near_switch": 0, "crossings": 0, "heavy_grantees": 0, "revoked_memberships": 0}
     provider = layer._provider
-    for w in range(WORLDS):
-        world = GateWorld(rng, f"gate{seed % 10_000}w{w}")
+    for w in range(worlds):
+        world = kind(rng, f"gate{seed % 10_000}w{w}")
         org = world.ns.org
         await _load(layer, world)
         try:
@@ -436,8 +472,16 @@ def _mutants() -> list[tuple[str, str, str, str]]:
     ]
 
 
+async def test_the_gate_reads_the_same_apps_in_the_fixed_part_alone(graph_layers, monkeypatch) -> None:
+    for layer in graph_layers:
+        tally = await run(layer, monkeypatch, kind=_FixedWorld, worlds=1)
+        assert tally["gated"] and tally["near_switch"] and tally["crossings"], tally
+
+
+@pytest.mark.parametrize("fixed_alone", [False, True], ids=["random-worlds", "fixed-part-alone"])
 @pytest.mark.parametrize(("store", "name", "fragment", "mutated"), _mutants(), ids=[f"{m[0]}-{m[1]}" for m in _mutants()])
-async def test_the_differential_catches_a_broken_gate(graph_layers, monkeypatch, store, name, fragment, mutated) -> None:
+async def test_the_differential_catches_a_broken_gate(graph_layers, monkeypatch, store, name, fragment, mutated, fixed_alone) -> None:
+    """The fixed part alone must show each broken gate at the first ask, so whether one is noticed does not hang on the seed."""
     layer = next((lay for lay in graph_layers if lay.name == store), None)
     assert layer is not None, f"no {store} layer"
     client, method = (layer._provider.client, "execute_query") if store == "neo4j" else (layer._provider.http_client, "execute_aql")
@@ -452,8 +496,12 @@ async def test_the_differential_catches_a_broken_gate(graph_layers, monkeypatch,
         return await real(query, *args, **kwargs)
 
     monkeypatch.setattr(client, method, mutant)
-    with pytest.raises(AssertionError, match="differs by where|crossed the switch|came back under|lost its grant|lost a membership"):
-        await run(layer, monkeypatch)
+    if fixed_alone:
+        with pytest.raises(AssertionError, match="differs by where"):
+            await run(layer, monkeypatch, kind=_FixedWorld, worlds=1)
+    else:
+        with pytest.raises(AssertionError, match="differs by where|crossed the switch|came back under|lost its grant|lost a membership"):
+            await run(layer, monkeypatch)
     assert applied, f"the mutant {name} never matched the gate"
 
 
