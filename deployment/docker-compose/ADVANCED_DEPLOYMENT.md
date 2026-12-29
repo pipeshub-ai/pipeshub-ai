@@ -1527,7 +1527,9 @@ What bounds many agents calling the `pipeshub_code_*` tools at once:
   Past it the client gets `429` with `Retry-After`. Agents that run under one account share the budget, so
   give heavy automation its own account or raise the limit.
 - Each tool call waits at most 60 s for the query service, with no retry. When the graph cannot answer, the
-  tool result is an error whose JSON holds `retry_after_s`.
+  tool result is an error; its JSON holds `retry_after_s` only when the answer carried a `Retry-After` (a
+  `503` from the query service does). A call that could not reach the query service, or timed out, has only
+  `error`.
 - Tool calls run in the query service, so `QUERY_UVICORN_WORKERS` (above) sets how many run in parallel
   on separate cores.
 - Each query worker remembers, for at most 30 s (`CODE_REPO_CACHE_TTL_S` in the query service's own

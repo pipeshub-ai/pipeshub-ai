@@ -103014,6 +103014,9 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: The query service could not be reached, or could not read the graph.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
           content:
             application/json:
               schema:

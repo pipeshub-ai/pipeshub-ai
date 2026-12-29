@@ -276,6 +276,7 @@ def test_a_limit_that_cannot_be_checked_is_503_and_nothing_is_done(
         answers += [_post(client, token, GROUP_BODY), _list(client, token, GROUP_BODY)]
     for answer in answers:
         assert _answer(answer) == (503, {"detail": {"code": "publications_unavailable", "message": "Try again shortly"}})
+        assert answer.headers.get("retry-after") == "5"
     monkeypatch.undo()
     (kept,) = _list(client, "owner", GROUP_BODY).json()["publications"]
     assert kept["revokedAt"] is None
