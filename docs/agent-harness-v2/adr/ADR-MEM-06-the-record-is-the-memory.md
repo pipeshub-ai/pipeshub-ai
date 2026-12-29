@@ -1009,6 +1009,10 @@ E3 and E8's change feed (the memory index's marks, which tell the projector what
 - **What is marked** is what the write changed: the holders it replaced, removed or suspended or resumed, before and
   after (`changedContents`). A move or a link changes no content and is not marked. A person's erasure resets their
   partition even when nothing was left to erase, so a retry still resets.
+- **Removal does not follow the harness switch.** New entries are written only for an org whose harness is on (ADR-OPS-08).
+  A deleted chat's or person's entries leave the index with the harness off too: a wake-up and the hourly round then run
+  `MemoryRemover`, which deletes what the registry no longer holds, writes nothing and needs no embedding model. The
+  round covers every org the feed ever marked (`MemoryIndexFeed.orgs`), an org whose last chat went included.
 - **Every registry that writes parts takes the marks** (`createPartRegistry(marks)` in the parts binder, the
   conversation erasure step and the person's erasure). The argument is required: the org's erasure, which changes no
   holder, passes `null`. The org's erasure deletes the feed's rows beside the registry's
