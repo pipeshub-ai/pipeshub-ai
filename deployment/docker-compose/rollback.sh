@@ -282,9 +282,9 @@ record_current() {
     printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$tag" >> "$HISTORY_FILE"
   fi
 }
-record_current "$CURRENT"
 
 if [[ "${LIST_ONLY:-false}" == true ]]; then
+  record_current "$CURRENT"
   log "image history for this deployment (oldest first):"
   if [[ -s "$HISTORY_FILE" ]]; then
     nl -ba "$HISTORY_FILE" | sed 's/^/  /'
@@ -303,15 +303,18 @@ fi
 
 [[ "$TARGET" != "$CURRENT" ]] || die "already running ${CURRENT}; nothing to roll back to"
 
-# The Compose files of 1.x start its older Qdrant (1.15) on the data that 2.x converted, with no check. 2.x records in .env
-# which Qdrant opened that data. The tag of an image built here can be any name.
+# The Compose files of 1.x start its older Qdrant (1.15) on the data that 2.x converted, with no check. 2.x leaves
+# .pipeshub-data-2x when it starts to convert it, and names in .env the Qdrant that opened it. The tag of an image built here
+# can be any name.
 refuse_return_to_1x() {
   local opened; opened="$(env_val QDRANT_STORAGE_VERSION)"
   [[ "$TARGET" =~ ^[01]\.[0-9] && "$(env_val IMAGE_SOURCE)" != local ]] || return 0
-  [[ ( -n "$opened" && "$opened" != 1.15* ) || "$(env_val IMAGE_TAG)" =~ ^([2-9]|[1-9][0-9]+)\. ]] || return 0
+  [[ -e "$SCRIPT_DIR/.pipeshub-data-2x" || ( -n "$opened" && "$opened" != 1.15* ) \
+    || "$(env_val IMAGE_TAG)" =~ ^([2-9]|[1-9][0-9]+)\. ]] || return 0
   die "cannot go back from ${CURRENT} to ${TARGET}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
 }
 refuse_return_to_1x
+record_current "$CURRENT"
 
 # The repository this install runs (a private mirror, or a distribution's own images).
 _repo="$(env_val PIPESHUB_IMAGE || true)"

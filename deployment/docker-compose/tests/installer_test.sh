@@ -4538,7 +4538,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   eval "$(extract_fn should_pull_image "$INNER_INSTALLER")"; FLAG_NO_PULL=false
   # Never empty in the installer; bash 3.2 under set -u calls an empty array unbound.
   PROJECT_NAME=qa; COMPOSE_FILES=(-f docker-compose.yml); FLAG_YES=true; BOLD=""; RESET=""
-  ENV_FILE="$TMP_ROOT/qdrant.env"; MONGO_BACKUP_DIR="$TMP_ROOT/qdrant-backups"
+  ENV_FILE="$TMP_ROOT/qdrant.env"; MONGO_BACKUP_DIR="$TMP_ROOT/qdrant-backups"; SCRIPT_DIR="$TMP_ROOT/qdrant-install"; mkdir -p "$SCRIPT_DIR"
   # The volume is a directory; the real read/write helpers' containers are stubbed to act on it.
   QVOL="$TMP_ROOT/qdrant-volume"; mkdir -p "$QVOL"
   RECORD="$QVOL/.pipeshub-qdrant-version"; FINISHED="$QVOL/.pipeshub-qdrant-opened"
@@ -4618,6 +4618,12 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
           if [[ -n "$finished" && "$finished" != none ]]; then echo "$finished" >"$FINISHED"; else rm -f "$FINISHED"; fi
           ${KEEP_BASELINE:-false} || rm -f "$BASELINE"
           (walk) 2>&1; }
+
+  out="$(FAIL_STEP=1.16.3; run "" "")"
+  check_exact "a walk that fails at its first step has left the record that rollback.sh reads" \
+    "$(find "$SCRIPT_DIR" -name .pipeshub-data-2x | wc -l | tr -d ' ') $(grep -c QDRANT_STORAGE_VERSION "$ENV_FILE")" "1 0"
+  rm -f "$SCRIPT_DIR/.pipeshub-data-2x"; out="$(NO_QDRANT=1; run "" "")" || true
+  check_exact "one that ends before it converts anything leaves none" "$(find "$SCRIPT_DIR" -name .pipeshub-data-2x)" ""
 
   out="$(run "" "")"
   check "a volume from 1.x: says first that there is no way back without a backup" "$out" "cannot go back to 1.x without a backup"

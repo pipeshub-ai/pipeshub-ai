@@ -1299,16 +1299,16 @@ back_refused() { # args: what was asked, dir -> it failed, said why and where to
   check "$1: refused" "$rc:$out" "1:"
   check "$1: saying why" "$out" "2.0 converts the search data (Qdrant)"
   check "$1: and what to do instead" "$out" "ADVANCED_DEPLOYMENT.md#going-back-to-1x"
-  check_exact "$1: .env and the files are as they were" "$(cat "$2/.env" "$2/docker-compose.yml" "$2/install.sh" | cksum)" "$before"
+  check_exact "$1: .env and the files are as they were" "$(state_sum "$2")" "$before"
   refute "$1: nothing is started" "$(cat "$DOCKER_LOG")" " up "
 }
-state_sum() { cat "$1/.env" "$1/docker-compose.yml" "$1/install.sh" | cksum; }
+state_sum() { (cd "$1" && cat .env docker-compose.yml install.sh .pipeshub-release .pipeshub-image-history 2>/dev/null || true) | cksum; }
 for back in 1.3.0 1.3.0-slim v1.0.0 0.7.1 1.4.0-rc.1; do
   work="$TMP_ROOT/back-$back"; rollback_install "$work"; before="$(state_sum "$work")"; : >"$DOCKER_LOG"
   rb "$work" "$back"; back_refused "rollback.sh $back" "$work"
 done
-work="$TMP_ROOT/back-last"; rollback_install "$work"; before="$(state_sum "$work")"; : >"$DOCKER_LOG"
-printf '2026-01-01T00:00:00Z 1.3.0\n' >"$work/.pipeshub-image-history"
+work="$TMP_ROOT/back-last"; rollback_install "$work"; : >"$DOCKER_LOG"
+printf '2026-01-01T00:00:00Z 1.3.0\n' >"$work/.pipeshub-image-history"; before="$(state_sum "$work")"
 rb "$work" ""; back_refused "rollback.sh with no version, after an upgrade from 1.3.0" "$work"
 # 2.x records in .env which Qdrant opened the data. A rolling tag, or one from before an upgrade that stopped, says nothing.
 opened_by_2x="QDRANT_STORAGE_VERSION=1.20.2"
@@ -1320,6 +1320,12 @@ for on in 1.3.0 "'1.3.0'" slim; do
   work="$TMP_ROOT/back-1x"; rm -rf "${work:?}"; rollback_install "$work"; printf 'IMAGE_TAG=%s\nAPP_PORT=3000\n' "$on" >"$work/.env"
   rb "$work" 1.2.0; check_exact "an install on $on whose data is from 1.x goes back within 1.x" "$rc $(val "$work" IMAGE_TAG)" "0 1.2.0"
 done
+# An upgrade that stopped while it converted the data: .env does not name the new Qdrant yet.
+work="$TMP_ROOT/back-rb-half"; rollback_install "$work"; echo IMAGE_TAG=slim >"$work/.env"; : >"$work/.pipeshub-data-2x"
+before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rb "$work" 1.2.0; back_refused "rollback.sh after a conversion that stopped part way" "$work"
+work="$TMP_ROOT/back-inner-half"; new_install "$work" slim; : >"$work/.pipeshub-data-2x"; before="$(state_sum "$work")"
+run_in "$work" --upgrade --version 1.2.0 --yes; back_refused "./install.sh after a conversion that stopped part way" "$work"
+run_in "$work" --uninstall --yes; check_exact "removing all data removes that record" "$rc $(find "$work" -name .pipeshub-data-2x)" "0 "
 work="$TMP_ROOT/back-rb-built"; rollback_install "$work"; echo IMAGE_SOURCE=local >>"$work/.env"
 rb "$work" 1.3.0; check_exact "rollback.sh: a tag that names an image built here is not a release" "$rc" 0
 work="$TMP_ROOT/back-race"; rollback_install "$work"; printf 'IMAGE_TAG=1.3.0\n' >"$work/.env"; mkdir -p "$work/scripts"; : >"$DOCKER_LOG"
@@ -1335,13 +1341,14 @@ work="$TMP_ROOT/back-inner-1x"; new_install "$work" slim
 run_in "$work" --upgrade --version 1.2.0 --print-env-only --yes; refute "a rolling tag whose data is from 1.x is not refused" "$out" "cannot go back"
 work="$TMP_ROOT/back-built"; new_install "$work" local; printf 'IMAGE_SOURCE=local\n%s\n' "$opened_by_2x" >>"$work/.env"; before="$(state_sum "$work")"
 PIPESHUB_IMAGE_SOURCE=prebuilt run_in "$work" --upgrade --version 1.3.0 --yes; back_refused "from an image built here to the published 1.3.0" "$work"
-run_in "$work" --upgrade --version 1.3.0 --print-env-only --yes
-refute "a tag that names an image built here is not a release" "$out" "cannot go back"
-work="$TMP_ROOT/back-build-now"; new_install "$work" 2.0.0
-PIPESHUB_IMAGE_SOURCE=local run_in "$work" --upgrade --version 1.3.0 --print-env-only --yes
-refute "nor is one that will be built on this run" "$out" "cannot go back"
+work="$TMP_ROOT/back-build-now/deployment/docker-compose"; new_install "$work" 2.0.0; : >"$TMP_ROOT/back-build-now/Dockerfile"
+cp "$COMPOSE_DIR/docker-compose.build.neo4j.yml" "$work/"; HEALTHY=1 PIPESHUB_IMAGE_SOURCE=local run_in "$work" --upgrade --version 1.3.0 --yes
+check_exact "a tag for an image that this run builds is not a release" "$rc $(val "$work" IMAGE_SOURCE) $(val "$work" IMAGE_TAG)" "0 local 1.3.0"
+check "which is a build" "$(cat "$DOCKER_LOG")" " up -d --build"
+HEALTHY=1 run_in "$work" --upgrade --version 1.2.0 --yes
+check_exact "nor is one for an image built here earlier" "$rc $(val "$work" IMAGE_SOURCE) $(val "$work" IMAGE_TAG)" "0 local 1.2.0"
 work="$TMP_ROOT/back-wizard"; new_install "$work" 2.0.0; before="$(state_sum "$work")"; : >"$DOCKER_LOG"; rc=0
-out="$(cd "$work" && yes 1.3.0 | head -30 | PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_GRAPH_DB=neo4j PIPESHUB_BROKER=redis PIPESHUB_KV_STORE=redis \
+out="$(cd "$work" && printf '1.3.0\n%.0s' {1..30} | PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_GRAPH_DB=neo4j PIPESHUB_BROKER=redis PIPESHUB_KV_STORE=redis \
   PIPESHUB_STORES=classic PIPESHUB_IMAGE_SOURCE=prebuilt bash ./install.sh --reconfigure 2>&1)" || rc=$?
 check "the wizard asks for the tag" "$out" "Image tag to deploy?"; back_refused "1.3.0 as the wizard's answer" "$work"
 old_1x="$TMP_ROOT/release-1x"; make_release "$old_1x"; sed 's/pipeshub-qdrant-version/x/' "$old_1x/docker-compose.yml" >"$old_1x/c" && mv "$old_1x/c" "$old_1x/docker-compose.yml"

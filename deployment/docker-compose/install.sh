@@ -4861,12 +4861,13 @@ give_to_dir_owner() { # args: path...
   chown -R "$(stat -c '%u:%g' "$SCRIPT_DIR" 2>/dev/null || stat -f '%u:%g' "$SCRIPT_DIR")" "$@" 2>/dev/null || true
 }
 
-# Set by 2.x for data that its Qdrant has opened (1.x ran 1.15 and has no such record); the saved release covers a start
-# that did not get that far, and a Qdrant outside this install.
+# 2.x leaves .pipeshub-data-2x when it starts to convert the search data, and names the Qdrant that opened it in .env (1.x ran
+# 1.15 and records nothing). The saved release covers a start that did not get that far, and a Qdrant outside this install.
 refuse_return_to_1x() { # args: the version asked for
   local here opened
   here="$(_unquote "$(_saved_env_val IMAGE_TAG)")"; opened="$(_unquote "$(_saved_env_val QDRANT_STORAGE_VERSION)")"
-  [[ "$1" =~ ^v?[01]\.[0-9] && ( ( -n "$opened" && "$opened" != 1.15* ) || "$here" =~ ^([2-9]|[1-9][0-9]+)\. ) ]] || return 0
+  [[ "$1" =~ ^v?[01]\.[0-9] ]] || return 0
+  [[ -e "${SCRIPT_DIR}/.pipeshub-data-2x" || ( -n "$opened" && "$opened" != 1.15* ) || "$here" =~ ^([2-9]|[1-9][0-9]+)\. ]] || return 0
   die "This install cannot go back from ${here} to ${1#v}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
 }
 
@@ -5420,7 +5421,7 @@ if $FLAG_UNINSTALL; then
   fi
   docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down -v --remove-orphans
   # There is no data left for an unfinished restore or upgrade to be about.
-  rm -f "${SCRIPT_DIR}/.restore-incomplete" "${SCRIPT_DIR}/.pipeshub-swap"
+  rm -f "${SCRIPT_DIR}/.restore-incomplete" "${SCRIPT_DIR}/.pipeshub-swap" "${SCRIPT_DIR}/.pipeshub-data-2x"
   success "PipesHub stopped and all data volumes removed (project ${PROJECT_NAME})."
   exit 0
 fi
@@ -8595,6 +8596,9 @@ upgrade_qdrant_storage_locked() {
     info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted before upgrading."
   fi
   stop_qdrant_probe
+  # Read by refuse_return_to_1x and rollback.sh: .env names the new Qdrant only once the whole walk is done, and a rolling
+  # tag says nothing of an upgrade that stops part way.
+  : >"${SCRIPT_DIR}/.pipeshub-data-2x" || die "Cannot write to ${SCRIPT_DIR}; nothing was upgraded. Run install.sh again once it can."
   # bash 3.2 under set -u calls an empty array unbound.
   mark_started
   for step in ${walk[@]+"${walk[@]}"} "$target"; do
