@@ -108,25 +108,43 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
     const finished = frame('RUN_FINISHED', { result: { conversation: { _id: 'c1', messages: [saved] } } })
     const failed = frame('RUN_ERROR', { message: 'It failed.' })
 
-    /** The thread as Slack holds it, by message; the first `refusals` deletes are refused, and with `isFixed` every change. */
-    const thread = (refusals: number, isFixed = false) => {
+    /**
+     * The thread as Slack holds it, by message. Refused are the first `refusals` deletes and the first `unended` ends of a
+     * stream; every delete and change of a message whose stream is open; and with `isFixed` every change.
+     */
+    const thread = (refusals: number, { isFixed = false, unended = 0 } = {}) => {
+      const open = new Set<string>()
+      const changes: unknown[] = []
       const shown = new Map<string, string>()
       let n = 0
       let deletes = 0
-      const put = ({ ts = `m-${(n += 1)}`, text = '', blocks }: { ts?: string; text?: string; blocks?: unknown }) => {
-        shown.set(ts, blocks ? JSON.stringify(blocks) : text)
+      const put = ({ ts = `m-${(n += 1)}`, text = '', blocks }: { ts?: string; text?: string; blocks?: unknown[] }) => {
+        shown.set(ts, blocks?.length ? JSON.stringify(blocks) : text)
         return Promise.resolve({ ok: true, ts })
       }
       const apiCall = async (method: string, { ts, markdown_text: text = '' }: { ts?: string; markdown_text?: string } = {}) => {
-        if (method === 'chat.startStream') return put({ text })
+        if (method === 'chat.startStream') {
+          const started = await put({ text })
+          open.add(started.ts)
+          return started
+        }
+        if (method === 'chat.stopStream') {
+          if ((unended -= 1) >= 0) throw new Error('not ended')
+          open.delete(ts!)
+        }
         if (method === 'chat.appendStream') shown.set(ts!, `${shown.get(ts!)}${text}`)
-        if (method === 'chat.delete' && (deletes += 1) <= refusals) throw Object.assign(new Error('refused'), { data: { error: 'internal_error' } })
+        if (method === 'chat.delete' && ((deletes += 1) <= refusals || open.has(ts!))) throw Object.assign(new Error('refused'), { data: { error: 'internal_error' } })
         if (method === 'chat.delete') shown.delete(ts!)
         return { ok: true }
       }
       const backend = new PassThrough()
       post.callsFake(async (url: string) => (url.endsWith(IDENTITY) ? { data: { linked: true, email: 'linked@example.com', fullName: null } } : { data: backend }))
-      const client = { users: { info: async () => ({ user: { id: 'U0PERSON', team_id: 'T0HOME', profile: {} } }) }, chat: { postMessage: put, update: isFixed ? async () => { throw new Error('not changed') } : put }, apiCall }
+      const update = async (change: { ts: string; text?: string; blocks?: unknown[] }) => {
+        if (isFixed || open.has(change.ts)) throw new Error('not changed')
+        changes.push(change)
+        return put(change)
+      }
+      const client = { users: { info: async () => ({ user: { id: 'U0PERSON', team_id: 'T0HOME', profile: {} } }) }, chat: { postMessage: put, update }, apiCall }
       const message = { type: 'message', user: 'U0PERSON', channel: 'D1', ts: '2.0', text: 'And now?' }
       const done = runWithSlackRequestContext({ ...BOT, botToken: `xoxb-${++token}` } as never, () =>
         handlers.message!({ message, client, context: { teamId: 'T0HOME', botUserId: 'U0BOT' } }),
@@ -136,7 +154,7 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
         for (let i = 0; i < 300 && !holds(); i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
         expect(holds(), all()).to.equal(true)
       }
-      return { backend, all, until, done, deletes: () => deletes }
+      return { backend, all, until, done, changes, deletes: () => deletes }
     }
     const count = (text: string, part: string) => text.split(part).length - 1
     const line = `First words. ${'x'.repeat(80)}\n`
@@ -186,8 +204,35 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
         expect([count(all(), says), count(all(), REMOVED_MESSAGE)], all()).to.deep.equal([1, removed])
       })
 
+    const filesOnly = frame('RUN_FINISHED', { result: { conversation: { _id: 'c1', messages: [{ messageType: 'bot_response', content: '::artifact[plan.xlsx](record:rec-1){application/xlsx|rec-1|rec-1}', citations: [] }] } } })
+    for (const [how, frames, says] of [
+      ['another text follows', [words('Another try. '), finished], 'The saved answer.'],
+      ['no text follows', [finished], 'The saved answer.'],
+      ['the run fails', [failed], 'It failed.'],
+      ['the answer is a file alone', [filesOnly], 'plan.xlsx'],
+    ] as const)
+      it(`is gone when the run ends, where Slack first refused to end its stream: ${how}`, async () => {
+        const { backend, all, until, done } = thread(0, { unended: 1 })
+        backend.write(words('First words. '))
+        await until(() => all().includes('First words.'))
+        backend.end([again, ...frames].join(''))
+        await done
+        expect(all()).to.not.include('First words.')
+        expect([count(all(), says), count(all(), REMOVED_MESSAGE)], all()).to.deep.equal([1, 0])
+      })
+
+    it('says that it was removed also where Slack first refused to end its stream', async () => {
+      const { backend, all, until, done, changes } = thread(Infinity, { unended: 1 })
+      backend.write(words('First words. '))
+      await until(() => all().includes('First words.'))
+      backend.end([again, failed].join(''))
+      await done
+      expect(all()).to.not.include('First words.')
+      expect(changes.at(-1)).to.include({ text: REMOVED_MESSAGE }).and.to.have.property('blocks').that.deep.equals([])
+    })
+
     it('is only logged where Slack neither deletes nor changes it, and the answer still comes', async () => {
-      const { backend, all, until, done } = thread(Infinity, true)
+      const { backend, all, until, done } = thread(Infinity, { isFixed: true })
       backend.write(words('First words. '))
       await until(() => all().includes('First words.'))
       backend.end([again, finished].join(''))

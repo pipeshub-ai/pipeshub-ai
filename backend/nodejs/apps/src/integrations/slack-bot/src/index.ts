@@ -1469,6 +1469,18 @@ async function processSlackMessage(
   } finally {
     await queuedStreamAppend;
     for (const ts of undeletedStreamTs) {
+      // Slack changes no message whose stream is still open.
+      try {
+        await typedClient.apiCall("chat.stopStream", {
+          channel: typedMessage.channel,
+          ts,
+        });
+      } catch (stopError) {
+        const code = (stopError as { data?: { error?: string } }).data?.error;
+        if (code !== "message_not_in_streaming_state") {
+          console.error("Error stopping Slack stream:", stopError);
+        }
+      }
       try {
         await typedClient.apiCall("chat.delete", {
           channel: typedMessage.channel,
@@ -1485,6 +1497,7 @@ async function processSlackMessage(
             channel: typedMessage.channel!,
             ts,
             text: REMOVED_MESSAGE,
+            blocks: [],
             ...NO_UNFURL_OPTIONS,
           });
         } catch (updateError) {
