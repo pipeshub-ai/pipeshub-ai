@@ -5859,13 +5859,21 @@ refuse_unapplied_stores_request() {
 # Reads which services to cover (stack_has_parsing) from the run's files without the CA override, which would name its own
 # stale entries, then adds the override back while it exists.
 apply_ca_settings() {
-  local i
-  local -a kept=()
+  local i entry
+  local -a kept=() entries=()
   for ((i = 0; i < ${#COMPOSE_FILES[@]}; i++)); do
     if [[ "${COMPOSE_FILES[i]}" == -f && "${COMPOSE_FILES[i + 1]:-}" -ef "$CA_COMPOSE_FILE" ]]; then i=$((i + 1)); continue; fi
     kept+=("${COMPOSE_FILES[i]}")
   done
   COMPOSE_FILES=("${kept[@]}")
+  if $FLAG_REMOVE_CA_CERTS && [[ -f "$CA_COMPOSE_FILE" && -n "${SAVED_COMPOSE_FILE:-}" ]]; then
+    IFS="${SAVED_COMPOSE_PATH_SEPARATOR:-:}" read -r -a entries <<< "$SAVED_COMPOSE_FILE"
+    for entry in ${entries[@]+"${entries[@]}"}; do
+      # Deleting it would leave .env naming a missing file, which the next engine step and every bare `docker compose` stop on.
+      [[ ! "$entry" -ef "$CA_COMPOSE_FILE" ]] \
+        || die "COMPOSE_FILE in ${ENV_FILE} names ${entry}, the file --remove-ca-certs deletes. Nothing was changed. Take it out of COMPOSE_FILE, then run ./install.sh --remove-ca-certs again."
+    done
+  fi
   if [[ ${#CLI_CA_CERTS[@]} -gt 0 ]]; then
     mkdir -p "$CA_DIR"
     chmod 755 "$CA_DIR"
@@ -6374,9 +6382,10 @@ if ! ${SKIP_WIZARD:-false}; then
 
   # What an override fixes is shown as it is and not asked: the app runs it whatever .env says.
   _graph_fixed=""
-  if pg_only_override; then _graph_fixed="postgres (docker-compose.postgres-only.yml)"
-  elif pg_graph_override; then _graph_fixed="postgres (docker-compose.postgres-graph.yml)"
-  elif [[ -n "$_custom_graph" ]]; then _graph_fixed="${_custom_graph} (PIPESHUB_COMPOSE_OVERRIDES)"; fi
+  # A file that sets the graph wins over the file names: a later one can put back what an earlier one moved.
+  if [[ -n "$_custom_graph" ]]; then _graph_fixed="${_custom_graph} (PIPESHUB_COMPOSE_OVERRIDES)"
+  elif pg_only_override; then _graph_fixed="postgres (docker-compose.postgres-only.yml)"
+  elif pg_graph_override; then _graph_fixed="postgres (docker-compose.postgres-graph.yml)"; fi
 
   if pg_only_override; then
     GRAPH_DB="$DEFAULT_GRAPH"; BROKER="$DEFAULT_BROKER"; KV_STORE="$DEFAULT_KV"
