@@ -13,7 +13,7 @@ flowchart LR
   Shards --> Cov["python-coverage<br/>--fail-under=89.8"]
   Conf --> PR["unit-test.yml, other jobs<br/>offline integration/, evals/,<br/>harness_replay/, cohesion/, contracts/"]
   Conf --> Int["integration/, permissions/, perf/, evals/"]
-  Int --> Real["backend-matrix.yml, pg-runtime.yml,<br/>permission-conformance.yml, perf-*.yml, nightlies<br/>a skip fails the job"]
+  Int --> Real["backend-matrix.yml, pg-runtime.yml,<br/>permission-conformance.yml, speed.yml, nightlies<br/>a skip fails the job"]
 ```
 
 - `conftest.py` runs before any test module is collected. It registers `tests.support.sys_modules_guard` and `tests.support.search_route_guard` as plugins, blanks settings a checkout's `.env` could leak in, installs `_MockFinder` for optional packages that are not installed, and resets process-wide state around each test with autouse fixtures (backpressure coordinator, retry budget, `log_once`, lane assignments; `skill_blobs` gives each test in-memory skill file storage and drops the shipped pack index, `bundled_files._index`, after it).
@@ -45,7 +45,7 @@ flowchart LR
 | `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py`, `unit/test_descriptors_support.py`, `unit/test_trash_store_support.py`, `unit/test_knowledge_fetch_support.py`, `unit/test_page_ocr_model_support.py`, `unit/modules/parsers/test_page_ocr_fixtures.py` | Tests of the helpers above |
 | `integration/` | Real services; each folder's tests skip when their service is missing |
 | `worldgen/` | The synthetic world generator: one org's seeded world built through the write paths, with a manifest of oracle facts (`python -m tests.worldgen`, its `README.md`) |
-| `permissions/`, `perf/`, `evals/` | Permission conformance (`permission-conformance.yml`), benchmarks (`perf-*.yml`), answer-quality evals (`evals/README.md`) |
+| `permissions/`, `perf/`, `evals/` | Permission conformance (`permission-conformance.yml`), benchmarks (`speed.yml`, `perf-vector-write.yml`), answer-quality evals (`evals/README.md`) |
 
 ## Rules
 

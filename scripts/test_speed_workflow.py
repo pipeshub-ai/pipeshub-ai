@@ -20,8 +20,10 @@ class SpeedWorkflowTest(unittest.TestCase):
         for job_id, job in WORKFLOW["jobs"].items():
             if "needs" in job:
                 continue  # started by the job before it
-            named = set(re.findall(r"github\.event\.schedule == '([^']+)'", job.get("if", "")))
-            chosen = set(re.findall(r"inputs\.run == '([^']+)'", job.get("if", "")))
+            starts = [re.fullmatch(r"(github\.event\.schedule|inputs\.run) == '([^']+)'", part) for part in job.get("if", "").split(" || ")]
+            self.assertTrue(all(starts), f"{job_id}: its `if` may only name its timers and its choice, so nothing else can hold it back")
+            named = {m[2] for m in starts if m[1] == "github.event.schedule"}
+            chosen = {m[2] for m in starts if m[1] == "inputs.run"}
             self.assertTrue(named and chosen, f"{job_id} must name its timer and its choice under `run`")
             timers |= named
             choices |= chosen

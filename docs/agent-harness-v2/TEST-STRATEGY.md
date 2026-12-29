@@ -31,7 +31,7 @@ new directory, fixture and workflow below is named so that implementation plans 
 | Full-stack integration (Neo4j and Arango shards; `resilience`, `storage`, `security`, `permissions` markers; Playwright on the live stack) | `.github/workflows/integration-tests.yml`, `integration-tests/**` | Harness full-stack, fault and security suites live here |
 | Fault switches (`/etc/hosts` provider blackhole, unwritable blob) | `integration-tests/helper/fault_switches.py`, `integration-tests/resilience/*` | Extended with failpoints, toxiproxy and process kills (§6) |
 | `@pipeshub-ai/mcp` against a real server | `integration-tests/mcp_package/integration_test_mcp_package.py` | Run with the harness flag on and off (§3.3) |
-| Perf harness (`bench_*.py`, `compare.py`, committed baselines) | `integration-tests/perf/`, `perf-{query,indexing,scale}.yml` | `bench_harness.py` plus baselines (§8.4) |
+| Perf harness (`bench_*.py`, `compare.py`, committed baselines) | `integration-tests/perf/`, `speed.yml` (`query`, `indexing`, `scale`) | `bench_harness.py` plus baselines (§8.4) |
 | Answer-quality evals (structural on PR, `test_cases_can_fail.py`) | `backend/python/tests/evals/`, `speed.yml` (`answer-quality`) | Trajectory checks over the journal (§9) |
 | Laptop / arm64 / Helm smokes | `published-hub-smoke.yml` (`eval` = 8 GB laptop install), `arm64-smoke.yml`, `helm-chart.yml` + `deployment/helm/tests/kind_smoke.sh` | Per-profile harness smoke (§8) |
 | Upgrade smoke | `deployment/docker-compose/tests/{upgrade_smoke.sh,upgrade_seed.py}` | Upgrade with in-flight runs (§7.5) |

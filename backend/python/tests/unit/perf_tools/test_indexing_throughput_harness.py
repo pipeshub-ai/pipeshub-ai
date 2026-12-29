@@ -550,7 +550,6 @@ def test_workflow_is_wired() -> None:
     text = _speed_job("embedding-throughput")
     assert "EMBED_PERF: '1'" in text or 'EMBED_PERF: "1"' in text
     assert "tests/perf/indexing_throughput" in text and "assert_no_skips.py" in text and "--collected" in text
-    assert "pull_request" not in text, "a 90 s-per-case benchmark does not run on pull requests"
     assert "FASTEMBED_CACHE_PATH:" in text and "Cache fastembed model" in text, "the sparse model comes from a cache, not the hub, every night"
     assert "hashFiles(format('{0}/" not in text and "hashFiles(runner.temp" not in text, "hashFiles reads only the workspace, never runner.temp"
     report_step = text.split("No skipped case, and every case ran", 1)[1].split("- name:", 1)[0]
