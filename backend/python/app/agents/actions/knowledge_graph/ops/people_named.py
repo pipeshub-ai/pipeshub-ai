@@ -39,10 +39,11 @@ ENOUGH = 20
 # How many of those the name only comes close to are told, and what looking for them may add: they are a help.
 NEAR_TOLD, _NEAR_SECONDS = 5, 1.0
 _DIRECTORY_PAGE = 1000
-_ASKED_AT_ONCE = 100
-# When the first of those did not decide it, so many batches are asked about side by side: many people of one name of whom the
-# user may be told of few. A store may read them one person after the other, and one question is not to hold all its connections.
-_SIDE_BY_SIDE = 4
+# So many are asked about first and, when they did not decide it, at a time: many people of one name of whom the user may be told
+# of few. They are asked about in so many probes side by side, each of at least so many people: a probe reads so many records a
+# round, however many people it is for. One question is not to hold all connections of the store.
+_ASKED_FIRST, _ASKED_AT_ONCE = 100, 400
+_SIDE_BY_SIDE, _PROBED_AT_LEAST = 4, 25
 # The accounts one address has are a handful; an address on more than so many for each person asked about is no person's.
 _ACCOUNTS_EACH = 20
 # More than can hold one address, or one name of two letters.
@@ -203,19 +204,17 @@ async def _shown(
     """Those of ``candidates`` the user may be shown, in their order: all of them, or as many as decide the answer."""
     shown: list[tuple[_Place, list[Node]]] = []
     settled = False
-    batches = [candidates[i:i + _ASKED_AT_ONCE] for i in range(0, len(candidates), _ASKED_AT_ONCE)]
     done = 0
-    while done < len(batches):
-        following = batches[done][0].first
+    while done < len(candidates):
+        following = candidates[done].first
         if _settled(shown, following, near=NEAR_TOLD):
             break
         if not settled and _settled(shown, following, near=0):
             # Whom the name means is known. Who only comes close is told as a help and does not hold the answer up.
             settled, until = True, min(until, clock.monotonic() + _NEAR_SECONDS)
-        asked = batches[done:done + (_SIDE_BY_SIDE if done else 1)]
+        asked = candidates[done:done + (_ASKED_AT_ONCE if done else _ASKED_FIRST)]
         try:
-            for found in await asyncio.gather(*(_readable(graph, context, batch, edge_types, until) for batch in asked)):
-                shown += found
+            shown += await _readable(graph, context, asked, edge_types, until)
         except TimeoutError:
             if not settled:
                 raise
@@ -257,12 +256,14 @@ async def _readable(
     # The accounts of a member are one person in the directory. Whoever is outside it is known from records alone, so each is
     # asked about apart: what a record the user cannot read calls somebody is not told, and speaks for nobody.
     parts = [[part for part in (people_op._members(g), *([n] for n in g if n not in people_op._members(g))) if part] for g in groups]
-    readable, decided = await readable_people(
-        graph, context, [people_op._nodes(part) for group in parts for part in group], edge_types=edge_types, deadline_seconds=_left(until))
-    if not decided:
+    nodes_of = [people_op._nodes(part) for group in parts for part in group]
+    size, left = max(_PROBED_AT_LEAST, -(-len(nodes_of) // _SIDE_BY_SIDE)), _left(until)
+    probes = await asyncio.gather(*(readable_people(graph, context, nodes_of[i:i + size], edge_types=edge_types, deadline_seconds=left)
+                                    for i in range(0, len(nodes_of), size)))
+    if not all(decided for _, decided in probes):
         raise TimeoutError
     places = {k: place for somebody in asked_about for k, place in somebody.places.items()}
-    each, out = iter(readable), []
+    each, out = iter([seen for readable, _ in probes for seen in readable]), []
     for group in parts:
         nodes = [n for part, seen in [(part, next(each)) for part in group] if seen for n in part]
         if places_shown := [places[_key(n)] for n in nodes if _key(n) in places]:

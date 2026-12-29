@@ -26,6 +26,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityAccessError,
 )
+from app.modules.retrieval.record_fields import ROLE_EDGES
 from app.modules.retrieval.record_query import engine, policy, role_carriers
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from app.services.graph_db.common.record_query_rows import (
@@ -240,6 +241,7 @@ def tracker(monkeypatch: pytest.MonkeyPatch) -> Tracker:
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
     monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     monkeypatch.setattr(people_named, "readable_people", readable_people)
+    monkeypatch.setattr(people_named, "_NEAR_SECONDS", 30.0)      # a slow machine tells of whoever comes close too
     monkeypatch.setattr(engine, "readable_people", readable_people)
     monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=CONTEXT))
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
@@ -317,6 +319,13 @@ async def test_the_reply_for_a_status_says_how_to_ask_for_open_work(tracker: Tra
     assert "Known status values here: Done (2), In Progress (2), Todo (2), " in text
     recipe = json.loads(re.search(r"open or not done is (\{.*\})\.", text).group(1))
     assert listed(await tell(tracker, recipe)) == {1, 2, 3, 5, 6, 7}
+
+
+async def test_the_people_in_a_role_that_is_no_noun_are_called_what_they_are(tracker: Tracker) -> None:
+    for role, called in (("mentioned", "people mentioned"), ("shared_with", "people shared with"), ("involved", "people involved"), ("reviewer", "reviewers")):
+        tracker.rows[1]["people"] = [{"role": ROLE_EDGES[role][0], "id": "u-ann", "collection": "users", "name": "Ann Lee", "email": "ann.lee@x.io"}]
+        text = await tell(tracker, {"person": {"role": role, "name": "Zoe"}})
+        assert f"Known {called} here, with their number of records: Ann Lee (ann.lee@x.io) 1." in text, text
 
 
 async def test_an_unknown_person_is_answered_with_the_people_who_hold_the_role(tracker: Tracker) -> None:
@@ -599,6 +608,36 @@ async def test_a_word_under_a_not_that_could_not_be_checked_leaves_no_exact_numb
         broken = False
 
 
+def _stopping(monkeypatch: pytest.MonkeyPatch, when: Any) -> None:  # noqa: ANN401
+    """Every query ``when`` holds for stops before it read a record the asker can open."""
+    run = op.run_record_query
+
+    async def stopped(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        result = await run(graph, context, query, **kw)
+        if when(query):
+            result.total, result.described, result.groups, result.checked_all, result.stopped_before_any = 0, {}, [], False, True
+        return result
+
+    monkeypatch.setattr(op, "run_record_query", stopped)
+
+
+async def test_a_word_whose_look_up_stopped_before_any_record_is_not_called_unknown(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Many tickets the asker cannot open have the word. Whether one they can open has it too was not found out in time."""
+    asked = [field("priority", "HIGH"), field("component", "vault")]
+    assert (await tell(tracker, *asked)).startswith('I do not know component "vault"')
+    _stopping(monkeypatch, lambda query: bool(query.describe))
+    assert (await tell(tracker, *asked)).startswith(
+        'Total: 0 matching records you can open (not a confirmed zero: whether any record has component "vault" was not checked to the end)')
+    text = await tell(tracker, {"not": field("component", "vault")})
+    assert text.startswith('Total: 9 matching records you can open (not confirmed: whether any record has component "vault" was not checked to the end;')
+
+
+async def test_the_number_of_a_person_whose_count_stopped_before_any_record_is_not_said_to_be_none(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stopping(monkeypatch, lambda query: any(getattr(c, "person", None) and c.person.ids == ["u-dana2"] for c in query.where))
+    text = await tell(tracker, assignee("Dana"))
+    assert "Dana (danafox7@mail.io) at least 0" in text and "Dana (dana.fox@x.io) 1" in text, text
+
+
 async def test_a_word_is_not_called_unknown_while_a_record_that_may_hold_it_cannot_be_judged(tracker: Tracker) -> None:
     """The labels of one ticket are not read yet, so whether anybody uses the word is not known either."""
     tracker.rows[4]["ticket"]["labels"] = None
@@ -639,7 +678,7 @@ async def test_a_first_question_that_cannot_wait_long_enough_says_so(tracker: Tr
     monkeypatch.setattr(engine, "ROLE_CARRIERS_WAIT_SECONDS", 0.05)
     text = await tell(tracker, NOBODY)
     # Linear is read, Jira is not yet: whether its one ticket without an assignee has none is no match and no miss.
-    assert listed(text) == {5} and "Not counted: 1 records whose source does not record a assignee" in text
+    assert listed(text) == {5} and "Not counted: 1 records whose source does not record the assignee role" in text
     assert text.startswith("Total: 1 matching records you can open (not exact yet: who holds the asked role is still being read")
     text = await tell(tracker, NOBODY, field("source", "Jira"))
     assert text.startswith("Total: 0 matching records you can open (not exact yet: ")
@@ -754,11 +793,11 @@ async def test_everybody_of_a_name_is_counted_however_many_unseen_ones_stand_bet
     tracker.rows[9]["people"][0].update(id="u-zdana", name="Dana", email="last@x.io")
     text = await tell(tracker, assignee("Dana"))
     assert listed(text) == {7, 8, 10} and "Dana (last@x.io) 1" in text
-    assert tracker.asked_about == [100, 100, 100, 53]
+    assert sum(tracker.asked_about) == 353
 
 
 async def test_many_of_one_name_are_asked_about_side_by_side_but_few_at_once(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
-    """One hundred after the other, a name some thousand people have took a store longer than there is time for a name."""
+    """One hundred after the other, a name some thousand people have took a store longer than there is time for a name. And a hundred people with a few hundred records each did."""
     _many(monkeypatch, 950, "Dana", "m{}@x.io")
     asked_of, running, most = people_named.readable_people, 0, []
 
@@ -772,7 +811,7 @@ async def test_many_of_one_name_are_asked_about_side_by_side_but_few_at_once(tra
 
     monkeypatch.setattr(people_named, "readable_people", counted)
     assert listed(await tell(tracker, assignee("Dana"))) == {7, 8}
-    assert sum(tracker.asked_about) == 952 and most[0] == 1 and max(most) == 4
+    assert sum(tracker.asked_about) == 952 and max(most) == 4 and tracker.asked_about[:4] == [25] * 4
 
 
 def _crowd(tag: str, names: list[str], *, outside: bool = False) -> dict[str, tuple[str, str]]:
@@ -834,7 +873,7 @@ async def test_a_name_many_people_share_is_asked_back_without_looking_at_all_of_
     text = await tell(tracker, assignee("kim"))
     assert text.startswith('Several people match "kim":') and text.count("Kim Vale (m") == 20 and "Total:" not in text
     assert text.endswith("These are the first by name. The name fits more people: ask with more of it.")
-    assert tracker.asked_about == [100]
+    assert sum(tracker.asked_about) == 100
 
 
 async def test_a_word_every_address_holds_is_not_what_the_directory_is_read_by(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -882,7 +921,7 @@ async def test_who_only_comes_close_does_not_hold_up_an_answer(tracker: Tracker,
 
     async def slower_and_slower(*args: Any, **kw: Any) -> tuple[list[bool], bool]:  # noqa: ANN401
         found, decided = await asked_of(*args, **kw)
-        return found, decided and len(tracker.asked_about) < 2
+        return found, decided and sum(tracker.asked_about) <= 100
 
     monkeypatch.setattr(people_named, "readable_people", slower_and_slower)
     text = await tell(tracker, assignee("Dana Fox"))
@@ -896,12 +935,12 @@ async def test_a_part_of_the_people_of_one_name_is_never_told_as_all_of_them(tra
 
     async def slower_and_slower(*args: Any, **kw: Any) -> tuple[list[bool], bool]:  # noqa: ANN401
         found, decided = await asked_of(*args, **kw)
-        return found, decided and len(tracker.asked_about) < 3
+        return found, decided and sum(tracker.asked_about) <= 100
 
     monkeypatch.setattr(people_named, "readable_people", slower_and_slower)
     monkeypatch.setitem(PEOPLE, "u-dana", ("Dana", "dana.fox@x.io"))
     text = await tell(tracker, assignee("Dana"))
-    assert text.startswith('It could not be decided in time whom "Dana" means') and len(tracker.asked_about) == 3
+    assert text.startswith('It could not be decided in time whom "Dana" means') and sum(tracker.asked_about) > 100
 
 
 async def test_an_outsider_shown_in_place_of_an_unseen_member_stands_where_their_own_name_does(
@@ -1018,9 +1057,35 @@ async def test_what_comes_before_the_count_is_held_to_the_time_of_the_question(t
     monkeypatch.setattr(record_words, "resolve_containers", slow)
     monkeypatch.setattr(record_words, "readable_records", readable)
     monkeypatch.setattr(tracker, "find_named_nodes", AsyncMock(side_effect=AssertionError("the directory is not read")))
+    monkeypatch.setattr(tracker, "find_users", AsyncMock(side_effect=AssertionError("nobody is looked up")))
     assert (await tell(tracker, assignee("Ann Lee"))).startswith('It could not be decided in time whom "Ann Lee" means')
-    await tell(tracker, {"linked_to": {"ids": ["t1"]}})
-    assert given == [0.0]
+    state = {**_state(), "graph_provider": tracker, "org_id": "org"}
+    assert await op.execute_find_records(state, where=[{"linked_to": {"ids": ["t1"]}}]) == (False, op.LOOKUP_FAILED_MSG) and not given      # it is not even started
+    text = (await op.execute_find_records({**state, "user_email": "sam.taylor@x.io"}, where=[assignee("me")]))[1]
+    assert 'Person "me" is you.' in text
+
+
+async def test_what_is_stuck_before_the_count_ends_with_the_time_of_the_question(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def stuck(*_: Any, **__: Any) -> frozenset[str]:  # noqa: ANN401
+        await asyncio.sleep(60)
+        return frozenset()
+
+    state = {**_state(), "graph_provider": tracker, "org_id": "org", "user_email": "sam.taylor@x.io"}
+    monkeypatch.setattr(op, "question_deadline", lambda: clock.monotonic() + 0.5)
+    monkeypatch.setattr(record_words, "readable_records", stuck)
+    assert await asyncio.wait_for(op.execute_find_records(state, where=[{"linked_to": {"ids": ["t1"]}}]), 20) == (False, op.LOOKUP_FAILED_MSG)
+    # Whom "me" means is known without the look-up, which only tells the name.
+    monkeypatch.setattr(op, "question_deadline", lambda: clock.monotonic() + 20)
+    monkeypatch.setattr(people_named, "NAMES_SECONDS", 0.05)
+    down = AsyncMock(side_effect=RuntimeError("bolt://graph.internal:7687 down"))
+    for lookup, error in ((stuck, TimeoutError()), (down, RuntimeError("down"))):
+        monkeypatch.setattr(tracker, "find_users", lookup)
+        caplog.clear()
+        ok, text = await asyncio.wait_for(op.execute_find_records(state, where=[assignee("me")]), 20)
+        assert ok and 'Person "me" is you.' in text and re.search(r"^Total: \d+ matching records you can open \(exact\)", text, re.M), text
+        failure_line(caplog.records, "record_query.caller_not_named", classify_error(error), logging.WARNING, "graph.internal")
 
 
 async def test_the_look_up_of_containers_is_held_to_the_time_of_the_question(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -379,6 +379,21 @@ class TestTheCallerAsked:
             _caller_state(), where=[{"person": {"role": "assignee", "name": "me"}}])
         assert op.CALLER_HOLDS_NONE_MSG in text
 
+    async def test_no_role_at_all_is_said_only_when_every_record_was_looked_at(self, engine: AsyncMock) -> None:
+        """And it is looked up in what is left of the time of the question."""
+        given: list[float] = []
+
+        async def run(_graph: object, _context: object, query: RecordQuery, **kw: Any) -> RecordQueryResult:  # noqa: ANN401
+            given.append(kw["deadline_seconds"])
+            if query.group_by is not None:
+                return RecordQueryResult(total=30, roles=["assignee"])
+            return RecordQueryResult(total=0, stopped_before_any=query.where[0].person.role is None)
+
+        engine.side_effect = run
+        ok, text = await op.execute_find_records(_caller_state(), where=[{"person": {"role": "assignee", "name": "me"}}])
+        assert ok and 'Person "me" is you' in text and "You hold" not in text
+        assert len(given) > 1 and max(given[1:]) <= given[0]
+
     async def test_the_callers_own_email_is_the_caller_not_a_search_for_a_name(self, engine: AsyncMock) -> None:
         self._holding(engine, 0)
         ok, text = await op.execute_find_records(

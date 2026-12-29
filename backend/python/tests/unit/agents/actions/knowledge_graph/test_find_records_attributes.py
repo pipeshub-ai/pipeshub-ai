@@ -225,6 +225,15 @@ async def test_a_value_nobody_has_is_no_confirmed_zero_and_one_that_could_not_be
     assert ok and "Total: 0 matching records you can open (not a confirmed zero: whether any record holds the asked words could not be checked)" in text.splitlines(), text
     failure_line(caplog.records, "record_query.values_not_checked", classify_error(EntityAccessError("down")), logging.WARNING, "graph.internal")
 
+    async def stopped(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        result = await run(graph, context, query, **kw)
+        result.stopped_before_any = kw.get("pointers") is False      # among records the asker cannot open
+        return result
+
+    monkeypatch.setattr(op, "run_record_query", stopped)
+    ok, text = await _find(world, where=asked)
+    assert ok and "Total: 0 matching records you can open (not a confirmed zero: whether any record holds the asked words could not be checked)" in text.splitlines(), text
+
 
 async def test_a_key_used_against_its_type_is_refused_after_one_holder_probe_and_before_the_query(
     world: dict[str, Any],

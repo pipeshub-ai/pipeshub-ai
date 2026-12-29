@@ -54,7 +54,7 @@ EITHER_DIRECTION = ("Counted in either direction: records with a {relation} link
 
 # --- people in a role -----------------------------------------------------------------------------------------------
 
-ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type, or has not "
+ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record the {role} role for their record type, or has not "
                     "been checked for it yet: whether anyone holds it is unknown, neither a match nor a miss.")
 
 # A connector's records are read once for the roles they carry; until then nobody in a role is no fact there.

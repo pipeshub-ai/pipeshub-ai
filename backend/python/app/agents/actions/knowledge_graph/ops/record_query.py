@@ -464,8 +464,7 @@ async def execute_find_records(
                     recall_task.cancel()
                 return True, unknown
             word_lines = source_lines + word_lines
-            caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid,
-                                             people_and_companies=policy.people_and_companies)
+            caller_note = await _caller_note(query, result, ask)
             if catalog is not None:
                 attribute_lines += await _attribute_lines(state, context, catalog, binding, query, result, ask,
                                                           apps=apps or None, anchor=anchor, qid=qid, deadline=deadline)
@@ -805,10 +804,7 @@ def _asks_for_caller(query: RecordQuery) -> bool:
     return any(isinstance(c, PersonCondition) and SELF_ID in (c.person.ids or ()) for c in query.where)
 
 
-async def _caller_note(
-    state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, *,
-    apps: list[str] | None, correlation_id: str, people_and_companies: bool,
-) -> str:
+async def _caller_note(query: RecordQuery, result: RecordQueryResult, ask: Callable[..., Awaitable[RecordQueryResult]]) -> str:
     """For an empty listing by the caller, whether they hold any role on a
     readable record at all: counted by the engine, so through the same access check."""
     if result.total or result.approximate or not _asks_for_caller(query):
@@ -820,14 +816,12 @@ async def _caller_note(
     ]:
         return CALLER_HOLDS_NONE_MSG
     try:
-        held = await run_record_query(state["graph_provider"], context, anyone, apps=apps,
-                                      correlation_id=correlation_id, user_id=knowledge_user_id_of(state),
-                                      people_and_companies=people_and_companies, pointers=False)
-    except EntityAccessError:  # the note is advisory: it never turns a completed listing into a failed lookup
-        logger.warning("record query %s caller note: did not run", correlation_id)
+        held = await ask(anyone, all_dates=True)
+    except EntityAccessError as exc:  # the note is advisory: it never turns a completed listing into a failed lookup
+        log_failure(logger, "record_query.caller_note_not_read", exc, level=logging.WARNING, include_error_text=False)
         return ""
     if not held.total:
-        return CALLER_HOLDS_NONE_MSG
+        return "" if held.approximate or held.stopped_before_any else CALLER_HOLDS_NONE_MSG
     return (CALLER_HOLDS_AT_LEAST_MSG if held.approximate else CALLER_HOLDS_OTHER_MSG).format(n=held.total)
 
 

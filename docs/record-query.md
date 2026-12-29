@@ -369,7 +369,7 @@ node reads as an id that names nothing (`engine._unseen_outsiders`).
 
 Who is meant is the answer of the same world without the records the asker cannot
 read. The people a name could mean are asked about the closest first, a hundred
-at a time and after the first hundred a few hundred side by side, until it is
+and then four hundred at a time in four probes side by side, until it is
 decided, however many of them have no record the asker can
 read in the condition's role (`readable_people`): those are not named, counted or
 hinted at, and how close the name comes is compared among the others alone. A
@@ -423,8 +423,11 @@ to the same time. A word is
 known whatever the dates the turn is limited to. What is said to be known
 comes from the containers the asker reaches and from admitted records alone,
 so a word, a name or an id that only records they cannot open hold gives the
-same reply, word for word, as one found nowhere; that a scan stopped among
-unreadable records changes nothing either. A word is looked for in the sources
+same reply, word for word, as one found nowhere. A word is called unknown only
+when its look-up came to the end: one that stopped, also among records the asker
+cannot open, leaves the 0 not confirmed, and the number of a person "at least". An
+id is called unknown all the same, as the count itself has it: that its look-up
+stopped would tell that there is such an id. A word is looked for in the sources
 and types the question names, and the reply says so; an id is looked for in
 every source. Where those sources and types hold no record at all, as two
 sources no record can be from, the 0 is one and tells nothing of the words. A

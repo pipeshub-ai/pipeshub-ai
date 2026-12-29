@@ -293,7 +293,11 @@ async def resolve_people(
         if asked.casefold() in people_op.SELF_NAMES or (email and asked.strip().casefold() == email.casefold()):
             for cond in conds:
                 cond.person.ids = [SELF_ID]
-            label = people_op._label(await people_op._caller(state, graph, context))
+            try:
+                label = people_op._label(await asyncio.wait_for(people_op._caller(state, graph, context), until - clock.monotonic()))
+            except Exception as exc:  # the name is only said beside the count: whom "me" means is known without it
+                log_failure(logger, "record_query.caller_not_named", exc, level=logging.WARNING, include_error_text=False)
+                label = _SELF_LABEL
             people.labels[asked] = label if label.startswith(_SELF_LABEL) else f"{_SELF_LABEL}: {label}"
             continue
         roles = [c.person.role for c in conds]
@@ -326,6 +330,8 @@ async def resolve_people(
     return None, people
 
 
+# What the people in a role are called where that is not the role in the plural.
+_HOLDERS = {"shared_with": "people shared with", "mentioned": "people mentioned", "involved": "people involved"}
 _AGAIN = 'Call knowledgegraph__find_records again with that person\'s email as person.name.'
 _IDS_HINT = "To pick a person shown with an id, call knowledgegraph__find_records again with that id in person.ids."
 
@@ -357,7 +363,7 @@ async def _unknown_person(
     if near:
         lines.append(policy.NEAR_NAMES.format(names=_listed([a.label for a in near])))
     if listed:
-        lines.append(policy.KNOWN_PEOPLE.format(role=f"{role}s" if role else "people", names=listed))
+        lines.append(policy.KNOWN_PEOPLE.format(role=_HOLDERS.get(role, f"{role}s") if role else "people", names=listed))
     lines.append(people_op._no_match(state, asked, context))
     return "\n".join(lines)
 
@@ -406,7 +412,7 @@ async def person_lines(query: RecordQuery, people: People, count: Callable[[Reco
                 log_failure(logger, "record_query.person_not_counted", exc, level=logging.WARNING, include_error_text=False)
                 counts = [(None, "")] * len(apart)
                 break
-            counts.append((result.total, f" {policy.count_text(result.total, complete=not result.approximate)}"))
+            counts.append((result.total, f" {policy.count_text(result.total, complete=_read_to_the_end(result))}"))
         taken = [f"{a.label}{n}" for (a, is_taken), (_, n) in zip(apart, counts, strict=True) if is_taken]
         others = [f"{a.label}{n}" for (a, is_taken), (total, n) in zip(apart, counts, strict=True) if not is_taken and total != 0]
         if len(taken) > 1:
@@ -493,6 +499,11 @@ async def unknown_words(
     return None if result.total else await _nobody_in_role(query, ask)
 
 
+def _read_to_the_end(found: RecordQueryResult) -> bool:
+    """Whether every record was looked at. Else what was not found is not known to be nowhere, and a number is "at least"."""
+    return not found.approximate and not found.stopped_before_any
+
+
 async def _without_record(query: RecordQuery, name: str, words: list[_Word], ask: Callable[..., Any]) -> tuple[list[str], bool]:
     """Those of ``words`` that no record the asker can open has in the field ``name``, and whether every record was looked at
     and holds the field: one whose value is not known yet may hold the word. The stores narrow the read to the words where
@@ -501,7 +512,7 @@ async def _without_record(query: RecordQuery, name: str, words: list[_Word], ask
                      every_value=True, all_dates=True)
     known = {_key(name, g.key) for h in _HELD_IN.get(name, (name,)) for g in held.described.get(h) or ()}
     missing = [w.word for w in words if not known & {_key(name, v) for v in (w.word, w.stored) if v is not None}]
-    return missing, not held.approximate and not held.unjudged
+    return missing, _read_to_the_end(held) and not held.unjudged
 
 
 async def _unknown_values(query: RecordQuery, unknown: Mapping[str, list[str]], ask: Callable[..., Any]) -> str | None:
@@ -512,13 +523,13 @@ async def _unknown_values(query: RecordQuery, unknown: Mapping[str, list[str]], 
     except EntityAccessError as exc:  # the list is advice: the reply stands without it
         log_failure(logger, "record_query.known_values_not_read", exc, level=logging.WARNING, include_error_text=False)
         held = None
-    if held is not None and not held.total and not held.approximate and not held.stopped_before_any:
+    if held is not None and not held.total and _read_to_the_end(held):
         return None
     among = policy.OF_THE_ASKED if _scope_conditions(query) else ""
     lines = []
     for name, words in unknown.items():
         values = next((groups for h in _HELD_IN.get(name, (name,)) if held and (groups := held.described.get(h))), [])
-        read = held is not None and (values or not held.approximate and not held.stopped_before_any)
+        read = held is not None and (values or _read_to_the_end(held))
         listed = policy.KNOWN_VALUES.format(field=name, values=_known(held, values, query, "{} ({})") or "none") if read else policy.VALUES_NOT_READ.format(field=name)
         lines.append(policy.UNKNOWN_WORD.format(field=name, words=_quoted(words), among=among) + listed)
         if name == "status":
@@ -571,7 +582,11 @@ async def unknown_records(
             asked += cond.in_ or ()
     if not asked:
         return None
-    known = await readable_records(state["graph_provider"], context, asked, apps=apps, timeout_seconds=max(0.0, deadline - clock.monotonic()))
+    left = deadline - clock.monotonic()
+    try:
+        known = await asyncio.wait_for(readable_records(state["graph_provider"], context, asked, apps=apps, timeout_seconds=max(0.0, left)), left)
+    except TimeoutError as exc:
+        raise EntityAccessError("the asked records were not looked up in time") from exc
     unknown = [i for i in dict.fromkeys(asked) if i not in known]
     return "\n".join([policy.UNKNOWN_RECORDS.format(words=_quoted(unknown)), policy.NOTHING_COUNTED]) if unknown else None
 
@@ -589,7 +604,9 @@ async def unheld_values(query: RecordQuery, binding: AttributeBinding, ask: Call
             except EntityAccessError as exc:  # the count is finished: it stands, and is not called exact
                 log_failure(logger, "record_query.values_not_checked", exc, level=logging.WARNING, include_error_text=False)
                 return [*out, policy.WORDS_NOT_CHECKED]
-            if not found.total and not found.unjudged and not found.approximate:
+            if not found.total and not _read_to_the_end(found):
+                return [*out, policy.WORDS_NOT_CHECKED]
+            if not found.total and not found.unjudged:
                 out.append(policy.UNHELD_VALUE.format(label=binding.label(cond.field)))
     return out
 
