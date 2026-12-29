@@ -1547,7 +1547,8 @@ class TestFolderFilter:
 
         await connector._sync_bucket("b1")
 
-        assert prefixes == ["reports/"]
+        # "/" first: one look for keys spelled with a leading slash.
+        assert prefixes == ["/", "reports/"]
         assert [c.args[0]["Key"] for c in connector._process_gcs_object.await_args_list] == ["reports/a.pdf"]
         # Read before listing, read to find deletions, and the scope cleanup.
         assert connector.data_entities_processor.get_records_in_record_group.await_count == 3

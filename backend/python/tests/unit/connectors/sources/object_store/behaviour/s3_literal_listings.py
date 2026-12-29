@@ -106,7 +106,9 @@ async def sync(world: dict[str, Any]) -> dict[str, Any]:
     listing = connector.data_source.list_objects_v2
 
     async def recorded(**kwargs: object) -> object:
-        calls.append([kwargs.get("Prefix"), kwargs.get("ContinuationToken"), kwargs.get("MaxKeys")])
+        # The one-key look for keys spelled with a leading slash is not part of the listing.
+        if kwargs.get("MaxKeys") != 1:
+            calls.append([kwargs.get("Prefix"), kwargs.get("ContinuationToken"), kwargs.get("MaxKeys")])
         return await listing(**kwargs)
 
     connector.data_source.list_objects_v2 = recorded

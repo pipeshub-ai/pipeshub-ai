@@ -2760,7 +2760,8 @@ class TestFolderFilter:
 
         await c._sync_container("c1")
 
-        assert prefixes == ["reports/"]
+        # "/" first: one look for keys spelled with a leading slash.
+        assert prefixes == ["/", "reports/"]
         assert [call.args[0]["name"] for call in c._process_azure_blob.await_args_list] == ["reports/a.pdf"]
         # One read before listing (kept for finding deletions too), and the scope cleanup.
         assert c.data_entities_processor.get_records_in_record_group.await_count == 2

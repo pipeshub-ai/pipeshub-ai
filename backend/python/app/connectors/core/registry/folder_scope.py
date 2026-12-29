@@ -37,7 +37,7 @@ from app.utils.path_glob import name_regex
 if TYPE_CHECKING:
     import logging
     import re
-    from collections.abc import AsyncIterator, Callable, Container
+    from collections.abc import AsyncIterator, Awaitable, Callable, Container
 
     from app.config.configuration_service import ConfigurationService
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from app.models.entities import Record
 
 _PAGE_SIZE = 500
+_MAX_LEADING_SLASHES = 1024  # the longest key S3 and GCS take
 
 
 def _as_folder(path: str) -> str:
@@ -525,6 +526,25 @@ class FolderScope:
         return f"all folders except {names}" if self.exclude else f"only {names}"
 
 
+async def with_leading_slash_prefixes(prefixes: list[str], has_keys: Callable[[str], Awaitable[bool]]) -> list[str]:
+    """``prefixes`` (from ``list_prefixes``), preceded by their spellings with leading slashes.
+
+    ``includes_file`` reads "/d/f" as "d/f", and the two share a record id, but a listing of
+    "d/" never returns "/d/f": left unlisted, its record would be removed as gone. ``has_keys``
+    says whether any key starts with a prefix; it is asked for "/", then "//", and so on, until
+    one holds nothing, so a store without such keys costs one request. It raises when it cannot
+    tell. The most slashes come first, the order a listing of the whole store has.
+    """
+    if "" in prefixes:
+        return list(prefixes)
+    slashes: list[str] = []
+    lead = "/"
+    while len(lead) <= _MAX_LEADING_SLASHES and await has_keys(lead):
+        slashes.append(lead)
+        lead += "/"
+    return [*(s + p for s in reversed(slashes) for p in prefixes), *prefixes]
+
+
 class MatchTracker:
     """Which folder patterns of a scope matched something during one container's walk.
 
@@ -959,6 +979,8 @@ def marker_may_follow(prefix: str, folder_path: str, key: str) -> bool:
     at = key.encode()
     lead = len(prefix) - len(prefix.lstrip("/"))
     if prefix[lead:]:
+        if lead and marker.startswith(prefix[lead:].encode()):
+            return True  # a later listing of the scope takes the spellings with fewer slashes
         spelling = b"/" * lead + marker
         return spelling.startswith(prefix.encode()) and spelling > at
     key_lead = len(at) - len(at.lstrip(b"/"))

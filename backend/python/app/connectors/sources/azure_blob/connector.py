@@ -59,6 +59,7 @@ from app.connectors.core.registry.folder_scope import (
     remove_container,
     remove_deselected_containers,
     remove_recorded_not_listed,
+    with_leading_slash_prefixes,
     stored_containers,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
@@ -1161,7 +1162,14 @@ class AzureBlobConnector(BaseConnector):
         listed: set[str] = set()
         unrecorded: list[dict] = []
         complete = True
-        for prefix in scope.list_prefixes:
+        try:
+            prefixes = await with_leading_slash_prefixes(
+                scope.list_prefixes, lambda start: self._has_blobs(container_name, start),
+            )
+        except Exception as e:
+            log_skipped_part(self.logger, e, f"Could not look for names with a leading slash in container {container_name}: {e}")
+            prefixes, complete = scope.list_prefixes, False
+        for prefix in prefixes:
             prefix_listed, prefix_complete = await self._sync_container_prefix(container_name, prefix, scope, recorded, unrecorded)
             listed |= prefix_listed
             complete = complete and prefix_complete
@@ -1193,6 +1201,27 @@ class AzureBlobConnector(BaseConnector):
             await remove()
         else:
             self._queued_removals.append((container_name, remove))
+
+    async def _has_blobs(self, container_name: str, prefix: str) -> bool:
+        """Whether any blob name of the container starts with ``prefix``; raises when Azure does not say."""
+        if not self.data_source:
+            return False
+        try:
+            response = await self.data_source.list_blobs(container_name=container_name, prefix=prefix)
+            if not response.success:
+                if getattr(response, "error_code", None) in _AUTH_ERROR_CODES | _CONTAINER_GONE_CODES:
+                    return False
+                raise ConnectionError(response.error or "Unknown error")
+            if response.data is None:
+                return False
+            async for blob in self._paced(response.data):
+                return str(self._blob_properties_to_dict(blob).get("name", "")).startswith(prefix)
+        except Exception as e:
+            # A gone container is left to the listing of its folders.
+            if azure_error_code(e) in _AUTH_ERROR_CODES | _CONTAINER_GONE_CODES:
+                return False
+            raise
+        return False
 
     async def _claim_records_of_gone_copies(
         self, container_name: str, unrecorded: list[dict], listed: set[str], recorded: Container[str] | None = None,

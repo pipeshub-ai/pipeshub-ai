@@ -1308,7 +1308,8 @@ class TestFolderFilter:
 
         await connector._sync_bucket("b1")
 
-        assert prefixes == ["reports/"]
+        # "/" first: one look for keys spelled with a leading slash.
+        assert prefixes == ["/", "reports/"]
         assert self._processed(connector) == ["reports/a.pdf", "reports/2026/b.pdf"]
         # Each sync reads the bucket's records before listing and again to find deletions;
         # the first sync with this scope also cleans up what it leaves out.

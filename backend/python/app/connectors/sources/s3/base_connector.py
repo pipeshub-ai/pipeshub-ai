@@ -92,6 +92,7 @@ from app.connectors.core.registry.folder_scope import (
     remove_container,
     remove_deselected_containers,
     remove_records_not_listed,
+    with_leading_slash_prefixes,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.models.entities import (
@@ -1027,7 +1028,14 @@ class S3CompatibleBaseConnector(BaseConnector):
         listed: set[str] = set()
         unrecorded: list[dict] = []
         complete = True
-        for prefix in scope.list_prefixes:
+        try:
+            prefixes = await with_leading_slash_prefixes(
+                scope.list_prefixes, lambda start: self._has_keys(bucket_name, start),
+            )
+        except Exception as e:
+            log_skipped_part(self.logger, e, f"Could not look for keys with a leading slash in bucket {bucket_name}: {e}")
+            prefixes, complete = scope.list_prefixes, False
+        for prefix in prefixes:
             try:
                 prefix_listed, prefix_complete = await self._sync_bucket_prefix(
                     bucket_name, prefix, scope, recorded, unrecorded
@@ -1057,7 +1065,7 @@ class S3CompatibleBaseConnector(BaseConnector):
             listed |= prefix_listed
             complete = complete and prefix_complete
         self.logger.info("Listed the bucket", extra={"bucket": bucket_name, "records_listed": len(listed), "complete": complete})
-        self._sort_listing_problems(bucket_name, scope.list_prefixes)
+        self._sort_listing_problems(bucket_name, prefixes)
         # One pass after every prefix: a rename into a folder listed later is
         # still stored under its old path until that folder is processed.
         if complete:
@@ -1075,6 +1083,24 @@ class S3CompatibleBaseConnector(BaseConnector):
         await clean_up_scope(
             self.data_entities_processor, self.record_sync_point, self.connector_id, bucket_name, scope, self.logger
         )
+
+    async def _has_keys(self, bucket_name: str, prefix: str) -> bool:
+        """Whether any key of the bucket starts with ``prefix``; raises when the store does not say."""
+        async with self._paced():
+            response = await self.data_source.list_objects_v2(Bucket=bucket_name, MaxKeys=1, Prefix=prefix)
+        if not response.success:
+            # A key allowed to list only some folders cannot read what lies outside them;
+            # a gone bucket is left to the listing of its folders.
+            if _response_code(response) == _ACCESS_DENIED or _error_code(response.error) == "NoSuchBucket":
+                return False
+            raise ConnectionError(response.error or "Unknown error")
+        data = response.data or {}
+        contents = data.get("Contents") or []
+        if not contents:
+            if data.get("IsTruncated"):
+                raise ConnectionError("A truncated page with no keys")
+            return False
+        return str(contents[0].get("Key", "")).startswith(prefix)
 
     def _sort_listing_problems(self, bucket_name: str, prefixes: list[str]) -> None:
         """A bucket whose every listed folder failed is skipped; a bucket with a readable folder only has the failed folders skipped."""
