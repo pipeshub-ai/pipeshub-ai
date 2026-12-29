@@ -2057,8 +2057,15 @@ STUB
     out="$(cd "$work" && yes '' 2>/dev/null | env -u PIPESHUB_STORES PATH="$root/bin:$bare_path" PIPESHUB_IMAGE_SOURCE=local \
       PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml:mongo.yml bash ./install.sh --print-env-only 2>&1)" || true
     check_exact "the component menu names it too" "$(printf '%s\n' "$out" | tr -s ' ' | grep '^ Documents' | tr -d ' ' | tr '\n' ' ')" "Documents:mongodb Documents:mongodb "
+    # The same for the graph: a later file's DATA_STORE wins over the PostgreSQL graph file's name.
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      - DATA_STORE=neo4j\n' >"$work/neo4j.yml"
+    out="$(cd "$work" && rm -f .env && yes '' 2>/dev/null | env -u PIPESHUB_STORES PATH="$root/bin:$bare_path" PIPESHUB_IMAGE_SOURCE=local \
+      PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-graph.yml:neo4j.yml bash ./install.sh --print-env-only 2>&1)" || true
+    check "the component menu names a later file's graph" "$(printf '%s\n' "$out" | tr -s ' ')" " Graph DB : neo4j (PIPESHUB_COMPOSE_OVERRIDES)"
+    rm -f "$work/neo4j.yml"
   else
     pass "the component menu names it too (skipped: no docker compose here)"
+    pass "the component menu names a later file's graph (skipped: no docker compose here)"
     pass "a later override's document store is named (skipped: no docker compose here)"
     pass "with the graph still on PostgreSQL (skipped: no docker compose here)"
   fi
