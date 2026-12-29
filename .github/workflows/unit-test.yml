@@ -170,13 +170,15 @@ jobs:
           if-no-files-found: ignore
 
   # The unit tests and the replica-set and Redis itests (`stores`), each on a runner of its own: one after the other they
-  # took about half an hour. nodejs-coverage puts their coverage together.
-  nodejs-unit-tests:
+  # took about half an hour. nodejs-coverage-22 puts their coverage together. Each Node version has jobs of its own, not a
+  # place in one matrix: when one half has to run again, so does the other, as V8 stores coverage as positions in the source
+  # text and an earlier commit's do not fit this one's.
+  nodejs-unit-tests-22:
     needs: [rerun-gate, changes]
-    if: needs.changes.outputs.node_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"nodejs-unit-tests"')
+    if: needs.changes.outputs.node_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"nodejs-unit-tests-22"')
     runs-on: ${{ matrix.os }}
     # Some unit tests use the stores too.
-    services:
+    services: &node-services
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
         ports:
@@ -186,11 +188,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        node-version: [22, 24]
+        node-version: [22]
         suite: [unit, stores]
-        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['nodejs-unit-tests'] || fromJSON('[]') }}
 
-    steps:
+    steps: &node-test-steps
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -236,7 +237,7 @@ jobs:
       # Mocha runs the tests through ts-node without type-checking them; the
       # count of type errors in the test tree may only go down.
       - name: Type-check the test tree against its baseline
-        # In the half that ends first.
+        # In the shorter half.
         if: matrix.suite == 'unit'
         working-directory: backend/nodejs/apps
         run: npm run typecheck:tests
@@ -265,26 +266,35 @@ jobs:
           name: node-cov-data-${{ matrix.node-version }}-${{ matrix.suite }}
           path: backend/nodejs/apps/.c8_output/*.json
           include-hidden-files: true
-          # A later commit that reruns only one half takes the other's data from here (nodejs-coverage).
           retention-days: 5
           if-no-files-found: error
 
-  # One threshold check (.c8rc.json) on the coverage of both halves: the itests cover the Mongo and Redis adapters.
-  nodejs-coverage:
-    needs: [rerun-gate, changes, nodejs-unit-tests]
-    # Still runs when a half failed: the weekly report shows what there is.
-    if: ${{ !cancelled() && needs.changes.outputs.node_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"nodejs-coverage"') }}
+  nodejs-unit-tests-24:
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.node_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"nodejs-unit-tests-24"')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    permissions:
-      actions: read
-      contents: read
+    services: *node-services
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        node-version: [22, 24]
-    steps:
+        node-version: [24]
+        suite: [unit, stores]
+    steps: *node-test-steps
+
+  # One threshold check (.c8rc.json) on the coverage of both halves: the itests cover the Mongo and Redis adapters.
+  nodejs-coverage-22:
+    needs: [rerun-gate, changes, nodejs-unit-tests-22]
+    # Still runs when a half failed: the weekly report shows what there is.
+    if: ${{ !cancelled() && needs.changes.outputs.node_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"nodejs-coverage-22"') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node-version: [22]
+    steps: &node-coverage-steps
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -301,34 +311,29 @@ jobs:
         working-directory: backend/nodejs/apps
         run: npm ci --ignore-scripts
 
-      - name: Download coverage data
+      # Each by its name: a pattern that finds only one of them unpacks it without the folder the check reads.
+      - name: Download the coverage data of the unit tests
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: node-cov-data-${{ matrix.node-version }}-*
-          path: ${{ runner.temp }}/cov
+          name: node-cov-data-${{ matrix.node-version }}-unit
+          path: ${{ runner.temp }}/cov/unit
 
-      # A half that passed on an earlier commit did not run on this one (rerun-gate): its data comes from the run that has it.
-      - name: Download the data of a half that passed earlier
-        if: ${{ !cancelled() && (needs.rerun-gate.outputs.files || '[]') != '[]' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          FILES: ${{ needs.rerun-gate.outputs.files }}
-          MINE: node-cov-data-${{ matrix.node-version }}-
-        run: |
-          echo "$FILES" | jq -r --arg mine "$MINE" '.[] | select(.name | startswith($mine)) | "\(.run) \(.name)"' | while read -r run name; do
-            echo "$name from run $run"
-            gh run download "$run" --name "$name" --dir "$RUNNER_TEMP/cov/$name"
-          done
+      - name: Download the coverage data of the store itests
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: node-cov-data-${{ matrix.node-version }}-stores
+          path: ${{ runner.temp }}/cov/stores
 
       - name: Check coverage
         working-directory: backend/nodejs/apps
         env:
-          DATA: ${{ runner.temp }}/cov/node-cov-data-${{ matrix.node-version }}
+          DATA: ${{ runner.temp }}/cov
         run: |
           mkdir .c8_output
           for suite in unit stores; do
-            cp "$DATA-$suite"/*.json .c8_output/ || { echo "::error::No coverage data of the $suite tests"; missing=1; }
+            cp "$DATA/$suite"/*.json .c8_output/ || { echo "::error::No coverage data of the $suite tests"; missing=1; }
           done
           [[ -z "${missing:-}" ]] || exit 1
           npm run coverage:check
@@ -364,6 +369,19 @@ jobs:
           path: backend/nodejs/apps/coverage-report.zip
           retention-days: 7
           if-no-files-found: ignore
+
+  nodejs-coverage-24:
+    needs: [rerun-gate, changes, nodejs-unit-tests-24]
+    # Still runs when a half failed: the weekly report shows what there is.
+    if: ${{ !cancelled() && needs.changes.outputs.node_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"nodejs-coverage-24"') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node-version: [24]
+    steps: *node-coverage-steps
 
   # The Python unit suite runs as one job per shard (scripts/unit_shards.py owns
   # the split), each spread over the runner's cores with pytest-xdist. Run as one
