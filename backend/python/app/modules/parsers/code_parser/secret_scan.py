@@ -225,7 +225,8 @@ def looks_binary(content: bytes) -> bool:
 
 
 def redact_secrets_bytes(content: bytes) -> tuple[bytes, RedactionResult]:
-    """Redact text in any ASCII-compatible encoding, or UTF-16/32 with a byte-order mark (written back in it);
+    """Redact text in any ASCII-compatible encoding (a UTF-8 byte-order mark kept), or UTF-16/32 with a byte-order mark
+    (written back in it);
     binary or oversized content is returned unchanged.
 
     Bytes that are not UTF-8 (a Latin-1 ``é`` in a comment) round-trip through
@@ -236,6 +237,8 @@ def redact_secrets_bytes(content: bytes) -> tuple[bytes, RedactionResult]:
     bom, codec = next(((bom, codec) for bom, codec in _WIDE_BOMS if content.startswith(bom)), (b"", "utf-8"))
     # A damaged wide file is read as the text readers read it (``decode_text`` replaces bad bytes).
     errors = "replace" if bom else "surrogateescape"
+    if content.startswith(codecs.BOM_UTF8):
+        bom = codecs.BOM_UTF8  # kept out of the text: the line-start rules would not match a first line behind it
     result = redact_secrets(content[len(bom):].decode(codec, errors=errors))
     if not result.count:
         return content, result

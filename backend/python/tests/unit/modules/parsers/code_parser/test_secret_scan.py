@@ -315,3 +315,14 @@ def test_utf16_and_utf32_text_with_a_byte_order_mark_is_scanned(codec: str) -> N
     assert read.splitlines()[-1] == "last = 2" and len(read.splitlines()) == len(text.splitlines())
     clean = bom + "x = 1\n".encode(codec)
     assert redact_secrets_bytes(clean)[0] is clean
+
+
+def test_a_utf8_byte_order_mark_does_not_hide_a_first_line_secret() -> None:
+    """The mark is kept out of the text the line-start rules read, and written back; other bytes round-trip unchanged."""
+    import codecs
+
+    raw = codecs.BOM_UTF8 + b"API_TOKEN=q8Zr2Lm7Xv4Pk9Tn3Wb6\n# caf\xe9\n"
+    out, result = redact_secrets_bytes(raw)
+    assert result.count == 1 and b"q8Zr2Lm7Xv4Pk9Tn3Wb6" not in out
+    assert out.startswith(codecs.BOM_UTF8) and not out.startswith(codecs.BOM_UTF8 * 2)
+    assert out.endswith(b"# caf\xe9\n")
