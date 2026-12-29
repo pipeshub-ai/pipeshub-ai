@@ -1758,7 +1758,7 @@ describe('agent-harness projection: RunStreamService', () => {
               const { sink, handle } = opened;
               world.commit(SUSPENDED);
               if (after > 0) await later(after);
-              // A stream that ends at the card has done so by the time the card is decided, never later.
+              // With its sources checked, the stream ends at the card at once.
               expect(sink.ended).to.equal(after > 0);
               if (after > 0) await handedOff(opened);
               const said = sink.body;
@@ -1780,6 +1780,55 @@ describe('agent-harness projection: RunStreamService', () => {
             });
           }
         }
+
+        for (const what of ['of the sources', 'of the saved chat'] as const) describe(`${audience}: the card waits in the stream for a slow check ${what}`, () => {
+          const SLOW = 3000;
+          /** One read brings the tool's result and the card; the check that result starts, or the one of what the hand-off shows, takes `SLOW`. */
+          const waiting = async () => {
+            const world = parked();
+            const opened = open(world, { audience });
+            world.commit(10);
+            await later(100);
+            const slowly = () => new Promise((resolve) => setTimeout(resolve, SLOW));
+            if (what === 'of the saved chat') world.view = (_viewer, conversation) => slowly().then(() => conversation);
+            else world.openNow.callsFake(async ({ recordIds }) => {
+              await slowly();
+              return saidOf(recordIds, recordIds.filter((id) => !closed.includes(id)));
+            });
+            world.commit(SUSPENDED);
+            await later(100);
+            expect(opened.sink.ended).to.equal(false);
+            return { world, opened };
+          };
+
+          for (const isLost of [false, true]) {
+            it(`approved and over by then${isLost ? ', a source closed' : ''}: it reads on, and the answer comes once`, async () => {
+              const { world, opened } = await waiting();
+              const { sink, handle } = opened;
+              if (isLost) closed = ['rec-read'];
+              world.hidden.resolves(isLost);
+              world.commit(Number.MAX_SAFE_INTEGER);
+              await later(20_000);
+              await handle.done;
+              const frames = sink.frames();
+              expect(sink.body).to.not.include('"awaiting"');
+              expect(frames.filter((f) => f.type === 'RUN_FINISHED')).to.have.length(1);
+              expect(JSON.stringify(frames.at(-1))).to.include('The answer [1] [2].');
+              if (audience === 'slack') expect(text(frames)).to.equal(isLost ? '' : 'You get 25 days of paid leave a year.');
+              if (isLost) expect(JSON.stringify(frames.slice(0, -1))).to.not.match(NEW);
+            });
+          }
+
+          for (const isDown of [false, true]) {
+            it(`still not decided${isDown ? ', and the journal can not be read then' : ''}: it ends at the card`, async () => {
+              const { world, opened } = await waiting();
+              if (isDown) world.unreadable.add(world.run.runId);
+              // The card waits for a check of its own after the one that came with the result.
+              await later(2 * SLOW);
+              await handedOff(opened);
+            });
+          }
+        });
 
         it(`${audience}: suspended while no check answers: what waited is left out and it ends at the card`, async () => {
           const world = parked();
