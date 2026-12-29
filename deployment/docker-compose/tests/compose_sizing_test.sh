@@ -127,7 +127,7 @@ done
 # A source build on its own file takes the same tuning from .env as docker-compose.yml.
 render docker-compose.build.neo4j.yml "$TMP/build.json" APP_MEMORY_LIMIT=18G APP_MEMSWAP_LIMIT=20G PIPESHUB_EMBED_TOKEN_LIMIT=240
 check "docker-compose.build.neo4j.yml passes the tuning on" "$((18*GiB)) $((20*GiB)) 240 missing:" \
-  "$(python3 - "$TMP/build.json" docker-compose.yml docker-compose.build.neo4j.yml <<'PY'
+  "$(python3 - "$TMP/build.json" "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.build.neo4j.yml" <<'PY'
 import json, re, sys
 
 app = json.load(open(sys.argv[1]))["services"]["pipeshub-ai"]
