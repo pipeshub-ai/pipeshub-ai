@@ -75,6 +75,7 @@ ARANGO_DB = "dashboard_tiles_it"
 WORLDS = int(os.environ.get("DASHBOARD_WORLDS", "50"))
 SEED = int(os.environ.get("DASHBOARD_SEED", "50100"))
 AT_ONCE = 5
+PATIENCE = 600.0
 logger = logging.getLogger("dashboard-tiles-it")
 
 CONNECTOR = {w.RECORD_LEVEL_APP: Connectors.JIRA, w.APP_LEVEL_APP: Connectors.ZENDESK, w.DEMO_APP: Connectors.DEMO}
@@ -137,10 +138,13 @@ async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         stack.push_async_callback(stop_role_carrier_backfills)
         monkeypatch.setattr(availability, "DASHBOARDS_AVAILABLE", True)
         # When an answer is sent is held to its time on a clock of the test's own (test_hidden_or_missing.py). Here a busy
-        # server gets as long as it needs, and nothing waits for the time to be up.
-        monkeypatch.setattr(evaluator, "KEYED_SECONDS", 120.0)
-        monkeypatch.setattr(evaluator, "ANSWER_SECONDS", 120.0)
-        monkeypatch.setattr(entity_permissions, "ACCESS_RESOLVE_CAP_SECONDS", 120.0)
+        # server gets as long as it needs, one that was just started and plans every statement for the first time too, and
+        # nothing waits for the time to be up.
+        monkeypatch.setattr(evaluator, "KEYED_SECONDS", PATIENCE)
+        monkeypatch.setattr(evaluator, "ANSWER_SECONDS", PATIENCE)
+        monkeypatch.setattr(entity_permissions, "ACCESS_RESOLVE_CAP_SECONDS", PATIENCE)
+        if request.param == "neo4j":
+            monkeypatch.setattr(type(graph), "_KH_PLAN_WAIT_S", PATIENCE)
         monkeypatch.setattr(evaluator, "asyncio", types.SimpleNamespace(**{**vars(asyncio), "sleep": _at_once}))
         demo.clear_caches()
         with clock.use_clock(int(w.NOW.timestamp() * 1000)):

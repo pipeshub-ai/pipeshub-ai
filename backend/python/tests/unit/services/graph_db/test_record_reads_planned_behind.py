@@ -5,6 +5,7 @@ answered. A caller never waits for that."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from types import SimpleNamespace
@@ -14,6 +15,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils.db_query_log import query_ended, slow_queries_untold
+from app.utils.logger import log_record_fields
+from tests.support.eventually import until
 from tests.support.log_capture import failure_line
 from tests.support.settle import settle
 
@@ -37,11 +41,15 @@ class Store:
         self.plans: set[str] = set()
         self.behind: list[dict[str, Any]] = []
         self.down = False
+        # While it is there, no run under a long limit ends before it is set.
+        self.stall: asyncio.Event | None = None
 
     async def execute_query(self, query: str, parameters: dict[str, Any] | None = None, txn_id: str | None = None, **kw: Any) -> list[dict]:  # noqa: ANN401
         if kw.get("timeout") == Neo4jProvider._KH_BEHIND_PLAN_S:
             self.behind.append(parameters)
             assert kw["may_rebuild"] is False
+            if self.stall is not None:
+                await self.stall.wait()
             if self.down:
                 raise ConnectionError(f"no store for {ID}")
             self.plans.add(query)
@@ -66,6 +74,13 @@ async def answered(p: Neo4jProvider, read: str, how: str) -> bool:
     except TimeoutError:
         return False
     return True
+
+
+async def cut_off(p: Neo4jProvider, statement: int) -> None:
+    """A run of one of many statements that its caller's limit ends."""
+    with pytest.raises(TimeoutError):
+        await p._run_or_plan_behind(f"RETURN {statement}", {}, timeout=0)
+    await asyncio.sleep(0)  # what was begun behind it reaches the store
 
 
 async def behind_ended(p: Neo4jProvider) -> None:
@@ -124,3 +139,65 @@ async def test_only_so_many_statements_are_remembered(monkeypatch: pytest.Monkey
     for read in READS:
         await answered(p, read, "the caller gives up")
     assert len(vars(p)["_reads_behind"]) == 2
+
+
+async def test_however_many_statements_are_cut_off_only_a_few_runs_are_behind_them() -> None:
+    """More statements than are remembered, cut off again and again by a store that ends none of the runs: those take
+    connections that every other request needs. Once they end the next statement cut off is planned."""
+    store = Store()
+    store.stall = asyncio.Event()
+    p = provider(store)
+    for _ in range(3):
+        for statement in range(2 * Neo4jProvider._READS_BEHIND):
+            await cut_off(p, statement)
+    assert len(store.behind) == Neo4jProvider._READS_BEHIND_AT_ONCE < Neo4jProvider._READS_BEHIND
+    store.stall.set()
+    assert await until(lambda: len(store.plans) == Neo4jProvider._READS_BEHIND_AT_ONCE)
+    # One that found no room is not made to wait for its next turn.
+    last = 2 * Neo4jProvider._READS_BEHIND - 1
+    await cut_off(p, last)
+    assert await until(lambda: f"RETURN {last}" in store.plans)
+
+
+async def test_a_statement_whose_run_is_out_is_not_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Others that are cut off meanwhile push out only what has ended: forgotten, it would be run a second time beside
+    the first."""
+    monkeypatch.setattr(Neo4jProvider, "_READS_BEHIND", 2)
+    store = Store()
+    store.stall = asyncio.Event()
+    p = provider(store)
+    await cut_off(p, 0)
+    store.stall = None
+    for statement in range(1, 6):
+        await cut_off(p, statement)
+    began = len(store.behind)
+    await cut_off(p, 0)
+    assert (began, len(store.behind)) == (6, 6)
+    assert len(vars(p)["_reads_behind"]) == 2
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("untold", [False, True])
+async def test_the_run_behind_keeps_the_rule_of_its_caller_about_durations(
+    caplog: pytest.LogCaptureFixture, untold: bool, fails: bool,
+) -> None:
+    """Read from the log's own record: of a caller whose work must not say how long it took, the run behind it does not say
+    it either. A failure is recorded all the same, and every other caller's run says how long it took."""
+    client = logging.getLogger("a client of the store")
+
+    class Recorded(Store):
+        async def execute_query(self, query: str, parameters: dict[str, Any] | None = None, txn_id: str | None = None, **kw: Any) -> list[dict]:  # noqa: ANN401
+            if kw.get("timeout") != Neo4jProvider._KH_BEHIND_PLAN_S:
+                raise TimeoutError
+            query_ended(client, "neo4j", "execute_query", time.perf_counter() - 60, ConnectionError("gone") if fails else None,
+                        describe=lambda _: (None, "unavailable", {}, True), skip=())
+            return []
+
+    p = provider(Recorded())
+    caplog.set_level(logging.WARNING)
+    with slow_queries_untold() if untold else contextlib.nullcontext(), pytest.raises(TimeoutError):
+        await p.get_person_nodes(ORG, [ID])
+    await behind_ended(p)
+    said = {r.getMessage(): log_record_fields(r) for r in caplog.records if r.name == client.name}
+    assert set(said) == ({"db.query.failed"} if fails else set() if untold else {"db.query.slow"})
+    assert all(("duration_ms" in fields) is not untold for fields in said.values())

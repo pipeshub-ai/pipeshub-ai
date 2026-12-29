@@ -179,7 +179,7 @@ def serving(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], float]]:
     demo.clear_caches()
     monkeypatch.setattr(availability, "DASHBOARDS_AVAILABLE", True)
     with clock.use_monotonic(loop.time), clock.use_clock(lambda: now + int((loop.time() - began) * 1000)):
-        yield lambda: loop.time() - began
+        yield lambda: round(loop.time() - began, 6)  # the loop's own time is a large number: the last digits are lost
     demo.clear_caches()
 
 

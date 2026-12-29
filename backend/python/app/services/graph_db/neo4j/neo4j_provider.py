@@ -95,7 +95,12 @@ from app.services.graph_db.common.utils import (
     record_status_field,
 )
 from app.services.graph_db.record_choice import merge_smallest, smallest_per_virtual_id
-from app.utils.db_query_log import CALLER_FRAME, caller_origin, expecting
+from app.utils.db_query_log import (
+    CALLER_FRAME,
+    caller_origin,
+    expecting,
+    untold_as_here,
+)
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -25753,7 +25758,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         if self._KH_PLAN_REFRESH_S <= 0 or now - entry[2] < self._KH_PLAN_UNKEPT_AGES * self._KH_PLAN_REFRESH_S:
             return
         entry[2] = now  # taken before the planning starts, so that one use renews it
-        spawn_detached(self._kh_renew(entry), name="kh-plan-renew")
+        spawn_detached(untold_as_here(self._kh_renew(entry)), name="kh-plan-renew")
 
     async def _kh_renew(self, entry: list[Any]) -> None:
         if not await self._kh_plan_again(entry):
@@ -25824,7 +25829,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             entry = limited.pop(plan_key, None)
             limited[plan_key] = entry or [query, self._kh_nobodys_parameters(parameters), 0.0, None]
             if len(limited) > self._KH_BEHIND_STATEMENTS:
-                del limited[next(iter(limited))]
+                self._forget_one(limited)
         # A caller's own limit (the access check's) bounds its wait for a plan and every statement it runs, the
         # planning excepted: that check answers, or fails closed, within its limit. The planning is not the caller's
         # alone, so it keeps the planner's limit: ended at the caller's, a statement slower to plan than that would
@@ -25909,7 +25914,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             out = entry[3] is not None and not entry[3].done()
             if now - entry[2] >= (self._KH_BEHIND_HUNG_S if out else self._KH_BEHIND_EVERY_S):
                 entry[2] = now
-                entry[3] = spawn_detached(self._kh_plan_behind(entry[0], entry[1]), name="kh-plan-behind")
+                entry[3] = spawn_detached(untold_as_here(self._kh_plan_behind(entry[0], entry[1])), name="kh-plan-behind")
 
     async def _kh_plan_behind(self, query: str, parameters: dict[str, Any]) -> None:
         """Plan ``query`` and run it once, so that the checks that follow find a plan that is ready. Both calls take
@@ -25945,8 +25950,21 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     # The record query's statements are run as they are written, and each under what is left of a question's few seconds. One
     # that such a limit ends before Neo4j has planned it leaves no plan either, and on a slow machine the next question ends
     # the same way, for good. So it is run once more behind the caller, who does not wait for it, under a limit long enough to
-    # plan it. As many as this are remembered, the last used.
+    # plan it. As many as this are remembered, the last planned.
     _READS_BEHIND = 32
+    # As many as this run at the same time, whatever is remembered: each holds a connection of the pool that all requests
+    # share, for up to `_KH_BEHIND_PLAN_S` on a store that does not answer. A question about records has four statements.
+    _READS_BEHIND_AT_ONCE = 4
+
+    @staticmethod
+    def _forget_one(remembered: dict[str, list[Any]]) -> None:
+        """Take out the oldest entry, but the one just added, whose task (its last part) has ended. One whose task is out stays:
+        forgotten, it would be begun again beside itself."""
+        for key in list(remembered)[:-1]:
+            task = remembered[key][-1]
+            if task is None or task.done():
+                del remembered[key]
+                return
 
     @contextlib.contextmanager
     def _planned_behind(self, query: str, parameters: dict[str, Any]) -> Iterator[None]:
@@ -25955,13 +25973,19 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             yield
         except BaseException:
             behind: dict[str, list[Any]] = vars(self).setdefault("_reads_behind", {})
+            running: set[asyncio.Task] = vars(self).setdefault("_reads_running", set())
             key, now = self._kh_plan_key(query, parameters), time.monotonic()
-            last, task = behind.pop(key, (-math.inf, None))
-            if now - last >= (self._KH_BEHIND_EVERY_S if task is None or task.done() else self._KH_BEHIND_HUNG_S):
-                last, task = now, spawn_detached(self._read_behind(query, self._nobodys_values(parameters)), name="read-behind")
-            behind[key] = [last, task]
-            if len(behind) > self._READS_BEHIND:
-                del behind[next(iter(behind))]
+            last, task = behind.get(key, (-math.inf, None))
+            due = now - last >= (self._KH_BEHIND_EVERY_S if task is None or task.done() else self._KH_BEHIND_HUNG_S)
+            if due and len(running) < self._READS_BEHIND_AT_ONCE:
+                task = spawn_detached(
+                    untold_as_here(self._read_behind(query, self._nobodys_values(parameters))), name="read-behind")
+                running.add(task)
+                task.add_done_callback(running.discard)
+                behind.pop(key, None)
+                behind[key] = [now, task]
+                if len(behind) > self._READS_BEHIND:
+                    self._forget_one(behind)
             raise
 
     async def _run_or_plan_behind(self, query: str, parameters: dict[str, Any], **options: Any) -> list[dict]:  # noqa: ANN401

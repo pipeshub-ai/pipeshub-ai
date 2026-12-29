@@ -103,17 +103,25 @@ async def test_more_time_and_asking_again_are_counted_together(two: list[Limits]
 
 
 class _Unsteady:
-    """Leases of a store that answers each claim ``pace`` seconds after it took it, and not at all from the ``fails``-th on."""
+    """Leases of a store that answers each claim ``pace`` seconds after it took it, and not at all from the ``fails``-th on.
+    With ``late`` a claim that is cancelled on its way is taken all the same, a little after that."""
 
-    def __init__(self, *, pace: float = 0.0, fails: int | None = None) -> None:
+    def __init__(self, *, pace: float = 0.0, fails: int | None = None, late: bool = False) -> None:
         self.held: set[tuple[str, str]] = set()
-        self.pace, self.fails, self.asked = pace, fails, 0
+        self.pace, self.fails, self.late, self.asked = pace, fails, late, 0
 
     async def try_acquire(self, pool: str, owner: str, limit: int, seconds: float) -> bool:
         self.asked += 1
         if self.fails is not None and self.asked >= self.fails:
             raise ConnectionError("no store")
-        await asyncio.sleep(self.pace / 2)
+        try:
+            await asyncio.sleep(self.pace / 2)
+        except asyncio.CancelledError:
+            for _ in range(5 * self.late):
+                await asyncio.sleep(0)
+            if self.late:
+                self.held.add((pool, owner))
+            raise
         self.held.add((pool, owner))
         await asyncio.sleep(self.pace / 2)
         return True
@@ -123,31 +131,38 @@ class _Unsteady:
         self.held.discard((pool, owner))
 
 
+def _nothing_goes_on() -> bool:
+    """That no claim is still on its way, which could be taken after this."""
+    return asyncio.all_tasks() == {asyncio.current_task()}
+
+
 CLAIMS: dict[str, Any] = {
     "a place": lambda limits: limits.take("org", "person", runs=3, keyed=True, seconds=3.0),
     "more time": lambda limits: limits.more_time("org", "person", ["one", "two", "three"]),
 }
 
 
+@pytest.mark.parametrize("late", [False, True])
 @pytest.mark.parametrize("what", CLAIMS)
-async def test_a_claim_that_fails_gives_back_what_it_took(what: str) -> None:
+async def test_a_claim_that_fails_gives_back_what_it_took(what: str, late: bool) -> None:
     """Whichever of them the store does not answer: the runs of the minute too, since none was begun."""
     whole = _Unsteady()
     assert await CLAIMS[what](Limits(whole))
     for fails in range(1, whole.asked + 1):
-        store = _Unsteady(pace=0.002, fails=fails)
+        store = _Unsteady(pace=0.002, fails=fails, late=late)
         with pytest.raises(LimitsUnavailable):
             await CLAIMS[what](Limits(store))
-        await asyncio.sleep(0.01)
         assert not store.held, fails
+        assert _nothing_goes_on(), fails
 
 
+@pytest.mark.parametrize("late", [False, True])
 @pytest.mark.parametrize("what", CLAIMS)
-async def test_a_claim_that_is_given_up_gives_back_what_it_took(what: str, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_claim_that_is_given_up_gives_back_what_it_took(what: str, late: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     """Whenever that is, also of one the store has taken and not yet answered."""
     virtual_loop_time(monkeypatch)
     for moment in range(1, 14):
-        store = _Unsteady(pace=0.2)
+        store = _Unsteady(pace=0.2, late=late)
         claiming = asyncio.create_task(CLAIMS[what](Limits(store)))
         await asyncio.sleep(moment * 0.05 - 0.02)
         if claiming.done():
@@ -155,8 +170,8 @@ async def test_a_claim_that_is_given_up_gives_back_what_it_took(what: str, monke
         claiming.cancel()
         with pytest.raises(asyncio.CancelledError):
             await claiming
-        await asyncio.sleep(1)
         assert not store.held, moment
+        assert _nothing_goes_on(), moment
     assert moment > 2
 
 

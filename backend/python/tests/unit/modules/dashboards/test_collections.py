@@ -144,6 +144,31 @@ async def test_a_collection_and_a_folder_in_one_condition_are_said_not_to_be_cou
     assert store.counters.scans == 0
 
 
+@pytest.mark.parametrize("draft", [False, True])
+@pytest.mark.parametrize("path", ["evaluate", "describe"])
+async def test_the_two_are_said_whatever_record_is_named_beside_them(monkeypatch: pytest.MonkeyPatch, path: str, draft: bool) -> None:
+    """A record above them that is hidden and one that names nothing: nothing could be found then, but what is wrong is the
+    condition. Both are one answer at one moment, and one they are shown changes only the moment."""
+    said = []
+    with web(monkeypatch):
+        for above in ("closed-000", "nothing-1", "team-000"):
+            demo.clear_caches()
+            store, began = served.Store(RECORDS), clock.monotonic()
+            got = await Service(store).post(path, _body(
+                _in(TRACKER, "c-team"), {"field": "parent", "in": [above]}, draft=draft, **({"tiles": ["t1"]} if path == "evaluate" else {})),
+                who=w.RESTRICTED)
+            assert store.counters.scans == 0
+            told = got.json()
+            if draft:
+                assert (got.status_code, told["details"]["refusal"]["code"], told["details"]["refusal"]["path"]) == (
+                    400, "misplaced", "queries.q.where[0].container")
+            else:
+                assert (told["tiles"][0]["status"], told["tiles"][0]["reason"]) == ("unsupported", "collection_and_folder")
+            said.append((got.status_code, json.dumps({**told, "now": None}).replace(above, "KEY"), round(clock.monotonic() - began, 6)))
+    assert said[0] == said[1]
+    assert [at for *_, at in said] == [KEYED_SECONDS, KEYED_SECONDS, 0]
+
+
 async def test_whoever_is_shown_one_of_the_two_is_counted_that_one(monkeypatch: pytest.MonkeyPatch) -> None:
     with web(monkeypatch):
         service = Service(served.Store(RECORDS))

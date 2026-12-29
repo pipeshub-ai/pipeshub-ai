@@ -377,7 +377,7 @@ async def test_a_page_mark_that_cannot_be_made_or_read_is_an_outage(monkeypatch:
         began = clock.monotonic()
         got = await service.post("evaluate", _body(TABLE, pageMarks=[{"tile": "t1", "mark": mark}] if marks == "opening" else []))
         assert (got.status_code, got.json()["details"]["reasonCode"]) == (503, "unavailable")
-        assert (clock.monotonic() - began, leases.places("answers")) == (ANSWER_SECONDS if how == "hangs" else 0, 0)
+        assert (round(clock.monotonic() - began, 6), leases.places("answers")) == (ANSWER_SECONDS if how == "hangs" else 0, 0)
 
 
 async def test_names_that_cannot_be_read_are_an_outage_and_not_hidden(monkeypatch: pytest.MonkeyPatch) -> None:

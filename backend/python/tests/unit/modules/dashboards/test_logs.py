@@ -189,5 +189,5 @@ async def test_the_lines_of_a_query_without_a_key_say_what_it_took(monkeypatch: 
     said = {message.split(" ID ")[0]: (at, fields) for at, name, _, message, fields in lines if "policy" not in name}
     assert set(said) == {"record query", "db.query.slow", "dashboards.evaluated", "http.request.end"}
     assert {at for at, _ in said.values()} == {1.2}
-    assert said["dashboards.evaluated"][1]["duration_ms"] == 1200
+    assert said["dashboards.evaluated"][1]["duration_ms"] == pytest.approx(1200, abs=1)
     assert "duration_ms" in said["http.request.end"][1]

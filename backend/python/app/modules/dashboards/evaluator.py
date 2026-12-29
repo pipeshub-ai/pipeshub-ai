@@ -600,11 +600,11 @@ def _found_something(outcomes: Iterable[RunOutcome]) -> bool:
 
 def _names_both(viewer: Viewer, query: Mapping[str, Any], names: Names) -> bool:
     """Whether ``query`` names an app and a container inside one, and the viewer is shown both. One question to the record
-    query asks for either."""
+    query asks for either, whatever else the query names and whether anything could match it."""
     if viewer.context is None:
         return False
-    where = without_places(query["where"], lambda key: names.of.get(key) is not None)
-    return where is not None and named_apps({"where": where}, viewer.context.app_ids)[1]
+    shown = [key.id for key in query_keys(query) if key.kind == "container" and names.of.get(key) is not None]
+    return named_apps({"where": [{"container": {"ids": shown}}]}, viewer.context.app_ids)[1]
 
 
 def _refused_draft(definition: Definition, query: str) -> DefinitionRefused:
