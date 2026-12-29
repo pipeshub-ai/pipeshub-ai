@@ -35,6 +35,16 @@ async def test_a_custom_source_counts_every_status_in_the_one_query() -> None:
     assert sorted(provider.count_connector_records_by_status.await_args.args[1]) == sorted(s.value for s in ProgressStatus)
 
 
+async def test_a_custom_source_says_when_its_indexing_is_paused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Asked for this source, and only a sign beside the counts: what waits is counted as before."""
+    held = AsyncMock(return_value=True)
+    monkeypatch.setattr(progress_view, "work_held", held)
+    view = await progress_view.build_progress_view(_provider("Custom Source", _COUNTS), "org", "cs")
+    assert view["indexing"]["onHold"] is True
+    assert view["indexing"]["waiting"] == view["recordCounts"]["indexing"] == 3
+    held.assert_awaited_once_with("org", "cs", models=True)
+
+
 async def test_another_connector_s_answer_is_unchanged() -> None:
     provider = _provider("Confluence", _COUNTS)
     view = await progress_view.build_progress_view(provider, "org", "wiki")
@@ -43,7 +53,7 @@ async def test_another_connector_s_answer_is_unchanged() -> None:
         "lastError": None, "awaitingFirstSync": False, "readyAt": None,
         "indexing": {
             "waiting": 3, "inProgress": 0, "failed": 3, "indexedRecently": 0, "perMinute": 0.0, "etaSeconds": None,
-            "waitingInLine": True,
+            "waitingInLine": True, "onHold": False,
         },
         "hasSearchableContent": True,
     })

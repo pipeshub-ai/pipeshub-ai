@@ -5348,7 +5348,8 @@
           "left": "正在处理以供搜索 · 剩余 {{n, number}} 项",
           "leftWithEta": "正在处理以供搜索 · 剩余 {{n, number}} 项 · {{eta}}",
           "inLine": "{{n, number}} 项正在等待处理以供搜索。目前没有项目正在索引。",
-          "inLineHelp": "索引任务由多个连接器共享，因此这些项目可能正在等待其他任务完成。"
+          "inLineHelp": "索引任务由多个连接器共享，因此这些项目可能正在等待其他任务完成。",
+          "onHold": "{{n, number}} 项正在等待。索引目前已暂停，稍后会自动继续。"
         },
         "eta": {
           "underMinute": "不到一分钟",
@@ -5402,7 +5403,8 @@
           "notIndexed": "未索引",
           "byType": "按类型",
           "showDetails": "显示详情",
-          "hideDetails": "隐藏详情"
+          "hideDetails": "隐藏详情",
+          "onHold": "等待中：索引已暂停"
         },
         "actions": {
           "syncNow": "立即同步",

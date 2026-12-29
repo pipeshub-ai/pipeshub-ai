@@ -93,6 +93,16 @@ from app.api.middlewares.request_log import (
 from app.api.middlewares.token_policy import has_service_scope
 from app.api.record_parents import hide_record_parents_from_reader
 from app.api.request_body import read_json_object, text_field
+from app.api.scope_family import (
+    KB,
+    READ,
+    REINDEX,
+    app_family,
+    ids_outside_family,
+    origins_for_family,
+    refuse_node_outside_family,
+    refuse_uncovered_family,
+)
 from app.config import file_types
 from app.config.configuration_service import (
     NO_CHANGE,
@@ -2815,6 +2825,7 @@ async def _authorize_record_read(
             )
     await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
     await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
+    await refuse_node_outside_family(user, graph_provider, record_id, READ)
     _refuse_artifact_not_served(record)
     return record, version, org_id, user_id
 
@@ -3256,6 +3267,10 @@ RECORD_FIELDS_ANSWERED_AS_NULL = (
 )
 
 
+#: A record's details are read with either scope of its family: a collection's writer reads what it changes.
+_RECORD_DETAILS_SCOPES = {**READ, KB: (OAuthScopes.KB_READ.value, OAuthScopes.KB_WRITE.value)}
+
+
 # Node's record update (kb:write) reads the record here first.
 @router.get("/api/v1/records/{record_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ, OAuthScopes.KB_WRITE))])
 async def get_record_by_id(
@@ -3292,6 +3307,7 @@ async def get_record_by_id(
         )
         # A connected app's limit holds for a published record too: it names what the app may see.
         await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
+        await refuse_node_outside_family(request.state.user, graph_provider, record_id, _RECORD_DETAILS_SCOPES)
         if x_record_content_open == "1":
             await _refuse_connector_state_for_open(graph_provider, doc, org_id)
         if doc:
@@ -3365,6 +3381,7 @@ async def get_record_content(
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId")
         )
         await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
+        await refuse_node_outside_family(request.state.user, graph_provider, record_id, READ)
     except HTTPException:
         raise
     except PermissionVerificationUnavailableError as e:  # the access check could not be made: the record routes' 503
@@ -3587,6 +3604,9 @@ async def knowledge_graph_navigate(
             app_names={c.id: c.name for c in catalog.connectors},
             cursor=cursor,
             thread_within=inside_connection,
+            # The root lists collections and connectors together: a token whose scopes name one family is listed,
+            # paged and counted from that family's apps alone. Below the root every row is of the node's family.
+            origins=origins_for_family(request.state.user, READ) if node_id is None else None,
         )
     except (SecretUnavailable, HTTPException):  # HTTPException: ``inside_connection`` could not be answered
         raise
@@ -3603,10 +3623,14 @@ async def knowledge_graph_navigate(
             detail="Failed to navigate knowledge graph",
         ) from e
 
-    outside = await ids_outside_connection(
-        request, graph_provider, org_id, user_id,
-        [row.id for row in [*view.rows, *view.related, *view.breadcrumbs]],
-    )
+    if node_id and view.current is not None:
+        # Asked only of a node the caller could open: one they cannot answers as missing, whatever its family.
+        await refuse_node_outside_family(request.state.user, graph_provider, node_id, READ)
+    shown = [row.id for row in [*view.rows, *view.related, *view.breadcrumbs]]
+    outside = await ids_outside_connection(request, graph_provider, org_id, user_id, shown)
+    # The root lists collections and connectors together, and a record links to others of either: each row is shown only
+    # to a token whose scopes name its family.
+    outside |= await ids_outside_family(request.state.user, graph_provider, shown, READ)
     if outside:
         view.rows = [row for row in view.rows if row.id not in outside]
         view.related = [row for row in view.related if row.id not in outside]
@@ -3669,6 +3693,9 @@ async def _named_root_view(
         if (not node_types or node.node_type in node_types)
         and _in_range(node.created_at, created_at) and _in_range(node.updated_at, updated_at)
     ]
+    # Before paging, so the page, its total and has_next count only what a token of one family may see.
+    hidden = await ids_outside_family(request.state.user, graph_provider, [row.id for row in rows], READ)
+    rows = [row for row in rows if row.id not in hidden]
     start = (page - 1) * limit
     return NavigationView(
         current=None, breadcrumbs=[], rows=rows[start:start + limit], related=[],
@@ -3757,9 +3784,9 @@ async def knowledge_graph_lookup(
             detail="Failed to resolve identifiers",
         ) from e
 
-    outside = await ids_outside_connection(
-        request, graph_provider, org_id, user_id, [match.id for match in result.matches],
-    )
+    matched = [match.id for match in result.matches]
+    outside = await ids_outside_connection(request, graph_provider, org_id, user_id, matched)
+    outside |= await ids_outside_family(request.state.user, graph_provider, matched, READ)
     if outside:
         # Answers like a record the user cannot see: not-found and no-access stay alike.
         hidden = [match for match in result.matches if match.id in outside]
@@ -4194,6 +4221,7 @@ async def reindex_single_record(
         if result["success"]:
             # Only after the provider's access and disabled checks, so a caller
             # without access cannot learn from a 409 that the record exists.
+            await refuse_node_outside_family(request.state.user, graph_provider, record_id, REINDEX)
             await require_connector_not_locked_for_record(record_id, graph_provider)
             await edition_services.admit_reindex(request, record_id=record_id, depth=depth)
 
@@ -4295,6 +4323,7 @@ async def get_connector_stats_endpoint(
         await authorize_connector_stats(
             request, graph_provider, connector_registry, connector_id, org_id
         )
+        await refuse_node_outside_family(request.state.user, graph_provider, connector_id, READ)
 
         result = await connector_stats(graph_provider, org_id, connector_id, request.state.user.get("userId"))
         if result["success"]:
@@ -4321,6 +4350,7 @@ async def get_connector_progress_endpoint(
         await authorize_connector_stats(
             request, graph_provider, request.app.state.connector_registry, connector_id, org_id
         )
+        await refuse_node_outside_family(request.state.user, graph_provider, connector_id, READ)
         view = await build_progress_view(graph_provider, org_id, connector_id, detail=detail)
         if view is None:
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=f"Connector {connector_id} not found")
@@ -4375,6 +4405,7 @@ async def reindex_record_group(
             status_code, detail = provider_failure(result, "reindex these files")
             raise HTTPException(status_code=status_code, detail=detail)
 
+        await refuse_node_outside_family(request.state.user, graph_provider, record_group_id, REINDEX)
         await require_connector_not_locked_for_record_group(record_group_id, graph_provider)
 
         # Publish reindex event (router is responsible for event publishing)
@@ -4685,6 +4716,7 @@ async def reindex_connector(
                 status_code=409,
                 detail=f"The connector '{instance.get('name', connector_id)}' is currently disabled. Enable it and try again.",
             )
+        refuse_uncovered_family(request.state.user, app_family(instance), REINDEX)
 
         await edition_services.admit_reindex(request, connector_id=connector_id)
 

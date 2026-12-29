@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { stubHoldStore } from '../../../helpers/hold-store-stubs';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { setOAuthAppRepository } from '../../../../src/libs/repositories/oauth-app';
 import express from 'express';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
@@ -571,8 +572,12 @@ describe('User routes: who may do what', () => {
       }) as unknown as typeof UserActivities.create);
       // A person who is back has their projects' files checked: these people have no project.
       setProjectRepository({ list: async () => ({ rows: [], total: 0 }) } as never);
+      setOAuthAppRepository({ listClientCredentialsAppsCreatedBy: async () => [] } as never);
     });
-    afterEach(() => setProjectRepository());
+    afterEach(() => {
+      setProjectRepository();
+      setOAuthAppRepository();
+    });
 
     it('DEACT-7: only an admin of the same org may, never on themselves, another admin or a deleted account', async () => {
       const member = await call('PUT', `/${ids.otherMemberA}/deactivate`, sessionFor(ids.memberA));

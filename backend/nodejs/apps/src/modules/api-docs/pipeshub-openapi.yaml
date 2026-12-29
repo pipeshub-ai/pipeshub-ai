@@ -103,6 +103,7 @@ tags:
       - **Members** see and manage only OAuth apps **they created** (`createdBy`). Other members' apps are hidden (not listed; individual operations return not found).
       - **Org admins** see every OAuth app of their organization (internal and dynamically registered clients excepted), with its creator, and may view, suspend, activate or delete any of them and list or revoke its tokens. An admin may also choose the service account an app's tokens act as (`token-identity`). Changing the app itself (`PUT /oauth-clients/{appId}`, `regenerate-secret`) stays with its creator; an admin gets `404` on someone else's app there, as a member does.
       - **Deleting a user** hands the apps they created to the admin who deleted them, so other people's connections keep working. An app whose own `client_credentials` tokens act as that user (no service account named) is deleted instead, with its tokens.
+      - **Removing or deactivating a user** also replaces the client secret of every app they created that allows `client_credentials`, one bound to a service account included, and revokes its tokens. Whoever manages the app afterwards regenerates the secret to use it again.
 
       **Session only**
       - Every `/oauth-clients/*` route requires the user's interactive session JWT. OAuth access tokens and personal access tokens (`phpat_...`) are rejected with `403`, so a token issued to a client can never register, reconfigure, or revoke clients on its own.
@@ -13353,6 +13354,7 @@ components:
                     records finished in the window or they span less than a minute. It reads long when
                     much of the backlog is set aside before the pipeline
                 waitingInLine: { type: boolean, description: Work is queued but none of it is moving yet }
+                onHold: { type: boolean, description: Indexing is paused for this connector; its records wait until that ends }
             recordCounts:
               type: object
               description: >-
@@ -42145,6 +42147,8 @@ paths:
 
         When modifying `allowedScopes`, the new set must remain a subset of the caller's role-aware scope list (same rule as `GET /oauth-clients/scopes`). The Zod refine on `updateAppSchema` only looks at the body: it refuses `allowedGrantTypes` containing `authorization_code` together with an empty `redirectUris` (`400 VALIDATION_ERROR`), but sending `authorization_code` without `redirectUris` is accepted even when the stored app has no redirect URI.
 
+        **An app acting as a service account** (it allows `client_credentials` and names one): adding a scope, grant type or redirect URI, or widening the knowledge limit, requires an organisation administrator (`403` otherwise). Renaming, describing and removing stay open to its creator.
+
         This endpoint never rotates the client secret — use `POST /oauth-clients/{appId}/regenerate-secret` for that.
       operationId: updateOAuthApp
       x-pipeshub-sdk: true
@@ -42207,7 +42211,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator, or the app allows `client_credentials` after the update and the update sets a new or different `knowledgeLimit` or adds the grant to an app and keeps a limit on it (`An application that uses client_credentials cannot be given a knowledge limit. ...`; an app that already had the grant keeps its limit unchanged and may remove it with `null`; an update that adds the grant may also remove the limit with `null`). An app the caller did not create is 404, not 403, for an org admin too.
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator, or it widens an app acting as a service account and the caller is not an administrator, or the app allows `client_credentials` after the update and the update sets a new or different `knowledgeLimit` or adds the grant to an app and keeps a limit on it (`An application that uses client_credentials cannot be given a knowledge limit. ...`; an app that already had the grant keeps its limit unchanged and may remove it with `null`; an update that adds the grant may also remove the limit with `null`). An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
@@ -42325,6 +42329,8 @@ paths:
         Every access and refresh token already issued to the app is revoked in the same call, so tokens obtained with the old secret stop working at once; integrations must obtain new tokens with the new secret. There is no need to call `POST /oauth-clients/{appId}/revoke-all-tokens` as well. If the tokens cannot be revoked, the call fails with `500` and returns no secret. The old secret stays invalid and the app accepts no secret until you regenerate it again, which also retries the revocation.
 
         Creator-only, for org admins too: an admin can view, suspend, activate or delete another person's app, but changing it could redirect the codes of everyone who consents to it or mint tokens that act as its creator. An admin gets `404`, as a member does.
+
+        On an app acting as a service account (it allows `client_credentials` and names one), the creator must also be an organisation administrator (`403` otherwise).
       operationId: regenerateOAuthAppSecret
       x-pipeshub-sdk: true
       security:
@@ -42360,7 +42366,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. An app the caller did not create is 404, not 403, for an org admin too.
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the app acts as a service account and the caller is not an organisation administrator. An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
@@ -110458,13 +110464,14 @@ paths:
         finds why it started in `/pipeshub/inputs/trigger.json` (TR-03). Labs
         `ENABLE_SCHEDULED_RUNS` must be on.
 
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
+
         The language its runs answer in (G-52) comes from this request's `Accept-Language`:
         the schedule pins the caller's locale, and every firing carries it. Without the header
         (or with `*`) the schedule pins none, and each run answers in the language its prompt
         is written in. There is no organization default language.
       security:
         - bearerAuth: []
-        - oauth2: [agent:execute]
       parameters:
         - name: Accept-Language
           in: header
@@ -110495,7 +110502,7 @@ paths:
                   webhookSecret: { type: string, description: "`auth: signature`: the key a caller signs with (`X-PipesHub-Signature`); shown only now" }
         '400': { description: "Malformed body; `HTTP_AGENT_HARNESS_SCHEDULE_INVALID` naming the field (a cron that does not parse, fires more often than every 5 minutes or never; a one-time `at` without its offset, less than 60 seconds or more than 366 days ahead; an unknown time zone; a notice channel the org does not allow); `HTTP_AGENT_HARNESS_SCHEDULE_BUDGET_EXCEEDS_CEILING` (a budget per run above 5 USD, or above a further ceiling the deployment holds its runs to, which the message names)" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: a service account, or a connector trigger by a non-admin; or the token lacks agent:execute" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: a service account, or a connector trigger by a non-admin; `HTTP_FORBIDDEN`: an OAuth access token or a personal access token rather than an interactive user session" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`: the org's Labs flag is off" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_LIMIT`: 50 per user or 500 per org. A schedule is made whether or not the org's agent harness is on (ADR-SCH-02): its firings run on the harness where it is on and as classic chat turns where it is off" }
         '503': { description: "Scheduled runs are not configured on this deployment; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_STORE_UNAVAILABLE`: the install's MongoDB runs without a replica set (`REPLICA_SET_AVAILABLE=false`), which scheduling needs (ADR-SCH-02); the person is told to ask their administrator" }
@@ -110633,9 +110640,10 @@ paths:
         time of a recurring schedule counts from its next slot (a paused one keeps none until
         resumed); a new ask or notice applies from the next firing, a firing already claimed runs
         as it was. `revision` is the one the caller read.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       security:
         - bearerAuth: []
-        - oauth2: [agent:execute]
       parameters:
         - { name: scheduleId, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -110679,7 +110687,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentSchedule' }
         '400': { description: "Malformed body; `HTTP_AGENT_HARNESS_SCHEDULE_INVALID` naming the field, or nothing to change, or a time for an event schedule" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner, a service account, or a `fromConversation` that is not the caller's; `HTTP_FORBIDDEN`: a token with no person behind it (an app's client_credentials token, a service account's own token)" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner, a service account, or a `fromConversation` that is not the caller's; `HTTP_FORBIDDEN`: an OAuth access token or a personal access token rather than an interactive user session" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`: another change came first; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
@@ -110837,9 +110845,10 @@ paths:
         published version (newer, or older to roll it back), or to `latest` to follow every
         publish. The version is checked against what the user may run now. Only the schedule's
         own user, since its runs act as them.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       security:
         - bearerAuth: []
-        - oauth2: [agent:execute]
       parameters:
         - { name: scheduleId, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -110860,7 +110869,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentSchedule' }
         '400': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_INVALID` (field `agentVersion`): no such version, the user cannot run it, or the schedule runs the assistant" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN` for anyone but the schedule's user, or the token lacks agent:execute" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN` for anyone but the schedule's user; `HTTP_FORBIDDEN`: an OAuth access token or a personal access token rather than an interactive user session" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`: a one-time schedule that already ran or whose time passed (its slot was skipped)" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
@@ -110873,9 +110882,10 @@ paths:
         Fires the schedule once now, as its user, also while paused. Only the schedule's own
         user: nobody runs a schedule as someone else. Idempotent by the
         `Idempotency-Key` header: the same key answers the same firing and run.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       security:
         - bearerAuth: []
-        - oauth2: [agent:execute]
       parameters:
         - { name: scheduleId, in: path, required: true, schema: { type: string } }
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string, maxLength: 128 } }
@@ -110887,7 +110897,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentScheduleFiring' }
         '400': { description: Missing or malformed Idempotency-Key }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN` for anyone but the schedule's user, or the token lacks agent:execute" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN` for anyone but the schedule's user; `HTTP_FORBIDDEN`: an OAuth access token or a personal access token rather than an interactive user session" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`: a one-time schedule that already ran or whose time passed (its slot was skipped)" }
         '503': { description: "`HTTP_AGENT_HARNESS_SCHEDULED_RUNS_STORE_UNAVAILABLE`: the install's MongoDB runs without a replica set, which scheduling needs (ADR-SCH-02)" }

@@ -216,6 +216,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       findByClientId: async () => tokenApp,
       listClientIdsActingAs: async () => [],
       detachIngestClients: async () => undefined,
+      listClientCredentialsAppsCreatedBy: async () => [],
     }));
 
     const config: Row = { jwtSecret: JWT_SECRET, scopedJwtSecret: SCOPED_SECRET, connectorBackend: backend.url, cmBackend: backend.url, frontendUrl: 'http://app.n4c.test', maxOAuthClientRequestsPerMinute: 10000 };

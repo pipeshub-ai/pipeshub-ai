@@ -245,13 +245,15 @@ def catalog_size(manager: Any) -> int:  # noqa: ANN401
 
 def register_skill_tools(
     tool_registry: "ToolRegistry", manager: SkillManager, *, run_skill_files: MutableMapping[str, bytes] | None = None,
-    code_execution: bool = True,
+    code_execution: bool = True, writable: bool = True,
 ) -> None:
     """Registers the 5 skill tools under two groups — `"skills"` (read-only,
     pinned by `factory.py`) and `"skill_authoring"` (the `skill_manage` write
     surface, fetched on demand). Swallows a name/path collision (should never
     happen — none of PipesHub's own tools use these names) rather than failing
-    request construction over an optional feature."""
+    request construction over an optional feature.
+
+    ``writable=False`` leaves `skill_manage` and its group out (`AgentContext.can_write_skills`)."""
     try:
         tool_registry.register_tool(SkillsListTool(manager))
         # `run_skill_files`: the run's map of loaded skill files, which each `run_code` call stages into its sandbox.
@@ -264,13 +266,16 @@ def register_skill_tools(
         ))
         tool_registry.register_tool(LoadSkillResourceTool(manager, code_execution=code_execution, owns=owns))
         tool_registry.register_tool(SkillSearchTool(manager))
-        tool_registry.register_tool(SkillManageTool(manager))
+        if writable:
+            tool_registry.register_tool(SkillManageTool(manager))
     except (DuplicateToolNameError, DuplicateToolPathError):
         logger.exception("skills_wiring: skill tool name/path collision — skills tools not registered")
         return
     tool_registry.register_toolset(
         "skills", "Search and load skills from the skill library.", list(_SKILL_READ_TOOL_NAMES),
     )
+    if not writable:
+        return
     tool_registry.register_toolset(
         "skill_authoring", "Create, edit, or delete a skill in the skill library.",
         list(_SKILL_WRITE_TOOL_NAMES),
@@ -300,7 +305,7 @@ def may_learn_from(context: "AgentContext") -> "Callable[[], bool]":
     when it ends. `SkillLearning` records outcomes either way. Both loops' learning asks it."""
     from app.modules.agents.chat_extension import get_chat_extension
 
-    return lambda: get_chat_extension().may_learn_skills(context)
+    return lambda: context.can_write_skills and get_chat_extension().may_learn_skills(context)
 
 
 def register_skill_learning(

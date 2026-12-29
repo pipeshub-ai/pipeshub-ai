@@ -193,6 +193,9 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
           ? null
           : oid(opts.overTokenIdentityUserId);
     }
+    if (opts?.overClientSecretEncrypted !== undefined) {
+      over.clientSecretEncrypted = { $eq: opts.overClientSecretEncrypted };
+    }
     if (Object.keys(over).length > 0) {
       app.$where = over;
     }
@@ -407,6 +410,20 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
       .lean()
       .exec();
     return apps.map((a) => a.clientId);
+  }
+
+  async listClientCredentialsAppsCreatedBy(
+    orgId: string,
+    userId: string,
+  ): Promise<Array<{ _id: string; clientId: string }>> {
+    const apps = await OAuthApp.find({
+      ...ownedFilter(orgId, userId),
+      allowedGrantTypes: OAuthGrantType.CLIENT_CREDENTIALS,
+    })
+      .select('clientId')
+      .lean()
+      .exec();
+    return apps.map((a) => ({ _id: String(a._id), clientId: a.clientId }));
   }
 
   async softDeleteActingAsCreator(

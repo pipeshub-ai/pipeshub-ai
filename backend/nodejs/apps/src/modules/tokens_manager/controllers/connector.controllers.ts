@@ -48,6 +48,11 @@ import { rewriteGuidance } from '../../mcp/entity.tools';
 import { auditSettingsChange } from '../../configuration_manager/utils/config-audit';
 import { noteCustomSource } from '../../user_management/services/older-changes.service';
 import { currentOrgContext } from '../../../libs/context/orgContext';
+import { requireScopesOfFamily } from '../../../libs/middlewares/require-scopes.middleware';
+import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
+
+/** A collection's connector instance type, as the connector service names it. */
+const KB_CONNECTOR_TYPE = 'KB';
 
 const logger = Logger.getInstance({
   service: 'Connector Controller',
@@ -2462,6 +2467,10 @@ export const resyncConnectorRecords =
           'Only the person who created this connector can sync it',
         );
       }
+      requireScopesOfFamily(req, instance.type === KB_CONNECTOR_TYPE, {
+        collection: [OAuthScopeNames.KB_WRITE],
+        connector: [OAuthScopeNames.CONNECTOR_WRITE],
+      });
       // Lock first: "already running" must win over "desktop offline".
       assertConnectorNotLocked(instance);
       const refusal = localFsSyncRefusal(orgId, instance, {

@@ -5460,7 +5460,8 @@
           "left": "Indicizzazione in corso · {{n, number}} rimanenti",
           "leftWithEta": "Indicizzazione in corso · {{n, number}} rimanenti · {{eta}}",
           "inLine": "{{n, number}} in attesa di essere resi ricercabili. Al momento nessuno è in fase di indicizzazione.",
-          "inLineHelp": "L'indicizzazione è condivisa con altri connettori, quindi questi elementi potrebbero essere in attesa che termini altro lavoro."
+          "inLineHelp": "L'indicizzazione è condivisa con altri connettori, quindi questi elementi potrebbero essere in attesa che termini altro lavoro.",
+          "onHold": "{{n, number}} in attesa. L’indicizzazione è in pausa e riprenderà da sola più tardi."
         },
         "eta": {
           "underMinute": "meno di un minuto",
@@ -5514,7 +5515,8 @@
           "notIndexed": "Non indicizzati",
           "byType": "Per tipo",
           "showDetails": "Mostra dettagli",
-          "hideDetails": "Nascondi dettagli"
+          "hideDetails": "Nascondi dettagli",
+          "onHold": "In attesa: indicizzazione in pausa"
         },
         "actions": {
           "syncNow": "Sincronizza ora",

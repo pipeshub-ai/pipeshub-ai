@@ -23,6 +23,7 @@ for any connector.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -30,10 +31,14 @@ from app.config.constants.arangodb import AppStatus, CollectionNames, ProgressSt
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_progress import parse_json_field, parse_run_history
 from app.connectors.sources.custom_source.model import is_custom_source
+from app.services.messaging.work_hold import work_held
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+logger = logging.getLogger(__name__)
 
 # No record written, checkpoint saved or phase entered for this long, and not
 # waiting on a rate limit: the run is shown as making no progress.
@@ -56,6 +61,8 @@ _UNSETTLED = (*_WAITING, ProgressStatus.IN_PROGRESS.value, ProgressStatus.FAILED
 _EVERY_STATUS = tuple(status.value for status in ProgressStatus)
 _SYNCING = (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value)
 
+# How long the progress answer waits to hear whether indexing is on hold.
+_ON_HOLD_TIMEOUT_S = 1.5
 _CACHE_TTL_S = 10.0
 _CACHE_MAX = 2000
 _cache: dict[tuple[str, str], tuple[float, Any]] = {}
@@ -152,6 +159,18 @@ def _indexing_summary(
     }
 
 
+async def _on_hold(org_id: str, connector_id: str) -> bool:
+    """A plug-in that cannot say, or does not in time, leaves the rest of the progress answer standing."""
+    try:
+        return await asyncio.wait_for(work_held(org_id, connector_id, models=True), _ON_HOLD_TIMEOUT_S)
+    except Exception as exc:
+        log_failure(
+            logger, "Could not ask whether indexing is on hold", exc,
+            level=logging.WARNING, include_error_text=False, connector_id=connector_id,
+        )
+        return False
+
+
 async def build_progress_view(
     graph_provider: IGraphDBProvider,
     org_id: str,
@@ -188,7 +207,8 @@ async def build_progress_view(
         "lastError": parse_json_field(doc.get(ConnectorStateKeys.LAST_SYNC_ERROR)),
         "awaitingFirstSync": bool(doc.get(ConnectorStateKeys.AWAITING_FIRST_SYNC)),
         "readyAt": doc.get(ConnectorStateKeys.READY_AT),
-        "indexing": indexing,
+        # Not cached with the counts: whoever lifts a hold looks here at once.
+        "indexing": {**indexing, "onHold": await _on_hold(org_id, connector_id)},
         # Only asked when there is no history: on an upgraded install, content synced
         # before history was kept must not read as "not synced yet".
         "hasSearchableContent": True if runs else await _cached(
