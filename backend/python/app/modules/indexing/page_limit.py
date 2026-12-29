@@ -1,8 +1,8 @@
 """The PDF page limit: a PDF over ``MAX_INDEXED_PDF_PAGES`` pages is not indexed.
 
-The rule never deletes an index on uncertainty. A record that already has a searchable index and whose content is not
-proven changed keeps it, with a note; a new file, changed content, or a record with nothing searchable is refused and
-un-indexed.
+A record that already has a searchable index keeps it, with a note, unless something shows that the file changed
+(``_index_is_of_these_bytes``); a new file, changed content, or a record with nothing searchable is refused and
+un-indexed. A store that cannot answer deletes nothing.
 
 ``check_page_limit`` decides in ``EventProcessor`` from a page count taken before dedup, resume and the IN_PROGRESS write.
 When no count could be taken, a record with an index to keep is decided from the whole-file inspection before anything is
@@ -20,11 +20,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app import platform_events
-from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.config.constants.arangodb import CollectionNames, Connectors, ProgressStatus
 from app.exceptions.indexing_exceptions import PasswordProtectedError
 from app.modules.parsers.pdf.page_count import Unavailable, Unreadable
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
+    holds_replaced_text,
     is_searchable_record,
 )
 from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
@@ -131,8 +132,8 @@ def content_state(snapshot: Mapping[str, Any], content_rev: str | None, md5: str
 
     ``indexedMd5`` (the md5 of the bytes last fully indexed) decides when the record has it. Without it (a record indexed
     before the field existed) only an md5 mismatch proves a change, and a ``contentRev`` mismatch alone proves nothing,
-    because a blob re-embed writes a revision of the same shape as a byte revision. Such a record keeps its index, even if
-    its source changed since, until its first index after the upgrade writes the field.
+    because a blob re-embed writes a revision of the same shape as a byte revision. An equal ``md5Checksum`` can be the one
+    a sync saved for the new file, so ``unchanged`` is no proof there: the stored copy is asked (``_index_is_of_these_bytes``).
     """
     # The md5 of the bytes last fully indexed. A sync overwrites md5Checksum with the source's value of the new file
     # before the event, so only this field says what the index holds. Absent on a record indexed before it existed.
@@ -148,12 +149,44 @@ def content_state(snapshot: Mapping[str, Any], content_rev: str | None, md5: str
     return "uncertain"
 
 
+async def _index_is_of_these_bytes(doc: LongDocument) -> bool:
+    """Whether what the record's readers would keep may be of the bytes in hand. The checksum the stored copy names decides. For a
+    copy that names none, the record's last run read the same bytes, or the source's revision says whether the content changed.
+    A pushed item's revision is of its content, so there it alone decides.
+    With none of them nothing shows a change, and the index stays: a file over the limit could not be indexed again. A store
+    that cannot answer raises: the event is retried."""
+    vrid, indexed = doc.snapshot.get("virtualRecordId"), normalise_md5(doc.snapshot.get("indexedMd5"))
+    if indexed or not vrid:
+        return True
+    shown = await doc.host.stored_copy_is_of(doc.org_id, vrid, doc.md5)
+    if shown is not None:
+        return shown
+    # Imported here: that module loads the indexing extension, which may import this one.
+    from app.modules.indexing.connector_off_events import (
+        INDEXED_REVISION_FIELD,
+        REVISION_TRACKS_CONTENT,
+    )
+
+    revision, last = doc.snapshot.get("externalRevisionId"), doc.snapshot.get(INDEXED_REVISION_FIELD)
+    if doc.snapshot.get("connectorName") == Connectors.CUSTOM_SOURCE.value:
+        return bool(revision) and revision == last
+    if doc.content_rev and doc.snapshot.get("contentRev") == doc.content_rev:
+        return True
+    if doc.snapshot.get("connectorName") in REVISION_TRACKS_CONTENT and revision and last:
+        return revision == last
+    return True
+
+
 async def _keep_eligible(doc: LongDocument) -> bool:
     snapshot = doc.snapshot
     if str(snapshot.get("contentRev") or "").startswith(REFUSED_REV_PREFIX):
         # A refusal that did not finish un-indexing: the record is refused, whatever else its fields say now.
         return False
-    if content_state(snapshot, doc.content_rev, doc.md5) == "changed":
+    if (
+        holds_replaced_text(snapshot)
+        or content_state(snapshot, doc.content_rev, doc.md5) == "changed"
+        or not await _index_is_of_these_bytes(doc)
+    ):
         return False
     if is_searchable_record(snapshot):
         return True

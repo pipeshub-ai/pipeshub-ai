@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { stubHoldStore } from '../../../helpers/hold-store-stubs';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
@@ -74,6 +75,7 @@ describe('user-admin.service', () => {
   beforeEach(() => {
     // The model-stubbed cases below exercise the checks; the lease has its own tests.
     leaseHeld = true;
+    stubHoldStore();
     sinon.stub(MongoUserRepository.prototype, 'withAdminLease').callsFake((_orgId, fn) => fn({ confirm: async () => leaseHeld }));
   });
 

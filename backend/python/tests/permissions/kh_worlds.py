@@ -7,14 +7,12 @@ is neither listed nor counted. Written in the same shape as the golden worlds; i
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from dataclasses import replace
 
 import yaml
 
+from .model import Gate, Grant, Node, Parent, World
 from .scenario import load_all, world_from_data
-
-if TYPE_CHECKING:
-    from .model import World
 
 # more cross-connector shapes: BELONGS_TO the app, hierarchy-only, a KB, an app-level connector, a shared record group name
 CROSS2 = world_from_data(yaml.safe_load("""
@@ -1041,7 +1039,29 @@ grants: [[u, d], [u, e], [u, s]]
 gates: [[u, A]]
 """))
 
-KH_WORLDS = [LEVELS, CROSS2, ARROW, WALK, HELD, CHAIN, DECL_STRICT, DECL_SEEDED, DECL_BELOW, DECL_MEMBER, STUB, STUBHELD, DEEP, MIXED, CUT, OPENCUT, OPENKEPT,
+def with_closed_doors(world: World) -> World:
+    """The world of a custom source with a twin beside each person, `<id>-closed`: the same grants, groups and connectors, and the door of the
+    source closed. Every person and twin also reads a record of an ordinary connector, which the door must not touch."""
+    twin = {u: f"{u}-closed" for u in world.users()}
+    everybody = [i for u in twin for i in (u, twin[u])]
+    return replace(
+        world,
+        principals=tuple(t for p in world.principals for t in ((p, replace(p, id=twin[p.id], door=False)) if p.id in twin else (p,))),
+        nodes=(*world.nodes, Node("elsewhere", "app", app_type="DRIVE"),
+               Node("elsewhere-folder", "group", connector="elsewhere", rule="OPEN", parents=(Parent("elsewhere"),), belongs=("elsewhere",)),
+               Node("elsewhere-file", "record", connector="elsewhere", rule="OPEN", parents=(Parent("elsewhere-folder"),),
+                    belongs=("elsewhere-folder",), inherits=("elsewhere-folder",))),
+        grants=(*world.grants, *(replace(g, grantee=twin[g.grantee]) for g in world.grants if g.grantee in twin),
+                *(Grant(i, "elsewhere-folder") for i in everybody)),
+        memberships=(*world.memberships, *(replace(m, member=twin[m.member]) for m in world.memberships if m.member in twin)),
+        gates=(*world.gates, *(replace(g, who=twin[g.who]) for g in world.gates if g.who in twin), *(Gate(i, "elsewhere") for i in everybody)),
+    )
+
+
+# Every scenario of a custom source, each person beside one with the same grants whose door is closed.
+DOOR_WORLDS = [with_closed_doors(w) for w in dict.fromkeys(s.final_world() for s in load_all() if "custom-source" in s.tags)]
+
+KH_WORLDS = [LEVELS, *DOOR_WORLDS, CROSS2, ARROW, WALK, HELD, CHAIN, DECL_STRICT, DECL_SEEDED, DECL_BELOW, DECL_MEMBER, STUB, STUBHELD, DEEP, MIXED, CUT, OPENCUT, OPENKEPT,
              RESTRICTEDMEMBER, CHAINLINK, FILEDSTUB, OPENSTUB, APPCHAIN, DECLSTUB, TWOWAY, SCOPEDTWO, FOLDERSTUB, XDECL,
              SECOND, APPMEMBER, XGRANT, OPENGROUP, DECLDEEP, CROSSREACH, XSTUB, SIDEKID, APPSIDE, STUBQ, OPENGRANT, OPENGRANTTEAM, SIDESEED,
              STUBSEED, NESTSTUB, CAPSTUB, WIDE, HIDESEED, FLATSIDE, REACHSTUB,

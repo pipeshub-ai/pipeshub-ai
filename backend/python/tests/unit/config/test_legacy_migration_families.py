@@ -164,6 +164,8 @@ KNOWN = {
         "gitlab_system_notes_requeue", "gitlab_system_notes_requeue_outbox/", "gitlab_system_notes_requeue_progress",
         # The saved filter rows' done flag (``done`` and a count): new with the registry in place too.
         "strict_filter_rows_v1",
+        # The note that custom sources came back from a restore: new with the registry in place too.
+        "custom_sources_restored_v1",
     )},
 }
 # String literals only (comments quote example keys in backticks).

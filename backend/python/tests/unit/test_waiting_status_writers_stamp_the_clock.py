@@ -20,15 +20,18 @@ CLOCK = "queuedAtTimestamp"
 # (file, function) -> why no clock is set in that dict. A dict with a ``**spread`` is judged by the spread's own name below.
 NOT_STAMPED = {
     ("services/messaging/kafka/handlers/record.py", "_note_outage_wait"): "a conditional note on a record that is already QUEUED: it sets queuedAtTimestamp beside the reason in the same write (the status is only the match condition)",
+    ("services/messaging/kafka/handlers/record.py", "_trigger_next_queued_duplicate"): "a filter of the search for the other waiting copies, not a write",
     ("connectors/sources/github_teams/git_sync.py", "_count_pending"): "a filter of a count of the waiting records, not a write",
     ("connectors/sources/gitlab/repos.py", "_note_owed_calls"): "a filter of a count of the waiting records, not a write",
     ("modules/transformers/sink_orchestrator.py", "sink_only_end_fields"): "a sink-only record's end state: it is never queued for indexing and the sweep does not walk it",
     ("services/chat_attachments/uploads.py", "attachment_record_doc"): "a chat attachment's record: an upload the sweep never republishes (not eligible), created in place",
     ("connectors/api/router.py", "_record_as_of"): "a reply that describes an earlier version of an artifact, not a write",
+    ("connectors/services/vector_store_rebuild.py", "_park_unsent"): "the expectation of a write that parks the record again (AUTO_INDEX_OFF), not a write of QUEUED",
     **waiting_status_writers_extra()[0],
 }
 # The dict writers that set the clock beside the status (or through the QUEUE kind), listed so a new one is seen by whoever adds it.
 STAMPED = {
+    ("connectors/services/vector_store_rebuild.py", "_claim_parked"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "_process_record_body"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "drop_indexed_copies"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "_reset_indexing_status_to_queued"),

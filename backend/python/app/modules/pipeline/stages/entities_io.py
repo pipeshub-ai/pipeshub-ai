@@ -15,6 +15,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import org_of
 from app.models.blocks import BlocksContainer
 from app.modules.artifacts.sidecars import ENTITIES, ArtifactSidecars
+from app.modules.indexing.derived_data import names_lost, text_of
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.domain.models import NamedEntityExtraction
 from app.modules.pipeline.leases import RecordLeases, RevisionSuperseded
@@ -85,6 +86,9 @@ class GraphEntitiesIO(RecordStageIO):
             job.virtual_record_id, CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value,
         ) or {}
         return mapping.get("storedRun") if mapping.get("storedRev") == job.rev else None
+
+    async def names_lost(self, job: StageJob) -> bool:
+        return await names_lost(self._graph, await self._current(job))
 
     async def enabled(self) -> bool:
         if self._enabled is None:
@@ -165,7 +169,10 @@ class GraphEntitiesIO(RecordStageIO):
         writer = NamedEntityGraphWriter(self._graph, self._sink.graphdb.graph_data_store, self._logger)
 
         async def write() -> None:
-            await writer.write_snapshot(job.org_id, record_id, snapshot)
+            await writer.write_snapshot(
+                job.org_id, record_id, snapshot,
+                text=text_of(document.get("connectorName"), document.get("externalRevisionId")),
+            )
             await self._sync_points(document)
 
         return await self._for_bound_record(job, record_id, write)

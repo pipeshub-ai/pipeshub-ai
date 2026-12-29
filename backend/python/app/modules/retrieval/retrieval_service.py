@@ -44,6 +44,7 @@ from app.config.constants.arangodb import (
     RecordTypes,
 )
 from app.config.constants.service import config_node_constants
+from app.connectors.sources.custom_source import watch
 from app.core import org_context
 from app.core.org_context import spawn_in_request
 from app.edition import EXTRA_REQUEST_FILTER_KEYS
@@ -2374,6 +2375,7 @@ class RetrievalService:
                             # scope: the page may miss what the user reads, and says so.
                             plan.degraded = True
                             plan.degraded_reasons.add("filter_too_large")
+                            watch.search_filter_refused()
                             degraded_notice.note("filter_too_large")
                     if replacement is None:
                         search_results, accessible_virtual_id_to_record_id = adjudicated
@@ -3069,6 +3071,7 @@ class RetrievalService:
             )
         except FilterTooLarge as exc:
             log_event(self.logger, "search.filter_too_large", level=logging.WARNING, store=exc.store, values=exc.count, cap=exc.cap)
+            watch.search_filter_refused()
             if not SEARCH_CONTAINER_FILTER:
                 return self._create_empty_response(RECORD_SCOPE_TOO_LARGE_MESSAGE, Status.RECORD_SCOPE_TOO_LARGE)
             return self._create_empty_response(FILTER_TOO_LARGE_MESSAGE, Status.INVALID_FILTER)

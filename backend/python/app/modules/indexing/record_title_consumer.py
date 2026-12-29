@@ -69,6 +69,7 @@ class TitleEvent:
     delete: bool
     timestamp: int
     attempt: int = 0  # how many times a failed write has put this event back on the topic
+    group: bool = False  # ``record_id`` is a record group's; only its removal is asked for this way
 
     @property
     def rank(self) -> tuple[int, bool]:
@@ -87,10 +88,14 @@ def parse_title_event(payload: object) -> TitleEvent | None:
         return None
     timestamp = payload.get("timestamp")
     attempt = payload.get("attempt")
+    group = payload.get("group") is True
+    if group and kind != DELETE:
+        return None
     return TitleEvent(
         org_id, record_id, kind == DELETE,
         timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else 0,
         attempt if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt > 0 else 0,
+        group,
     )
 
 
@@ -214,7 +219,7 @@ class RecordTitleWriter:
         return build_record_title_message(
             org_id=event.org_id, record_id=event.record_id, record_name=None, connector_id=None,
             record_group_id=None, event_type=DELETE if event.delete else UPSERT, timestamp=event.timestamp,
-            attempt=attempt,
+            attempt=attempt, group=event.group,
         )
 
     async def _flush_when_idle(self) -> None:
@@ -308,7 +313,10 @@ class RecordTitleWriter:
         return "; ".join(r for r in reasons if r)
 
     async def _write_org(self, org_id: str, events: list[TitleEvent]) -> str:
-        rows = await self._records([e.record_id for e in events])
+        groups = [e.record_id for e in events if e.group]
+        events = [e for e in events if not e.group]
+        gone_groups = await self._gone_groups(groups)
+        rows = await self._records([e.record_id for e in events]) if events else {}
         live: list[tuple[TitleEvent, dict[str, Any]]] = []
         deletes: list[str] = []
         for event in events:
@@ -340,7 +348,7 @@ class RecordTitleWriter:
                 event.record_id, name, org_id, connector_id, row.get("recordGroupId") or None,
                 record_type=row.get("recordType"), item_type=item_types.get(event.record_id),
             ))
-        if not entities and not deletes:
+        if not entities and not deletes and not gone_groups:
             return ""
         store = await self._get_store()
         if store is None:
@@ -351,7 +359,19 @@ class RecordTitleWriter:
                 return f"{outcome.failed} of {len(entities)} not written"
         if deletes:
             await store.delete_entities(org_id, EntityType.RECORD.value, deletes)
+        if gone_groups:
+            await store.delete_entities(org_id, EntityType.RECORD_GROUP.value, gone_groups)
         return ""
+
+    async def _gone_groups(self, group_ids: list[str]) -> list[str]:
+        """The record groups that are not there: one that is back keeps its point, the delete is stale."""
+        if not group_ids:
+            return []
+        rows = await self.graph.get_nodes_by_field_in(
+            CollectionNames.RECORD_GROUPS.value, "id", group_ids, return_fields=["id"], raise_on_error=True,
+        )
+        kept = {_key_of(row) for row in rows or []}
+        return [i for i in group_ids if i not in kept]
 
     async def _records(self, record_ids: list[str]) -> dict[str, dict[str, Any]]:
         rows = await self.graph.get_nodes_by_field_in(

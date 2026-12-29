@@ -144,3 +144,23 @@ async def test_a_failed_artifact_bump_and_its_repair_write_only_fields_the_previ
 
     previous = set(_previous_release().schema["properties"])
     assert "reason" in written and written <= previous, sorted(written - previous)
+
+
+@pytest.mark.parametrize("attributes", [None, {"conn-1/kind": "contract"}], ids=["without", "with"])
+def test_the_previous_release_refuses_a_custom_source_record_with_or_without_attributes(
+    attributes: dict | None,
+) -> None:
+    """Why a custom source may write ``sourceAttributes`` at once: before a rollback its records have to go anyway."""
+    previous = copy.deepcopy(record_schema)
+    for field in (*ACCEPTED_ONLY, "sourceAttributes"):
+        del previous["rule"]["properties"][field]
+    previous["rule"]["properties"]["connectorName"]["enum"].remove(Connectors.CUSTOM_SOURCE.value)
+    record = Record(
+        org_id="org-1", record_name="Acme", record_type=RecordType.FILE, external_record_id="c-1", version=1,
+        origin=OriginTypes.CONNECTOR, connector_name=Connectors.CUSTOM_SOURCE, connector_id="c1",
+        source_attributes=attributes,
+    )
+    stored = _stored(record.to_arango_base_record())
+
+    assert ("sourceAttributes" in stored) is (attributes is not None)
+    assert [e.path[0] for e in _validator(previous).iter_errors(stored) if e.path] == ["connectorName"]

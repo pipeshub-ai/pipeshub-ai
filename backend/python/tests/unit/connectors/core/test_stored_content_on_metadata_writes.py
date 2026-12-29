@@ -109,7 +109,10 @@ def _store(rows: list[dict], *, tracked: bool = False) -> tuple[GraphTransaction
     """``tracked``: with the structure bookkeeping on, whose guard refuses a provider write from a store method
     that is not classified. Off, the provider sees only the calls of the save itself."""
     provider = AsyncMock()
-    provider.get_nodes_by_field_in.return_value = rows
+    # The query filters the org in the database: the double answers only the rows of the org it is asked for.
+    provider.get_records_by_record_ids.side_effect = lambda ids, org_id, *_a, **_kw: [
+        row for row in rows if row["_key"] in ids and row["orgId"] == org_id
+    ]
     with patch.object(graph_data_store, "scope_fields_enabled", return_value=tracked), \
             patch.object(graph_data_store, "graph_serves_scope_fields", return_value=tracked):
         return GraphTransactionStore(provider, "tx"), provider
@@ -126,8 +129,8 @@ async def test_both_saves_of_the_store_read_the_row_in_their_transaction(save: s
            else store.upsert_record_under_parent(record, None))
 
     assert _content(record) == (_NEW_DOCUMENT, 9, None, "2")
-    assert provider.batch_update_nodes.await_args.kwargs["transaction"] == "tx"
-    assert {c.kwargs["transaction"] for c in provider.get_nodes_by_field_in.await_args_list} == {"tx"}
+    assert provider.lock_records.await_args.kwargs["transaction"] == "tx"
+    assert {c.kwargs["transaction"] for c in provider.get_records_by_record_ids.await_args_list} == {"tx"}
 
 
 @pytest.mark.asyncio
@@ -139,7 +142,7 @@ async def test_a_batch_costs_the_same_store_calls_whatever_its_size(count: int) 
     await store.batch_upsert_records(records)
 
     assert [name for name, _, _ in provider.method_calls] == \
-        ["get_nodes_by_field_in", "batch_update_nodes", "get_nodes_by_field_in", "batch_upsert_records"]
+        ["get_records_by_record_ids", "lock_records", "get_records_by_record_ids", "batch_upsert_records"]
     assert {r.size_in_bytes for r in records} == {9}
 
 
@@ -160,4 +163,5 @@ async def test_the_row_of_another_org_is_not_taken() -> None:
     await store.batch_upsert_records([record])
 
     assert _content(record) == (_DOCUMENT, 3, "old", "1")
-    provider.batch_update_nodes.assert_not_awaited()
+    assert [c.args[1] for c in provider.get_records_by_record_ids.await_args_list] == ["o1"]
+    provider.lock_records.assert_not_awaited()

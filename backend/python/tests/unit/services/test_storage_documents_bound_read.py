@@ -71,7 +71,7 @@ class Stores:
         return _serve(request, request.headers.get("If-Match") == f'"{ETAG}"')
 
 
-async def _open(vendor: str, info: StorageDocumentInfo | None, byte_range: ByteRange | None = None):  # noqa: ANN202
+async def _open(vendor: str, info: StorageDocumentInfo | None, byte_range: ByteRange | None = None, **kwargs: bool):  # noqa: ANN202
     stores = Stores()
     app = web.Application()
     app.router.add_get("/api/v1/document/internal/{doc_id}/download", stores.download_local if vendor == "local" else stores.download_signed)
@@ -83,7 +83,7 @@ async def _open(vendor: str, info: StorageDocumentInfo | None, byte_range: ByteR
         with patch.object(StorageDocuments, "_storage_url", AsyncMock(return_value=str(server.make_url("")).rstrip("/"))), \
                 patch("app.services.storage_documents.generate_jwt", AsyncMock(return_value="tok")):
             try:
-                read = await sd.open_bound("org1", "d1", info, byte_range=byte_range)
+                read = await sd.open_bound("org1", "d1", info, byte_range=byte_range, **kwargs)
             except BaseException:
                 await server.close()
                 raise
@@ -134,3 +134,19 @@ async def test_an_unverified_object_is_never_read_unbound() -> None:
     sd = StorageDocuments(AsyncMock(), logging.getLogger("t"))
     with pytest.raises(StorageUploadError):
         await sd.open_bound("org1", "d1", _info("local", trusted=False))
+
+
+@pytest.mark.parametrize("vendor", ["local", "s3"])
+async def test_a_document_never_overwritten_is_read_without_a_verified_tag(vendor: str) -> None:
+    async def serve_anything(self: Stores, request: web.Request) -> web.StreamResponse:
+        self.seen.append({"query": dict(request.query), "if_match": request.headers.get("If-Match")})
+        return _serve(request, tag_ok=True)
+
+    name = "download_local" if vendor == "local" else "obj"
+    with patch.object(Stores, name, serve_anything):
+        read, stores, server = await _open(vendor, _info(vendor, trusted=False), verified=False)
+        try:
+            assert b"".join([c async for c in read.chunks()]) == BODY
+        finally:
+            await server.close()
+    assert stores.seen[-1]["if_match"] is None and "ifMatch" not in stores.seen[-1]["query"]

@@ -375,6 +375,15 @@ export const entityUserWriteJwtGenerator = (
   );
 };
 
+/** For closing what returning accounts could open in custom sources; the organisation is the token's, never the body's. */
+export const pushDoorCloseJwtGenerator = (
+  orgId: string,
+  scopedJwtSecret: string,
+): string =>
+  jwt.sign({ orgId, scopes: [TokenScopes.PUSH_DOOR_CLOSE] }, scopedJwtSecret, {
+    expiresIn: '5m',
+  });
+
 export const scopedStorageServiceJwtGenerator = (
   orgId: string,
   scopedJwtSecret: string,

@@ -100,6 +100,9 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
     transactional: rsAvailable,
     newId: () => new mongoose.Types.ObjectId().toString(),
     asNewOrg: (_ids, fn) => fn(),
+    forgetSourceMark: async (orgId) => {
+      await Org.collection.updateOne({ _id: new mongoose.Types.ObjectId(orgId) }, { $unset: { hadCustomSource: 1 } });
+    },
     whileSaving: async (save, meanwhile) => {
       // Between the load and the save of the write.
       const real = Project.prototype.save as (...a: unknown[]) => Promise<unknown>;

@@ -3,6 +3,7 @@
  * credential the shared refresh sends, ahead of the cookie and the desktop keychain; unset, nothing changes.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { REFRESH_ATTEMPT_TIMEOUT_MS } from '@/lib/api/refresh-retry';
 import { jsonResponse } from '@/lib/api/__tests__/sse-response';
 
 const electron = { on: false };
@@ -12,7 +13,8 @@ vi.mock('@/lib/electron', () => ({
   getElectronApiBaseUrl: () => 'http://server.test',
 }));
 
-const { installEditionRefreshCredential, requestAccessToken } = await import('@/lib/auth/session-credential');
+const { abandonSessionRequests, installEditionRefreshCredential, keepRefreshToken, requestAccessToken } =
+  await import('@/lib/auth/session-credential');
 
 const fetchMock = vi.fn<typeof fetch>();
 const sent = (i = 0) => fetchMock.mock.calls[i]![1] as RequestInit & { headers: Record<string, string> };
@@ -22,6 +24,8 @@ describe('edition refresh credential', () => {
     installEditionRefreshCredential(null);
     electron.on = false;
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
     fetchMock.mockReset();
   });
 
@@ -53,6 +57,100 @@ describe('edition refresh credential', () => {
     await requestAccessToken();
     expect(readRefreshToken).not.toHaveBeenCalled();
     expect(sent().headers.Authorization).toBe('Bearer workspace-refresh');
+  });
+
+  it('hands over what the server said when it ended the session, and nothing otherwise', async () => {
+    const refused = vi.fn();
+    const error = { code: 'HTTP_UNAUTHORIZED', message: 'Your account is on hold', reasonCode: 'ACCOUNT_REFUSED' };
+    vi.stubGlobal('fetch', fetchMock.mockResolvedValue(jsonResponse(503, { error })));
+    installEditionRefreshCredential(() => ({ Authorization: 'Bearer workspace-refresh' }), null, refused);
+    await requestAccessToken();
+    expect(refused).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValue(jsonResponse(401, { error }));
+    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
+    expect(refused).toHaveBeenCalledExactlyOnceWith(error);
+
+    fetchMock.mockResolvedValue(new Response('<html>', { status: 401 }));
+    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
+    expect(refused).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([401, 403])('is still refused on a %i when the reader of the reason throws', async (status) => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failure = new Error('reader failed');
+    vi.stubGlobal('fetch', fetchMock.mockResolvedValue(jsonResponse(status, { error: { code: 'HTTP_FORBIDDEN' } })));
+    installEditionRefreshCredential(() => ({ Authorization: 'Bearer workspace-refresh' }), null, () => {
+      throw failure;
+    });
+    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
+    expect(logged).toHaveBeenCalledExactlyOnceWith(expect.any(String), failure);
+  });
+
+  it('logs a reader that rejects, without waiting for it', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failure = new Error('reader failed');
+    vi.stubGlobal('fetch', fetchMock.mockResolvedValue(jsonResponse(401, { error: { code: 'HTTP_UNAUTHORIZED' } })));
+    let reject: (reason: Error) => void = () => undefined;
+    installEditionRefreshCredential(
+      () => ({ Authorization: 'Bearer workspace-refresh' }),
+      null,
+      () => new Promise<void>((_, fail) => (reject = fail)),
+    );
+    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
+    reject(failure);
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledExactlyOnceWith(expect.any(String), failure));
+  });
+
+  it('says nothing to the reader when the session changed while the headers were being read', async () => {
+    const refused = vi.fn();
+    vi.stubGlobal('fetch', fetchMock.mockResolvedValue(jsonResponse(401, { error: { code: 'HTTP_UNAUTHORIZED' } })));
+    installEditionRefreshCredential(
+      async () => {
+        abandonSessionRequests();
+        return { Authorization: 'Bearer earlier-session' };
+      },
+      null,
+      refused,
+    );
+    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
+    expect(refused).not.toHaveBeenCalled();
+  });
+
+  it('says nothing to the reader when a token the page was handed is refused', async () => {
+    const refused = vi.fn();
+    vi.stubGlobal('fetch', fetchMock.mockResolvedValue(jsonResponse(401, { error: { code: 'HTTP_UNAUTHORIZED' } })));
+    installEditionRefreshCredential(() => ({ Authorization: 'Bearer workspace-refresh' }), null, refused);
+    expect(await keepRefreshToken('handed-over')).toEqual({ outcome: 'refused' });
+    expect(refused).not.toHaveBeenCalled();
+  });
+
+  it('does not read the body of a 401 when nothing asks for the reason', async () => {
+    const response = jsonResponse(401, {});
+    const read = vi.spyOn(response, 'json');
+    vi.stubGlobal('fetch', fetchMock.mockResolvedValue(response));
+    installEditionRefreshCredential(() => ({ Authorization: 'Bearer workspace-refresh' }));
+    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('is still refused when the body of a 401 stalls, once the attempt is cut off', async () => {
+    vi.useFakeTimers();
+    const refused = vi.fn();
+    fetchMock.mockImplementation((_url: string, init: RequestInit) => {
+      // As a browser does: aborting the request fails a body read that is still waiting.
+      const response = jsonResponse(401, {});
+      vi.spyOn(response, 'json').mockImplementation(
+        () => new Promise((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted')))),
+      );
+      return Promise.resolve(response);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    installEditionRefreshCredential(() => ({ Authorization: 'Bearer workspace-refresh' }), null, refused);
+    const answer = requestAccessToken();
+    await vi.advanceTimersByTimeAsync(REFRESH_ATTEMPT_TIMEOUT_MS);
+    expect(await answer).toEqual({ outcome: 'refused' });
+    expect(refused).not.toHaveBeenCalled();
   });
 
   it('is refused without a request when the edition holds no session', async () => {

@@ -193,16 +193,22 @@ async def test_a_forced_run_never_rebuilds_a_shared_copy_in_place_and_leaves_the
     assert decision.rebuild_shared_vrid is False and not decision.skip_indexing
 
 
+#: (organisation, id) of the finished copies these tests take as given: each is of the content its record names.
+_TWIN = {"_key": "twin", "virtualRecordId": "T", "indexingStatus": "COMPLETED", "md5Checksum": "m", "orgId": "org-1"}
+FINISHED_COPIES = {(twin["orgId"], twin["virtualRecordId"]) for twin in (_TWIN,)}
+
+
 async def _reuse_in_other_collection(ep: EventProcessor, gp: AsyncMock, doc: dict) -> DedupDecision:
     from app.events.dedup import DuplicateMatch
 
-    twin = {"_key": "twin", "virtualRecordId": "T", "indexingStatus": "COMPLETED", "md5Checksum": "m", "orgId": "org-1"}
+    twin = dict(_TWIN)
     gp.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: dict(twin) if key == "twin" else doc)
     ep._copy_twin_edges = AsyncMock()
     ep._vrid_has_stored_content = AsyncMock(return_value=True)
     return await ep._reuse_finished_duplicate(doc, DuplicateMatch(record=twin, same_collection=False, is_processed=True))
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 async def test_a_twin_in_another_collection_is_not_attached_before_the_run_when_the_old_copy_is_kept(swap_on) -> None:
     """The eager identity write is what dropped the old copy: the record would name the twin's vrid with none of its own points."""
@@ -212,6 +218,7 @@ async def test_a_twin_in_another_collection_is_not_attached_before_the_run_when_
     assert not any("virtualRecordId" in (c.args[2] if len(c.args) > 2 else {}) for c in gp.update_node.await_args_list)
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 async def test_a_twin_in_another_collection_is_attached_as_before_when_the_old_copy_is_not_kept(monkeypatch) -> None:
     monkeypatch.setattr(keep_old_copy, "swap_allowed", AsyncMock(return_value=False))
