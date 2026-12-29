@@ -22,6 +22,7 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
     _folder_of_a_suspended_owner,
     no_pacing_delays,
     reader,
+    reaches,
     ws,
 )
 
@@ -312,12 +313,38 @@ async def test_who_opens_a_moved_item_keeps_it_when_a_group_goes(
     await ws.sync()
     ws.world.files["f"].perms[:] = [reader(ZOE)]
     ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == DAVE)
-    if grant == "cannot be written":
-        monkeypatch.setattr(ws.records, "add_permission_to_record", AsyncMock(side_effect=RuntimeError("database unavailable")))
-    with pytest.raises(HttpError):
-        await ws.connector._settle_moved_item(ws.records.records["f"])
+    with monkeypatch.context() as patched:
+        if grant == "cannot be written":
+            patched.setattr(ws.records, "add_permission_to_record", AsyncMock(side_effect=RuntimeError("database unavailable")))
+        with pytest.raises(HttpError):
+            await ws.connector._settle_moved_item(ws.records.records["f"])
     assert not _groups(ws, "f") and not {CAROL, DAVE} & _people(ws, "f")
     assert (ZOE in _people(ws, "f")) == (grant == "is written")
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ZOE in _people(ws, "f") and not {CAROL, DAVE} & _people(ws, "f"), "a grant that could not be written is owed"
+    assert not _groups(ws, "f") and not _owed(ws)
+
+
+@pytest.mark.parametrize("filed", [False, True])
+async def test_an_item_back_in_its_drive_is_owed_a_place_until_it_is_filed_there(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, filed: bool,
+) -> None:
+    ws = drives  # noqa: F811
+    ws.world.folder("dir", "Dir", parent="sd-1", drive_id="sd-1")
+    ws.world.add_item("f", "f.txt", parent="dir", drive_id="sd-1")
+    await ws.sync()
+    assert reaches(ws, ALICE, "f")
+    if not filed:
+        await ws.records.forget_record_place(ws.records.records["f"])
+        assert not reaches(ws, ALICE, "f")
+    await ws.connector._owe_place("f", "sd-1", [], was_in="sd-1")
+    asked = AsyncMock(wraps=ws.connector._ask_or_failure)
+    monkeypatch.setattr(ws.connector, "_ask_or_failure", asked)
+    await ws.sync()
+    assert reaches(ws, ALICE, "f") and asked.await_count == (0 if filed else 1)
+    assert json.loads(ws.sync_points.value(google_drive_workspace.PLACES_OWED_SYNC_POINT_KEY)["items"]) == {}
 
 
 async def test_who_has_a_moved_item_from_a_group_that_stays_gets_no_grant_of_their_own(drives: Workspace) -> None:

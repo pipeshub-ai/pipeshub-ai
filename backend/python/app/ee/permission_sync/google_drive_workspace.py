@@ -1893,7 +1893,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         still takes grants away as for an item that stayed: at once by the answers there are, then by a plain check, which
         leaves out who met the item. The failure is raised all the same, so the item is asked about again."""
         try:
-            await self._settle_stored_grants(record, reader=reader, moved=True)
+            await self._settle_stored_grants(record, reader=reader, moved=True, met_by=None if reader else met_by)
         except ReindexSuperseded:
             raise
         except Exception:
@@ -1905,7 +1905,9 @@ class GoogleDriveWorkspacePermissionsMixin:
                 self.logger.debug(f"Not known who else can open item {record.external_record_id}: {_failure_summary(e)}")
             raise
 
-    async def _settle_stored_grants(self, record: Record, *, reader: str | None = None, moved: bool = False) -> bool:
+    async def _settle_stored_grants(
+        self, record: Record, *, reader: str | None = None, moved: bool = False, met_by: str | None = None
+    ) -> bool:
         """Replace an item's stored grants by those Drive confirms now, by asking everyone they name or reach. Returns
         whether someone opens it (in the trash, nobody does, though its grants stay).
 
@@ -1919,7 +1921,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         own grants go: those of the people Drive clearly said cannot open it, and, once someone opens the item, of
         those Google refused. No other answer can change that. Everything else stays as stored, groups included; with
         ``moved`` the grants of those Drive refuses the item go as well, and the groups of who cannot open it, whose
-        people who open it then hold a read grant of their own.
+        people who open it then hold a read grant of their own. One such grant that can't be written is owed a check, which
+        names its person as ``met_by``: they are asked as well, though nothing stored names them any more.
 
         shortcut: one files.get per person and item, HOLDER_CHECKS at a time, and a client kept per person for the run;
         batch them per person if a large group on many such items makes this full sync too slow."""
@@ -1940,7 +1943,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             else:
                 await self._synced_group_members(group_id)
                 people[group_id] = self._group_people.get(group_id)
-        named = {(h.email or "").lower() for h in holders} | set(person_roles)
+        named = {(h.email or "").lower() for h in holders} | set(person_roles) | ({met_by.lower()} if met_by else set())
         everyone = named.union(*(p for p in people.values() if p))
         opened = {reader} & everyone
         ask = sorted(e for e in everyone - opened if e in synced and e in by_email)
@@ -1957,6 +1960,19 @@ class GoogleDriveWorkspacePermissionsMixin:
                 raise
 
         states: dict[str, str] = {}
+
+        async def give_read(keep: list[str]) -> None:
+            try:
+                await processor.add_permission_to_record(record, [
+                    Permission(email=e, external_id=self._listed_id(e), type=PermissionType.READ, entity_type=EntityType.USER)
+                    for e in keep
+                ])
+            except ReindexSuperseded:
+                raise
+            except Exception:
+                for email in keep:
+                    await self._park_holder_recheck(record.external_record_id, email, changed_drive=True)
+                raise
 
         async def drop_answered() -> None:
             # Once someone opens the item, no missing answer can keep the grant of a person who was refused.
@@ -1978,10 +1994,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 if group_id in going:
                     # Who opens the item keeps it when the group goes.
                     if keep := sorted((members & opened) - set(person_roles) - through_others):
-                        changes.append(partial(processor.add_permission_to_record, record, [
-                            Permission(email=e, external_id=self._listed_id(e), type=PermissionType.READ, entity_type=EntityType.USER)
-                            for e in keep
-                        ]))
+                        changes.append(partial(give_read, keep))
                     changes.append(partial(
                         processor.delete_group_permission_from_record, record.id, group_id, record.connector_id))
             # One that fails stops no other, and hides nothing: the caller raises why it could not settle.
@@ -2338,7 +2351,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         record = await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id, external_record_id=file_id, raise_on_error=True
         )
-        if record is None or record.external_record_group_id == was_in:
+        if record is None or (record.external_record_group_id == was_in and await self._is_filed(file_id)):
             return True
         members = await self._who_is_shown_folders(was_in)
         if not members and was_in not in self._listed_shared_drive_ids and (
