@@ -64,6 +64,11 @@ async def test_the_janitor_under_a_conflicting_edge_write_raises_and_keeps_the_b
     await cases.a_conflicting_edge_write_keeps_the_blocks_whole(graph, janitor=True)
 
 
+@pytest.mark.parametrize("graph", ["arango"], indirect=True)
+async def test_a_block_removal_skipped_on_a_conflict_is_not_counted(graph: IGraphDBProvider) -> None:
+    await cases.a_skipped_block_removal_is_not_counted(graph)
+
+
 @pytest.mark.parametrize("graph", BACKENDS, indirect=True)
 async def test_the_janitor_removes_only_orphans(graph: IGraphDBProvider, request: pytest.FixtureRequest) -> None:
     await cases.the_janitor_removes_only_orphans(graph, request.node.callspec.params["graph"])

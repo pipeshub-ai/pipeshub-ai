@@ -204,6 +204,24 @@ async def a_conflicting_edge_write_keeps_the_blocks_whole(g: Any, *, janitor: bo
     assert await blocks_of(g, "arango", org, rid) == 0 and await dangling(g, "arango", org) == 0
 
 
+async def a_skipped_block_removal_is_not_counted(g: Any) -> None:  # noqa: ANN401
+    """ArangoDB: outside a transaction a block REMOVE skips a block another transaction holds (``ignoreErrors``); the count
+    the purge and the janitor report leaves it out, and it stays for the next pass."""
+    org = _org()
+    await _mk_org(g, org)
+    rid = f"sk-{uuid.uuid4().hex[:8]}"
+    with for_org(org, job=JOB):
+        await g.batch_upsert_nodes([blk(rid, org, i) for i in range(2)], BLOCKS)
+        tx = await g.begin_transaction(read=[], write=[CollectionNames.BLOCKS.value])
+        try:
+            await g.http_client.execute_aql("UPDATE @k WITH {touched: true} IN blocks", bind_vars={"k": f"{rid}-0"}, txn_id=tx)
+            removed = await asyncio.wait_for(g.delete_blocks_for_records([rid], only_if_record_gone=True), 60)
+        finally:
+            await g.commit_transaction(tx)
+    assert removed == 1
+    assert await blocks_of(g, "arango", org, rid) == 1
+
+
 def _records_read_down(g: Any, backend: str) -> tuple[object, str, object]:  # noqa: ANN401
     """Patch the janitor's records read to fail; returns (owner, attribute, original) for the undo."""
     if backend == "neo4j":

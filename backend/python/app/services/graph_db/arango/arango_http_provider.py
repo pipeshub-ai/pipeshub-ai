@@ -21337,7 +21337,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         )
         LET edges_removed = (FOR key IN edge_keys
             REMOVE key IN {edges} {"" if raise_edge_errors else _remove_opts(transaction)} RETURN 1)
-        LET removed = (FOR key IN keys REMOVE key IN {blocks} {_remove_opts(transaction)} RETURN 1)
+        LET removed = (FOR key IN keys REMOVE key IN {blocks} {_remove_opts(transaction)} RETURN OLD._key)
         RETURN {{selected: LENGTH(keys), removed: LENGTH(removed)}}
         """
         total = 0
