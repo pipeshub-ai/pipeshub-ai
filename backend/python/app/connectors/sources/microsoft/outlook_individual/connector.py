@@ -1448,7 +1448,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             message_count = 0
             mail_records = []  # Collect mail records for thread processing
             failed_ids: list[str] = []
-            removed_ids: list[str] = []
+            removed_ids: dict[str, None] = {}  # in order, without the mails a later page listed again
             new_delta_link = None
             seen_ids: set[str] | None = None  # every mail id of a full read, failed ones included
             async for result in self._get_all_messages_delta_external(folder_id, delta_link):
@@ -1458,6 +1458,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     seen_ids = (seen_ids or set()) | {m.id for m in result.messages if m.id}
                 page_records = []
                 for message in result.messages:
+                    removed_ids.pop(message.id, None)
                     record_updates, success = await self._process_single_message(
                         org_id, user, message, folder_id, folder_name, metadata_read=metadata_read
                     )
@@ -1465,7 +1466,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                         failed_ids.append(message.id)
                     for update in record_updates:
                         if update.is_deleted:
-                            removed_ids.append(update.external_record_id)
+                            removed_ids[update.external_record_id] = None
                         elif update.record:
                             page_records.append((update.record, update.new_permissions or []))
                             if update.record.record_type == RecordType.MAIL:
@@ -1484,10 +1485,10 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             }
             if failed_ids:
                 await self._hold_back_folder_link(
-                    sync_point_key, sync_point, sync_point_data, folder_id, removed_ids, failed_ids,
+                    sync_point_key, sync_point, sync_point_data, folder_id, list(removed_ids), failed_ids,
                 )
             else:
-                await self._save_folder_link(sync_point_key, sync_point_data, folder_id, removed_ids)
+                await self._save_folder_link(sync_point_key, sync_point_data, folder_id, list(removed_ids))
             if seen_ids is not None:
                 await self._note_full_read(folder_id, seen_ids)
 
@@ -1534,6 +1535,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             # receivedDateTime filter only supports 'ge' (greater than or equal)
             # For 'le' (IS_BEFORE), we apply client-side filtering after fetching
             filter_string = None
+            received_after_dt: datetime | None = None
             received_before_dt: datetime | None = None  # For client-side filtering
 
             received_date_filter = self.sync_filters.get(SyncFilterKey.RECEIVED_DATE)
@@ -1543,6 +1545,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 # API supports 'ge' (greater than or equal) - apply server-side
                 if received_after_iso:
                     filter_string = f"{OutlookODataFields.RECEIVED_DATE_TIME} ge {received_after_iso}Z"
+                    received_after_dt = datetime.strptime(received_after_iso, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
                     self.logger.debug(f"Applying received date filter (server-side): {filter_string}")
 
                 # API doesn't support 'le' - we'll filter client-side
@@ -1553,7 +1556,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
             first_page = True
 
-            async def fetch_page(url: str | None, headers: dict[str, str] | None = None) -> object:
+            async def fetch_page(url: str | None, headers: dict[str, str] | None = None, *, filtered: bool = True) -> object:
                 nonlocal first_page
                 # After a 401 the page is read again with the renewed token.
                 response = await self._call_graph(lambda client: _mail_call(
@@ -1563,7 +1566,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                     page_size=OutlookSyncConfig.MESSAGE_PAGE_SIZE,
                     select=OutlookAPIFields.MESSAGE_SELECT_FIELDS,
                     expand=list(source_metadata().mail_expand()) or None,
-                    filter=filter_string,
+                    filter=filter_string if filtered else None,
                     headers=headers,
                 ))
                 if first_page and _shared_mailbox.get() is not None and not response.success and _no_access(response.error):
@@ -1573,6 +1576,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
             async for page_messages, new_delta_link, full_read in read_delta_pages(
                 fetch_page, delta_link, folder_id, self.logger, shared_mailbox=_shared_mailbox.get() is not None,
+                received_after=received_after_dt, is_stored=self._is_mail_stored,
             ):
                 messages = page_messages
                 # Apply client-side filtering for IS_BEFORE if needed

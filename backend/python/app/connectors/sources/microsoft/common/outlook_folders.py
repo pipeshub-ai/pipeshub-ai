@@ -10,6 +10,7 @@ import threading
 import weakref
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextvars import ContextVar
+from datetime import datetime, timezone
 from email.utils import parseaddr, quote
 from logging import Logger
 from typing import Any, NamedTuple
@@ -337,9 +338,23 @@ async def _use_regular_links(
         message.web_link = links.get(message.change_key, "")
 
 
+def _is_removed(message: Message) -> bool:
+    return "@removed" in (message.additional_data or {})
+
+
+def _received_since(message: Message, start: datetime) -> bool:
+    """False only for a mail surely received before ``start``: a removal, or a change Graph sends without the
+    date, is let through."""
+    received = message.received_date_time
+    if not isinstance(received, datetime) or _is_removed(message):
+        return True
+    return (received if received.tzinfo else received.replace(tzinfo=timezone.utc)) >= start
+
+
 async def read_delta_pages(
     fetch_page: Callable[..., Awaitable[Any]], delta_link: str | None, folder_id: str, logger: Logger,
-    *, shared_mailbox: bool = False,
+    *, shared_mailbox: bool = False, received_after: datetime | None = None,
+    is_stored: Callable[[str], Awaitable[bool]] | None = None,
 ) -> AsyncGenerator[tuple[list[Message], str | None, bool], None]:
     """A folder's delta one page at a time, as (messages, new delta link, full read); the link is
     set on the last page only. ``fetch_page(None)`` starts a full read, ``fetch_page(url)`` follows
@@ -350,13 +365,24 @@ async def read_delta_pages(
 
     A saved link Graph reports expired is dropped and the folder read again in full, before any
     page was handed on. Any other failure raises: an empty result would read as "no changes".
+
+    ``received_after`` says ``fetch_page(None)`` filters by that date. Graph ends such a round at
+    ``FILTERED_DELTA_CAP`` messages without saying so, whether it started the read or continued a link, so a
+    round that reaches it is not trusted: the folder is read again in full by ``fetch_page(None, filtered=False)``,
+    and older mail is left out here. That read's link has no filter either, so no later round is cut. An older mail
+    it reports as changed is handed on only when ``is_stored``: it may be a stored mail that was edited or moved here.
     """
     url = delta_link
     first_page = True
     full_read = delta_link is None
     followed: set[str] = set()
+    whole_folder = False  # reading without the filter, after a round that reached the cap
+    count = 0
+    handed_on: dict[str, str | None] = {}  # id -> change key of the mails a capped full read gave the caller
+    unlisted: set[str] = set()  # those of them the read of the whole folder has not listed
     while True:
-        response = await fetch_page(url)
+        first_filter = {"filtered": False} if whole_folder and url is None else {}
+        response = await fetch_page(url, **first_filter)
         if not response.success:
             if first_page and url and is_expired_delta_link_error(response.error):
                 logger.warning(f"Delta link of folder {folder_id} expired; reading the folder again in full: {response.error}")
@@ -367,8 +393,27 @@ async def read_delta_pages(
         first_page = False
         page = response.data
         messages = list(page.value or [])
+        count += len(messages)
+        if whole_folder:
+            unlisted.difference_update(m.id for m in messages)
+            messages = [m for m in messages if not m.change_key or handed_on.get(m.id) != m.change_key]
+        if received_after is not None and (whole_folder or not full_read):
+            messages = [
+                m for m in messages
+                if _received_since(m, received_after) or (not full_read and is_stored is not None and await is_stored(m.id))
+            ]
         if shared_mailbox and messages:
-            await _use_regular_links(messages, fetch_page(url, _PREFER_REGULAR_IDS), folder_id, logger)
+            await _use_regular_links(messages, fetch_page(url, _PREFER_REGULAR_IDS, **first_filter), folder_id, logger)
+        if received_after is not None and full_read and not whole_folder:
+            handed_on.update((m.id, m.change_key) for m in messages if m.id and not _is_removed(m))
+        if received_after is not None and not whole_folder and count >= OutlookSyncConfig.FILTERED_DELTA_CAP:
+            log_event(logger, "outlook.folder_read.filter_cap_reached", folder_id=folder_id, message_count=count,
+                      full_read=full_read)
+            yield messages, None, full_read
+            unlisted = set(handed_on)
+            url, full_read, whole_folder = None, True, True
+            followed.clear()
+            continue
         if page.odata_next_link:
             if page.odata_next_link in followed:
                 raise Exception(f"Graph repeated a delta nextLink for folder {folder_id}")
@@ -376,6 +421,8 @@ async def read_delta_pages(
             yield messages, None, full_read
             url = page.odata_next_link
         elif page.odata_delta_link:
+            # Left the folder between the two reads; a full read reports no removals.
+            messages += [Message(id=mail_id, additional_data={"@removed": {"reason": "changed"}}) for mail_id in sorted(unlisted)]
             yield messages, page.odata_delta_link, full_read
             return
         else:
@@ -585,6 +632,11 @@ class OutlookFolderInventoryMixin:
         running = getattr(self.data_entities_processor, "full_sync_running", None)
         # A processor without the check: assume a full sync, which deletes no unseen mail.
         return bool(running(self.connector_id)) if callable(running) else True
+
+    async def _is_mail_stored(self, message_id: str) -> bool:
+        return await self.data_entities_processor.get_record_by_external_id(
+            self.connector_id, message_id, raise_on_error=True,
+        ) is not None
 
     async def _nothing_to_write(self, update: RecordUpdate) -> bool:
         """Whether a stored mail that was read again can be left as it is: same content, same folder (a read or flag change).
@@ -860,11 +912,11 @@ class OutlookFolderInventoryMixin:
         """Delete the folder's stored mails (their attachments go with them) whose id is not in
         ``seen_ids``.
 
-        Every page of the read was handed on, mails that failed to save included, so a stored
-        mail it lacks is gone from the folder or was saved under another id type. Only mail
-        surely inside the Received Date window counts: the read could not see mail outside it.
-        The record keeps its creation time, at or before its receipt, so the window's end is
-        moved a day earlier.
+        The read was complete (``read_delta_pages`` goes past Graph's cap on a filtered read) and every
+        page of it was handed on, mails that failed to save included, so a stored mail it lacks is gone
+        from the folder or was saved under another id type. Only mail surely inside the Received Date
+        window counts: the read could not see mail outside it. The record keeps its creation time, at or
+        before its receipt, so the window's end is moved a day earlier.
         shortcut: assumes a mail is received within a day of its creation; store receivedDateTime
         on the record if mail drafted long before sending must be told apart at the window's end.
         """

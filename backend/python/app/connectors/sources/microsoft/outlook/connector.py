@@ -2652,7 +2652,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             message_count = 0
             mail_records = []  # Collect mail records for thread processing
             failed_ids: list[str] = []
-            removed_ids: list[str] = []
+            removed_ids: dict[str, None] = {}  # in order, without the mails a later page listed again
             new_delta_link = None
             seen_ids: set[str] | None = None  # every mail id of a full read, failed ones included
             async for result in self._get_all_messages_delta_external(user_id, folder_id, delta_link):
@@ -2662,6 +2662,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     seen_ids = (seen_ids or set()) | {m.id for m in result.messages if m.id}
                 page_records = []
                 for message in result.messages:
+                    removed_ids.pop(message.id, None)
                     record_updates, ok = await self._process_single_message(
                         org_id, user, message, folder_id, folder_name, metadata_read=metadata_read
                     )
@@ -2669,7 +2670,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         failed_ids.append(message.id)
                     for update in record_updates:
                         if update.is_deleted:
-                            removed_ids.append(update.external_record_id)
+                            removed_ids[update.external_record_id] = None
                         elif update.record:
                             page_records.append((update.record, update.new_permissions or []))
                             if update.record.record_type == RecordType.MAIL:
@@ -2688,10 +2689,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             }
             if failed_ids:
                 await self._hold_back_folder_link(
-                    sync_point_key, sync_point, sync_point_data, folder_id, removed_ids, failed_ids,
+                    sync_point_key, sync_point, sync_point_data, folder_id, list(removed_ids), failed_ids,
                 )
             else:
-                await self._save_folder_link(sync_point_key, sync_point_data, folder_id, removed_ids)
+                await self._save_folder_link(sync_point_key, sync_point_data, folder_id, list(removed_ids))
             if seen_ids is not None:
                 await self._note_full_read(folder_id, seen_ids)
 
@@ -2736,6 +2737,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # receivedDateTime filter only supports 'ge' (greater than or equal)
             # For 'le' (IS_BEFORE), we apply client-side filtering after fetching
             filter_string = None
+            received_after_dt: datetime | None = None
             received_before_dt: datetime | None = None  # For client-side filtering
 
             received_date_filter = self.sync_filters.get(SyncFilterKey.RECEIVED_DATE)
@@ -2745,6 +2747,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 # API supports 'ge' (greater than or equal) - apply server-side
                 if received_after_iso:
                     filter_string = f"{OutlookODataFields.RECEIVED_DATE_TIME} ge {received_after_iso}Z"
+                    received_after_dt = datetime.strptime(received_after_iso, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
                     self.logger.debug(f"Applying received date filter (server-side): {filter_string}")
 
                 # API doesn't support 'le' - we'll filter client-side
@@ -2753,13 +2756,13 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     received_before_dt = datetime.strptime(received_before_iso, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
                     self.logger.debug(f"Will apply received date filter (client-side): receivedDateTime before {received_before_iso}")
 
-            def fetch_page(url: str | None, headers: dict[str, str] | None = None) -> Awaitable[object]:
+            def fetch_page(url: str | None, headers: dict[str, str] | None = None, *, filtered: bool = True) -> Awaitable[object]:
                 return self.external_outlook_client.users_user_mail_folders_mail_folder_messages_delta(
                     user_id=user_id,
                     mailFolder_id=folder_id,
                     continuation_url=url,
                     page_size=OutlookSyncConfig.MESSAGE_PAGE_SIZE,
-                    filter=filter_string,
+                    filter=filter_string if filtered else None,
                     select=OutlookAPIFields.MESSAGE_SELECT_FIELDS,
                     expand=list(source_metadata().mail_expand()) or None,
                     headers=headers,
@@ -2767,6 +2770,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             async for page_messages, new_delta_link, full_read in read_delta_pages(
                 fetch_page, delta_link, folder_id, self.logger, shared_mailbox=user_id in self._shared_mailbox_ids,
+                received_after=received_after_dt, is_stored=self._is_mail_stored,
             ):
                 messages = page_messages
                 # Apply client-side filtering for IS_BEFORE if needed
