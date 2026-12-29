@@ -203,6 +203,7 @@ async def attach_graph_status(
     statuses: dict[str, str] = {}
     commits: dict[str, str] = {}
     for g in groups:
+        state = None
         try:
             state = await store.read(org_id, g)
             statuses[g] = (await reported_graph_status(graph_provider, org_id, g, state)).value
@@ -211,7 +212,6 @@ async def attach_graph_status(
             log_failure(_log, "code_graph.status_unreadable", exc, include_error_text=False, level=logging.WARNING,
                         record_group_id=g)
             statuses[g] = _UNKNOWN
-            continue
         if state is not None and state.graph_commit:
             commits[g] = state.graph_commit
     not_ready = {g: s for g, s in statuses.items() if s != GraphStatus.READY.value}

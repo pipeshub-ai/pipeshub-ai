@@ -164,6 +164,14 @@ async def test_a_drain_outage_reads_as_unknown_and_is_logged_without_its_text(ca
     assert fields["record_group_id"] == GROUP
 
 
+async def test_a_drain_outage_still_names_the_commit_of_the_state_it_read() -> None:
+    repo = _down_built()
+    repo.points[sync_point_key_for(GROUP)]["graphCommit"] = "A"
+    out = await attach_graph_status(_walk(), repo, "org", _names)
+    assert out["graph_status"] == {"acme/shop": "unknown"}
+    assert out["graph_commit"] == {"acme/shop": "A"}
+
+
 async def test_an_unreadable_build_state_reads_as_unknown_and_logs_once(caplog: pytest.LogCaptureFixture) -> None:
     repo = _built_at_a([])
     repo.get_nodes_by_filters = AsyncMock(side_effect=ConnectionError("graph down at 10.0.0.7"))

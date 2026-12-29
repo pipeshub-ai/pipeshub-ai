@@ -488,6 +488,13 @@ async def test_the_repos_route_says_unknown_when_the_drain_check_fails(caplog: p
         assert failure_line([line], "code_graph.status_unreadable", classify_error(ConnectionError("x")), logging.WARNING, "graph down")["record_group_id"]
 
 
+async def test_the_repos_route_keeps_the_state_it_read_when_only_the_drain_check_fails() -> None:
+    res = _client(_Indexing(down=True)).get("/api/v1/code-graph/repos")
+    for r in res.json()["repos"]:
+        assert r["graph_status"] == "unknown"
+        assert r["graph_commit"] == "a" * 40 and r["last_built_at"] == 1700
+
+
 async def test_every_key_of_a_repos_item_is_in_the_spec() -> None:
     """The spec's item is ``additionalProperties: false``: a key the route adds must be documented with it."""
     item = openapi_spec()["paths"]["/code-graph/repos"]["get"]["responses"]["200"]["content"]["application/json"][

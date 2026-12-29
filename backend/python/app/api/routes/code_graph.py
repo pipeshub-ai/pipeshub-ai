@@ -437,21 +437,21 @@ async def code_repos(request: Request) -> JSONResponse:
             "connector_id": r.connector_id,
             **({"indexed_commit": r.synced_commit} if r.synced_commit else {}),
         }
+        state = None
         try:
             state = await store.read(org_id, r.group_id)
-            status = await reported_graph_status(graph_provider, org_id, r.group_id, state)
+            entry["graph_status"] = (await reported_graph_status(graph_provider, org_id, r.group_id, state)).value
         except Exception as exc:
             log_failure(container.logger(), "code_graph.status_unreadable", exc, include_error_text=False,
                         level=logging.WARNING, record_group_id=r.group_id)
             entry["graph_status"] = "unknown"
-        else:
-            entry["graph_status"] = status.value
-            if state is not None and state.graph_commit:
-                entry["graph_commit"] = state.graph_commit
-            if state is not None and state.last_build is not None:
-                entry["last_built_at"] = state.last_build
-            if state is not None and state.last_error:
-                entry["last_error"] = state.last_error
+        # A state that was read is still reported when only the indexing check failed.
+        if state is not None and state.graph_commit:
+            entry["graph_commit"] = state.graph_commit
+        if state is not None and state.last_build is not None:
+            entry["last_built_at"] = state.last_build
+        if state is not None and state.last_error:
+            entry["last_error"] = state.last_error
         out.append(entry)
     return _response({"repos": out})
 
