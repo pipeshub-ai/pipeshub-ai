@@ -87,7 +87,7 @@ import { KB_UPLOAD_LIMITS, kbUploadAllowlist } from '../constants/kb.constants';
 import { getPlatformSettingsFromStore } from '../../configuration_manager/utils/util';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { RequestHandler, Response, NextFunction } from 'express';
-import { validateNoXSS, validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
+import { validateNoXSSInName, validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import {
@@ -138,19 +138,19 @@ export function createKnowledgeBaseRouter(
     try {
       // Validate recordName if present in body
       if (req.body.recordName && typeof req.body.recordName === 'string') {
-        validateNoXSS(req.body.recordName, 'Record name');
+        validateNoXSSInName(req.body.recordName, 'Record name');
         validateNoFormatSpecifiers(req.body.recordName, 'Record name');
       }
 
       // Validate folderName if present in body
       if (req.body.folderName && typeof req.body.folderName === 'string') {
-        validateNoXSS(req.body.folderName, 'Folder name');
+        validateNoXSSInName(req.body.folderName, 'Folder name');
         validateNoFormatSpecifiers(req.body.folderName, 'Folder name');
       }
 
       // Validate kbName if present in body
       if (req.body.kbName && typeof req.body.kbName === 'string') {
-        validateNoXSS(req.body.kbName, 'Knowledge base name');
+        validateNoXSSInName(req.body.kbName, 'Knowledge base name');
         validateNoFormatSpecifiers(req.body.kbName, 'Knowledge base name');
       }
 

@@ -12,7 +12,7 @@ import { expect } from 'chai';
 import mongoose, { Types } from 'mongoose';
 import { connectHarnessMongo, disconnectHarnessMongo, resetHarnessMongo } from './support/harness-mongo';
 import { workerEvent } from './support/journal-fixtures';
-import { enqueue, markDeleted, redis, world } from './support/session-erasure-world';
+import { enqueue, markDeleted, redis, seed, world } from './support/session-erasure-world';
 import { Trace, scanFolder } from './support/erasure-census';
 import { FolderSandboxBroker } from './support/folder-sandbox-broker';
 import { census, composedWorker, drain, expectErasedByCensus, needlesFor, Rig, seeded } from './support/erasure-census-rig';
@@ -222,6 +222,18 @@ describe('QA-15 erasure census on a MongoDB replica set', function () {
     rig.broker.down = false;
     rig.w.clock.set(stuck.nextAttemptAt);
     expect(await drain(rig, composedWorker(rig), a)).to.equal('completed');
+    await expectErasedByCensus(rig, a);
+  });
+
+  it('a chat no engine ran in completes while the broker does not answer', async () => {
+    const a = await seed(rig.w, { running: false });
+    await enqueue(rig.w, a);
+    rig.broker.down = true;
+    try {
+      expect(await drain(rig, composedWorker(rig), a)).to.equal('completed');
+    } finally {
+      rig.broker.down = false;
+    }
     await expectErasedByCensus(rig, a);
   });
 

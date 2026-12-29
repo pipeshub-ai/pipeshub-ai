@@ -838,7 +838,9 @@ An empty `SANDBOX_BROKER_BACKEND` says that this install has no broker;
 override file, as `docker-compose.postgres-only.yml` and
 `docker-compose.external-redis.yml` do. Erasing an
 organization or a chat then skips the steps that end its sandboxes and remove
-its sandbox folders. If the install had a broker, remove what is left of it by
+its sandbox folders. Where a broker is named, erasing a chat asks it only when a
+run of the chat needed a coding engine, or does not record what it needed (an
+older run): only engine runs keep folders there. If the install had a broker, remove what is left of it by
 hand: first the containers that still use its data volume
 (`docker ps -a --filter volume=pipeshub_sandbox_data` lists them, stopped ones
 too; remove each with `docker rm -f`), then this install's sandboxes that never

@@ -128,6 +128,12 @@ describe('user_management/validators/teams.validators', () => {
       expect(result.success).to.be.false;
     });
 
+    it('accepts a comparison with both < and > in search, not a tag beside one', () => {
+      const accepts = (search: string) => getUserTeamsQuerySchema.safeParse({ query: { search } }).success;
+      expect(accepts('x <5 & y> 3')).to.equal(true);
+      expect(accepts('x <5 & y> <b>')).to.equal(false);
+    });
+
     it('should reject limit over 100', () => {
       const result = getUserTeamsQuerySchema.safeParse({
         query: { limit: '101' },
