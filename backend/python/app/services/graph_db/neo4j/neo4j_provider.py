@@ -23726,6 +23726,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
     #: Seconds a reaper's mark waits, unless NEO4J_REAP_HORIZON_SECONDS names another wait (``_reap_horizon_ms``).
     _REAP_HORIZON_SECONDS = 120.0
+    #: A mark carries the clock of the process that set it, an open transaction's age is the server's (``_reap_cutoff_ms``).
+    _REAP_CLOCK_SLACK_MS = 5_000
+    #: Seconds the question about open transactions may take, the wait for a second connection beside the caller's included.
+    _REAP_QUESTION_SECONDS = 5.0
 
     async def reap_stale_external_app_relations(
         self,
@@ -23848,17 +23852,19 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     async def _reap_cutoff_ms(self, now: int) -> int:
         """Up to when a mark may be swept; -1: none. No transaction open at the mark may still be open: one that writes its grant after the sweep
         would commit it without the membership. Where a transaction can last longer than the horizon, the server says how old its oldest one is
-        (``now`` was read before that), asked beside the caller's transaction, which a refusal would end. When it cannot say, a mark waits as long
-        as a transaction can last."""
+        (``now`` was read before that, and clocks may differ by ``_REAP_CLOCK_SLACK_MS``), asked beside the caller's transaction, which a refusal
+        would end. When it cannot say, or not in time because every connection is taken, a mark waits as long as a transaction can last. Without
+        a transaction timeout it is not asked, and the horizon alone is the grace."""
         horizon, limit = self._reap_horizon_ms(), self._transaction_limit_ms()
         if not horizon:
             return -1
         if limit > horizon:
             try:
-                rows = await self.client.execute_query(
+                rows = await asyncio.wait_for(self.client.execute_query(
                     "SHOW TRANSACTIONS YIELD elapsedTime, currentQuery WHERE NOT currentQuery STARTS WITH 'SHOW TRANSACTIONS' "
-                    "RETURN max(elapsedTime.milliseconds) AS oldest")
-                horizon = min(limit, max(horizon, (rows[0]["oldest"] or 0) + 1))
+                    "RETURN max(elapsedTime.milliseconds) AS oldest"), self._REAP_QUESTION_SECONDS)
+                if (oldest := rows[0]["oldest"]) is not None:
+                    horizon = min(limit, max(horizon, oldest + self._REAP_CLOCK_SLACK_MS))
             except Exception as e:
                 error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING,
                                         op="_reap_cutoff_ms", step="open_transactions")
