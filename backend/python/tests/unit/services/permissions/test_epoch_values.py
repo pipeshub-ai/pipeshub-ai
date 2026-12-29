@@ -98,3 +98,15 @@ async def test_nothing_to_read_or_all_read(keys) -> None:
             return [7] * len(k)
 
     assert await read_values(Fine(), keys) == [7] * len(keys)  # type: ignore[arg-type]
+
+
+async def test_redis_cluster_reads_keys_of_different_slots() -> None:
+    """A cluster client refuses MGET across slots (CROSSSLOT); the read must not depend on it."""
+    class Cluster(fakeredis.aioredis.FakeRedis):
+        async def mget(self, *a, **k):  # noqa: ANN202
+            raise RuntimeError("CROSSSLOT Keys in request don't hash to the same slot")
+    r = Cluster(decode_responses=True)
+    counters = RedisEpochCounters(lambda: r, namespace="ns")
+    await counters.bump(KEYS[:1])
+    moved, never = await counters.values(KEYS)
+    assert moved > 10**15 and never == 0

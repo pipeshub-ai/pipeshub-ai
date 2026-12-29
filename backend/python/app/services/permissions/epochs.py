@@ -73,7 +73,6 @@ def _parse(raw: object) -> int | None:
 
 class _RedisLike(Protocol):
     async def set(self, name: str, value: str, ex: int | None = None, *, nx: bool = False) -> object: ...
-    async def mget(self, keys: Sequence[str]) -> list[object]: ...
     async def incr(self, name: str) -> int: ...
     def pipeline(self, *, transaction: bool = True) -> Any: ...  # noqa: ANN401
 
@@ -114,7 +113,12 @@ class RedisEpochCounters:
     async def values(self, keys: Sequence[str]) -> list[int] | None:
         if not keys:
             return []
-        raw = await self._client().mget([self._key(k) for k in keys])
+        # Pipelined GETs, not MGET: on Redis Cluster the keys span slots and MGET fails CROSSSLOT (as retry_manager reads).
+        # Not atomic, and need not be: each value is read before the load it stamps, so a later move still misses.
+        async with self._client().pipeline(transaction=False) as pipe:
+            for k in keys:
+                pipe.get(self._key(k))
+            raw = await pipe.execute()
         parsed = [_parse(r) for r in raw]
         return None if any(v is None for v in parsed) else parsed  # type: ignore[return-value]
 
