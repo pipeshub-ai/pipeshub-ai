@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.migrations.graph_to_pg import __main__ as cli
+from app.migrations.graph_to_pg import model
 from app.migrations.graph_to_pg import stage as stage_mod
 from app.migrations.graph_to_pg.__main__ import Usage, main, parse, read_accept
 from app.migrations.graph_to_pg.checkpoints import (
@@ -23,6 +24,7 @@ from app.migrations.graph_to_pg.model import (
     EDGE,
     NODE,
     Fold,
+    access_digest,
     bucket,
     canonical,
     collapsed,
@@ -435,8 +437,31 @@ async def test_the_deployment_closes_the_source_through_its_provider(monkeypatch
 def test_a_row_is_judged_by_its_digests_in_any_order() -> None:
     assert _classify("r", [1, 2], [2, 1]) is None                       # two grants of a pair written in one call both stand: equal
     assert _classify("r", [3, 3], [3]) == ("collapsed_equal", [])
+    assert _classify("r", [1, 1, 2], [1, 2], same_access=False) == ("collapsed_equal", [])       # a repeated grant is gone, no different one
+    assert _classify("r", [1, 1, 2], [1], same_access=False) == ("missing", [entry("r", "missing", 2)])
+    assert _classify("r", [1, 1, 2], [1, 2])[0] == "collapsed"
     assert _classify("r", [1, 2], [2])[0] == "collapsed"
     assert _classify("r", [1], [])[0] == "missing" and _classify("r", [], [1])[0] == "extra" and _classify("r", [1], [2])[0] == "changed"
+
+
+async def test_verify_tells_a_repeated_grant_from_a_lost_one() -> None:
+    grant = {"_from": "users/u", "_to": "records/r", "type": "USER", "role": "READER"}
+    a, b = edge_row("permission", grant), edge_row("permission", {**grant, "role": "WRITER"})
+    everything = frozenset(entry(a.ident, d, digest(r)) for d in ("missing", "collapsed") for r in (a, b))
+    stream = Stream(EDGE, "permission")
+    reader = SimpleNamespace(streams=AsyncMock(return_value=[stream]), page=AsyncMock(return_value=Page([a, a, b], None)), count=AsyncMock(return_value=3))
+    for kept, ok, diff in (([a, b], True, "collapsed_equal"), ([a], False, "missing")):
+        pg = SimpleNamespace(census=AsyncMock(return_value={(EDGE, "permission"): len(kept)}), page=AsyncMock(return_value=(kept, None)))
+        report = await verify(reader, pg, accept=everything)
+        assert (report["ok"], [(d["diff"], d["accepted"]) for d in report["diffs"]]) == (ok, [(diff, ok)])
+
+
+def test_a_large_group_reads_the_access_of_each_row_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[object] = []
+    monkeypatch.setattr(model, "access_digest", lambda r: seen.append(r) or access_digest(r))
+    grant = {"_from": "users/u", "_to": "records/r", "type": "USER", "role": "READER"}
+    [problem] = collapsed([edge_row("permission", {**grant, "n": n}) for n in range(500)])
+    assert len(seen) == 500 and len(problem.keys) == 500 and {k[1] for k in problem.keys} == {"missing"}
 
 
 def test_an_accepted_collapse_covers_only_postgres_keeping_the_sources_own_rows() -> None:

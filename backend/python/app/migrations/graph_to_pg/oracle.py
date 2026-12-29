@@ -85,6 +85,8 @@ def _classify(ident: str, want: list[int], got: list[int], *, same_access: bool 
     if len(want) > 1 and len(set(want)) == 1 and got == want[:1]:
         return "collapsed_equal", []      # the same row twice: nothing is lost
     if len(want) > 1 and got and set(got) <= set(want):
+        if not same_access and set(got) == set(want):
+            return "collapsed_equal", []      # only a repeated row is gone: every different one still stands
         if not same_access:      # the kept row does not stand for the lost one: told from the rows, so it holds without the copy's job too
             return "missing", [entry(ident, "missing", w) for w in sorted(set(want) - set(got))]
         # PostgreSQL kept some of the source's own rows. The entries are those rows, the kept ones among them, so a reviewed collapse

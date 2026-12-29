@@ -134,9 +134,13 @@ def collapsed(rows: Iterable[Row]) -> list[Problem]:
     groups: dict[str, list[Row]] = defaultdict(list)
     for r in rows:
         groups[r.ident].append(r)
-    return [Problem("collapsed", f"{len(g)} source rows become one row of {g[0].coll}",
-                    tuple(sorted({entry(r.ident, "collapsed" if len({access_digest(x) for x in g}) == 1 else "missing", digest(r)) for r in g})))
-            for g in groups.values() if len({digest(r) for r in g}) > 1]
+    found = []
+    for ident, g in groups.items():
+        digests = {digest(r) for r in g}
+        if len(digests) > 1:
+            diff = "collapsed" if len({access_digest(r) for r in g}) == 1 else "missing"
+            found.append(Problem("collapsed", f"{len(g)} source rows become one row of {g[0].coll}", tuple(sorted(entry(ident, diff, d) for d in digests))))
+    return found
 
 
 class Fold:
