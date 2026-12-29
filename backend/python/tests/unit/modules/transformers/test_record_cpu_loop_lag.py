@@ -12,6 +12,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from langchain_core.documents import Document
 
 import app.modules.transformers.vectorstore as vectorstore
 from app.models.blocks import (
@@ -292,3 +293,91 @@ async def test_class_docstrings_count_as_text_a_code_step_reads(monkeypatch, ste
         await vs._code_unit_ids(record)
 
     assert pools == [vectorstore._SMALL_RECORD_CPU if small else vectorstore._RECORD_CPU]
+
+
+def _pools_of(monkeypatch, step: str) -> list[object]:
+    """The executors ``step`` (a function of the vector store module) is given, in call order."""
+    pools: list[object] = []
+    run, wanted = vectorstore.to_thread_in, getattr(vectorstore, step)
+
+    async def noted(executor: object, fn: object, *args: object, **kwargs: object) -> object:
+        if fn is wanted:
+            pools.append(executor)
+        return await run(executor, fn, *args, **kwargs)
+
+    monkeypatch.setattr(vectorstore, "to_thread_in", noted)
+    return pools
+
+
+def _pool(small: bool) -> object:
+    return vectorstore._SMALL_RECORD_CPU if small else vectorstore._RECORD_CPU
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("context", "small"), [("", True), ("c" * 62, False)], ids=["no-context", "context"])
+async def test_planning_batches_counts_the_context_line_of_each_document(monkeypatch, context: str, small: bool) -> None:
+    pools = _pools_of(monkeypatch, "_plan_batches")
+    vs = _make_vectorstore()
+    vs._embed_and_upsert_documents = AsyncMock()
+    documents = [Document(page_content=f"text {i:04}", metadata={
+        "virtualRecordId": "vr-0", "blockId": f"b{i}", **({vectorstore._INDEX_CONTEXT: context} if context else {}),
+    }) for i in range(1_000)]
+    await vs._process_document_chunks(documents, "rec-0", "collection")
+    assert pools == [_pool(small)]
+
+
+def test_planning_on_the_loop_counts_the_context_line() -> None:
+    documents = [Document(page_content="text", metadata={vectorstore._INDEX_CONTEXT: "c" * 400}) for _ in range(60)]
+    assert not vectorstore._plans_inline(documents)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("path", "small"), [("a.py", True), ("d/" * 100 + "a.py", False)], ids=["short", "long"])
+@pytest.mark.parametrize("step", ["index", "unit-ids", "residue"])
+async def test_a_code_step_counts_the_line_that_leads_each_unit(monkeypatch, step: str, path: str, small: bool) -> None:
+    pools = _pools_of(monkeypatch, "code_residue_documents" if step == "residue" else "code_documents_for_record")
+    container = BlocksContainer(blocks=[
+        Block(index=i, type=BlockType.CODE, format=DataFormat.CODE, data={"text": f"x{i} = 1"}) for i in range(250)
+    ], block_groups=[])
+    vs, record = _store(), _record(0, container)
+    record.external_record_id = path
+    if step == "index":
+        await vs.index_documents(container, "org-1", "rec-0", "vr-0", record=record)
+    elif step == "unit-ids":
+        await vs._code_unit_ids(record)
+    else:  # an update that only deletes a block
+        await vs.index_documents(BlocksContainer(blocks=[], block_groups=[]), "org-1", "rec-0", "vr-0", record=record,
+                                 block_ids_to_delete={"gone"}, is_reconciliation=True,
+                                 member_blocks=container.blocks)
+    assert pools == [_pool(small)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "small"), [("a", True), ("n" * 200, False)], ids=["short", "long"])
+async def test_cutting_text_counts_the_line_that_leads_a_code_text_block(monkeypatch, name: str, small: bool) -> None:
+    pools: list[object] = []
+    run = vectorstore.to_thread_timed_from_start
+
+    async def noted(fn: object, timeout: float, executor: object) -> object:
+        pools.append(executor)
+        return await run(fn, timeout, executor)
+
+    monkeypatch.setattr(vectorstore, "to_thread_timed_from_start", noted)
+    container = BlocksContainer(
+        blocks=[Block(index=i, type=BlockType.TEXT, format=DataFormat.CODE, data=f"x{i} = 1", parent_index=0)
+                for i in range(300)],
+        block_groups=[BlockGroup(index=0, type=GroupType.TEXT_SECTION, name=name)])
+    assert all(map(vectorstore._is_code_text, container.blocks))
+    await _store().index_documents(container, "org-1", "rec-0", "vr-0", record=_record(0, container))
+    assert pools == [_pool(small)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("words", "small"), [(100, True), (20_000, False)], ids=["short", "long"])
+async def test_the_context_step_counts_the_text_of_group_points(monkeypatch, words: int, small: bool) -> None:
+    """A table's summary is in its group, not in a block."""
+    pools = _pools_of(monkeypatch, "_add_index_context")
+    container = BlocksContainer(blocks=[], block_groups=[
+        BlockGroup(index=0, type=GroupType.TABLE, data={"table_summary": "word " * words})])
+    await _store().index_documents(container, "org-1", "rec-0", "vr-0", record=_record(0, container))
+    assert pools == [_pool(small)]

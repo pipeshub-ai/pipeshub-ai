@@ -45,7 +45,7 @@ from app.utils.api_call import ApiCallError
 from app.utils.embedding_retry import is_quota_exhausted
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
 # "Reindex" is the action's label in the knowledge base.
 GENERIC_FAILURE = (
@@ -869,13 +869,26 @@ def _bad_request_code(exc: BaseException) -> str:
     return "request_too_large" if any(h in text for h in _TOO_LARGE_FOR_MODEL_HINTS) else "invalid_request"
 
 
+def _current_answer(chain: Iterable[BaseException]) -> list[BaseException]:
+    """The provider's errors, up to the latest one that holds a refusal's HTTP status. What follows it only wraps the
+    same answer, or is the refusal of an earlier attempt, kept as the implicit context of the one made while handling it."""
+    theirs: list[BaseException] = []
+    for e in chain:
+        if _ours(e):
+            continue
+        theirs.append(e)
+        if (_status_code(e) or 0) >= 400:
+            break
+    return theirs
+
+
 def _provider_code(chain: list[BaseException]) -> str:
     """How an AI call failed: by status code, then error type, then text.
 
     PipesHub's own errors are skipped: their messages carry counts ("45000
     chars") that read as status codes, and their status codes are ours.
     """
-    theirs = [e for e in chain if not _ours(e)]
+    theirs = _current_answer(chain)
     # A gateway's budget refusal is read from its body, whatever status it came with (400, 401, 402, 403 or 429
     # by gateway version), before any status advice that would blame the file or the settings.
     if chain and is_budget_refusal(chain[0]):
@@ -977,7 +990,7 @@ def refused_as_too_large(exc: BaseException) -> bool:
     """
     if provider_error_code(exc) != "request_too_large":
         return False
-    return provider_response_status(exc) in (400, 413, 422) or any(map(_is_too_large_type, _chain(exc)))
+    return provider_response_status(exc) in (400, 413, 422) or any(map(_is_too_large_type, _current_answer(_chain(exc))))
 
 
 def enrichment_failed_reason(stage_reason: str | None) -> str:

@@ -861,6 +861,7 @@ class DocumentExtraction(Transformer):
                 # Not None: that reads as nothing to classify, which is final.
                 raise _call_failed("Document classification", e) from e
 
+        dropped = 0
         try:
             parsed_response = await classify(document)
         except ExtractionLLMError as e:
@@ -877,6 +878,8 @@ class DocumentExtraction(Transformer):
                 extra={"error_type": type(e).__name__},
             )
             document = text_only
+        if dropped:
+            # Not inside the except: a failure of this call would carry the first refusal as its context, and be read as it.
             parsed_response = await classify(document)
         if parsed_response is not None:
             self.logger.debug("Document classification parsed successfully")

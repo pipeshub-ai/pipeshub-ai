@@ -628,6 +628,26 @@ async def test_a_passing_fault_or_another_refusal_is_not_a_refusal_for_size(erro
     assert not isinstance(await _classify_error(error()), ExtractionTooLargeError)
 
 
+@pytest.mark.parametrize("retry", [
+    lambda: _refused_with(422, "Unsupported parameter: temperature"),
+    lambda: _provider_400("Unsupported parameter: temperature"),
+    lambda: TimeoutError("no answer"),
+], ids=["other-422", "other-400", "timeout"])
+@pytest.mark.parametrize("first", [
+    _TOO_LARGE_REFUSALS[name] for name in ("unprocessable-422", "anthropic", "proxy-413", "openai-type", "openai-stream")
+], ids=["422", "400", "413", "type", "type-without-status"])
+@pytest.mark.asyncio
+async def test_the_text_only_retry_is_read_by_its_own_answer(first, retry) -> None:
+    """The request with images was too large; the one without them failed for another reason, which may pass."""
+    invoke = AsyncMock(side_effect=[first(), retry()])
+    with patch(f"{_MODULE}.get_llm_for_role", _multimodal_role()), patch(
+        f"{_MODULE}.invoke_with_structured_output_and_reflection", invoke
+    ), pytest.raises(ExtractionLLMError) as raised:
+        await _extraction().classify(_blocks_with_image(), "org-1", ["Engineering"])
+    assert invoke.await_count == 2
+    assert not isinstance(raised.value, ExtractionTooLargeError)
+
+
 @pytest.mark.asyncio
 async def test_a_code_file_refused_for_size_is_its_own_error() -> None:
     extraction = _extraction()
