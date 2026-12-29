@@ -240,6 +240,39 @@ async def test_a_job_whose_refusals_have_no_reason_yet_goes_on(monkeypatch: pyte
     assert (code, report["unaccepted"], [e["refused_because"] for e in report["refused_rows"]]) == (3, 2, [None, None])
 
 
+def test_the_digest_of_a_row_with_text_utf8_cannot_carry_and_of_an_ordinary_one() -> None:
+    good = {"_key": "a", "name": "é \"q\"", "n": 1.0}
+    assert f"{digest(node_row('apps', good)):064x}" == "48a836f1703ce3cb6b868300f6ef87d3377ff364effce4351b87d49b53795511"      # accept files and saved jobs hold it
+    odd = [digest(node_row("apps", {**good, "name": name})) for name in ("\ud800", "\ud801", "\\ud800")]
+    assert len({*odd, digest(node_row("apps", good))}) == 4
+
+
+async def test_a_node_with_text_utf8_cannot_carry_is_named_by_preflight_and_by_bulk(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, _ = _stage(1, 1, monkeypatch)
+    row = node_row("apps", {"_key": "a", "name": "\ud800"})
+    monkeypatch.setattr(stage.s.reader, "page", AsyncMock(return_value=Page([row], None)))
+    monkeypatch.setattr(stage.s.reader, "streams", AsyncMock(return_value=[Stream(NODE, "apps")]))
+    code, report, _ = await stage.preflight(nodes=True)
+    [named] = report["problems"][0]["keys"]
+    assert code == 3 and named["row"] == row.ident
+    code, report = await stage.bulk()
+    assert code == 3 and {k: report["refused_rows"][0][k] for k in named} == named      # one accept entry covers both
+
+
+@pytest.mark.parametrize("char", ["é", "😀", '"', "\x01"])
+async def test_reasons_that_grow_when_escaped_still_fit_the_saved_progress(char: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, jobs = _stage(60, 0, monkeypatch)
+
+    async def write(_self: object, rows: list) -> list:
+        jobs._written.add(f"{NODE}:{rows[0].coll}")
+        return [(r.ident, char * 400) for r in rows]
+    monkeypatch.setattr(stage_mod.PgGraphWriter, "write", write)
+    code, report = await stage.bulk()      # the fake store refuses a progress over the limit, as the real one does
+    rows = report["refused_rows"]
+    assert (code, len(rows)) == (3, REFUSED_KEPT) and all(r["row"] and len(r["digest"]) == 64 for r in rows)
+    assert all(set(r["refused_because"]) == {char} for r in rows)
+
+
 async def test_an_unknown_shape_is_a_problem_no_accept_list_covers(monkeypatch: pytest.MonkeyPatch) -> None:
     stage, _ = _stage(2, 0, monkeypatch)
     held = entry("r", "collapsed", 1)

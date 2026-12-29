@@ -6,6 +6,7 @@ written. ``ident`` names a row in reports and in an accept-list file.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
@@ -34,7 +35,7 @@ _ROLE_CARRIERS = "roleCarrier"
 # Neo4j turned an old knowledge base's record group into its app by changing the label, so these fields of a record group can still be on it;
 # the other stores wrote a new app without them. One that can close or hide something is left out only while it does not: with any other value
 # it stays, and PostgreSQL's schema refuses the app by the field's name.
-_GROUP_FIELDS = frozenset({"attrRev", "changedAt", "lastSyncedCommit", "repoKey", "sourceAttributes"})
+_GROUP_FIELDS = frozenset({"attrRev", "changedAt", "lastSyncedCommit", "repoKey"})
 _GROUP_FIELDS_OPEN: dict[str, Any] = {"accessRule": "OPEN", "accessOnly": False, "hideWeburl": False, "isDeletedAtSource": False, "isInternal": False}
 
 
@@ -94,7 +95,12 @@ def canonical(v: Any) -> Any:
 
 
 def digest(row: Row) -> int:
-    return int.from_bytes(hashlib.sha256(msgspec.json.encode([row.kind, row.coll, row.key, canonical(row.doc)], order="sorted")).digest(), "big")
+    parts = [row.kind, row.coll, row.key, canonical(row.doc)]
+    try:
+        text = msgspec.json.encode(parts, order="sorted")
+    except UnicodeEncodeError:      # an unpaired surrogate: escaped, so the refused row can still be named
+        text = json.dumps(parts, sort_keys=True).encode()
+    return int.from_bytes(hashlib.sha256(text).digest(), "big")
 
 
 def entry(ident: str, diff: str, *digests: int) -> tuple[str, str, str]:
