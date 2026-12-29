@@ -417,6 +417,13 @@ async def test_preflight_refuses_what_it_cannot_copy_exactly(rig: Rig, capsys, t
     [collapsed] = [p for p in report["problems"] if p["code"] == "collapsed"]           # PostgreSQL keeps one grant per pair
     assert len(collapsed["keys"]) == 2 and not collapsed["accepted"]
     accept = _accept(tmp_path / "accept.json", collapsed["keys"])
+    code, report = await rig.run(capsys, "preflight", "--accept", accept)               # the kept one would give another access
+    assert code == 3 and "cannot be accepted" in report["problems"][0]["detail"], report
+    await rig.aql("FOR e IN permission FILTER e._from == @f AND e._to == @t AND e.type == 'GROUP' REMOVE e IN permission", {"f": grant["_from"], "t": grant["_to"]})
+    # the pair's own grant once more, written later
+    await rig.aql("INSERT MERGE(UNSET(@g, '_key', '_id', '_rev'), {updatedAtTimestamp: 9999999999999}) INTO permission", {"g": grant})
+    [collapsed] = [p for p in (await rig.run(capsys, "preflight"))[1]["problems"] if p["code"] == "collapsed"]
+    accept = _accept(tmp_path / "accept.json", collapsed["keys"])
     assert (await rig.run(capsys, "preflight", "--accept", accept))[0] == 0
 
     await rig.aql("FOR u IN users SORT u._key LIMIT 1 UPDATE u WITH {orgId: 'some-other-org'} IN users")
@@ -455,11 +462,8 @@ async def test_preflight_refuses_what_it_cannot_copy_exactly(rig: Rig, capsys, t
         code, report = await rig.run(capsys, "verify", "--accept", accept)
         return code, [(d["diff"], d["accepted"]) for d in report["diffs"]]
 
-    # Both grants were written in one call (one page), so both stand: nothing is lost.
-    assert await pg_pair() == ["GROUP", "USER"] and await verify() == (0, [])
     # PostgreSQL keeps one of the source's own grants: the loss preflight named, and accepted.
-    assert await pg_pair("DELETE FROM graph.edges e WHERE {where} AND e.ekey = 'GROUP'") == ["USER"]
-    assert await verify() == (0, [("collapsed", True)])
+    assert await pg_pair() == ["USER"] and await verify() == (0, [("collapsed", True)])
     # PostgreSQL holds a grant the source does not (another role on the pair, as an over-share would): the accepted collapse does not cover it.
     role = "OWNER" if grant.get("role") != "OWNER" else "READER"
     await pg_pair(f"""UPDATE graph.edges e SET doc = e.doc || '{{"role": "{role}"}}'::jsonb WHERE {{where}}""")
