@@ -25,7 +25,9 @@ import pytest
 from app import edition
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import collection_to_label as label
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
+from app.models.entities import Person
 from app.services.graph_db.arango import connector_delete as arango_steps
 from app.services.graph_db.neo4j import connector_delete as neo4j_steps
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -48,8 +50,9 @@ ARANGO_DB = "connector_delete_steps_it"
 C = CollectionNames
 APPS, RECORDS, FILES, TOPICS, USERS = C.APPS.value, C.RECORDS.value, C.FILES.value, C.TOPICS.value, C.USERS.value
 RECORD_GROUPS, GROUPS, ROLES, SYNC_POINTS, BLOCKS = C.RECORD_GROUPS.value, C.GROUPS.value, C.ROLES.value, C.SYNC_POINTS.value, C.BLOCKS.value
-NODES = (APPS, RECORDS, FILES, TOPICS, RECORD_GROUPS, GROUPS, ROLES, SYNC_POINTS, BLOCKS)
-EDGES = (C.IS_OF_TYPE.value, C.BELONGS_TO.value, C.PERMISSION.value, C.USER_APP_RELATION.value, C.BELONGS_TO_TOPIC.value, C.RECORD_LINKS.value)
+PEOPLE = C.PEOPLE.value
+NODES = (APPS, RECORDS, FILES, TOPICS, PEOPLE, RECORD_GROUPS, GROUPS, ROLES, SYNC_POINTS, BLOCKS)
+EDGES = (C.IS_OF_TYPE.value, C.BELONGS_TO.value, C.PERMISSION.value, C.USER_APP_RELATION.value, C.BELONGS_TO_TOPIC.value, C.RECORD_LINKS.value, C.ENTITY_RELATIONS.value)
 PAGE, LINKS, MEMBERS, SIZE = 3, 10, 25, 7      # nodes and links per step; members of the group, users of the app, callers of the block; records
 STOPS = 12
 
@@ -146,7 +149,26 @@ async def build(graph: IGraphDBProvider) -> World:
     await _link(graph, C.PERMISSION.value, [(USERS, u, GROUPS, f"{w.a}-group") for u in users], type="USER", role="READER")
     await _link(graph, C.USER_APP_RELATION.value, [(USERS, u, APPS, w.a) for u in users], syncState="NOT_STARTED", lastSyncUpdate=now)
     await _link(graph, C.NODE_RELATIONS.value, [(BLOCKS, k, BLOCKS, f"{w.a}-block") for k in callers], relationshipType="CALLS", recordGroupId=f"{w.b}-rg")
+    await _people(graph, w, list(own))
     return w
+
+
+async def _people(graph: IGraphDBProvider, w: World, records: list[str]) -> None:
+    """Who the records of ``a`` name and is no user. Only ``a`` names those whose id starts with its id: an author of each record, and outsiders with
+    a grant or a membership, one with access to the app. The others stay: ``b`` names one too, one is a custom source's pen, one is another org's."""
+    now = get_epoch_timestamp_in_ms()
+    kept = {f"{w.org}-known": {}, f"{w.org}-pen": {"pushAddress": f"{w.org}-pen"}, f"{w.org}-foreign": {"orgId": f"{w.org}-other"}}
+    authors = {k: f"{k}-author" for k in records}
+    outsiders = {f"{w.a}-guest": [(GROUPS, f"{w.a}-group"), (RECORDS, records[1])], f"{w.a}-reader": [(RECORD_GROUPS, f"{w.a}-rg0")], f"{w.a}-actor": [(ROLES, f"{w.a}-role")]}
+    await graph.batch_upsert_nodes([
+        {"id": p, "orgId": w.org, "email": f"{p}@example.test", "fullName": p, "createdAtTimestamp": now, "updatedAtTimestamp": now, **more}
+        for p, more in {**kept, **dict.fromkeys([*authors.values(), *outsiders], {})}.items()
+    ], PEOPLE)
+    await _link(graph, C.ENTITY_RELATIONS.value, [
+        *((RECORDS, k, PEOPLE, p) for k, p in authors.items()), *((RECORDS, records[0], PEOPLE, p) for p in kept), (RECORDS, f"{w.b}-r0", PEOPLE, f"{w.org}-known"),
+    ], edgeType="AUTHORED_BY")
+    await _link(graph, C.PERMISSION.value, [(PEOPLE, p, c, k) for p, ends in outsiders.items() for c, k in ends], type="USER", role="READER")
+    await _link(graph, C.USER_APP_RELATION.value, [(PEOPLE, f"{w.a}-guest", APPS, w.a)], syncState="NOT_STARTED", lastSyncUpdate=now, isExternalUser=True)
 
 
 def _is_neo4j(graph: IGraphDBProvider) -> bool:
@@ -190,8 +212,8 @@ async def leftovers(graph: IGraphDBProvider, w: World) -> list[str]:
 
 
 async def what_stays(graph: IGraphDBProvider, w: World) -> dict[str, object]:
-    """``b``'s documents and the topic both link, as stored."""
-    keys = {APPS: [w.b], RECORDS: [f"{w.b}-r0"], FILES: [f"{w.b}-r0"], TOPICS: [w.shared], USERS: [f"{w.org}-u0"], BLOCKS: [f"{w.b}-block0"]}
+    """``b``'s documents, the topic both link and the people others keep, as stored."""
+    keys = {PEOPLE: [f"{w.org}-known", f"{w.org}-pen", f"{w.org}-foreign"], APPS: [w.b], RECORDS: [f"{w.b}-r0"], FILES: [f"{w.b}-r0"], TOPICS: [w.shared], USERS: [f"{w.org}-u0"], BLOCKS: [f"{w.b}-block0"]}
     return {f"{c}/{k}": await graph.get_document(k, c) for c, ks in keys.items() for k in ks}
 
 
@@ -355,3 +377,83 @@ async def test_a_link_to_a_topic_that_is_gone_is_an_error(graph) -> None:
         await _link(graph, C.BELONGS_TO_TOPIC.value, [(RECORDS, f"{w.b}-r0", TOPICS, t) for t in (f"{w.a}-t0", f"{w.org}-gone")], stamps=("createdAtTimestamp",))
     # any other edge to a missing node is left out, as before
     await _link(graph, C.BELONGS_TO.value, [(RECORDS, f"{w.b}-r0", RECORD_GROUPS, f"{w.org}-gone")], entityType="GROUP")
+
+
+async def _owners(graph: IGraphDBProvider, w: World) -> list[str]:
+    """The people who are there and own ``b``'s record."""
+    return await _read(
+        graph, f"MATCH (:Record {{id: $r}})-[e]->(p:{label(PEOPLE)}) WHERE e.edgeType = 'OWNED_BY' RETURN p.id",
+        "FOR e IN entityRelations FILTER e._from == CONCAT('records/', @r) AND e.edgeType == 'OWNED_BY' LET p = DOCUMENT(e._to) FILTER p != null RETURN p._key",
+        r=f"{w.b}-r0")
+
+
+def _owned_by(w: World, person: str) -> list[dict[str, Any]]:
+    now = get_epoch_timestamp_in_ms()
+    return [{"_from": f"{RECORDS}/{w.b}-r0", "_to": f"{PEOPLE}/{person}", "edgeType": "OWNED_BY", "origin": "INFERRED", "createdAtTimestamp": now, "updatedAtTimestamp": now}]
+
+
+def _at_the_removal_of(graph: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch, person: str, go_on: asyncio.Event | None = None) -> asyncio.Event:
+    """Set when a delete begins to remove ``person``: found without a link, and about to be deleted. It waits there for ``go_on``."""
+    real, reached = graph._remove_people, asyncio.Event()
+
+    async def remove(org_id: str, ids: list[str]) -> None:
+        if person in ids:
+            reached.set()
+            if go_on:
+                await go_on.wait()
+        await real(org_id, ids)
+
+    monkeypatch.setattr(graph, "_remove_people", remove)
+    return reached
+
+
+async def test_a_person_removed_between_the_look_up_and_the_link_is_linked_all_the_same(graph, monkeypatch) -> None:
+    """Neo4j: the delete is through before the link is written, so the save runs again and makes the person anew. ArangoDB: the delete waits for the save."""
+    w = await build(graph)
+    author = f"{w.a}-r1-author"
+    email = f"{author}@example.test"
+    removing = _at_the_removal_of(graph, monkeypatch, author)
+    looked_up: list[str] = []
+    deleting: asyncio.Task[dict[str, Any]] | None = None
+
+    async def save(tx: Any) -> None:      # noqa: ANN401
+        nonlocal deleting
+        found = await tx.get_person_by_email(email, w.org, raise_on_error=True)
+        looked_up.append(found.id if found else await tx.upsert_person_by_email(Person(email=email, org_id=w.org), raise_on_error=True))
+        if deleting is None:
+            deleting = asyncio.create_task(graph.delete_connector_instance(w.a, w.org))
+            await asyncio.wait_for(removing.wait(), 60)
+            # ArangoDB: the removal has to stay held for as long as this transaction is open.
+            await asyncio.wait({deleting}, timeout=None if _is_neo4j(graph) else 1)
+            assert deleting.done() is _is_neo4j(graph)
+        await tx.replace_record_entity_relations(f"{w.b}-r0", [USERS, PEOPLE], "INFERRED", _owned_by(w, looked_up[-1]))
+
+    await GraphDataStore(logger, graph).execute_in_transaction(save, explicit=True)
+    assert deleting is not None and (await deleting)["success"] is True
+    assert looked_up[0] == author and len(looked_up) == (2 if _is_neo4j(graph) else 1)
+    assert await _owners(graph, w) == [looked_up[-1]]
+
+
+@pytest.mark.neo4j_only
+async def test_a_link_an_open_transaction_wrote_to_a_person_of_many_links_stays(graph, monkeypatch) -> None:
+    """A node that ever had many links is not locked by one more, so the delete can miss it until it deletes the node."""
+    w = await build(graph)
+    author = f"{w.a}-r1-author"
+    many = {"id": author, "org": w.org}
+    await graph.client.execute_query(f"MATCH (p:{label(PEOPLE)} {{id: $id}}) UNWIND range(1, 200) AS i CREATE (p)-[:MANY_IT]->(:ManyIt {{org: $org}})", parameters=many)
+    await graph.client.execute_query("MATCH (n:ManyIt {org: $org}) DETACH DELETE n", parameters={"org": w.org})
+    go_on = asyncio.Event()
+    removing = _at_the_removal_of(graph, monkeypatch, author, go_on)
+    deleting = asyncio.create_task(graph.delete_connector_instance(w.a, w.org))
+    async with asyncio.timeout(60):
+        await removing.wait()
+        # Only now: a link written earlier holds up the step that removes the records, long before this one.
+        writer = await graph.begin_transaction(read=[], write=[], explicit=True)
+        await graph.replace_record_entity_relations(f"{w.b}-r0", [USERS, PEOPLE], "INFERRED", _owned_by(w, author), writer)
+        go_on.set()
+        # The removal has met the open link: it waits for the writer, or gave up on the person and the delete went on.
+        while not deleting.done() and not await graph.client.execute_query("SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' RETURN status"):
+            await asyncio.wait({deleting}, timeout=0.05)
+    await graph.commit_transaction(writer)
+    assert (await deleting)["success"] is True
+    assert await _owners(graph, w) == [author]

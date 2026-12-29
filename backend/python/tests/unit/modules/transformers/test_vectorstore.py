@@ -1157,6 +1157,51 @@ class TestIndexDocuments:
         assert vlm_doc.metadata["isImage"] is True
 
     @pytest.mark.asyncio
+    async def test_a_long_image_description_and_summary_are_split_to_the_embedding_limit(self, monkeypatch) -> None:
+        """A server with a short window (bge-large on vLLM: 512 tokens) answers 400 to a longer input, and the file fails."""
+        from app.models.blocks import (
+            Block,
+            BlocksContainer,
+            ImageMetadata,
+            SemanticMetadata,
+        )
+        from app.modules.transformers.vectorstore import _token_len
+
+        monkeypatch.setenv("PIPESHUB_EMBED_TOKEN_LIMIT", "100")
+        long_text = "The chart shows revenue by region. " * 60
+        vs = _make_vectorstore()
+        vs.get_embedding_model_instance = AsyncMock(return_value=False)
+        vs._create_embeddings = AsyncMock()
+        block = Block(
+            index=0, type="image", format="bin", data={"uri": "base64data"}, comments=[],
+            image_metadata=ImageMetadata(description=long_text),
+        )
+        record = MagicMock(semantic_metadata=SemanticMetadata(summary=long_text))
+
+        await vs.index_documents(BlocksContainer(blocks=[block], block_groups=[]), "org-1", "rec-1", "vr-1", record=record)
+
+        docs = vs._create_embeddings.call_args[0][0]
+        for key in ("isImage", "isRecordSummary"):
+            pieces = [d for d in docs if d.metadata.get(key)]
+            assert len(pieces) > 1
+            assert max(_token_len(d.page_content) for d in pieces) <= 100
+            assert "".join(d.page_content for d in pieces).split() == long_text.split()
+            assert len({d.metadata["blockId"] for d in pieces}) == 1
+
+        # The summary written on its own, once the enrichment is done.
+        vs.dense_embeddings = MagicMock()
+        vs.delete_blocks_by_ids = AsyncMock()
+        vs._ensure_collection = AsyncMock(return_value="coll")
+        vs._bind_membership = AsyncMock(return_value=())
+        vs._resync_membership_after_write = AsyncMock()
+        vs._check_for_leaks = AsyncMock()
+        vs._write_and_verify = AsyncMock(return_value=set())
+        with patch("app.modules.transformers.vectorstore.reset_membership_context", MagicMock()):
+            await vs.index_record_summary("rec-1", "vr-1", "org-1", SemanticMetadata(summary=long_text))
+        written = vs._write_and_verify.await_args.args[0]
+        assert len(written) > 1 and max(_token_len(d.page_content) for d in written) <= 100
+
+    @pytest.mark.asyncio
     async def test_image_block_without_a_description_is_not_embedded_as_text(self):
         """Nothing to embed: an image with no prose and text-only embeddings
         contributes no point rather than an empty one."""
@@ -2809,7 +2854,7 @@ class TestRecordSummaryEmbeddingInit:
         """
         vs = _make_vectorstore()
         vs.dense_embeddings = None
-        vs._build_record_summary_document = MagicMock(return_value={"doc": 1})
+        vs._build_record_summary_document = MagicMock(return_value=MagicMock(page_content="a summary", metadata={}))
         vs._bind_membership = AsyncMock(return_value=None)
         vs._write_and_verify = AsyncMock(return_value=set())
 
@@ -2840,7 +2885,7 @@ class TestRecordSummaryEmbeddingInit:
 
         vs = _make_vectorstore()
         vs.dense_embeddings = None
-        vs._build_record_summary_document = MagicMock(return_value={"doc": 1})
+        vs._build_record_summary_document = MagicMock(return_value=MagicMock(page_content="a summary", metadata={}))
         vs.delete_blocks_by_ids = AsyncMock()
         vs.get_embedding_model_instance = AsyncMock(
             side_effect=RuntimeError("bad service account key")

@@ -672,11 +672,20 @@ class FakeEntitiesProcessor:
             group = self.record_groups.get(record.external_record_group_id)
             if group is not None and not record.record_group_id:
                 record.record_group_id = group.id
-            self.records[record.external_record_id] = record
+            self._store(record)
             self._upsert_permissions(record.external_record_id, permissions)
             self._ensure_parent(record)
             self._note_written(record)
         return [record for record, _ in records_with_permissions]
+
+    def _store(self, record: Record) -> None:
+        """A stored record keeps its creation time, as in the stores: the earlier one when it takes a placeholder's place."""
+        if stored := self.records.get(record.external_record_id):
+            if not stored.is_placeholder or record.is_placeholder:
+                record.created_at = stored.created_at
+            else:
+                record.created_at = min(stored.created_at, record.created_at)
+        self.records[record.external_record_id] = record
 
     def _upsert_permissions(self, external_id: str, permissions: list[Any]) -> None:
         existing = self.permissions.setdefault(external_id, [])
@@ -706,7 +715,7 @@ class FakeEntitiesProcessor:
     async def on_record_metadata_update(self, record: Record, *, content_follows: bool = False) -> None:
         self._check_write(record.external_record_id)
         self.metadata_updates.append(record)
-        self.records[record.external_record_id] = record
+        self._store(record)
         self._note_written(record)
         # The real processor routes this through _process_record -> _handle_parent_record.
         self._ensure_parent(record)
@@ -714,7 +723,7 @@ class FakeEntitiesProcessor:
     async def on_record_content_update(self, record: Record) -> None:
         self._check_write(record.external_record_id)
         self.content_updates.append(record)
-        self.records[record.external_record_id] = record
+        self._store(record)
         self._note_written(record)
 
     async def on_updated_record_permissions(self, record: Record, permissions: list[Any]) -> None:

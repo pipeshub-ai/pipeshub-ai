@@ -84,6 +84,41 @@ def _specs(specs: Sequence[EdgeSpec]) -> str:
                 "r": list(s.relationship_types) or None} for s in specs])
 
 
+async def _remove_nodes_if(tx: Tx, org: str, collection: str, keys: Collection[str], conditions: Sequence[Cond], unless_edges: Sequence[EdgeSpec],
+                          ignore_edges: Sequence[EdgeSpec] = ()) -> list[str]:
+    """The nodes of ``keys`` it removed. The rows are locked first; the conditions and the edge check are made in the statement that deletes, and the edges of the
+    deleted nodes go in the same unit (``graph.edges`` has no foreign key)."""
+    keys = sorted(set(keys))
+    await tx.execute("/* pipeshub:graph.delete_nodes_if_lock */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[]) ORDER BY id FOR UPDATE",
+                     org, collection, keys)
+    gone = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.delete_nodes_if */ DELETE FROM graph.nodes n
+        WHERE n.org_id = $1 AND n.coll = $2 AND n.id = ANY($3::text[])
+        AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
+        WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
+        WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
+        WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
+        WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
+        WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
+        WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(replace(n.doc->>c.f, 'İ', 'i')), 'ς', 'σ'), replace(lower(replace(c.v #>> '{}', 'İ', 'i')), 'ς', 'σ')) > 0
+        WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
+        WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
+        WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
+        WHEN c.op = 'not_null' THEN true
+        ELSE false END)
+        AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($5::jsonb) AS s(c text[], d text, o text, r text[]) CROSS JOIN LATERAL (
+  SELECT e.coll, 'out' AS d, e.to_coll AS oc, coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) AS rt FROM graph.edges e
+    WHERE s.d <> 'in' AND e.org_id = $1 AND e.coll = ANY(s.c) AND e.from_id = n.id AND e.from_coll = $2 AND (s.o IS NULL OR e.to_coll = s.o)
+  UNION ALL
+  SELECT e.coll, 'in', e.from_coll, coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) FROM graph.edges e
+    WHERE s.d <> 'out' AND e.org_id = $1 AND e.coll = ANY(s.c) AND e.to_id = n.id AND e.to_coll = $2 AND (s.o IS NULL OR e.from_coll = s.o)) x
+WHERE (s.r IS NULL OR x.rt = ANY(s.r))
+  AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($6::jsonb) AS i(c text[], d text, o text, r text[])
+    WHERE x.coll = ANY(i.c) AND i.d IN ('any', x.d) AND (i.o IS NULL OR i.o = x.oc) AND (i.r IS NULL OR x.rt = ANY(i.r)))) RETURNING n.id""",
+                                            org, collection, keys, _conds(conditions), _specs(unless_edges), _specs(ignore_edges))]
+    await _sweep_edges(tx, org, list(_EDGE_COLLS), [f"{collection}/{k}" for k in gone])
+    return gone
+
+
 async def _hot_rows(tx: Tx, hot: tuple[str, tuple[str, ...]], keys: list[str], vals: list[str], after: str, limit: int, *, null_absent: bool) -> list:
     """One page of the vetted read: ``limit`` documents (at most ``_HOT_PAGE``) ascending by id after ``after``."""
     fn, lead = hot
@@ -546,42 +581,11 @@ class CoreMixin(PgBase):
 
     async def delete_nodes_if(self, collection: str, keys: list[str], *, conditions: Sequence[Cond] = (), unless_edges: Sequence[EdgeSpec] = (),
                               ignore_edges: Sequence[EdgeSpec] = ()) -> list[str]:
-        """The rows are locked first; the conditions and the edge check are made in the statement that deletes, and the edges of the deleted nodes go
-        in the same unit (``graph.edges`` has no foreign key)."""
+        """See ``_remove_nodes_if``."""
         org = current_org_id()
         if not keys:
             return []
-        keys = sorted(set(keys))
-        async def go(tx: Tx) -> list[str]:
-            await tx.execute("/* pipeshub:graph.delete_nodes_if_lock */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[]) ORDER BY id FOR UPDATE",
-                             org, collection, keys)
-            gone = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.delete_nodes_if */ DELETE FROM graph.nodes n
-                WHERE n.org_id = $1 AND n.coll = $2 AND n.id = ANY($3::text[])
-                AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS c(f text, op text, v jsonb) WHERE NOT CASE
-                WHEN coalesce(n.doc->c.f, 'null'::jsonb) = 'null'::jsonb THEN c.op NOT IN ('eq', 'one_of', 'is_true', 'ge', 'not_null', 'contains_text')
-                WHEN c.op IN ('eq', 'null_or_eq') THEN n.doc->c.f = c.v
-                WHEN c.op = 'one_of' THEN jsonb_typeof(n.doc->c.f) = 'string' AND c.v ? (n.doc->>c.f)
-                WHEN c.op = 'null_or_le' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric <= c.v::numeric
-                WHEN c.op = 'ge' THEN jsonb_typeof(n.doc->c.f) = 'number' AND (n.doc->c.f)::numeric >= c.v::numeric
-                WHEN c.op = 'contains_text' THEN jsonb_typeof(n.doc->c.f) = 'string' AND strpos(replace(lower(replace(n.doc->>c.f, 'İ', 'i')), 'ς', 'σ'), replace(lower(replace(c.v #>> '{}', 'İ', 'i')), 'ς', 'σ')) > 0
-                WHEN c.op = 'not_true' THEN n.doc->c.f <> 'true'::jsonb
-                WHEN c.op = 'not_false' THEN n.doc->c.f <> 'false'::jsonb
-                WHEN c.op = 'is_true' THEN n.doc->c.f = 'true'::jsonb
-                WHEN c.op = 'not_null' THEN true
-                ELSE false END)
-                AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($5::jsonb) AS s(c text[], d text, o text, r text[]) CROSS JOIN LATERAL (
-          SELECT e.coll, 'out' AS d, e.to_coll AS oc, coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) AS rt FROM graph.edges e
-            WHERE s.d <> 'in' AND e.org_id = $1 AND e.coll = ANY(s.c) AND e.from_id = n.id AND e.from_coll = $2 AND (s.o IS NULL OR e.to_coll = s.o)
-          UNION ALL
-          SELECT e.coll, 'in', e.from_coll, coalesce(e.doc->>'relationshipType', nullif(e.ekey, '')) FROM graph.edges e
-            WHERE s.d <> 'out' AND e.org_id = $1 AND e.coll = ANY(s.c) AND e.to_id = n.id AND e.to_coll = $2 AND (s.o IS NULL OR e.from_coll = s.o)) x
-        WHERE (s.r IS NULL OR x.rt = ANY(s.r))
-          AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($6::jsonb) AS i(c text[], d text, o text, r text[])
-            WHERE x.coll = ANY(i.c) AND i.d IN ('any', x.d) AND (i.o IS NULL OR i.o = x.oc) AND (i.r IS NULL OR x.rt = ANY(i.r)))) RETURNING n.id""",
-                                                    org, collection, keys, _conds(conditions), _specs(unless_edges), _specs(ignore_edges))]
-            await _sweep_edges(tx, org, list(_EDGE_COLLS), [f"{collection}/{k}" for k in gone])
-            return gone
-        return await self._q(go, None, write=True)
+        return await self._q(lambda tx: _remove_nodes_if(tx, org, collection, keys, conditions, unless_edges, ignore_edges), None, write=True)
 
     async def update_nodes_if(self, collection: str, updates_by_key: Mapping[str, Mapping[str, Any]], conditions: Sequence[Cond]) -> list[str]:
         """The rows are locked first, in a statement of their own, as in ``update_node_fields_if``."""

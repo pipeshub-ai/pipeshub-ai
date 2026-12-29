@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -31,6 +32,7 @@ from app.services.vector_db.collections import CollectionType
 from app.services.vector_db.rebuild_state import (
     JOB_LOCK_RENEW_INTERVAL_SECONDS,
     JOB_LOCK_TTL_SECONDS,
+    PHASE_CHECKED,
     PHASE_DROPPING,
     PHASE_FAILED,
     PHASE_READY,
@@ -480,6 +482,41 @@ async def _reset_apps_after_drop(graph_provider: IGraphDBProvider, apps: list[tu
             await asyncio.sleep(_RESET_AFTER_DROP_WAITS[min(attempt, len(_RESET_AFTER_DROP_WAITS) - 1)])
 
 
+async def _ask_indexing(
+    kafka_service: KafkaService, redis: Redis, *, org_id: str | None, user_id: str | None, check_only: bool,
+) -> str:
+    """Send indexing the drop, or with ``check_only`` the question whether it can succeed, and wait for the answer.
+
+    Returns ``PHASE_CHECKED`` or ``PHASE_READY``; raises when indexing answers that it failed, or not at all.
+    """
+    await set_cleanup_phase(redis, PHASE_DROPPING)
+    published = await kafka_service.publish_event(
+        Topic.RECORD_EVENTS.value,
+        {
+            "eventType": EventTypes.DELETE_VECTOR_COLLECTION.value,
+            "timestamp": get_epoch_timestamp_in_ms(),
+            "payload": {
+                "orgId": org_id,
+                "requestedByOrgId": org_id,
+                "requestedByUserId": user_id,
+                **({"checkOnly": True} if check_only else {}),
+            },
+        },
+    )
+    if not published:
+        raise RuntimeError("Failed to publish deleteVectorCollection")
+    untouched = " No record was reset." if check_only else ""
+    deadline = asyncio.get_running_loop().time() + _delete_wait_seconds()
+    while asyncio.get_running_loop().time() < deadline:
+        phase = await get_cleanup_phase(redis)
+        if phase == PHASE_READY or (check_only and phase == PHASE_CHECKED):
+            return phase
+        if phase == PHASE_FAILED:
+            raise RuntimeError("Indexing could not recreate the records collection." + untouched)
+        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+    raise TimeoutError("Timed out waiting for indexing to recreate the records collection." + untouched)
+
+
 async def start_vector_store_cleanup(
     *,
     logger: Logger,
@@ -500,42 +537,18 @@ async def start_vector_store_cleanup(
         await assert_no_indexing_in_flight(graph_provider, apps, waiting_for_precision=waiting_for_precision)
         await set_cleanup_phase(redis, PHASE_DROPPING)
         await _move_epochs_before_reset(config_service, logger)
-        await _reset_apps(graph_provider, apps)
-        published = await kafka_service.publish_event(
-            Topic.RECORD_EVENTS.value,
-            {
-                "eventType": EventTypes.DELETE_VECTOR_COLLECTION.value,
-                "timestamp": get_epoch_timestamp_in_ms(),
-                "payload": {
-                    "orgId": org_id,
-                    "requestedByOrgId": org_id,
-                    "requestedByUserId": user_id,
-                },
-            },
-        )
-        if not published:
-            await set_cleanup_phase(redis, PHASE_FAILED)
-            raise RuntimeError("Failed to publish deleteVectorCollection")
-        deadline = asyncio.get_running_loop().time() + _delete_wait_seconds()
-        while asyncio.get_running_loop().time() < deadline:
-            phase = await get_cleanup_phase(redis)
-            if phase == PHASE_READY:
-                logger.info("Vector-store collection recreate acknowledged")
-                await _reset_apps_after_drop(graph_provider, apps, logger)
-                return
-            if phase == PHASE_FAILED:
-                raise RuntimeError(
-                    "Indexing could not recreate the records collection"
-                )
-            await asyncio.sleep(POLL_INTERVAL_SECONDS)
-        await set_cleanup_phase(redis, PHASE_FAILED)
-        raise TimeoutError(
-            "Timed out waiting for indexing to recreate the records collection"
-        )
+        ask = partial(_ask_indexing, kafka_service, redis, org_id=org_id, user_id=user_id)
+        # Asked first: a drop that cannot succeed must not cost a reset, which has every record processed again.
+        # An indexing service from before the question drops at once and answers READY.
+        if await ask(check_only=True) == PHASE_CHECKED:
+            await _reset_apps(graph_provider, apps)
+            await ask(check_only=False)
+        logger.info("Vector-store collection recreate acknowledged")
+        await _reset_apps_after_drop(graph_provider, apps, logger)
     except Exception:
         logger.exception("Vector-store cleanup failed")
         try:
-            if await get_cleanup_phase(redis) == PHASE_DROPPING:
+            if await get_cleanup_phase(redis) in (PHASE_DROPPING, PHASE_CHECKED):
                 await set_cleanup_phase(redis, PHASE_FAILED)
         except Exception:
             logger.exception("Failed to mark vector-store cleanup failed")

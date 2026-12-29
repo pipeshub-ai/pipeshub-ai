@@ -199,6 +199,7 @@ from app.utils.aimodels import (
     embedding_client_key,
     is_local_cpu_embedding_provider,
     rate_limit_of,
+    served_on_gpu,
 )
 from app.utils.embedding_gate import BulkGate, GateFailFast
 from app.utils.embedding_retry import (
@@ -1319,8 +1320,8 @@ def _group_table_row_documents(documents: list, window: _Window | None = None) -
 
 
 def _bounded_documents(text: str, metadata: dict) -> list[Document]:
-    """Documents for one piece of table or SQL text, split to the model's token
-    ceiling. Table rows, summaries, DDL and view text are otherwise unbounded,
+    """Documents for one piece of text, split to the model's token ceiling. Table
+    rows, summaries, image descriptions, DDL and view text are otherwise unbounded,
     and an over-long one is rejected by the embedding API only after the full
     retry budget."""
     ceiling = _embed_token_ceiling()
@@ -2693,7 +2694,7 @@ class VectorStore(Transformer):
             record_id, virtual_record_id, org_id, semantic_metadata
         )
         if summary_doc:
-            documents_to_embed.append(summary_doc)
+            documents_to_embed.extend(_bounded_documents(summary_doc.page_content, summary_doc.metadata))
 
     # ------------------------------------------------------------------
     # Image helpers
@@ -2759,6 +2760,7 @@ class VectorStore(Transformer):
         )
         if summary_doc is None:
             return
+        summary_docs = _bounded_documents(summary_doc.page_content, summary_doc.metadata)
 
         # The enrich phase can reach here without the index phase having built
         # the model on this instance — vector-store indexing skipped, or
@@ -2788,11 +2790,11 @@ class VectorStore(Transformer):
                 own = _PointLog()
                 handle = _POINTED.set(own)
                 try:
-                    missing = await self._write_and_verify([summary_doc], record_id, collection_name)
+                    missing = await self._write_and_verify(summary_docs, record_id, collection_name)
                     if missing:
                         # No lease is held here, so the verify only reports. The point's id is derived from its content, so one more write
                         # is idempotent; a lagging replica or a lost write gets one chance before the stage is failed (and its model call repeated).
-                        missing = await self._write_and_verify([summary_doc], record_id, collection_name)
+                        missing = await self._write_and_verify(summary_docs, record_id, collection_name)
                 finally:
                     _POINTED.reset(handle)
                     reset_membership_context(tokens)
@@ -3399,7 +3401,8 @@ class VectorStore(Transformer):
 
         try:
             if isinstance(dense_embeddings, EmbeddingServerEmbeddings) or is_local_cpu_embedding_provider(
-                provider, (configuration or {}).get("endpoint"), rate_limit=rate_limit_of(configuration)
+                provider, (configuration or {}).get("endpoint"), rate_limit=rate_limit_of(configuration),
+                on_gpu=served_on_gpu(configuration),
             ):
                 # The local embedding server is not paid and keeps its own client retry: it does not pass the gateway.
                 embedding_size = len(await dense_embeddings.aembed_query("test"))
@@ -3727,10 +3730,19 @@ class VectorStore(Transformer):
     # ------------------------------------------------------------------
 
     def _is_local_cpu_embedding(self) -> bool:
+        configuration = (getattr(self, "_embedding_entry", None) or {}).get("configuration")
         return is_local_cpu_embedding_provider(
             self.embedding_provider, self.embedding_endpoint,
-            rate_limit=rate_limit_of((getattr(self, "_embedding_entry", None) or {}).get("configuration")),
+            rate_limit=rate_limit_of(configuration), on_gpu=served_on_gpu(configuration),
         )
+
+    async def ask_embedding_model(self) -> None:
+        """Send the built client one small request, repeated like any other; raises what the model raised."""
+        if self._is_local_cpu_embedding():
+            # Its client repeats on its own.
+            await self.dense_embeddings.aembed_query("test")
+        else:
+            await get_embedding_gateway().call(lambda: self.dense_embeddings.aembed_query("test"))
 
     def _batches_by_tokens(self) -> bool:
         """Whether this provider's batches are bounded by tokens (see
@@ -4934,7 +4946,7 @@ class VectorStore(Transformer):
                             record_id, virtual_record_id, org_id, semantic_metadata
                         )
                         if summary_doc:
-                            await embed_section([summary_doc])
+                            await embed_section(_bounded_documents(summary_doc.page_content, summary_doc.metadata))
 
                 # The residue spans the whole file, so any change replaces it. The code documents below
                 # rebuild it; with no code block or class re-indexed (only deletions) it is rebuilt here.
@@ -5109,9 +5121,7 @@ class VectorStore(Transformer):
                                 # Text-only embeddings: the description IS the
                                 # image as far as this index is concerned, so
                                 # an image without one has nothing to embed.
-                                documents_to_embed.append(
-                                    Document(page_content=description, metadata=point_metadata),
-                                )
+                                documents_to_embed.extend(_bounded_documents(description, point_metadata))
                 except Exception as e:
                     raise DocumentProcessingError(
                         "Failed to create image document objects",

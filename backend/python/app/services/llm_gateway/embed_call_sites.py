@@ -60,6 +60,7 @@ CALL_SITES: Final[dict[str, Site]] = {
     "modules/transformers/vectorstore.py::VectorStore._process_image_embeddings": admit("images of an indexing record, in sequential chunks"),
     "modules/transformers/embed_admission.py::embed_images_admitted": admit("images of an indexing record, sent in chunks under an admission"),
     "modules/transformers/vectorstore.py::VectorStore._build_embedding_model": debit("query", "one probe request to learn the vector size"),
+    "modules/transformers/vectorstore.py::VectorStore.ask_embedding_model": debit("query", "one probe request to see that the model still answers"),
     "modules/transformers/vectorstore.py::VectorStore._compute_sparse_embeddings": exempt(_SPARSE),
     # entity store: writes and queries
     "modules/transformers/entity_vectorstore.py::EntityVectorStore._embed": debit("index", "entity writes, from a worker thread"),

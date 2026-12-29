@@ -67,6 +67,7 @@ UNKNOWN = "?"  # an account that is nobody's: what a file that cannot be read sa
 STAMP_FILE = ".access"
 SETTLED, UNSETTLED = "settled", "unsettled"
 LOCK_FILE = ".access.lock"
+CLAIM_LOCK = (".claim-", ".lock")  # around the repository's name
 FOREIGN_CLAIM_TTL_S = 24 * 3600.0  # a claim of another host is taken as live for this long after it was written
 FOREIGN_CLAIM_SKEW_S = 300.0  # a claim dated further ahead than this is from a wrong clock: stale, not live for ever
 STATE_LEFTOVER_S = 600.0  # a half-written state file older than this is a crash's leftover
@@ -132,13 +133,17 @@ class Lease:
                 reader_owner_file(self._path, os.getpid()).unlink()
 
 
+def claim_lock_file(repo: Path) -> Path:
+    return repo.parent / f"{CLAIM_LOCK[0]}{repo.name}{CLAIM_LOCK[1]}"
+
+
 @contextlib.contextmanager
 def repo_lock(repo: Path) -> Iterator[None]:
     """The repository's claim lock (``<connector>/.claim-<repo>.lock``, ``flock``): taken for the moment a claim file is written
     and for the whole of "is it in use, then set it aside". Whoever holds it is never waiting for another lock, and the holds are
     short (a file write, a rename), so neither side can wait long or for ever."""
     repo.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(repo.parent / f".claim-{repo.name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(claim_lock_file(repo), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:
@@ -166,6 +171,26 @@ def _check_lock(directory: Path) -> Iterator[bool]:
             fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+@contextlib.contextmanager
+def try_lock(path: Path) -> Iterator[bool]:
+    """One of the lock files above, for a removal. Yields False when somebody holds it, or it cannot be asked. Never waits, and never
+    creates the file: without one there is no holder."""
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError as exc:
+        yield isinstance(exc, FileNotFoundError)
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+    finally:
+        os.close(fd)  # gives the lock back
 
 
 def _write_claim(path: Path) -> None:

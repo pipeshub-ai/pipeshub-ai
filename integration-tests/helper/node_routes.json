@@ -3229,6 +3229,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "<anonymous>",
     "userAdminCheck"
    ]
   },
