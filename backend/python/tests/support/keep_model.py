@@ -191,6 +191,8 @@ def run_attempt(model: Model, *, payload_vrid, event_type, early, parser_pages, 
     ep.parsing_client.parse = AsyncMock(side_effect=parse)
     ep.extraction_client = MagicMock()
     ep.sink_orchestrator = MagicMock()
+    # The stored content is of the file's own bytes: no cell of the matrix changes them.
+    ep.sink_orchestrator.blob_storage.get_record_from_storage = AsyncMock(return_value={"md5_hash": MD5})
     ep.sink_orchestrator.blob_storage.get_reconciliation_metadata = AsyncMock(return_value={"m": 1} if recon_meta else None)
 
     async def stored(org_id, vrid):

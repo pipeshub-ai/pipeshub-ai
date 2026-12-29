@@ -225,6 +225,7 @@ export const ITEM_ONLY_LINKS: ReadonlySet<string> = new Set([
   'ZAMMAD',
   'ZENDESK',
   'ZOOM',
+  'CUSTOM SOURCE',
 ]);
 
 /**

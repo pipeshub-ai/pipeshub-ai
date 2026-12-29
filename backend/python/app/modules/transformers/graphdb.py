@@ -27,6 +27,7 @@ from app.modules.entity_resolution.models import (
 )
 from app.modules.entity_resolution.normalizer import display_form, normalize_name
 from app.modules.entity_resolution.organizations import searchable_organizations
+from app.modules.indexing.derived_data import hold_text, text_of
 from app.modules.transformers.transformer import TransformContext, Transformer
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.taxonomy import edge_spellings
@@ -63,6 +64,10 @@ class _EdgePlan:
     label: str
     creates: list[dict]
     stale: list[dict]
+
+
+def _text(record: object) -> str | None:
+    return text_of(getattr(record, "connector_name", None), getattr(record, "external_revision_id", None))
 
 
 class GraphDBTransformer(Transformer):
@@ -143,9 +148,10 @@ class GraphDBTransformer(Transformer):
         else:
             is_vlm_ocr_processed = getattr(record, 'is_vlm_ocr_processed', False)
             resolution = self.resolution_of(ctx)
+            text = _text(record)
             result = await self.save_metadata_to_db(
                 record_id, metadata, virtual_record_id, is_vlm_ocr_processed,
-                resolution=resolution,
+                resolution=resolution, **({"text": text} if text is not None else {}),
             )
             record.extraction_status = ProgressStatus.COMPLETED.value
             if resolution is not None:
@@ -331,25 +337,34 @@ class GraphDBTransformer(Transformer):
                     await provider.create_organization_if_absent(
                         org_id, {"id": entity.key, "name": entity.name, "normalizedName": entity.normalized},
                     )
+            links = [
+                {
+                    "_from": f"{CollectionNames.RECORDS.value}/{record_id}",
+                    "_to": f"{CollectionNames.ORGS.value}/{entity.key}",
+                    "edgeType": EntityRelations.MENTIONS.value,
+                    "origin": EntityOrigin.EXTRACTED.value,
+                    "source": "extraction",
+                    "extractedName": entity.extracted_name,
+                    "createdAtTimestamp": now,
+                    "updatedAtTimestamp": now,
+                }
+                for entity in entities
+            ]
+            text = _text(record)
+
+            async def replace_links(tx_store: TransactionStore) -> None:
+                if text is not None:
+                    await hold_text(tx_store, record_id, text)
+                await tx_store.replace_record_entity_relations(
+                    record_id, [CollectionNames.ORGS.value], EntityOrigin.EXTRACTED.value, links,
+                )
+
             # One replace, run again when another writer holds the record: a conflict only logged here would leave the
             # old links until the record's content changes.
-            await self.graph_data_store.execute_idempotent_in_transaction(
-                lambda tx_store: tx_store.replace_record_entity_relations(
-                    record_id, [CollectionNames.ORGS.value], EntityOrigin.EXTRACTED.value, [
-                        {
-                            "_from": f"{CollectionNames.RECORDS.value}/{record_id}",
-                            "_to": f"{CollectionNames.ORGS.value}/{entity.key}",
-                            "edgeType": EntityRelations.MENTIONS.value,
-                            "origin": EntityOrigin.EXTRACTED.value,
-                            "source": "extraction",
-                            "extractedName": entity.extracted_name,
-                            "createdAtTimestamp": now,
-                            "updatedAtTimestamp": now,
-                        }
-                        for entity in entities
-                    ],
-                ),
-            )
+            if text is None:
+                await self.graph_data_store.execute_idempotent_in_transaction(replace_links)
+            else:  # the text is held until the links are written
+                await self.graph_data_store.execute_idempotent_in_transaction(replace_links, explicit=True)
             if not entities:
                 return []
             searchable = await searchable_organizations(provider, org_id, [e.key for e in entities])
@@ -616,6 +631,7 @@ class GraphDBTransformer(Transformer):
         *,
         resolution: Optional[EntityResolution] = None,
         write_status: bool = True,
+        text: str | None = None,
     ) -> List[EntityRecord]:
         """
         Extract metadata from a document and create department relationships.
@@ -633,6 +649,9 @@ class GraphDBTransformer(Transformer):
         ``resolution`` (apply-mode output of ``EntityResolver``) maps each
         metadata name to its canonical per-org node; without it every name
         is looked up by exact spelling as before.
+
+        ``text`` (``derived_data.text_of``) is the pushed text ``metadata`` was read from: with it nothing is written, and
+        ``RevisionSuperseded`` raised, once the record holds another one.
 
         Returns a list of :class:`EntityRecord` objects representing all
         entity nodes referenced during this call (newly created or reused).
@@ -652,7 +671,7 @@ class GraphDBTransformer(Transformer):
                     self._write_record_metadata,
                     record_id, metadata, virtual_record_id,
                     is_vlm_ocr_processed=is_vlm_ocr_processed, resolution=resolution,
-                    write_status=write_status,
+                    write_status=write_status, **({"text": text, "explicit": True} if text is not None else {}),
                 )
             except TaxonomyNodeGoneError:
                 # The delete of a connector takes the nodes only its records linked: one this
@@ -667,6 +686,7 @@ class GraphDBTransformer(Transformer):
         metadata: SemanticMetadata,
         *,
         resolution: EntityResolution | None = None,
+        text: str | None = None,
     ) -> list[EntityRecord]:
         """Reconcile the record's taxonomy edges only; the caller owns ``extractionStatus``.
 
@@ -675,7 +695,7 @@ class GraphDBTransformer(Transformer):
         entities touched, for the entity vector store.
         """
         return await self.save_metadata_to_db(
-            record_id, metadata, None, resolution=resolution, write_status=False,
+            record_id, metadata, None, resolution=resolution, write_status=False, text=text,
         )
 
     async def clear_classification(self, record_id: str) -> None:
@@ -715,8 +735,10 @@ class GraphDBTransformer(Transformer):
         is_vlm_ocr_processed: bool,
         resolution: EntityResolution | None,
         write_status: bool = True,
+        text: str | None = None,
     ) -> list[EntityRecord]:
         """One attempt at the record's graph write, inside ``tx_store``."""
+        await hold_text(tx_store, record_id, text)
         touched_entities: list[EntityRecord] = []
         try:
             # Retrieve the document content from graph database

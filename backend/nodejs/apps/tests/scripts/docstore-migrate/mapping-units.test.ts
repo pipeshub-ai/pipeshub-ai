@@ -102,6 +102,14 @@ describe('identity importers: documents become rows', () => {
     expect(userRow({ ...d, hasLoggedIn: false })).to.include({ has_logged_in: false })
     const mapped = MAPPINGS.find((m) => m.collection === 'users')!.fields.find((f) => f.col === 'has_logged_in')!
     expect(mapped.readAbsentAs, 'verify reads an absent field as the copy wrote it').to.equal(true)
+    // a hold counts for the address it was decided for; an older release makes accounts and moves them without one
+    const held = (more: R): unknown => userRow({ ...d, ...more }).push_hold
+    expect(held({})).to.equal('unchecked')
+    expect(held({ pushAddress: 'ada@x.example' })).to.equal(null)
+    expect(held({ pushAddress: 'before@x.example' })).to.equal('unchecked')
+    expect(held({ pushAddress: 'before@x.example', pushHold: 'full' })).to.equal('full')
+    expect(held({ pushAddress: 'before@x.example', pushHold: 'directory:scim:1' })).to.equal('directory-moved:scim:1')
+    expect(held({ kind: 'service' })).to.equal(null)
     expect(() => userRow({ ...d, orgId: undefined })).to.throw('no usable orgId')
     expect(() => userRow({ ...d, slug: 1 })).to.throw('no slug')
     const { tx, writes } = capture()

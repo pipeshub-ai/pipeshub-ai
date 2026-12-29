@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 
 from app.api.connection_limit import ids_outside_connection, refuse_outside_connection
 from app.api.middlewares.auth import connection_limit, require_scopes
+from app.api.scope_family import READ, refuse_node_outside_family
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
@@ -89,6 +90,8 @@ async def _check_access(request: Request, graph_provider: Any, record_id: str) -
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId"),
         )
         await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
+        # connector:read admits these routes; a collection's file also needs kb:read.
+        await refuse_node_outside_family(request.state.user, graph_provider, record_id, READ)
         return accessible
     except HTTPException:
         raise

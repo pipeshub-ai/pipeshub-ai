@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/app/components/ui/button';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
-import { useFeatureFlagsStore, selectVectorStoreRebuildEnabled } from '@/lib/store/feature-flags-store';
+import { useFeatureFlagsStore, selectCustomSourcesEnabled, selectFeatureFlagsKnown, selectFeatureFlagsLoaded, selectVectorStoreRebuildEnabled } from '@/lib/store/feature-flags-store';
 import { useToastStore } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toastApiFailure } from '@/lib/api/error-toast';
@@ -49,8 +49,10 @@ import { getTeamVisibilityWarning } from '../utils/team-visibility-warning';
 import { TeamVisibilityWarningDialog } from '../components/team-visibility-warning-dialog';
 import { TEAM_CONNECTOR_VISIBILITY_WARNINGS } from '@/config';
 import { getConnectorDocumentationUrl } from '../utils/connector-metadata';
-import { useResolvedConnectorTypeParam } from '../utils/resolve-connector-type-param';
+import { normalizeConnectorTypeKey, useResolvedConnectorTypeParam } from '../utils/resolve-connector-type-param';
 import type { Connector, ConnectorInstance, TeamFilterTab } from '../types';
+import { CreateSourceDialog, CustomSourcePage, CUSTOM_SOURCE_TYPE, customSourceHref } from '../components/custom-source';
+import { showCustomSources } from '../components/custom-source/catalog';
 
 // ========================================
 // Page
@@ -130,6 +132,13 @@ function TeamConnectorsPageContent() {
   );
   const [isRefreshingAllInstances, setIsRefreshingAllInstances] = useState(false);
 
+  // Custom sources have their own screens, and none at all while the Labs switch is off.
+  const customSourcesOn = useFeatureFlagsStore(selectCustomSourcesEnabled);
+  const flagsLoaded = useFeatureFlagsStore(selectFeatureFlagsLoaded);
+  const flagsKnown = useFeatureFlagsStore(selectFeatureFlagsKnown);
+  const asksForCustomSources =
+    normalizeConnectorTypeKey(searchParams.get('connectorType') ?? '') === normalizeConnectorTypeKey(CUSTOM_SOURCE_TYPE);
+  const [creatingSource, setCreatingSource] = useState(false);
   // Keep catalog scope in store aligned with this route (panel + API use `selectedScope`).
   useLayoutEffect(() => {
     setSelectedScope('team');
@@ -303,6 +312,12 @@ function TeamConnectorsPageContent() {
     (connector: Connector, connectorId?: string, visibilityAcknowledged = false) => {
       const isCreateMode = connectorId === undefined;
 
+      if (connector.type === CUSTOM_SOURCE_TYPE) {
+        if (!isCreateMode) router.push(customSourceHref(connectorId));
+        else if (customSourcesOn) setCreatingSource(true);
+        return;
+      }
+
       if (
         isCreateMode &&
         !visibilityAcknowledged &&
@@ -322,7 +337,7 @@ function TeamConnectorsPageContent() {
 
       proceedWithSetup(connector, connectorId);
     },
-    [proceedWithSetup]
+    [proceedWithSetup, router, customSourcesOn]
   );
 
   const handleVisibilityWarningContinue = useCallback(() => {
@@ -554,6 +569,12 @@ function TeamConnectorsPageContent() {
   }, [setShowConfigSuccessDialog, setNewlyConfiguredConnectorId]);
 
   // ── Render ─────────────────────────────────────────────────
+  if (asksForCustomSources) {
+    // Off: only what exists is shown, and the page sends the admin away when nothing does.
+    return flagsLoaded ? <CustomSourcePage enabled={customSourcesOn} switchKnown={flagsKnown} /> : null;
+  }
+  const hasCustomSources = activeConnectors.some((c) => c.type === CUSTOM_SOURCE_TYPE);
+
   // If connectorType query param is present, show the connector type page
   if (showConnectorTypePage && !activeListMissing) {
     return (
@@ -617,8 +638,16 @@ function TeamConnectorsPageContent() {
           </Button>
         }
         banner={<DemoDataRemovalNotice isAdmin={isAdmin} />}
-        registryConnectors={activeListMissing ? [] : registryConnectors}
-        activeConnectors={activeListMissing ? [] : activeConnectors}
+        registryConnectors={activeListMissing ? [] : showCustomSources(registryConnectors, t)}
+        activeConnectors={activeListMissing ? [] : showCustomSources(activeConnectors, t)}
+        noAddFor={customSourcesOn ? undefined : CUSTOM_SOURCE_TYPE}
+        headerActions={
+          customSourcesOn || hasCustomSources ? (
+            <Button intent="accent" onClick={() => router.push(customSourceHref())}>
+              {t('workspace.customSources.title')}
+            </Button>
+          ) : undefined
+        }
         onSetup={handleSetup}
         onAddInstance={handleAddInstanceFromCatalog}
         onCardClick={handleCardClick}
@@ -650,6 +679,11 @@ function TeamConnectorsPageContent() {
         onConfirmAdmin={handleAdminAccessConfirm}
       />
       {visibilityWarningDialog}
+      <CreateSourceDialog
+        open={creatingSource}
+        onOpenChange={setCreatingSource}
+        onCreated={(id) => router.push(customSourceHref(id))}
+      />
     </>
   );
 }

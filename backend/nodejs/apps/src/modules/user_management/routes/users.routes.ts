@@ -37,6 +37,7 @@ import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
 import { getUserRepository } from '../../../libs/repositories/user';
 import {
+  BadRequestError,
   ForbiddenError,
   NotFoundError,
   UnauthorizedError,
@@ -69,6 +70,13 @@ import {
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { emailCheck } from '../../../libs/utils/zod-formats';
 import { addChatPanelRoutes } from './chat-panel.routes';
+import { acceptsIngestToken } from '../../../libs/middlewares/ingest-token';
+import { isCustomSourcesEnabled } from '../../custom_source/feature';
+import {
+  ADDRESS_BATCH,
+  answerAddresses,
+} from '../services/push-addresses.service';
+import { confirmHold, listHolds } from '../services/push-holds.service';
 
 const UserIdUrlParams = z.object({
   id: z.string().regex(/^[a-fA-F0-9]{24}$/, 'Invalid UserId'),
@@ -98,6 +106,33 @@ const MultipleUserBody = z.object({
 });
 const MultipleUserValidationSchema = z.object({
   body: MultipleUserBody,
+  query: z.object({}),
+  params: z.object({}),
+  headers: z.object({}),
+});
+
+// No control characters: a store may drop one, and would then answer for another address.
+const PushAddress = z
+  .string()
+  .min(3)
+  .max(320)
+  .regex(/^\P{Cc}*$/u);
+
+const PushHoldConfirmValidationSchema = z.object({
+  body: z.strictObject({
+    address: PushAddress,
+    seen: z.string().min(1).max(128),
+    confirmedBy: z.string().min(1).max(128),
+  }),
+  query: z.object({}),
+  params: z.object({}),
+  headers: z.object({}),
+});
+
+const PushAddressesValidationSchema = z.object({
+  body: z.strictObject({
+    addresses: z.array(PushAddress).min(1).max(ADDRESS_BATCH),
+  }),
   query: z.object({}),
   params: z.object({}),
   headers: z.object({}),
@@ -453,6 +488,15 @@ export function createUserRouter(container: Container) {
   // has ended, a token was revoked or its user deleted (authenticate answers 401).
   router.get(
     '/me/role',
+    // A Python service asks this about a push client on a push route; the
+    // client's token alone does not open it.
+    acceptsIngestToken(
+      async (req) =>
+        (await authMiddleware.hasServiceCredential(
+          req,
+          TokenScopes.CALLER_ROLE,
+        )) && (await isCustomSourcesEnabled()),
+    ),
     authMiddleware.authenticate,
     async (
       req: AuthenticatedUserRequest,
@@ -622,6 +666,97 @@ export function createUserRouter(container: Container) {
 
         res.status(200).json({ adminUserIds });
         return;
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  /**
+   * POST /users/internal/push-addresses
+   * Internal S2S: who has each address a custom source names, and whether the account is on hold. The org is the token's.
+   */
+  router.post(
+    '/internal/push-addresses',
+    authMiddleware.scopedTokenValidator(TokenScopes.PUSH_ADDRESS_READ),
+    ValidationMiddleware.validate(PushAddressesValidationSchema),
+    async (
+      req: AuthenticatedServiceRequest,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      try {
+        const orgId: unknown = req.tokenPayload?.orgId;
+        if (typeof orgId !== 'string' || orgId === '') {
+          throw new BadRequestError('Organization ID is required');
+        }
+        const { addresses } = req.body as { addresses: string[] };
+        res
+          .status(200)
+          .json({ answers: await answerAddresses(orgId, addresses) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  /**
+   * POST /users/internal/push-holds
+   * Internal S2S: which of these addresses have an account on hold that an administrator can confirm.
+   */
+  router.post(
+    '/internal/push-holds',
+    authMiddleware.scopedTokenValidator(TokenScopes.PUSH_ADDRESS_READ),
+    ValidationMiddleware.validate(PushAddressesValidationSchema),
+    async (
+      req: AuthenticatedServiceRequest,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      try {
+        const orgId: unknown = req.tokenPayload?.orgId;
+        if (typeof orgId !== 'string' || orgId === '') {
+          throw new BadRequestError('Organization ID is required');
+        }
+        const { addresses } = req.body as { addresses: string[] };
+        res.status(200).json({ holds: await listHolds(orgId, addresses) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  /**
+   * POST /users/internal/push-holds/confirm
+   * Internal S2S: an administrator confirmed whose an address is. The caller has checked that they are one.
+   */
+  router.post(
+    '/internal/push-holds/confirm',
+    authMiddleware.scopedTokenValidator(TokenScopes.PUSH_HOLD_CONFIRM),
+    ValidationMiddleware.validate(PushHoldConfirmValidationSchema),
+    async (
+      req: AuthenticatedServiceRequest,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      try {
+        const orgId: unknown = req.tokenPayload?.orgId;
+        if (typeof orgId !== 'string' || orgId === '') {
+          throw new BadRequestError('Organization ID is required');
+        }
+        const body = req.body as {
+          address: string;
+          seen: string;
+          confirmedBy: string;
+        };
+        const answer = await confirmHold(orgId, body.address, body.seen);
+        logger.info('user.push_hold_confirmed', {
+          orgId,
+          accountId: answer.accountId,
+          confirmedBy: body.confirmedBy,
+          lifted: answer.lifted,
+        });
+        res.status(200).json(answer);
       } catch (error) {
         next(error);
       }

@@ -46,6 +46,7 @@ from app.agent_loop_lib.core.messages import CONTEXT_NOTE_RULE
 from app.agent_loop_lib.tools.errors import ToolNotFoundError
 from app.agents.agent_loop.answer_rules import (
     DISAGREEING_SOURCES_RULE,
+    MODE_TEXT_STATE_KEY,
     READ_RECORDS_IN_FULL_STATE_KEY,
     multi_step_answer_rules,
 )
@@ -56,6 +57,7 @@ from app.agents.agent_loop.hooks.code_graph_unlock import CODE_GRAPH_TOOLSET
 from app.agents.agent_loop.sandbox_bridge import sandbox_network_enabled  # noqa: F401 — re-export for test patching
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.search_query_guidance import keyword_search_query_rule
+from app.agents.agent_loop.section_order import PROMPT_PARTS_STATE, given_part
 from app.modules.agents.capability_summary import build_capability_summary
 from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.context.knowledge_context import _build_knowledge_context
@@ -68,7 +70,7 @@ from app.modules.retrieval.filter_schema import ENTITY_FILTERS_KEY
 from app.utils.time_conversion import build_llm_time_context
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from app.agent_loop_lib.agent.spec import AgentSpec
     from app.agent_loop_lib.core.types import Goal, Todo
@@ -88,6 +90,30 @@ _AGENT_IDENTITY = (
 # `extra_sections` catch-all — both are written by PRE_AGENT middleware
 # (`skill_preloading.py` / `tool_preloading.py`), never by this builder.
 _PROMOTED_EXTRA_SECTIONS = ("preloaded_skills", "preloaded_tools")
+
+# Where the classes of the platform's own tools live: their descriptions are its words. A tool of another class (an MCP
+# server's, one made from an API description, one that names an unconnected action) brings words nobody accounts for.
+_OWN_TOOLS = (
+    "app.agent_loop_lib.tools.", "harness_core.", "app.agents.agent_loop.tool_adapter",
+    "app.agents.agent_loop.web_tool_adapter", "app.agents.agent_loop.hooks.citations",
+    "app.agents.agent_loop.sandbox_bridge", "app.agents.agent_loop.schedule_tool", "app.agents.agent_loop.loops.orchestrator",
+    "app.harness.schedules", "app.harness.engines.", "app.harness.assembly.workspace_view",
+)
+
+
+# What the capability summary says of tools that didn't load: with names and words people gave them.
+_NOT_LOADED = ("mcp_tool_load_failures", "toolset_load_failures", "toolset_misconfigurations")
+
+
+def _only_own_tools(runtime: AgentRuntime) -> bool:
+    """Whether every tool the run has or can load is one of the platform's own."""
+    registry = runtime.tool_registry
+    if registry is None:
+        return True
+    names = [*registry.names(), *registry.hidden_names()]
+    return not registry.on_demand_tool_names() and all(
+        type(registry.resolve_by_name(name)).__module__.startswith(_OWN_TOOLS) for name in names
+    )
 
 
 # Keeps a pasted wall of text from doubling the prompt; the full request is
@@ -1206,6 +1232,8 @@ class PipesHubPromptBuilder:
         for name in _PROMOTED_EXTRA_SECTIONS:
             tpl.set(name, extra_sections.get(name) or None)
 
+        self._report_parts(tpl.sections, extra_sections, goal, runtime, surfaces, ids_named=catalog.ids_actionable)
+
         # Collect whatever else is in extra_sections as one block
         extra_content = "\n\n".join(
             v for k, v in extra_sections.items()
@@ -1237,6 +1265,40 @@ class PipesHubPromptBuilder:
             "\n\n".join(stable_parts),
             "\n\n".join(volatile_parts),
         )
+
+    def _report_parts(
+        self, sections: Mapping[str, str | None], extra_sections: Mapping[str, str], goal: Goal | None,
+        runtime: AgentRuntime, surfaces: ToolSurfaces, *, ids_named: bool,
+    ) -> None:
+        """Keeps in the request's state which parts its model was given (`PROMPT_PARTS_STATE`), for what a saved skill
+        says of its sources: a part with words that are not the platform's own is reported as given."""
+        from app.agents.chat_modes.prefetch import PREFETCHED_CONTEXT
+        from app.agents.chat_modes.setup import RETRIEVED_IMAGES_NOTE
+
+        context, state = self._context, self._context.tool_state
+        own_tools = _only_own_tools(runtime) and not (surfaces.mcp_servers or state.get("mcp_server_instructions"))
+        # The intent call also reads an agent's tools as they were saved with it, and the files of earlier turns.
+        own_goal = (
+            bool(state.get("is_placeholder_agent")) or not any(toolset.get("tools") for toolset in context.agent_toolsets)
+        ) and not any(turn.get("attachments") for turn in context.previous_conversations)
+        own = {
+            # The assistant's own configuration is fixed text, which `is_custom_agent_system_prompt` doesn't know.
+            "identity": bool(state.get("is_placeholder_agent")) or not is_custom_agent_system_prompt(context.system_prompt),
+            "agent_instructions": (context.instructions or "").strip() == str(state.get(MODE_TEXT_STATE_KEY) or "").strip(),
+            # The chat route names connector types; an agent's sources have names people gave them.
+            "knowledge_sources": not ids_named,
+            "available_tools": own_tools,
+            "capability_summary": own_tools and not any(state.get(failed) for failed in _NOT_LOADED),
+            "request_interpretation": own_goal,
+            "goal_brief": own_goal,
+            # An upfront search's records are counted; a file's name, an earlier file or a tool's result is not known.
+            "request_context": goal is None or all(
+                c == RETRIEVED_IMAGES_NOTE or c.startswith(PREFETCHED_CONTEXT) for c in goal.constraints
+            ),
+        }
+        parts = {name for given in (sections, extra_sections) for name, text in given.items() if text}
+        reported = {name if own.get(name, True) else given_part(name) for name in parts}
+        state[PROMPT_PARTS_STATE] = frozenset(state.get(PROMPT_PARTS_STATE) or ()) | reported
 
     @staticmethod
     def _build_tool_reference_section(tool_names: list[str], runtime: AgentRuntime) -> str:

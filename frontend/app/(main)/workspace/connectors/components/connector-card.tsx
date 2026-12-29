@@ -26,6 +26,8 @@ interface ConnectorCardProps {
   onAddInstance?: (connector: Connector) => void;
   /** Fired when the card body is clicked (navigate to type page). */
   onCardClick?: (connector: Connector) => void;
+  /** False: an active card has no "+". */
+  canAdd?: boolean;
   /** Show lock on labelled Setup (catalog + icon still uses the denied dialog). */
   setupPermissionDenied?: boolean;
 }
@@ -39,6 +41,7 @@ export function ConnectorCard({
   onAddInstance,
   onCardClick,
   setupPermissionDenied = false,
+  canAdd = true,
 }: ConnectorCardProps) {
   const { t } = useTranslation();
   const isActive = variant === 'active';
@@ -72,7 +75,7 @@ export function ConnectorCard({
       }
       action={
         isActive ? (
-          <IconButton
+          canAdd && <IconButton
             type="button"
             intent="secondary"
             icon="add"

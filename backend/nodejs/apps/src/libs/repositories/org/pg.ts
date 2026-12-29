@@ -5,7 +5,7 @@
  * and the administrator, the two default groups and the sign-in configuration are written beside it in the same unit.
  */
 import { markOrgSessionsEnded } from '../../utils/session-ended-marker';
-import { BadRequestError } from '../../errors/http.errors';
+import { BadRequestError, NotFoundError } from '../../errors/http.errors';
 import { ValidationError } from '../../errors/validation.error';
 import {
   runWithOrgContext,
@@ -258,6 +258,37 @@ export class PgOrgRepository implements OrgRepository, Importable {
     });
   }
 
+  async noteCustomSource(orgId: string): Promise<void> {
+    await inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        '/* pipeshub:identity.org_note_custom_source */ UPDATE identity.orgs o SET had_custom_source = true, updated_at = $2 WHERE o.org_id = $1',
+        [k.orgId, new Date()],
+      );
+      if (rowCount === 0) throw new NotFoundError('Organisation not found');
+    });
+  }
+
+  async forgetNoCustomSource(orgId: string): Promise<void> {
+    await inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        '/* pipeshub:identity.org_forget_no_custom_source */ UPDATE identity.orgs o SET had_custom_source = NULL WHERE o.org_id = $1 AND NOT o.had_custom_source',
+        [k.orgId],
+      );
+    });
+  }
+
+  async hadCustomSource(orgId: string): Promise<boolean | null> {
+    const row = await this.column<{ had_custom_source: boolean | null }>(
+      orgId,
+      'org_had_custom_source',
+      'o.had_custom_source',
+      false,
+    );
+    return row?.had_custom_source ?? null;
+  }
+
   async softDelete(
     orgId: string,
     opts: { deletedByUser?: string } = {},
@@ -334,8 +365,8 @@ export class PgOrgRepository implements OrgRepository, Importable {
       }
       await k.query(
         `/* pipeshub:identity.org_create */ INSERT INTO identity.orgs
-          (org_id, slug, registered_name, short_name, domain, contact_email, account_type, phone_number, permanent_address, on_boarding_status, signup_channel, signup_referrer_domain, created_at, updated_at)
-          VALUES ($1, COALESCE(NULLIF($13, ''), 'org-' || nextval('identity.org_slug_seq')), $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $11, $12, $10, $10)`,
+          (org_id, slug, registered_name, short_name, domain, contact_email, account_type, phone_number, permanent_address, on_boarding_status, signup_channel, signup_referrer_domain, created_at, updated_at, had_custom_source)
+          VALUES ($1, COALESCE(NULLIF($13, ''), 'org-' || nextval('identity.org_slug_seq')), $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $11, $12, $10, $10, false)`,
         [
           orgId,
           str(o.registeredName),

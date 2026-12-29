@@ -13,7 +13,7 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useCopyText } from '@/lib/hooks/use-copy-text';
 import { useUserDirectoryEntry } from '@/lib/hooks/use-user-directory-entry';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
-import { isMcpInstanceReadOnly, McpInheritedCallout, McpInstanceBadges, useMcpInstanceAdminTab } from '@/config';
+import { isMcpInstanceReadOnly, McpInheritedCallout, McpInstanceBadges, useMcpInstanceAdminTab, useMcpToolRuleCaps } from '@/config';
 import { ConfirmationDialog } from '../../components';
 import { McpStatusBadge, mcpStatusGroup, usesSharedCredential } from '../connection-state';
 import { isOfferedForNewServers, replacementFor } from '../catalog-replacement';
@@ -81,7 +81,8 @@ export function McpServerPage({
 
   const { toolsLoad, loadTools, connectionState } = useMcpServerTools(instance, { isAdmin });
   const ruleTools = useMemo(() => ruleToolsFromInfo(toolsLoad.status === 'ready' ? toolsLoad.tools : []), [toolsLoad]);
-  const rulesEditor = useToolRulesEditor(instance._id, ruleTools, rulesEditable);
+  const caps = useMcpToolRuleCaps(rulesEditable ? instance : null);
+  const rulesEditor = useToolRulesEditor(instance._id, ruleTools, rulesEditable, { caps });
 
   const template = templates.find((tpl) => tpl.typeId === instance.typeId) ?? null;
   const replacedNotice =

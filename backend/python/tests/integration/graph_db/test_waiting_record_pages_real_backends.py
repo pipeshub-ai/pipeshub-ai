@@ -276,7 +276,7 @@ async def test_a_queued_duplicate_promoted_with_its_twin_leaves_the_waiting_mark
     with for_org(world.org, job="test"):
         await world.provider.update_node(dup, RECORDS, {"indexingStatus": QUEUED})        # a record queued through the write path carries the marker
         assert await world.waiting_marked(dup) in (True, None)
-        promoted = await world.provider.update_queued_duplicates_status(ref, COMPLETED, "vr-dup")
+        promoted = await world.provider.update_queued_duplicates_status(ref, COMPLETED, "vr-dup", run_md5="md5-dup")
         assert promoted == 1, "the duplicate was not found: the case does not exercise the promotion"
         assert (await world.provider.get_document(dup, RECORDS))["indexingStatus"] == COMPLETED
         assert await world.waiting_marked(dup) in (False, None), "the promoted copy kept the waiting marker"

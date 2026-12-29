@@ -24,6 +24,8 @@ vi.mock('@/config', () => ({
   McpInstanceBadges: () => null,
   McpInheritedCallout: () => null,
   useMcpInstanceAdminTab: () => null,
+  useMcpToolRuleCaps: () => null,
+  McpOrgToolRulesSection: null,
   McpInstanceConfigExtras: () => null,
   McpManageAccess: () => null,
 }));

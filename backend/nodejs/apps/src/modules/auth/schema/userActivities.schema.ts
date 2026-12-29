@@ -1,14 +1,16 @@
 import mongoose, { Schema, Document, Model, Types } from 'mongoose';
 import { markSessionEndingActivities } from '../../../libs/utils/session-ended-marker';
-import { SESSION_INVALIDATING_ACTIVITIES } from '../../../libs/utils/userActivities.utils';
 import { afterCommit } from '../../../libs/utils/transaction-follow-up';
 import {
   ensureSessionClock,
   sessionEndNow,
 } from '../../../libs/utils/session-clock';
 import {
+  ACCOUNT_CHANGES,
+  SESSION_INVALIDATING_ACTIVITIES,
   USER_ACTIVITY_TYPES,
   USER_LOGIN_MODES,
+  isAccountChange,
   type UserActivityType,
   type UserLoginMode,
 } from '../../../libs/utils/userActivities.utils';
@@ -22,6 +24,8 @@ export interface IUserActivity extends Document {
   loginMode?: UserLoginMode;
   ipAddress: string;
   isDeleted?: boolean;
+  /** See the schema. */
+  holdsDone?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -58,6 +62,15 @@ const UserActivitySchema = new Schema<IUserActivity>(
     isDeleted: {
       type: Boolean,
       default: false,
+    },
+    // On the entry of an account removed, switched off or back on: the holds that go with it are written (`user/push-hold.ts`). This
+    // release writes them itself, so its entries say so from the insert on. An entry without it is an older release's, for the pass
+    // in older-changes.service.ts.
+    holdsDone: {
+      type: Boolean,
+      default(this: { activityType?: string }): boolean | undefined {
+        return isAccountChange(this.activityType ?? '') ? true : undefined;
+      },
     },
   },
   { timestamps: true },
@@ -111,6 +124,18 @@ UserActivitySchema.post('insertMany', async function (docs) {
 UserActivitySchema.index(
   { orgId: 1, _id: 1 },
   { name: 'activity_org_retention_walk' },
+);
+
+// What an older release changed and nobody has looked at yet: the pass asks every minute and mostly finds nothing. Entries of account
+// changes only, so sign-ins cost nothing here.
+UserActivitySchema.index(
+  { holdsDone: 1, orgId: 1, _id: 1 },
+  {
+    name: 'account_change_without_holds',
+    partialFilterExpression: {
+      activityType: { $gte: ACCOUNT_CHANGES.first, $lte: ACCOUNT_CHANGES.last },
+    },
+  },
 );
 
 // 🔹 Ensure Validation Runs on `findOneAndUpdate`

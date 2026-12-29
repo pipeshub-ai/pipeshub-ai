@@ -286,6 +286,9 @@ class MockTransactionStore:
 
     # -- records ---
 
+    async def lock_stored_records(self, records: list[Record], org_id: str, *, also: object = ()) -> None:
+        """Nothing to lock: one writer at a time writes to this store."""
+
     async def get_record_by_external_id(
         self, connector_id: str, external_id: str, visibility: RecordVisibility = RecordVisibility.ALL,
         *, raise_on_error: bool = False,

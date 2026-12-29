@@ -1,0 +1,39 @@
+# A custom source, written the way custom_source/graph_writes.py writes it.
+#   containers: a record group under the app or under another container, with its own list, or inheriting the one above
+#   items: filed in a container and linked below it (_place); inherit_from "none" keeps that link and drops the inherit edge
+#   combine "any" is accessRule OPEN, "all" is PARENT_AND_GRANT (_set_rule); an item sent without access stays closed
+#   (_closed_or_stored); a person whose address matches no account yet has no grant edge, only a waiting row
+principals:
+  - {id: ann}
+  - {id: ben}
+  - {id: cat}
+  - {id: dan}        # held: named by the source, not matched yet
+  - {id: g:eng, kind: group}
+nodes:
+  - {id: app, kind: app, app_type: Custom Source, model: RECORD_LEVEL}
+  - {id: Docs, kind: group, connector: app, rule: OPEN, parents: [app], belongs: [app]}
+  - {id: Sub, kind: group, connector: app, rule: OPEN, parents: [Docs], inherits: [Docs], belongs: [Docs]}
+  - {id: Vault, kind: group, connector: app, rule: PARENT_AND_GRANT, parents: [Docs], inherits: [Docs], belongs: [Docs]}
+  - {id: any, kind: record, connector: app, rule: OPEN, parents: [Docs], inherits: [Docs], belongs: [Docs]}
+  - {id: all, kind: record, connector: app, rule: PARENT_AND_GRANT, parents: [Docs], inherits: [Docs], belongs: [Docs]}
+  - {id: own, kind: record, connector: app, rule: OPEN, parents: [Docs], belongs: [Docs]}
+  - {id: unsent, kind: record, connector: app, rule: PARENT_AND_GRANT, parents: [Docs], belongs: [Docs]}
+  - {id: in-sub, kind: record, connector: app, rule: OPEN, parents: [Sub], inherits: [Sub], belongs: [Sub]}
+  - {id: in-vault, kind: record, connector: app, rule: OPEN, parents: [Vault], inherits: [Vault], belongs: [Vault]}
+  - {id: reply, kind: record, connector: app, rule: OPEN, parents: [all], inherits: [all], belongs: [Docs]}
+grants:
+  - [g:eng, Docs]
+  - [cat, Sub]
+  - [ann, Vault]
+  - [cat, Vault]
+  - [ben, any]
+  - [ann, all]
+  - [ben, all]
+  - [ben, own]
+memberships:
+  - [ann, g:eng]
+gates:
+  - [ann, app]
+  - [ben, app]
+  - [cat, app]
+  - [dan, app]

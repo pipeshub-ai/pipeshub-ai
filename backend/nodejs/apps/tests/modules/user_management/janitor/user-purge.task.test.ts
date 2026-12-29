@@ -111,6 +111,8 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
   };
   const heirs: { heir: string | null; stored?: string | null } = { heir: HEIR };
   const taken = { chats: [] as string[] };
+  /** An older release changed the account, and no pass has looked at it. */
+  const open = { change: false };
   const task = createUserPurgeTask(
     {
       get: async <T>(key: string) => (kv.get(key) ?? null) as T | null,
@@ -119,6 +121,7 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
       },
     },
     {
+      changing: async () => open.change,
       orgs: async () => [ORG],
       appendEvent: async (e, tx) => {
         on.publish?.();
@@ -168,6 +171,7 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
     },
   );
   return {
+    open,
     task,
     kv,
     calls,
@@ -226,6 +230,17 @@ describe('userPurge janitor task', () => {
     expect(w.published[0]!.eventType).to.equal('userPurged');
     expect(w.published[0]!.payload).to.include({ dryRun: true, heirUserId: HEIR, userId: U1 });
     expect(w.row?.purge?.requestedAt).to.equal(undefined);
+  });
+
+  it('erases nothing while an account change has not been looked at', async () => {
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() } });
+    w.kv.set(key, JSON.stringify({ state: 'done', counts: {} }));
+    w.open.change = true;
+    await w.task.runBatch(ctx());
+    expect([w.calls.includes('hardDelete'), w.kv.has(key)]).to.deep.equal([false, true]);
+    w.open.change = false;
+    await w.task.runBatch(ctx());
+    expect(w.calls).to.include('hardDelete');
   });
 
   it('a dry-run result is logged, its key removed, and nothing is purged', async () => {
@@ -480,6 +495,7 @@ describe('userPurge janitor task', () => {
       { get: async () => null, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => [ORG],
         appendEvent: async (e) => {
           published.push(e);
@@ -625,6 +641,7 @@ describe('userPurge: a stuck page does not starve the rest of the organisation',
       { get: async () => null, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => [ORG],
         appendEvent: async (e) => void published.push(e),
         heirOf: async () => HEIR,
@@ -680,6 +697,7 @@ describe('userPurge: an eligibility hook that fails', () => {
       { get: async () => null, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => [ORG],
         appendEvent: async (e) => void published.push((e.payload as { userId: string }).userId),
         heirOf: async () => HEIR,
@@ -763,6 +781,7 @@ describe('userPurge: an eligibility hook that fails', () => {
       { get: async <T>() => JSON.stringify({ state: 'done', counts: {} }) as T, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => [ORG],
         appendEvent: async () => undefined,
         heirOf: async () => HEIR,
@@ -889,6 +908,7 @@ describe('userPurge: a batch the runner gives up on', () => {
       { get: async () => null, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => {
           controller.abort(stopped());
           return [ORG];
@@ -918,6 +938,7 @@ describe('userPurge: an eligibility check that outruns the batch', () => {
       { get: async () => null, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => [ORG],
         appendEvent: async () => undefined,
         heirOf: async () => HEIR,
@@ -1254,6 +1275,7 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
       { get: async <T>() => w.kv.get(key) as T, delete: async () => undefined },
       {
         settleChats: async () => [],
+        changing: async () => false,
         orgs: async () => [ORG],
         heirOf: async () => HEIR,
         users: () => ({

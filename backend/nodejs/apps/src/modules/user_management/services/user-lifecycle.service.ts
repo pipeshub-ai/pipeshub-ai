@@ -31,6 +31,8 @@ import {
 import { Logger } from '../../../libs/services/logger.service';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { resolveOAuthTokenService } from '../../../libs/services/oauth-token-service.provider';
+import { configCipher } from '../../../libs/secrets/configCipher';
+import { generateClientSecret } from '../../oauth_provider/utils/client-secret';
 import { markAccess } from '../../projects/services/project-access-mark';
 import { ProjectService } from '../../projects/services/project.service';
 import {
@@ -107,6 +109,46 @@ export async function revokeUserAccess(
     }
   }
   await getDelegationRepository().revokeAllForSubject(orgId, userId);
+  await rotateCreatorClientSecrets(orgId, userId);
+}
+
+/**
+ * Makes the client secret the person holds useless on every `client_credentials` app they created, one acting as a
+ * service account too: the app gets a secret nobody has and loses its tokens. Whoever manages the app afterwards
+ * regenerates the secret to use it again. Every app is tried; a secret that could not be replaced fails the call.
+ */
+export async function rotateCreatorClientSecrets(
+  orgId: string,
+  userId: string,
+): Promise<void> {
+  const repo = getOAuthAppRepository();
+  const apps = await repo.listClientCredentialsAppsCreatedBy(orgId, userId);
+  const oauthTokenService = resolveOAuthTokenService();
+  let failed: unknown;
+  for (const { _id, clientId } of apps) {
+    try {
+      // The secret first: no token is issued for the old one once it is gone.
+      await repo.updateOwned(orgId, userId, _id, {
+        clientSecretEncrypted: configCipher().encrypt(generateClientSecret()),
+      });
+    } catch (error) {
+      failed ??= error;
+      Logger.getInstance().error(
+        "Failed to replace the client secret of a removed or deactivated user's app",
+        { clientId, error },
+      );
+      continue;
+    }
+    try {
+      await oauthTokenService?.revokeAllTokensForApp(clientId);
+    } catch (error) {
+      Logger.getInstance().error(
+        "Failed to revoke OAuth tokens of a removed or deactivated user's app",
+        { clientId, error },
+      );
+    }
+  }
+  if (failed !== undefined) throw failed as Error;
 }
 
 /** Ends every sign-in of the person: a refresh token of an ended family is refused. */
@@ -126,7 +168,8 @@ export async function revokeUserSessions(
 /**
  * The OAuth apps the person registered move to the heir, so colleagues who connected through one keep working. An app
  * whose own `client_credentials` tokens act as the person is deleted instead: handing it over would make those tokens
- * act as the heir.
+ * act as the heir. The secrets the person holds are replaced before anything moves: one that stays would keep working
+ * after the app is no longer listed as theirs.
  */
 export async function handOverUserApps(
   orgId: string,
@@ -134,6 +177,7 @@ export async function handOverUserApps(
   heirUserId: string | null,
 ): Promise<void> {
   const apps = getOAuthAppRepository();
+  await rotateCreatorClientSecrets(orgId, userId);
   await apps.softDeleteActingAsCreator(orgId, userId, heirUserId ?? userId);
   if (heirUserId) await apps.transferCreatedBy(orgId, userId, heirUserId);
 }

@@ -16,7 +16,7 @@ from .test_integration import MIGRATE, connect
 
 WRITTEN = sorted(
     "identity.orgs identity.org_logos identity.users identity.user_credentials identity.user_groups identity.user_group_members identity.org_auth_config "
-    "identity.user_activities identity.used_reset_links identity.user_pictures identity.slug_counters conversation.chat_sessions "
+    "identity.user_activities identity.used_addresses identity.used_reset_links identity.user_pictures identity.slug_counters conversation.chat_sessions "
     "conversation.chat_session_members conversation.chat_messages conversation.semantic_searches conversation.semantic_search_members "
     "conversation.citation_verifications conversation.citations conversation.redacted_records content.documents content.projects "
     "content.project_members content.prompts platform.notifications platform.mail_log platform.connectors_config platform.outbox oauth.apps "

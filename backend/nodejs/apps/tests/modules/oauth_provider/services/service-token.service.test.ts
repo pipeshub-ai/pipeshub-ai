@@ -323,6 +323,11 @@ describe('ServiceTokenService', () => {
   });
 
   describe('revokeAllForServiceAccount', () => {
+    let forgotten: sinon.SinonStub;
+    beforeEach(() => {
+      forgotten = sinon.stub(OAuthApp, 'updateMany').resolves({} as never);
+    });
+
     it('revokes everything the account holds, without caring that it is gone', async () => {
       // Called when an account is deleted and again if it is restored, so it
       // deliberately does not require the account to exist or be enabled.
@@ -337,6 +342,13 @@ describe('ServiceTokenService', () => {
       expect(tokens.revokeEveryTokenForUser.firstCall.args[0]).to.equal(
         accountId,
       );
+      // Only removed push clients of this organisation that acted as this account are made to forget it.
+      const [filter, change] = forgotten.firstCall.args as any[];
+      expect(String(filter.orgId)).to.equal(orgId);
+      expect(String(filter.tokenIdentityUserId)).to.equal(accountId);
+      expect(filter.isDeleted).to.equal(true);
+      expect(String(filter.clientId)).to.equal('/^ingest-/');
+      expect(change).to.deep.equal({ $unset: { tokenIdentityUserId: 1 } });
     });
 
     it('logs how many acting clients and delegated tokens it reached, as numbers', async () => {

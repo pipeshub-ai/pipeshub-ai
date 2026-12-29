@@ -18,7 +18,11 @@ from tests.unit.events.test_events import (
     _twin,
 )
 
+#: (organisation, id) of the finished copies these tests take as given: each is of the content its record names.
+FINISHED_COPIES = {(twin["orgId"], twin["virtualRecordId"]) for twin in (_twin(),)}
 
+
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("twin_flag", "expected"), [(True, True), (False, False), (None, False)])
 async def test_attach_copies_the_twins_ocr_flag(twin_flag: bool | None, expected: bool) -> None:
@@ -35,6 +39,7 @@ async def test_attach_copies_the_twins_ocr_flag(twin_flag: bool | None, expected
 _OMITTED = unreadable_pages_note([26, 27])
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("twin_note", "copy_note", "expected"),

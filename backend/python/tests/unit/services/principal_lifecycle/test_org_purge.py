@@ -908,3 +908,15 @@ async def test_projector_state_a_late_pass_saves_after_the_directory_walk_is_gon
     deps, _ = _deps(graph, tmp_path, config)
     assert (await purge_org(deps, "o1", dry_run=False))["state"] == "done"
     assert late not in config.keys
+@pytest.mark.asyncio
+async def test_the_graph_stays_while_files_of_a_custom_source_are_left(tmp_path, vectors, monkeypatch) -> None:
+    remove = AsyncMock(return_value=False)
+    monkeypatch.setattr(org_purge.source_removals, "remove_org_sources", remove)
+    graph = Graph(org={"_key": "o1", "isActive": False}, apps=[{"_key": "kb", "type": KB}], pages=[5, 0])
+    deps, _ = _deps(graph, tmp_path)
+
+    result = await purge_org(deps, "o1", dry_run=False)
+
+    assert (result["state"], result["reason"]) == ("busy", "sourceFiles")
+    assert "graph_page" not in graph.calls and vectors["deleted"] == 0
+    assert remove.await_args.args[2:] == ("o1", [])

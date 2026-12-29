@@ -602,7 +602,7 @@ class FakeRecordsDb:
         self.content_updates.append(record)
         self._store(record)
 
-    async def on_record_metadata_update(self, record: Record) -> None:
+    async def on_record_metadata_update(self, record: Record, *, content_follows: bool = False) -> None:
         self.metadata_updates.append(record)
         self._store(record, publishes_event=False)
 

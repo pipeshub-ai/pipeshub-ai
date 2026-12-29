@@ -19,6 +19,8 @@ if TYPE_CHECKING:
     from app.core.db import Tx
     from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
+pytestmark = pytest.mark.integration
+
 DRIVE = Connectors.GOOGLE_DRIVE.value
 
 

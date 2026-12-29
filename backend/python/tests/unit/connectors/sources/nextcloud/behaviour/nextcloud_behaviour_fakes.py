@@ -243,6 +243,23 @@ class FakeNextcloud:
         self._log("shared", "shared_with_by", {folder.file_id: f"/{path}"}, app="files_sharing")
         return folder
 
+    def move_in(self, path: str, files: dict[str, bytes]) -> Node:
+        """A folder moved from somewhere this account can't see into a folder it can: one
+        ``file_changed`` for the top folder and nothing for what it holds."""
+        folder = Node(str(next(self._ids)), path, True, f"e{next(self._ids)}", self._tick())
+        self.nodes[path] = folder
+        for name, content in files.items():
+            parts = f"{path}/{name}".split("/")
+            for depth in range(path.count("/") + 2, len(parts)):
+                sub = "/".join(parts[:depth])
+                if sub not in self.nodes:
+                    self.nodes[sub] = Node(str(next(self._ids)), sub, True, f"e{next(self._ids)}", self._tick())
+            node = Node(str(next(self._ids)), "/".join(parts), False, f"e{next(self._ids)}", self._tick(),
+                        content, "text/plain")
+            self.nodes[node.path] = node
+        self._log("file_changed", "moved_self", {folder.file_id: f"/{path}"})
+        return folder
+
     def unshare(self, path: str) -> None:
         """The owner removes the share: the folder leaves this user's tree, logged like the share itself."""
         folder = self.nodes[path]

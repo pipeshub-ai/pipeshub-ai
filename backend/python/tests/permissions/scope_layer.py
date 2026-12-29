@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
+from app.services.graph_db.common.push_door import door_value
 from app.services.permissions.fakes import InMemoryHierarchyView, InMemoryPrincipalView
 from app.services.permissions.ports import AppFacts, Principal, ScopeNode
 from app.services.permissions.rules import uses_exclusion
@@ -152,9 +153,13 @@ class FakeScopeLayer:
     def shape(self, graph: Graph) -> Graph:
         return graph
 
+    def door(self, person: dict) -> str:
+        """The door as the resolver reads it, after the gate."""
+        return door_value(person)
+
     async def viewer_scopes(self, world: World, viewer: str) -> ViewerScopes:
         ns = Namespace(self.PREFIX)
-        s = oracle.Store(compile_world(world, self.PREFIX))
+        s = oracle.Store(self.shape(compile_world(world, self.PREFIX)))
         who = oracle.viewer(s, ns.id(viewer), ns.org)
         groups, scopes = scope_facts(s, who.apps, ns.org)
         admitted = frozenset(n for n in groups | {x.id for x in scopes} if oracle.verdict(s, who, n).admitted)
@@ -164,7 +169,8 @@ class FakeScopeLayer:
         tokens = frozenset({f"u:{ns.id(viewer)}", *(f"g:{p}" for p in who.ps if p != ns.id(viewer))})
         resolver = ViewerScopeResolver(
             InMemoryHierarchyView(ns.org, by_app, tuple(scopes), facts),
-            InMemoryPrincipalView({key: Principal(tokens, frozenset(who.apps), frozenset(who.granted))}, {key: admitted}))
+            InMemoryPrincipalView({key: Principal(tokens, frozenset(who.apps), frozenset(who.granted))}, {key: admitted},
+                                  doors={key: self.door(s.p(ns.id(viewer)))}))
         return _localise(ns, await resolver.resolve(ns.org, ns.id(viewer)))
 
 

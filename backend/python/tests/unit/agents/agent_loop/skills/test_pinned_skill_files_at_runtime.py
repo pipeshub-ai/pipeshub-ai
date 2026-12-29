@@ -172,7 +172,7 @@ class _Current:
 
 def _loop_manager(graph: FakeGraphProvider, pin: str, org: str = ORG) -> LabelledSkillManager:
     pinned = PinnedSkillManager(_Current(), PinnedSkills(graph, org, None, viewers=_RUNNER), {NAME: pin})  # type: ignore[arg-type]
-    return LabelledSkillManager(pinned, {"skill_labels": []})
+    return LabelledSkillManager(pinned, {"skill_labels": []}, graph)
 
 
 class TestStorageFaultsDuringARun:
@@ -233,8 +233,8 @@ class TestStorageFaultsDuringARun:
         manager.activate_skill.return_value = AsyncMock(metadata=AsyncMock(provenance=None))
         manager.load_resource.side_effect = SkillResourcesUnavailable("a skill file could not be read from storage")
         manager.get_resources.side_effect = SkillResourcesUnavailable("a skill file could not be read from storage")
-        labelled = LabelledSkillManager(manager, {"skill_labels": []})
-        labelled._note = lambda skill: None  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
+        labelled = LabelledSkillManager(manager, {"skill_labels": []}, FakeGraphProvider())
+        labelled._note = AsyncMock()  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
 
         with pytest.raises(RegistryError, match="can't be read right now"):
             await labelled.load_resource(NAME, "notes.md")

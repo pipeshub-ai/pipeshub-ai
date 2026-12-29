@@ -2,6 +2,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import type { Router } from 'express'
+import { createScheduleRouter } from '../../../src/modules/agent-harness/transport/schedule-routes'
 import { createMemoryRouter } from '../../../src/modules/agent-harness/transport/memory-routes'
 import { createConfigurationManagerRouter } from '../../../src/modules/configuration_manager/routes/cm_routes'
 import { CONNECTION_ROUTES } from '../../../src/modules/control-plane/transport/connection-routes'
@@ -19,6 +20,18 @@ const ROUTERS: Array<[name: string, build: () => Router, rows: Row[]]> = [
       ['PATCH', '/:memoryId', '/agent-harness/memories/{memoryId}', 'session'],
       ['DELETE', '/:memoryId', '/agent-harness/memories/{memoryId}', 'session'],
       ['POST', '/:memoryId/review', '/agent-harness/memories/{memoryId}/review', 'session'],
+    ],
+  ],
+  [
+    'schedules',
+    () => createScheduleRouter(standInContainer()),
+    [
+      ['POST', '/', '/agent-harness/schedules', 'session'],
+      ['PATCH', '/:scheduleId', '/agent-harness/schedules/{scheduleId}', 'session'],
+      ['PUT', '/:scheduleId/agent-version', '/agent-harness/schedules/{scheduleId}/agent-version', 'session'],
+      ['POST', '/:scheduleId/run', '/agent-harness/schedules/{scheduleId}/run', 'session'],
+      ['GET', '/:scheduleId', '/agent-harness/schedules/{scheduleId}', ['agent:read']],
+      ['POST', '/:scheduleId/pause', '/agent-harness/schedules/{scheduleId}/pause', ['agent:execute']],
     ],
   ],
   [

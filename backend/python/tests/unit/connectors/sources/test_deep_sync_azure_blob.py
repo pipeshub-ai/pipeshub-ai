@@ -273,6 +273,7 @@ class TestSyncContainer:
         async def _blob_iter():
             yield {"name": "folder/", "last_modified": datetime(2025, 1, 1, tzinfo=timezone.utc), "size": 0}
 
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
         connector.data_source.list_blobs = AsyncMock(
             return_value=_make_response(data=_blob_iter())
         )

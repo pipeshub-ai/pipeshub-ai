@@ -24,6 +24,8 @@ Every request passes all of these:
 7. **Audit.** One `data_explorer.session.start` line per session (org, user, session id, reason, minutes) and one `data_explorer.read` line per read (org, user, session id, operation, collection, outcome, duration, counts). No value and no search text is logged.
 8. **Failures.** A store that does not answer is **503**, never an empty graph. Every answer carries `Cache-Control: private, no-store`.
 
+While the data explorer is switched on, an organization's admins see the attributes a custom source stored, with their names and values, and can filter on them there, as they can on every stored row; no other page, search or assistant of PipesHub shows them yet.
+
 ## API
 
 Node relays `/api/v1/data-explorer/*` to the query service with the caller's own token. All routes are in `pipeshub-openapi.yaml` (tag *Data Explorer*).
