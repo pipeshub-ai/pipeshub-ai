@@ -243,6 +243,7 @@ async def clear_vectors_and_metadata(
         and ctx.prev_virtual_record_id == record.virtual_record_id
     ):
         return
+    retried: tuple[type[Exception], ...] = (Exception,) if strict else (StorageLookupUnavailableError, VirtualRecordBusy)
     # Another file may have taken this copy since the run chose to write in place: its points and its block list stay then.
     async with holding_for_write(sink.graph_provider, record.org_id, record.virtual_record_id, record.id):
         try:
@@ -265,11 +266,9 @@ async def clear_vectors_and_metadata(
                 record_group_id=getattr(record, "record_group_id", None),
                 create_if_missing=path_known,
             )
-        except (StorageLookupUnavailableError, VirtualRecordBusy):
+        except retried:
             raise  # the event is retried; stale metadata must not stay, and the old points must not stay searchable
         except Exception as e:
-            if strict:
-                raise
             logger.warning(f"Failed to clean up old vectors for a document with nothing to embed: {error_text(e)}")
 
 
