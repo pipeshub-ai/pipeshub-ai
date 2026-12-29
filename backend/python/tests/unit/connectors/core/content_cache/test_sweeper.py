@@ -17,7 +17,11 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.connectors.core.base.content_cache import layout
-from app.connectors.core.base.content_cache.access import CacheAccess, repo_lock
+from app.connectors.core.base.content_cache.access import (
+    CacheAccess,
+    claim_lock_file,
+    repo_lock,
+)
 from app.connectors.core.base.content_cache.lifecycle import claim, claim_reader
 from app.connectors.core.base.content_cache.owner import (
     HeartbeatWatcher,
@@ -251,7 +255,11 @@ async def test_a_claim_that_comes_while_the_connector_goes_keeps_its_repository(
     real, new = sweeper._set_aside, layout.repo_dir(tmp_path, RepoKey("o1", "c1", "r2"))
 
     def then_a_claim(repo: Path, report: SweepReport) -> bool:
+        lock = claim_lock_file(repo)
+        with repo_lock(repo):      # makes the file
+            waited_for = lock.stat()
         done = real(repo, report)
+        assert os.path.samestat(waited_for, lock.stat()), "a claim that waits for the lock and the next one must meet"
         with repo_lock(new):
             new.mkdir()
         return done

@@ -213,22 +213,22 @@ class Sweeper:
             report.retry_later += 1
             return
         with try_lock(directory / LOCK_FILE) as free:
-            # The second look finds a claim that came meanwhile: its repository is a new one.
-            if not free or not all(self._set_aside(r, report) for r in _repos(directory)) or _repos(directory):
+            # The second look finds a claim that came meanwhile: its repository is a new folder.
+            if not free or not all(self._set_aside(r, report) for r in _repos(directory)) or any(r.exists() for r in _repos(directory)):
                 report.retry_later += 1
                 return
             self._rmtree(directory, report)
 
     def _set_aside(self, repo: Path, report: SweepReport) -> bool:
         """Under the repository's claim lock, which is held for a rename only: a claim waits for it on an event loop. One lock at a time: a
-        connector can have more repositories than a process may have open files."""
+        connector can have more repositories than a process may have open files. The lock file stays: a claim that waits for it and one that
+        makes a new file would both go on."""
         with try_lock(claim_lock_file(repo)) as free:
             if not free or any(self._in_use(d, report) for d in _working_dirs_of(repo)):
                 return False
             try:
                 if repo.exists():
                     os.rename(repo, repo.with_name(f"{layout.TRASH_DIR}.{secrets.token_hex(8)}"))
-                claim_lock_file(repo).unlink(missing_ok=True)
             except OSError as exc:
                 logger.warning("sweeper.repo_not_set_aside error_class=%s", type(exc).__name__)
                 return False

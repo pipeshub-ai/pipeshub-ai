@@ -114,6 +114,13 @@ class _Loop:
         monkeypatch.setattr(storage_release, "send_owed_files", AsyncMock())
         monkeypatch.setattr(storage_release.MessagingUtils, "_get_redis_config", AsyncMock(return_value={}))
         monkeypatch.setattr(VectorMembershipBackfillLeaderLock, "_client", self._client())
+        self.renewals, refresh = 0, VectorMembershipBackfillLeaderLock.refresh
+
+        async def counted(lock: VectorMembershipBackfillLeaderLock) -> bool:
+            renewed = await refresh(lock)
+            self.renewals += 1
+            return renewed
+        monkeypatch.setattr(VectorMembershipBackfillLeaderLock, "refresh", counted)
         monkeypatch.setattr(storage_release, "StorageReleaseReconciler", lambda *, lock, **_kw: MagicMock(tick=lambda **_k: tick(lock)))
 
     def _client(self) -> object:
@@ -123,6 +130,10 @@ class _Loop:
             lock._redis = redis
             return redis
         return client
+
+    @staticmethod
+    def renews() -> bool:
+        return any(t.get_name() == "storage-release-lease" for t in asyncio.all_tasks())
 
     def start(self) -> asyncio.Task:
         async def sleep(seconds: float) -> None:
@@ -158,13 +169,13 @@ async def test_a_round_longer_than_the_lease_keeps_it_and_the_loops_end_gives_it
     assert await loop.redis.get(storage_release.LEADER_KEY) == owner
     other = VectorMembershipBackfillLeaderLock(logging.getLogger("test"), MagicMock(), "other", ttl_seconds=60, key=storage_release.LEADER_KEY)
     assert not await other.try_acquire()
+    assert loop.renews()
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert await other.try_acquire()
-    await asyncio.sleep(0.2)      # nothing renews for the loop that ended
-    assert await loop.redis.get(storage_release.LEADER_KEY) == "other"
+    assert not loop.renews()
 
 
 @pytest.mark.asyncio
@@ -174,7 +185,7 @@ async def test_a_process_that_does_not_lead_never_touches_the_leaders_lease(monk
     loop = _Loop(monkeypatch, tick)
     await loop.redis.set(storage_release.LEADER_KEY, "leader", px=600_000)
     task = loop.start()
-    await asyncio.sleep(0.3)      # several renewals
+    assert await until(lambda: loop.renewals >= 2)
     assert await loop.redis.get(storage_release.LEADER_KEY) == "leader"
     assert await loop.redis.pttl(storage_release.LEADER_KEY) > 300_000      # a renewal would set the loop's own 60 s
     task.cancel()
