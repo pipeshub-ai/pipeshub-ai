@@ -250,7 +250,7 @@ async def test_a_node_postgresql_refuses_is_named_with_its_reason_by_preflight_a
     await rig.mode(True)
     code, report = await rig.run(capsys, "bulk", "--offline")
     [row] = report["refused_rows"]
-    assert code == 3 and row["reason"] in problem["detail"] and "sk-live" not in json.dumps(report), report
+    assert code == 3 and row["refused_because"] in problem["detail"] and "sk-live" not in json.dumps(report), report
     assert {k: row[k] for k in ("row", "diff", "digest")} == problem["keys"][0]      # one accept file covers it in both
 
 

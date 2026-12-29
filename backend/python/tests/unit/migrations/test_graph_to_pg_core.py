@@ -137,7 +137,7 @@ async def test_a_usage_error_exits_2_before_any_store_is_opened(tmp_path) -> Non
         bad.write_text(text)       # a bare row name, or an entry without its digest, accepts nothing: it is refused
         assert await main(["verify", "--accept", str(bad)], build) == 2
     good = tmp_path / "ok.json"
-    good.write_text(json.dumps([{"row": "r", "diff": "missing", "digest": "00", "reason": "as bulk prints it"}]))
+    good.write_text(json.dumps([{"row": "r", "diff": "missing", "digest": "00", "refused_because": "as bulk prints it"}]))
     assert read_accept(str(good)) == frozenset({("r", "missing", "00")})
 
 
@@ -237,7 +237,7 @@ async def test_a_job_whose_refusals_have_no_reason_yet_goes_on(monkeypatch: pyte
     await stage.bulk()
     jobs.progress["refused"] = [e[:2] for e in jobs.progress["refused"]]      # as an earlier build kept them
     code, report = await stage.bulk()
-    assert (code, report["unaccepted"], [e["reason"] for e in report["refused_rows"]]) == (3, 2, [None, None])
+    assert (code, report["unaccepted"], [e["refused_because"] for e in report["refused_rows"]]) == (3, 2, [None, None])
 
 
 async def test_an_unknown_shape_is_a_problem_no_accept_list_covers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -254,7 +254,7 @@ async def test_a_later_accept_list_judges_the_refusals_again(monkeypatch: pytest
     stage, _ = _stage(3, 2, monkeypatch)
     code, report = await stage.bulk()
     assert (code, report["unaccepted"]) == (3, 2)
-    assert {e["reason"] for e in report["refused_rows"]} == {"refused"}
+    assert {e["refused_because"] for e in report["refused_rows"]} == {"refused"}
     accept = frozenset((e["row"], e["diff"], e["digest"]) for e in report["refused_rows"])
     code, report = await stage.bulk(accept=accept)      # every stream is done: nothing is read again, the refusals are judged again
     assert (code, report["unaccepted"], report["refused"]) == (0, 0, 2)

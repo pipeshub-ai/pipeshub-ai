@@ -206,7 +206,7 @@ class GraphStage:
         return (OK if not unaccepted else RED), {
             "ok": not unaccepted, "org": org, "rows": sum(s["rows"] for s in progress["streams"].values()), "refused": progress["refused_count"],
             "unaccepted": unaccepted, "refused_rows": [
-                {"row": i, "diff": "missing", "digest": d, "reason": why[0] if why else None} for i, d, *why in progress["refused"]]}
+                {"row": i, "diff": "missing", "digest": d, "refused_because": why[0] if why else None} for i, d, *why in progress["refused"]]}
 
     async def _reservoir(self, pg: PgGraphReader, coll: str, k: int, rng: random.Random) -> list[Row]:
         """``k`` rows of a collection drawn uniformly at random (one pass, ``k`` rows held)."""
