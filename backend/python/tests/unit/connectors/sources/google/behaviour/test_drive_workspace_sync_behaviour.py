@@ -32,6 +32,8 @@ from google_behaviour_fakes import (
 from googleapiclient.errors import HttpError
 
 from app.connectors.core.base.connector.connector_service import IncompleteSyncError
+from app.connectors.core.registry.filters import FilterSettingsUnavailableError
+from app.connectors.core.sync.run_context import reindex_withhold_scope
 from app.connectors.sources.google.common.connector_google_exceptions import (
     DriveSyncIncomplete,
     GoogleDriveError,
@@ -2911,6 +2913,144 @@ async def test_reindex_of_an_unchanged_indexed_file_asks_for_a_reindex(ws: Works
     await connector.reindex_records([ws.records.records["a1"]])
 
     assert [r.external_record_id for r in ws.records.reindexed] == ["a1"]
+
+
+# --- a stored file that leaves the date or extension filter ---------------------
+
+ONLY_TXT = {"file_extensions": {"operator": "in", "type": "multiselect", "value": ["txt"]}}
+# The world's files start on 2024-01-02, and every change moves them to February 2024.
+BEFORE_MID_JANUARY = {
+    "modified": {"operator": "is_before", "type": "datetime", "value": {"start": None, "end": 1705276800000}},
+}
+
+
+def rename_to_pdf(ws: Workspace, file_id: str) -> None:
+    ws.world._mutate(file_id, lambda: ws.world._bump(file_id, name="plan.pdf", fileExtension="pdf"))
+
+
+def edit_later(ws: Workspace, file_id: str) -> None:
+    ws.world.edit(file_id, b"changed")
+
+
+def shared_file_in(ws: Workspace, place: str) -> None:
+    """``f``, shared with someone outside the Workspace, beside ``keep``, in a My Drive or a shared drive."""
+    if place == "shared drive":
+        ws.world.add_drive("sd-1", "Team", {ALICE: "organizer"})
+        parent, owner = "sd-1", {}
+    else:
+        parent, owner = "root-alice", {"owner": ALICE}
+    ws.world.add_item("f", "plan.txt", parent=parent, perms=[reader(PARTNER)], **owner)
+    ws.world.add_item("keep", "keep.txt", parent=parent, **owner)
+
+
+@pytest.mark.parametrize("place", ["my drive", "shared drive"])
+@pytest.mark.parametrize(("filters", "leave"), [(ONLY_TXT, rename_to_pdf), (BEFORE_MID_JANUARY, edit_later)],
+                         ids=["extension", "modified date"])
+async def test_a_stored_file_that_leaves_the_filters_is_removed_with_its_grants(
+    ws: Workspace, place: str, filters: dict[str, Any], leave: Callable[[Workspace, str], None],
+) -> None:
+    shared_file_in(ws, place)
+    ws.filters(**filters)
+    await ws.sync()
+    assert PARTNER in ws.records.perm_emails("f")
+    stored_id = ws.records.records["f"].id
+
+    leave(ws, "f")
+    ws.world.unshare("f", PARTNER)
+    await ws.sync()
+
+    assert "f" not in ws.records.records
+    assert PARTNER not in ws.records.perm_emails("f")
+    assert stored_id in ws.records.deleted
+    assert "keep" in ws.records.records
+
+
+async def test_a_file_the_filters_never_let_in_is_not_deleted(ws: Workspace) -> None:
+    ws.filters(**ONLY_TXT)
+    ws.world.add_item("p", "report.pdf", parent="root-alice", owner=ALICE)
+    await ws.sync()
+    edit_later(ws, "p")
+    await ws.sync()
+
+    assert "p" not in ws.records.records
+    assert ws.records.deleted == []
+
+
+async def test_a_failed_lookup_of_a_file_that_left_the_filters_is_read_again_next_run(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shared_file_in(ws, "my drive")
+    ws.filters(**ONLY_TXT)
+    await ws.sync()
+    rename_to_pdf(ws, "f")
+    lookup = ws.records.get_record_by_external_id
+
+    async def unavailable(connector_id: str, external_record_id: str, *, raise_on_error: bool = False) -> object:
+        if external_record_id != "f":
+            return await lookup(connector_id, external_record_id, raise_on_error=raise_on_error)
+        if raise_on_error:
+            raise RuntimeError("graph unavailable")
+        return None  # as the stores: a failed read is answered None unless asked to raise
+
+    with monkeypatch.context() as outage:
+        outage.setattr(ws.records, "get_record_by_external_id", unavailable)
+        await ws.sync()
+    assert "f" in ws.records.records
+
+    await ws.sync()
+
+    assert "f" not in ws.records.records
+
+
+async def _not_synced_yet(ws: Workspace) -> tuple[GoogleDriveTeamConnector, GoogleDriveTeamConnector]:
+    """The instance that synced, and one built since: it has loaded no filters of its own."""
+    old, ws.connector = ws.connector, None
+    return old, await ws.connector_()
+
+
+async def test_reindex_removes_a_file_the_saved_filters_leave_out(ws: Workspace) -> None:
+    shared_file_in(ws, "my drive")
+    ws.filters(**ONLY_TXT)
+    await ws.sync()
+    rename_to_pdf(ws, "f")
+    old, fresh = await _not_synced_yet(ws)
+    stored, kept = ws.records.records["f"], ws.records.records["keep"]
+
+    with reindex_withhold_scope() as withheld:
+        await fresh.reindex_records([stored, kept])
+
+    assert "f" not in ws.records.records
+    assert [r.external_record_id for r in ws.records.reindexed] == ["keep"]
+    assert withheld == {stored.id}
+    await old.cleanup()
+
+
+async def test_reindex_does_not_queue_a_file_outside_the_filters_it_could_not_remove(ws: Workspace) -> None:
+    shared_file_in(ws, "my drive")
+    ws.filters(**ONLY_TXT)
+    await ws.sync()
+    rename_to_pdf(ws, "f")
+    ws.records.fail_writes_for.add("f")
+    stored = ws.records.records["f"]
+
+    await (await ws.connector_()).reindex_records([stored])
+
+    assert ws.records.reindexed == []
+    assert ws.sync_points.status_changes[-1] == ([stored.id], "NOT_STARTED", "FAILED"), "left to be retried"
+
+
+async def test_reindex_stops_when_the_saved_filters_cannot_be_read(ws: Workspace) -> None:
+    shared_file_in(ws, "my drive")
+    await ws.sync()
+    ws.config["filters"] = "not a filters section"
+    stored = [ws.records.records["f"], ws.records.records["keep"]]
+
+    with reindex_withhold_scope() as withheld, pytest.raises(FilterSettingsUnavailableError):
+        await (await ws.connector_()).reindex_records(stored)
+
+    assert ws.records.reindexed == []
+    assert ws.records.deleted == []
+    assert withheld == {r.id for r in stored}
 
 
 # --- shared drive restrictions ------------------------------------------------
