@@ -14,6 +14,7 @@ from .common_fields import (
     FRIENDLY_NAME,
     GATEWAY_CAPABILITIES,
     LLM_COMMON_TAIL,
+    SERVED_ON_GPU,
     add_identity_forwarding,
     model_field,
 )
@@ -54,6 +55,7 @@ _LITELLM_ENDPOINT = AIModelField(
     .add_field(EMBEDDING_COMMON_TAIL[0], ModelCapability.EMBEDDING) \
     .add_field(EMBEDDING_COMMON_TAIL[1], ModelCapability.EMBEDDING) \
     .add_field(EMBEDDING_COMMON_TAIL[2], ModelCapability.EMBEDDING) \
+    .add_field(SERVED_ON_GPU, ModelCapability.EMBEDDING) \
     .add_field(_LITELLM_ENDPOINT, ModelCapability.IMAGE_GENERATION) \
     .add_field(API_KEY, ModelCapability.IMAGE_GENERATION) \
     .add_field(model_field("e.g. dall-e-3, gpt-image-1"), ModelCapability.IMAGE_GENERATION) \

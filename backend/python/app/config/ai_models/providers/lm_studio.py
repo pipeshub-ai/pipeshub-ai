@@ -12,6 +12,7 @@ from .common_fields import (
     API_KEY_OPTIONAL,
     EMBEDDING_COMMON_TAIL,
     LLM_COMMON_TAIL,
+    SERVED_ON_GPU,
     model_field,
 )
 
@@ -43,6 +44,7 @@ _LM_STUDIO_ENDPOINT = AIModelField(
     .add_field(EMBEDDING_COMMON_TAIL[0], ModelCapability.EMBEDDING) \
     .add_field(EMBEDDING_COMMON_TAIL[1], ModelCapability.EMBEDDING) \
     .add_field(EMBEDDING_COMMON_TAIL[2], ModelCapability.EMBEDDING) \
+    .add_field(SERVED_ON_GPU, ModelCapability.EMBEDDING) \
     .build_decorator()
 class LMStudioProvider:
     pass
