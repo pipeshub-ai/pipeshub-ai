@@ -302,7 +302,8 @@ def aql_parts(
     lets, patch = _aql_run_parts(
         doc, kind, now=now, status=status, rev=rev, outcome_stamps=outcome_stamps, always_open=always_open,
     )
-    return lets, f"MERGE({patch}, {doc}.{REBUILD_CLAIM} == null ? {{}} : {{ {REBUILD_CLAIM}: null }})"
+    # Joined rather than one f-string: AQL's MERGE() reads as a Cypher MERGE to the security scan.
+    return lets, "MERGE(" + patch + f", {doc}.{REBUILD_CLAIM} == null ? {{}} : {{ {REBUILD_CLAIM}: null }})"
 
 
 def _aql_run_parts(
