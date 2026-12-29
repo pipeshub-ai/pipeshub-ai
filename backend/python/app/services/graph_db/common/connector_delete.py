@@ -139,6 +139,8 @@ class EmptiesConnectors:
 
     #: Nodes looked at per step.
     _delete_page_size: ClassVar[int]
+    #: Whether the people go only once everything else is gone.
+    _people_at_the_end: ClassVar[bool] = False
 
     async def _empty_connector(
         self, connector_id: str, org_id: str, emptied: Emptied, *, keep_virtual_record_ids: bool,
@@ -227,13 +229,18 @@ class EmptiesConnectors:
     async def _before_labels_go(self, collection: str, keys: list[str], emptied: Emptied) -> None:
         """Called before labels no record links are deleted: a store whose delete can miss a link keeps what it needs to look again."""
 
+    async def _remove_people(self, org_id: str, ids: list[str]) -> None:
+        """A save that looked one up before this and links them after it misses them, and runs again (``people_gone.look_up_again``)."""
+        await self.delete_nodes_if(PEOPLE, ids, conditions=removable_person(org_id), unless_edges=KEEPS_A_PERSON)
+
     async def _settle_labels(
         self, connector_id: str, org_id: str, notes: list[dict[str, Any]], emptied: Emptied, *, last: bool = False,
     ) -> None:
         """Delete the noted labels no record links any more, and the noted people nothing links (checked in the statement that deletes),
         and forget their notes. Only cleanup:
         a failure leaves the notes to the ``last`` try, and that one leaves the labels behind, never the connector."""
-        noted = [note for note in notes if note["kind"].startswith(LABEL)]
+        noted = [note for note in notes if note["kind"].startswith(LABEL) and (last or note["kind"] != LABEL + PEOPLE or not self._people_at_the_end)]
+        noted.sort(key=lambda note: note["kind"] == LABEL + PEOPLE)      # last: a failure there leaves only people
         links = noted_links()
         try:
             for note in noted:
@@ -249,9 +256,7 @@ class EmptiesConnectors:
                 if collection in TAXONOMY_COLLECTIONS:
                     emptied.removed["deleted_orphan_taxonomy_count"] += await self.delete_unlinked_taxonomy_nodes(org_id, {collection: lone})
                 elif collection == PEOPLE:
-                    # shortcut: a record of another connector that looked the person up before this and links them after it is saved without
-                    # that link until its next change; to close it, the writers of such links have to read the person again, as for topics.
-                    await self.delete_nodes_if(PEOPLE, lone, conditions=removable_person(org_id), unless_edges=keeping)
+                    await self._remove_people(org_id, lone)
                 else:
                     _, count = extra_record_describing_nodes()[collection]
                     emptied.removed[count] += len(await self.delete_nodes_if(collection, lone, unless_edges=keeping))

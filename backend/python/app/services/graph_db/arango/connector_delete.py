@@ -57,6 +57,7 @@ class ArangoEmptiesConnectors(EmptiesConnectors):
     """Mixed into ``ArangoHTTPProvider``."""
 
     _delete_page_size: ClassVar[int] = 1000
+    _people_at_the_end: ClassVar[bool] = True      # each removal waits for the syncs that run
 
     async def _ready_notes(self) -> None:
         """Make the notes' collection when the first delete needs it (looked for once per process), so no start or migration has to run first."""
@@ -113,6 +114,15 @@ class ArangoEmptiesConnectors(EmptiesConnectors):
             {"@collection": collection, "keys": keys},
         )
         emptied.label_copies.append((collection, docs or []))
+
+    async def _remove_people(self, org_id: str, ids: list[str]) -> None:
+        """While no other transaction can write a record's links: an edge locks no node here, so a save that looked a person up has to
+        end first, and one that begins later finds them gone. Not granted in time, the people stay for the janitor."""
+        links_held = await self._begin_purge_transaction(read=[], write=[], exclusive=[CollectionNames.ENTITY_RELATIONS.value])
+        try:
+            await super()._remove_people(org_id, ids)
+        finally:
+            await self.rollback_transaction(links_held)
 
     async def _put_linked_labels_back(self, emptied: Emptied, oldest: int | None = None) -> None:
         """Write deleted labels (and people) back that a record was linked to meanwhile: an edge locks no node here, so the delete does not see the

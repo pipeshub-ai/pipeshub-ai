@@ -112,9 +112,13 @@ COMMITS_IN_BATCHES = re.compile(r"\}\s*IN\s+(?:\S+\s+)?(?:CONCURRENT\s+)?TRANSAC
 _T = TypeVar("_T")
 
 
+class LinkedPersonGone(TransientError):
+    """Ours: a person to link was removed after the caller looked them up. The transaction is run again from the look-up on."""
+
+
 def is_write_conflict(error: BaseException) -> bool:
-    """A deadlock or lock timeout against a concurrent writer."""
-    return isinstance(error, TransientError) and error.code in WRITE_CONFLICT_CODES
+    """A deadlock or lock timeout against a concurrent writer, or a person it removed (``LinkedPersonGone``)."""
+    return isinstance(error, LinkedPersonGone) or (isinstance(error, TransientError) and error.code in WRITE_CONFLICT_CODES)
 
 
 def lost_to_a_delete(error: BaseException) -> bool:

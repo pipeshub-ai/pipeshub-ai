@@ -25,7 +25,9 @@ import pytest
 from app import edition
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import collection_to_label as label
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
+from app.models.entities import Person
 from app.services.graph_db.arango import connector_delete as arango_steps
 from app.services.graph_db.neo4j import connector_delete as neo4j_steps
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -375,3 +377,57 @@ async def test_a_link_to_a_topic_that_is_gone_is_an_error(graph) -> None:
         await _link(graph, C.BELONGS_TO_TOPIC.value, [(RECORDS, f"{w.b}-r0", TOPICS, t) for t in (f"{w.a}-t0", f"{w.org}-gone")], stamps=("createdAtTimestamp",))
     # any other edge to a missing node is left out, as before
     await _link(graph, C.BELONGS_TO.value, [(RECORDS, f"{w.b}-r0", RECORD_GROUPS, f"{w.org}-gone")], entityType="GROUP")
+
+
+async def _owners(graph: IGraphDBProvider, w: World) -> list[str]:
+    """The people who are there and own ``b``'s record."""
+    return await _read(
+        graph, f"MATCH (:Record {{id: $r}})-[e]->(p:{label(PEOPLE)}) WHERE e.edgeType = 'OWNED_BY' RETURN p.id",
+        "FOR e IN entityRelations FILTER e._from == CONCAT('records/', @r) AND e.edgeType == 'OWNED_BY' LET p = DOCUMENT(e._to) FILTER p != null RETURN p._key",
+        r=f"{w.b}-r0")
+
+
+def _owned_by(w: World, person: str) -> list[dict[str, Any]]:
+    now = get_epoch_timestamp_in_ms()
+    return [{"_from": f"{RECORDS}/{w.b}-r0", "_to": f"{PEOPLE}/{person}", "edgeType": "OWNED_BY", "origin": "INFERRED", "createdAtTimestamp": now, "updatedAtTimestamp": now}]
+
+
+async def test_a_person_removed_between_the_look_up_and_the_link_is_linked_all_the_same(graph) -> None:
+    """Neo4j: the delete is through before the link is written, so the save runs again and makes the person anew. ArangoDB: the delete waits for the save."""
+    w = await build(graph)
+    author = f"{w.a}-r1-author"
+    email = f"{author}@example.test"
+    looked_up: list[str] = []
+    deleting: asyncio.Task[dict[str, Any]] | None = None
+
+    async def save(tx: Any) -> None:      # noqa: ANN401
+        nonlocal deleting
+        found = await tx.get_person_by_email(email, w.org, raise_on_error=True)
+        looked_up.append(found.id if found else await tx.upsert_person_by_email(Person(email=email, org_id=w.org), raise_on_error=True))
+        if deleting is None:
+            deleting = asyncio.create_task(graph.delete_connector_instance(w.a, w.org))
+            await asyncio.wait({deleting}, timeout=None if _is_neo4j(graph) else 5)
+            assert deleting.done() is _is_neo4j(graph)
+        await tx.replace_record_entity_relations(f"{w.b}-r0", [USERS, PEOPLE], "INFERRED", _owned_by(w, looked_up[-1]))
+
+    await GraphDataStore(logger, graph).execute_in_transaction(save, explicit=True)
+    assert deleting is not None and (await deleting)["success"] is True
+    assert looked_up[0] == author and len(looked_up) == (2 if _is_neo4j(graph) else 1)
+    assert await _owners(graph, w) == [looked_up[-1]]
+
+
+@pytest.mark.neo4j_only
+async def test_a_link_an_open_transaction_wrote_to_a_person_of_many_links_stays(graph) -> None:
+    """A node that ever had many links is not locked by one more, so the delete can miss it until it deletes the node."""
+    w = await build(graph)
+    author = f"{w.a}-r1-author"
+    many = {"id": author, "org": w.org}
+    await graph.client.execute_query(f"MATCH (p:{label(PEOPLE)} {{id: $id}}) UNWIND range(1, 200) AS i CREATE (p)-[:MANY_IT]->(:ManyIt {{org: $org}})", parameters=many)
+    await graph.client.execute_query("MATCH (n:ManyIt {org: $org}) DETACH DELETE n", parameters={"org": w.org})
+    writer = await graph.begin_transaction(read=[], write=[], explicit=True)
+    await graph.replace_record_entity_relations(f"{w.b}-r0", [USERS, PEOPLE], "INFERRED", _owned_by(w, author), writer)
+    deleting = asyncio.create_task(graph.delete_connector_instance(w.a, w.org))
+    await asyncio.wait({deleting}, timeout=5)
+    await graph.commit_transaction(writer)
+    assert (await deleting)["success"] is True
+    assert await _owners(graph, w) == [author]
