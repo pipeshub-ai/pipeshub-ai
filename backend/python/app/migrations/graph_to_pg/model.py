@@ -43,6 +43,13 @@ def _left_out_of_app(field: str, value: object) -> bool:
     return field.startswith(_ROLE_CARRIERS) or field in _GROUP_FIELDS or (field in _GROUP_FIELDS_OPEN and value == _GROUP_FIELDS_OPEN[field])
 
 
+def _encoded(parts: Any) -> bytes:
+    try:
+        return msgspec.json.encode(parts, order="sorted")
+    except UnicodeEncodeError:      # an unpaired surrogate: escaped, so the refused row can still be named
+        return json.dumps(parts, sort_keys=True).encode()
+
+
 @dataclass(frozen=True, slots=True)
 class Row:
     kind: str
@@ -58,7 +65,7 @@ class Row:
 
     @property
     def ident(self) -> str:
-        return msgspec.json.encode([self.kind, self.coll, *self.identity]).decode()
+        return _encoded([self.kind, self.coll, *self.identity]).decode()
 
 
 def _stored(doc: dict[str, Any]) -> dict[str, Any]:
@@ -95,12 +102,7 @@ def canonical(v: Any) -> Any:
 
 
 def digest(row: Row) -> int:
-    parts = [row.kind, row.coll, row.key, canonical(row.doc)]
-    try:
-        text = msgspec.json.encode(parts, order="sorted")
-    except UnicodeEncodeError:      # an unpaired surrogate: escaped, so the refused row can still be named
-        text = json.dumps(parts, sort_keys=True).encode()
-    return int.from_bytes(hashlib.sha256(text).digest(), "big")
+    return int.from_bytes(hashlib.sha256(_encoded([row.kind, row.coll, row.key, canonical(row.doc)])).digest(), "big")
 
 
 def entry(ident: str, diff: str, *digests: int) -> tuple[str, str, str]:
@@ -110,7 +112,7 @@ def entry(ident: str, diff: str, *digests: int) -> tuple[str, str, str]:
 
 
 def bucket(row: Row) -> int:
-    return hashlib.sha256(msgspec.json.encode(row.identity)).digest()[0]
+    return hashlib.sha256(_encoded(row.identity)).digest()[0]
 
 
 def collapsed(rows: Iterable[Row]) -> list[Problem]:
