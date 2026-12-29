@@ -72,6 +72,8 @@ COPY --from=build /opt/pgbouncer/bin/pgbouncer /usr/local/bin/pgbouncer
 COPY pgbouncer.ini /etc/pgbouncer/pgbouncer.ini
 COPY initdb/ /docker-entrypoint-initdb.d/
 COPY pg-entrypoint.sh /usr/local/bin/pg-entrypoint.sh
+# Deleted first, not only overwritten: a scanner reads every layer, and still reports a program that a script merely replaces
+RUN rm /usr/local/bin/gosu
 COPY gosu pg-roles.sh scram-verifier.pl pg-backup.sh pg-backup-metrics.pl pgbackrest-archive-push.sh /usr/local/bin/
 # /pgbouncer-auth carries the SCRAM verifier file from postgres (writer) to pgbouncer (reader); /pgbackrest-restore is where pg-restore.sh
 # mounts the volume it restores into (a new named volume takes this owner and mode; pg-restore.sh also hands it to postgres as root, for a
