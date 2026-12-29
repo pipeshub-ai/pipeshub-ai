@@ -11,6 +11,7 @@ import random
 import re
 from copy import deepcopy
 from dataclasses import replace
+from functools import partial
 from itertools import chain, cycle, repeat
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,7 +19,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import listing
-from app.agents.actions.knowledge_graph.ops.page_handles import PAGE_HANDLES_KEY
+from app.agents.actions.knowledge_graph.ops.page_handles import (
+    PAGE_HANDLES_KEY,
+    arguments_text,
+)
 from app.agents.actions.knowledge_graph.views import (
     LISTING_RESERVE_CHARS,
     NOT_THE_WHOLE_LIST,
@@ -282,6 +286,29 @@ class TestWhatACallLeavesOut:
         assert _listed(second)[0] == len(_listed(first)) and _listed(third)[-1] == _LISTED - 1
         assert "cannot go on" in await _call(_browsing("modified after"), **_printed(second))
 
+    @pytest.mark.parametrize("named", [{}, {"query": "budget"}], ids=["none is named", "they are named"])
+    async def test_of_a_cursor_printed_whole_is_not_read_without_them_by_a_page_number(self, named: dict) -> None:
+        """The number is answered with the cursor that goes on. Beside another list each of the two calls to choose with is its own."""
+        source, before, tool = {"source_ids": ["conn-jira"], "limit": 30}, _budgets(), _budgets()
+        first = await _files_text(before, **source, query="budget")
+        text = await _files_text(tool, **source, **named, cursor=before.state[PAGE_HANDLES_KEY].handles[_handle(first)].cursor)
+        for row in (60, 90):
+            said = await _files_text(tool, **source, page=5)
+            assert "Page 5 of this list is not known yet" in said and _printed(said) == _printed(text)
+            text = await _files_text(tool, **_printed(said))
+            assert _files_listed(text)[0] == row
+        await _files_text(tool, **source)
+
+        theirs, ours = _calls_to_choose(await _files_text(tool, **source, page=5))
+
+        assert theirs == _printed(text) and ours == {**source, "page": 5}
+        without = f'(Page 5 of the list without {"query=" if named else "the filters of that cursor"}'
+        text = await _files_text(tool, **ours)
+        assert _files_listed(text) == list(range(120, 150)) and text.startswith(without)
+        assert _files_listed(await _files_text(tool, **theirs)) == list(range(120, _LISTED))
+        # Read to its end, it is not forgotten.
+        assert (await _files_text(tool, **ours)).startswith(without)
+
 
 class TestAnotherList:
     @narrowed
@@ -428,10 +455,12 @@ class TestAPageNumberWithoutWhatTheListWasOpenedWith:
 
         if name == "depth":
             # The deeper list holds every row of the other one: what is said of it is true of both.
-            which = "" if whole == "read to its end before it" else " of the list opened with depth=2"
-            assert text == f"There is no page 2{which}: the list ended on an earlier page."
+            which = "without" if whole == "read to its end before it" else "opened with"
+            assert text == f"There is no page 2 of the list {which} depth=2: the list ended on an earlier page."
         else:
             assert _listed(text) == _listed(await _call(_browsing(name), window=_WHOLE_PAGES, **plain, page=2)) != []
+            said = text.splitlines()[0]
+            assert said.startswith("(Page 2 of the list without ") and all(f"{name}=" in said for name in asked)
 
     @narrowed
     async def test_means_a_list_of_an_earlier_question_that_went_on_by_its_cursor(self, name: str) -> None:
@@ -454,7 +483,8 @@ class TestAPageNumberWithoutWhatTheListWasOpenedWith:
     async def test_after_an_empty_page_far_ahead_still_means_the_list_that_is_open(self) -> None:
         tool, dated = _browsing("modified after"), {"node_id": "space-1", "limit": 60, "modified_after": _DAY}
         first = await _call(tool, window=_WHOLE_PAGES, **dated)
-        assert "nothing on page 9" in await _call(tool, window=_WHOLE_PAGES, **dated, page=9)
+        for page in (9, 12):
+            assert f"nothing on page {page}" in await _call(tool, window=_WHOLE_PAGES, **dated, page=page)
 
         second = await _call(tool, window=_WHOLE_PAGES, node_id="space-1", limit=60, page=2)
 
@@ -470,7 +500,7 @@ class TestAPageNumberWithoutWhatTheListWasOpenedWith:
 
         text = await _call(tool, window=_WHOLE_PAGES, **plain, page=2)
 
-        assert "Children 61-100 of 100:" in text and not text.startswith("(Page")
+        assert "Children 61-100 of 100:" in text and text.startswith("(Page 2 of the list without depth=2.)\n")
 
     async def test_of_two_deeper_lists_that_ended_means_the_one_shown_last(self) -> None:
         tool = _browsing("depth")
@@ -764,12 +794,12 @@ class TestACallThatIsPrinted:
         async def ask(tool: KnowledgeGraph, call: dict[str, Any], window: int = _WHOLE_PAGES) -> str:
             return await (_call(tool, window=window, **call) if browsed else _files_text(tool, **call))
 
-        followed = questions = 0
+        followed = questions = again = 0
         for seed in range(30):
-            mix, tool, earlier, said = random.Random(seed), None, [], []
+            mix, tool, earlier, said, numbered, opened = random.Random(seed), None, [], [], [], []
             for step in range(10):
                 if step in (0, 3):  # the first two answers are of an earlier question: only what was printed is left of them
-                    tool = _browsing("several") if browsed else _budgets()
+                    tool, numbered, opened = _browsing("several") if browsed else _budgets(), [], []
                 its = {**place, **mix.choice(lists), "limit": mix.choice(limits)}
                 number = mix.choice([None, None, 2, 2, 2, 3, 4, 9]) if step >= 3 else None
                 call = its | ({"page": number} if number else {})
@@ -779,19 +809,37 @@ class TestACallThatIsPrinted:
                     call = mix.choice(earlier)
                 text = await ask(tool, call, mix.choice([20_000, _WHOLE_PAGES]))
                 said.append(f"{call} -> {text.strip()[:70]!r}")
+                words = {name: value for name, value in call.items() if name not in ("limit", "page")}
+                others = [one for one in opened if len(one) > len(words) and words.items() <= one.items()]
+                which = re.search(r"of which list\?|of the list (without|opened with) |is not known yet", text.strip().splitlines()[0])
+                if "page" in call:  # Another list was shown that the call fits: which one is meant is asked, or said.
+                    assert which or not others, (seed, said)
+                else:  # A first page and a cursor's are of one list alone.
+                    assert not which, (seed, said)
+                    opened += [] if "cursor" in call else [words]
+                for printed in numbered:  # whatever was shown since, it is the call of the list it was printed for
+                    run, again = deepcopy(tool.state[PAGE_HANDLES_KEY]), again + 1
+                    answer = await ask(tool, printed)
+                    assert not re.search("of which list|of the list opened with", answer), (seed, said, printed, answer[:200])
+                    tool.state[PAGE_HANDLES_KEY] = run
                 if NOT_THE_WHOLE_LIST in text:
                     earlier.append(_printed(text))
                 if _listed(text) or _files_listed(text) or _PLAIN_END.search(text):
                     continue
 
-                questions += "of which list?" in text
+                if "of which list?" in text:
+                    questions += 1
+                    numbered += [printed for printed in self._calls(text) if "page" in printed]
+                    # The call that was asked about chooses nothing, unless it was printed. A limit is no difference.
+                    if not any({**printed, "limit": 0} == {**call, "limit": 0} for printed in numbered):
+                        assert await ask(tool, call) == text, (seed, said)
                 for printed in self._calls(text):
                     run = deepcopy(tool.state[PAGE_HANDLES_KEY])
                     answer = await ask(tool, printed)
                     assert _listed(answer) or _files_listed(answer) or _PLAIN_END.search(answer), (seed, said, printed, answer[:200])
                     tool.state[PAGE_HANDLES_KEY], followed = run, followed + 1
         # The scenario happened, and often.
-        assert questions > 15 and followed > 40, (questions, followed)
+        assert questions > 15 and followed > 40 and again > 10, (questions, followed, again)
 
     @pytest.mark.parametrize("depth", [2, 1], ids=["named whole", "with the depth left out"])
     async def test_to_choose_a_list_that_was_only_asked_for_an_empty_page_is_not_asked_about_again(self, depth: int) -> None:
@@ -819,6 +867,42 @@ class TestACallThatIsPrinted:
         assert question.startswith("Page 2 of which list?") and len(calls) == 3 and all(call["page"] == 2 for call in calls)
         for call in calls:
             assert _files_listed(await _files_text(tool, **call)) == list(range(30, 60))
+
+    async def test_to_choose_with_stays_the_call_of_its_list_after_that_has_ended(self, bounded: Callable[..., None]) -> None:
+        bounded()
+        tool, search = _budgets(), {"source_ids": ["conn-jira"], "limit": 50, "query": "budget"}
+        for more in ({}, {"node_types": ["record"]}, {"sort_by": "name"}):
+            await _files_text(tool, **search, **more)
+        ours = _calls_to_choose(await _files_text(tool, **search, page=3))[0]
+        last = await _files_text(tool, **ours)
+        assert _files_listed(last) == list(range(100, _LISTED)) and NOT_THE_WHOLE_LIST not in last
+
+        # Two others that it fits are still open. The usual sort and a limit left out ask for nothing else.
+        for call in (ours, {**ours, "sort_by": "updatedAt", "sort_order": "desc"}, {k: v for k, v in ours.items() if k != "limit"}):
+            text = await _files_text(tool, **call)
+            assert _files_listed(text) == _files_listed(last) and text.startswith('(Page 3 of the list without node_types=["record"]')
+
+    @pytest.mark.parametrize("ahead", [{}, {"page": 2}], ids=["both by a cursor", "the other by its number"])
+    @pytest.mark.parametrize("browsed", [True, False], ids=["browsed", "searched"])
+    async def test_to_choose_with_is_what_chooses_and_not_the_unchanged_call(self, browsed: bool, ahead: dict) -> None:
+        tool, plain, narrowed_by = (
+            (_browsing("modified after"), {"node_id": "space-1", "limit": 60}, {"modified_after": _DAY}) if browsed
+            else (_budgets(), {"source_ids": ["conn-jira"], "limit": 50}, {"query": "budget"})
+        )
+        ask, listed = (partial(_call, window=_WHOLE_PAGES), _listed) if browsed else (_files_text, _files_listed)
+        for call in (plain, {**plain, **narrowed_by, **ahead}):
+            assert listed(await ask(tool, **call))
+
+        question = await ask(tool, **plain, page=2)
+
+        ours, other = _calls_to_choose(question)
+        assert question.startswith("Page 2 of which list?") and "cursor" in ours and ("page" in other) == bool(ahead)
+        assert await ask(tool, **plain, page=2) == question
+        for call in (ours, other):
+            assert listed(await ask(tool, **call))[0] == plain["limit"]
+        # The other one is chosen by its number now. That does not go without saying which of the two the page is of.
+        text = await ask(tool, **plain, page=9)
+        assert ("(Page 9 of the list without " in text) or text.startswith("Page 9 of which list?")
 
     async def test_to_choose_a_page_leads_to_that_page_and_not_to_a_later_one(self) -> None:
         tool, source = _budgets(), {"source_ids": ["conn-jira"], "limit": 50}
@@ -852,6 +936,32 @@ async def test_a_list_whose_last_page_was_shown_is_open_again_when_its_older_cur
 
     # Not the list without the filter, which has other rows there.
     assert not _listed(text) or _listed(text) == list(range(120, _LISTED)), text[:200]
+
+
+@pytest.mark.parametrize("numbered", ["none", "its last page before", "an empty page after"])
+@pytest.mark.parametrize("browsed", [True, False], ids=["browsed", "searched"])
+async def test_a_list_that_an_older_cursor_read_to_its_end_is_open_no_more(browsed: bool, numbered: str) -> None:
+    """The page it ended with has no number. A page asked for by its number besides does not make it an open one."""
+    def fresh() -> KnowledgeGraph:
+        return _browsing("modified after") if browsed else _budgets()
+
+    ask, listed = (partial(_call, window=_WHOLE_PAGES), _listed) if browsed else (_files_text, _files_listed)
+    plain = {"node_id": "space-1", "limit": 60} if browsed else {"source_ids": ["conn-jira"], "limit": 50}
+    ours = {**plain, **({"modified_after": _DAY} if browsed else {"query": "budget"})}
+    first, tool = await ask(fresh(), **ours), fresh()
+    if numbered == "its last page before":
+        assert listed(await ask(tool, **ours, page=3))[-1] == _LISTED - 1
+    second = await ask(tool, **_printed(first))
+    last = await ask(tool, **_printed(second))
+    assert listed(last)[-1] == _LISTED - 1 and NOT_THE_WHOLE_LIST not in last
+    if numbered == "an empty page after":
+        assert _PLAIN_END.search(await ask(tool, **ours, page=9))
+
+    text = await ask(tool, **plain, page=3)
+
+    # The next rows of the list without the filter, as if the other one had never been opened. But it is said.
+    assert listed(text) == listed(await ask(fresh(), **plain, page=3)) and listed(text)[-1] > _LISTED
+    assert text.startswith(f"(Page 3 of the list without {arguments_text(**{k: v for k, v in ours.items() if k not in plain})} is counted")
 
 
 def test_the_api_answers_as_before() -> None:
