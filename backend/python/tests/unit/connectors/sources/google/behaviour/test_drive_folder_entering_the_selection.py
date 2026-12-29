@@ -157,8 +157,7 @@ async def test_more_unread_files_than_a_run_reads_again_are_read_in_turn(
         counts.append(sum(drive.stored(*files)))
         queries = [r.query.get("q", "") for r in drive.http.calls("GET", "/drive/v3/files")[before:]]
         listed_again.append(any("'box' in parents" in q and "mimeType" not in q for q in queries))
-        # f6 is gone, which its read by id tells.
-        assert drive.harness.incomplete or all(drive.stored(*files[:6])), "a run that leaves some for the next one is not complete"
+        assert not drive.harness.incomplete, "leaving some for the next run is no failure"
     assert counts[-1] == 6 and not drive.stored("f6")[0], f"all but the deleted one, in turn: {counts}"
     if drive.owner == ALICE:
         # The held feed of a Workspace user's My Drive is read again, and the changed folder's contents with it, each by its id.

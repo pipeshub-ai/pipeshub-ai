@@ -1274,9 +1274,12 @@ async def test_a_file_removed_here_after_refusals_is_back_once_drive_answers(sim
         await sim.sync()
     sim.http.clear_faults()
     sim.http.fail("GET", "/drive/v3/files/x", 403, "insufficientFilePermissions")
-    for _ in range(team_connector.MAX_UNRECOGNISED_403_RUNS + 1):
+    failed = []
+    for _ in range(team_connector.MAX_UNRECOGNISED_403_RUNS + 3):
         await sim.sync()
+        failed.append(sim.incomplete)
         assert not any([await sim.opens(person, "x") for person in PEOPLE])
+    assert failed[-4:] == [False] * 4, f"asked for on, but no failure of the run any more: {failed}"
     assert in_connector_trash(await sim.record("x"))
     del world.drives[OWN]["members"][BOB]
     sim.http.clear_faults()

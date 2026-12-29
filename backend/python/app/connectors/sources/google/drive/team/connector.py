@@ -2170,17 +2170,23 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 reasons = ", ".join(sorted(drive_error_reasons(e))) or "no reason given"
                 if refused is not None and not (is_permission_denied_403(e) or is_unrecognised_403(e)):
                     refused.clear(file_id)  # failed otherwise: the refusals are not in a row
-                elif (
-                    refused is not None
-                    and refused.record_failure(file_id) >= MAX_UNRECOGNISED_403_RUNS
-                    and not await self._holds(file_id)
-                ):
-                    refused.clear(file_id)
-                    self.logger.warning(
-                        f"Drive refused an item by id {MAX_UNRECOGNISED_403_RUNS} times in a row ({reasons}); given up: "
-                        "its next change or a full sync brings it"
+                elif refused is not None and refused.record_failure(file_id) >= MAX_UNRECOGNISED_403_RUNS:
+                    record = await self.data_entities_processor.get_record_by_external_id(
+                        connector_id=self.connector_id, external_record_id=file_id
                     )
-                    continue
+                    if record is None:
+                        refused.clear(file_id)
+                        self.logger.warning(
+                            f"Drive refused an item by id {MAX_UNRECOGNISED_403_RUNS} times in a row ({reasons}); given up: "
+                            "its next change or a full sync brings it"
+                        )
+                        continue
+                    if in_connector_trash(record) and (failed := _failed_items.get()) is not None:
+                        # A removal may have been settled from refusals, and only reading the item brings it back. So it
+                        # is asked for on, but no longer fails the run (as in `_wait_in_trash`).
+                        failed.add(file_id)
+                        self.logger.warning(f"Item {file_id} stays in the trash until Drive no longer refuses it ({reasons})")
+                        continue
                 self.logger.warning(
                     f"Reading a failed item again by id failed (HTTP {e.resp.status}: {reasons}); it is read again "
                     "next run"
@@ -2211,12 +2217,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 continue
             found.append(metadata)
         return found
-
-    async def _holds(self, file_id: str) -> bool:
-        """Also in our trash: a removal may have been settled from refusals, and only reading the item brings it back."""
-        return await self.data_entities_processor.get_record_by_external_id(
-            connector_id=self.connector_id, external_record_id=file_id
-        ) is not None
 
     async def _read_failed_again(
         self, ids: list[str], source: GoogleDriveDataSource, key: str, sync_point: dict
@@ -2281,8 +2281,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         ]
         if ordered:
             self.logger.warning(f"{len(ordered)} item(s) wait to be read again by id, {MAX_FAILED_ITEMS} a run, in turn")
-        if not relisted and set(ordered) - failed:  # these were not asked for in this run
-            self._sync_ledger.note_incomplete("ItemsLeftForTheNextRun")
         if not waiting and len(ordered) <= MAX_FAILED_ITEMS:
             return ordered, None
         if ordered != waiting:
