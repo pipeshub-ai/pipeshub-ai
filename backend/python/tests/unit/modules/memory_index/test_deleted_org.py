@@ -19,7 +19,7 @@ from tests.unit.modules.memory_index.test_removal_without_harness import (
 if TYPE_CHECKING:
     from tests.unit.modules.memory_index.test_removal_without_harness import Install
 
-CHILD = "c" * 24
+GONE = "c" * 24
 BOTH = {"item-1", "item-2"}
 
 
@@ -30,35 +30,35 @@ async def _held(it: Install, org: str) -> set[str]:
 
 @pytest.fixture
 async def two(install: Install) -> Install:  # noqa: F811
-    """A parent and its child organisation, both indexed; two people each."""
-    install.on.add(CHILD)
-    for org in (install.org, CHILD):
+    """Two organisations, both indexed; two people each."""
+    install.on.add(GONE)
+    for org in (install.org, GONE):
         install.node.put(org, install.world.item(PERSON, 1))
         install.node.put(org, install.world.item(OTHER, 2))
     await install.host.round()
-    for org in (install.org, CHILD):
+    for org in (install.org, GONE):
         assert await _held(install, org) == BOTH
     return install
 
 
 @pytest.mark.parametrize("harness_on", [True, False])
-async def test_a_deleted_org_s_entries_go_and_its_parent_s_stay(two: Install, harness_on: bool) -> None:
+async def test_a_deleted_org_s_entries_go_and_another_org_s_stay(two: Install, harness_on: bool) -> None:
     if not harness_on:
         two.on.clear()
-    two.node.deleted = {CHILD}  # only marked: its chats and people are still stored
+    two.node.deleted = {GONE}  # only marked: its chats and people are still stored
     await two.host.round()
-    assert await _held(two, CHILD) == set()
+    assert await _held(two, GONE) == set()
     assert await _held(two, two.org) == BOTH
     await two.host.round()  # and the next round does not index it again
-    assert await _held(two, CHILD) == set()
+    assert await _held(two, GONE) == set()
 
 
 async def test_an_org_deleted_before_that_no_list_names_any_more_is_cleared(two: Install) -> None:
-    for key in [k for k in two.node.seq if k[0] == CHILD]:  # its parts and marks were swept long ago
+    for key in [k for k in two.node.seq if k[0] == GONE]:  # its parts and marks were swept long ago
         del two.node.seq[key], two.node.items[key]
-    two.node.deleted = {CHILD}
+    two.node.deleted = {GONE}
     await two.host.round()
-    assert await _held(two, CHILD) == set()
+    assert await _held(two, GONE) == set()
 
 
 async def test_an_org_that_is_only_absent_is_never_cleared(two: Install, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -67,7 +67,7 @@ async def test_an_org_that_is_only_absent_is_never_cleared(two: Install, monkeyp
 
     monkeypatch.setattr(two.node, "orgs", none)
     await two.host.round()
-    assert await _held(two, CHILD) == BOTH
+    assert await _held(two, GONE) == BOTH
 
 
 async def test_a_failed_listing_of_deleted_orgs_deletes_and_indexes_nothing(
@@ -76,17 +76,17 @@ async def test_a_failed_listing_of_deleted_orgs_deletes_and_indexes_nothing(
     async def down() -> list[str]:
         raise MemoryAuthorityUnavailable("Node answered 503")
 
-    two.node.deleted = {CHILD}
-    two.node.put(CHILD, two.world.item(PERSON, 3))
+    two.node.deleted = {GONE}
+    two.node.put(GONE, two.world.item(PERSON, 3))
     monkeypatch.setattr(two.node, "deleted_orgs", down)
     with caplog.at_level(logging.INFO):
         await two.host.round()
-    assert await _held(two, CHILD) == BOTH
+    assert await _held(two, GONE) == BOTH
     failure_line(caplog.records, "memory_index.round_failed", "internal", logging.ERROR)
 
 
 async def test_an_org_restored_since_the_round_listed_it_keeps_its_entries(two: Install, monkeypatch: pytest.MonkeyPatch) -> None:
-    answers = [[CHILD], []]
+    answers = [[GONE], []]
 
     async def restored_meanwhile() -> list[str]:
         return answers.pop(0)
@@ -94,7 +94,7 @@ async def test_an_org_restored_since_the_round_listed_it_keeps_its_entries(two: 
     monkeypatch.setattr(two.node, "deleted_orgs", restored_meanwhile)
     await two.host.round()
     assert answers == []
-    assert await _held(two, CHILD) == BOTH
+    assert await _held(two, GONE) == BOTH
 
 
 @pytest.mark.parametrize("fails", ["the delete raises", "entries are left"])
@@ -105,26 +105,26 @@ async def test_a_delete_that_does_not_finish_is_logged_and_done_by_the_next_roun
         if fails == "the delete raises":
             raise ConnectionError("store down")
 
-    two.node.deleted = {CHILD}
+    two.node.deleted = {GONE}
     two.node.put(two.org, two.world.item(PERSON, 3))
     with monkeypatch.context() as down, caplog.at_level(logging.INFO):
         down.setattr(two.world.service, "delete_points", refused)
         await two.host.round()
     error_class, level = ("unavailable", logging.WARNING) if fails == "the delete raises" else ("internal", logging.ERROR)
     failure_line(caplog.records, "memory_index.deleted_org_not_cleared", error_class, level)
-    assert await _held(two, CHILD) == BOTH
+    assert await _held(two, GONE) == BOTH
     await two.host.round()
-    assert await _held(two, CHILD) == set()
+    assert await _held(two, GONE) == set()
     assert await _held(two, two.org) >= BOTH
 
 
 async def test_an_org_restored_after_its_entries_went_is_indexed_again_by_the_next_round(two: Install) -> None:
-    two.node.deleted = {CHILD}
+    two.node.deleted = {GONE}
     await two.host.round()
-    assert await _held(two, CHILD) == set()
+    assert await _held(two, GONE) == set()
     two.node.deleted = set()
     await two.host.round()  # nothing about its chats changed, so only an outdated watermark makes this a full pass
-    assert await _held(two, CHILD) == BOTH
+    assert await _held(two, GONE) == BOTH
 
 
 async def test_a_worker_that_died_after_the_delete_does_not_keep_a_restored_org_out_of_the_index(
@@ -136,13 +136,13 @@ async def test_a_worker_that_died_after_the_delete_does_not_keep_a_restored_org_
     async def killed(*args: object) -> int:
         raise Killed
 
-    two.node.deleted = {CHILD}
+    two.node.deleted = {GONE}
     with monkeypatch.context() as dying:
         dying.setattr("app.modules.memory_index.index.MemoryIndex.finish_reset", killed)
         with pytest.raises(Killed):
             await two.host.round()
-    assert await _held(two, CHILD) == set()
+    assert await _held(two, GONE) == set()
     await two.host.round()
     two.node.deleted = set()
     await two.host.round()
-    assert await _held(two, CHILD) == BOTH
+    assert await _held(two, GONE) == BOTH
