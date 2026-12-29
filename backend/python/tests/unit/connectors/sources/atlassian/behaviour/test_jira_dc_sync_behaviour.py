@@ -1401,6 +1401,83 @@ class TestProductAccess:
         assert db.app_users == [] and [u.email for u in db.withdrawn_users] == ["bob@example.com"]
 
 
+class TestCreatorWhileRolesAreRefused:
+    """Dave set the connector up, which signs in as Alice; Jira refuses it the role list in the very first sync."""
+
+    @staticmethod
+    async def _first_sync(
+        jira: AtlassianApiStub, db: JiraRecordsDb, store: FakeCheckpointStore, search: IssueSearch, answer: object,
+        *, project_role: Optional[str] = "jira-software", creator: str = "dave@example.com",
+    ) -> JiraDataCenterConnector:
+        stub_site(jira, search)
+        jira.on("GET", f"{API}/myself", user("alice-key", "alice", "alice@example.com"))
+        jira.on("GET", f"{API}/applicationrole", json_response({"errorMessages": ["no"]}, status=403))
+        jira.on("GET", f"{API}/user", answer)
+        holder = {"type": "applicationRole", **({"parameter": project_role} if project_role else {})}
+        jira.on("GET", f"{API}/permissionscheme/7/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": holder}]})
+        connector, _ = await make_connector(db, store)
+        connector.creator_email = creator
+        await connector.run_sync()
+        return connector
+
+    @staticmethod
+    def _holds(*roles: str) -> dict[str, Any]:
+        return {**user("dave-key", "dave", None),
+                "applicationRoles": {"size": len(roles), "items": [{"key": r, "name": r} for r in roles]}}
+
+    @staticmethod
+    def _granted(db: JiraRecordsDb) -> set[tuple[str, Optional[str]]]:
+        return {(p.email, p.external_id) for p in db.record_group_permissions["10000"] if p.entity_type == EntityType.USER}
+
+    @pytest.mark.parametrize("project_role", ["jira-software", None])
+    async def test_an_account_jira_shows_with_the_role_is_linked_and_granted(
+        self, jira, db, store, search, project_role
+    ) -> None:
+        connector = await self._first_sync(
+            jira, db, store, search, self._holds("jira-software"), project_role=project_role)
+
+        assert {u.email for u in db.app_users} == {"alice@example.com", "dave@example.com"}, "no one else"
+        assert self._granted(db) == {("alice@example.com", "alice-key"), ("dave@example.com", "dave-key")}
+        [asked] = jira.calls("GET", f"{API}/user")
+        assert AtlassianApiStub.query(asked) == {"key": "dave-key", "expand": "applicationRoles"}
+
+        await connector.run_sync()
+        assert self._granted(db) == {("alice@example.com", "alice-key"), ("dave@example.com", "dave-key")}
+
+    async def test_a_role_the_project_does_not_name_opens_nothing(self, jira, db, store, search) -> None:
+        connector = await self._first_sync(
+            jira, db, store, search, self._holds("jira-software"), project_role="jira-servicedesk")
+        assert self._granted(db) == {("alice@example.com", "alice-key")}
+
+        # Written by an earlier version, when the grant opened nothing because Dave was not linked.
+        db.record_group_permissions["10000"].append(
+            Permission(entity_type=EntityType.USER, email="dave@example.com", type=PermissionType.READ))
+        await connector.run_sync()
+        assert self._granted(db) == {("alice@example.com", "alice-key")}
+
+    @pytest.mark.parametrize("answer", [
+        json_response({"errorMessages": ["no"]}, status=403),
+        json_response({"errorMessages": ["gone"]}, status=404),
+        user("dave-key", "dave", None),
+        {**user("dave-key", "dave", None), "applicationRoles": {"size": 1, "items": []}},
+        {**user("someone-else", "dave", None), "applicationRoles": {"size": 1, "items": [{"key": "jira-software"}]}},
+        {**user("dave-key", "dave", None), "active": False,
+         "applicationRoles": {"size": 1, "items": [{"key": "jira-software"}]}},
+        {**user("dave-key", "dave", None), "applicationRoles": {"size": 2, "items": [{"key": "jira-software"}, None]}},
+        {**user("dave-key", "dave", None), "applicationRoles": {"size": 1, "items": [{"name": "Jira Software"}]}},
+        {**user("dave-key", "dave", None), "applicationRoles": {"size": 1, "items": [{"key": []}]}},
+    ], ids=["refused", "missing", "not said", "none shown", "another account", "inactive", "unreadable role", "unnamed role", "role key of another type"])
+    async def test_without_a_clear_answer_no_one_new_is_linked(self, jira, db, store, search, answer) -> None:
+        await self._first_sync(jira, db, store, search, answer)
+        assert {u.email for u in db.app_users} == {"alice@example.com"}
+
+    async def test_the_connected_account_and_an_unlisted_creator_are_not_asked_about(self, jira, db, store, search) -> None:
+        for creator in ("alice@example.com", "nobody@example.com"):
+            await self._first_sync(jira, db, store, search, self._holds("jira-software"), creator=creator)
+        assert jira.calls("GET", f"{API}/user") == []
+
+
 class TestVersions:
     """Behaviour per Jira Data Center version, each checked against that version's REST specification
     (developer.atlassian.com/server/jira/platform/rest/v<NNNNN>/): the oldest supported (10.2), the 10.3 LTS before
