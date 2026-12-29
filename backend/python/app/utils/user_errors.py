@@ -492,6 +492,28 @@ _CODE_REPO_CONNECTORS = frozenset({
 })
 
 
+def _for_pushed_item(reason: str, record_type: str | None) -> str:
+    """``for_synced_item`` for a source that sends its items to PipesHub: nothing is synced from it, so the next step is
+    to send the item again."""
+    kind = "file" if record_type in _SYNCED_FILE_TYPES else _SYNCED_ITEM_KINDS.get(record_type or "", "item")
+    return {
+        UNREADABLE_FILE: (
+            f"We couldn't read this {kind}. It may be damaged or in a format we can't open, so it isn't "
+            "searchable. Save a fresh copy (or a PDF export) and send it again."
+        ),
+        FILE_TOO_LARGE: (
+            f"This {kind} is too large to index, so it isn't searchable. Split it into smaller files and send those."
+        ),
+        PASSWORD_PROTECTED: (
+            f"This {kind} is password-protected, so we can't read it and it isn't searchable. "
+            "Remove the password and send it again."
+        ),
+        PROCESSING_TIMED_OUT: (
+            f"This {kind} took too long to process. Send it again; if it keeps failing, ask your admin for help."
+        ),
+    }.get(reason, reason)
+
+
 def for_synced_item(
     reason: str, record_type: str | None, source: str | None, connector: str | None = None,
     *, has_indexed_copy: bool = False,
@@ -506,6 +528,8 @@ def for_synced_item(
     ``has_indexed_copy``: a version indexed before is still searchable, so an
     outage at the source does not say the item isn't.
     """
+    if (connector or "").strip().upper() == Connectors.CUSTOM_SOURCE.value:
+        return _for_pushed_item(reason, record_type)
     src = source or "the source"
     code_repo = (connector or "").strip().upper() in _CODE_REPO_CONNECTORS
     retry = "Reindex the whole repository from the knowledge hub" if code_repo else "Try Reindex"
@@ -584,6 +608,16 @@ def text_file_too_large(size_bytes: int, limit_bytes: int, *, repository_file: b
         f"and plain-text files up to {_megabytes(limit_bytes)} MB. Split it into smaller "
         "files, or ask your admin to raise the limit (CODE_FILE_MAX_SIZE_MB) and then "
         f"{after_raising}."
+    )
+
+
+PUSHED_SOURCE_NOT_UTF8 = "This source file is not plain text in UTF-8. Save it as UTF-8 and send it again."
+
+
+def pushed_source_file_too_large(limit_bytes: int) -> str:
+    return (
+        f"This file is over {_megabytes(limit_bytes)} MB, the limit for source files. "
+        "Send a smaller one, for example split into parts."
     )
 
 

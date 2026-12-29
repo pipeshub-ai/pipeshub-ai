@@ -78,7 +78,7 @@ class Blob:
 async def index(store: VectorStore, blob: Blob, text: str, *, event: str = EventTypes.UPDATE_RECORD.value) -> None:
     container = parse(text)
     ctx = context_of(record_of(container), event)
-    sink = SimpleNamespace(blob_storage=blob, vector_store=store)
+    sink = SimpleNamespace(blob_storage=blob, vector_store=store, graph_provider=None)  # no graph: these runs never write in place
     ctx.reconciliation_context = await IndexingPipeline.build_reconciliation_context(ctx, MagicMock(), sink)
     await store.apply(ctx)
     blob.saved = ctx.reconciliation_context.new_metadata
@@ -91,7 +91,7 @@ def documents(container: BlocksContainer) -> list:
 async def run(store: VectorStore, blob: Blob, container: BlocksContainer, event: str = EventTypes.UPDATE_RECORD.value) -> object:
     """`index` for a container the caller built (several blocks of one kind, a table, repeats)."""
     ctx = context_of(record_of(container), event)
-    sink = SimpleNamespace(blob_storage=blob, vector_store=store)
+    sink = SimpleNamespace(blob_storage=blob, vector_store=store, graph_provider=None)  # no graph: these runs never write in place
     ctx.reconciliation_context = await IndexingPipeline.build_reconciliation_context(ctx, MagicMock(), sink)
     result = await store.apply(ctx)
     blob.saved = ctx.reconciliation_context.new_metadata

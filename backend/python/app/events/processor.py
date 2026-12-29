@@ -23,7 +23,6 @@ from app.config.constants.arangodb import (
     CollectionNames,
     ExtensionTypes,
     ProgressStatus,
-    RecordTypes,
 )
 from app.config.constants.service import config_node_constants
 from app.connectors.sources.localKB.push.contract import parse_revision_id
@@ -50,7 +49,11 @@ from app.models.blocks import (
     Point,
     SemanticMetadata,
 )
-from app.models.entities import Record
+from app.models.entities import (
+    Record,
+    is_judged_by_name,
+    labels_that_type,
+)
 from app.models.record_convert import (
     convert_record_dict_to_record,  # re-exported for existing importers
     stamp_parse_outcome,  # re-exported: the one place the OCR flag is stamped
@@ -73,6 +76,7 @@ from app.modules.indexing.parse_now_marker import (
     shape_status_write,
     store_only_active,
 )
+from app.modules.indexing.replaced_content import follows_its_content, write_end
 from app.modules.ocr.images import CAP_REASONS, UnreadableImageError, read_image
 from app.modules.ocr.result import MEMORY_LIMIT
 from app.modules.parsers import parse_pool
@@ -469,11 +473,11 @@ class Processor:
                     # crashed parse and stale recovery requeues it on every pass.
                     if record.get("parsingStatus") == ProgressStatus.IN_PROGRESS.value:
                         status_fields["parsingStatus"] = ProgressStatus.ENABLE_MULTIMODAL_MODELS.value
-                    success = await self.graph_provider.update_node(
-                        record_id,
-                        CollectionNames.RECORDS.value,
-                        shape_status_write(status_fields),
-                    )
+                    fields = shape_status_write(status_fields)
+                    if follows_its_content(record.get("connectorName")):
+                        success = await write_end(self.graph_provider, record_id, fields)
+                    else:
+                        success = await self.graph_provider.update_node(record_id, CollectionNames.RECORDS.value, fields)
                     if not success:
                         self.logger.warning(
                             "Failed to update indexing status for record %s - record may not exist",
@@ -1174,6 +1178,13 @@ class Processor:
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
         self.logger.debug("Blocks Container processing completed successfully")
+
+    async def _fetch_rules(self, record_id: str) -> tuple[bool, bool]:
+        """Whether indexing may fetch what a file links to, and whether the record was pushed. A record that is
+        gone may not fetch."""
+        record = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+        pushed = record is not None and record_is_push_origin(record)
+        return record is not None and not pushed, pushed
 
     async def _pushed_properties(
         self, blocks_dict: Mapping[str, Any], record_doc: Mapping[str, Any], downloaded_rev: str | None, downloaded_raw: object,
@@ -2011,14 +2022,13 @@ class Processor:
                     virtual_record_id=prev_virtual_record_id,
                     event_type=event_type,
                 )
-            if indexing_status == ProgressStatus.EMPTY:
-                success = await run_copy.write_while_held(self.graph_provider, record_id, shape_status_write(status_update))
+            fields = shape_status_write(status_update)
+            if follows_its_content(record.get("connectorName")):
+                success = await write_end(self.graph_provider, record_id, fields)
+            elif indexing_status == ProgressStatus.EMPTY:
+                success = await run_copy.write_while_held(self.graph_provider, record_id, fields)
             else:
-                success = await self.graph_provider.update_node(
-                    record_id,
-                    CollectionNames.RECORDS.value,
-                    shape_status_write(status_update),
-                )
+                success = await self.graph_provider.update_node(record_id, CollectionNames.RECORDS.value, fields)
         if not success:
             self.logger.warning(
                 "Failed to update indexing status for record %s - record may not exist",
@@ -2066,12 +2076,17 @@ class Processor:
                         details={"error": str(e)},
                     ) from e
 
+            # Before the block below, which reads the page as text when the parser refuses it: a failed graph read is no refusal.
+            may_fetch, pushed = await self._fetch_rules(recordId)
             note_parse("html")
             try:
                 # Use the unified HTML parser interface
                 self.logger.debug("Processing HTML content")
                 html_content = await asyncio.to_thread(fit_inline_images, html_content)
                 html_parser = self.parsers[ExtensionTypes.HTML.value]
+                allow_remote_fetch = allow_remote_fetch and may_fetch
+                if pushed:
+                    _, html_parser = self._group_parsers(allow_remote_fetch=False)
                 html_content = await _html_pass(html_parser, "clean_html", html_content)
                 html_content = await _html_pass(html_parser, "replace_relative_image_urls", html_content)
 
@@ -2349,6 +2364,9 @@ class Processor:
             self.logger.debug("Processing Markdown content")
             markdown = await asyncio.to_thread(fit_inline_images, markdown)
             parser = self.parsers[ExtensionTypes.MD.value]
+            allow_remote_fetch, pushed = await self._fetch_rules(recordId)
+            if pushed:
+                parser, _ = self._group_parsers(allow_remote_fetch=False)
 
             # Each regex pass over a large document is one C call that holds
             # the GIL, so a thread would not keep the event loop turning.
@@ -2370,8 +2388,7 @@ class Processor:
             # Convert URLs to base64 if there are any images
             if urls_to_convert:
                 image_parser = self.parsers[ExtensionTypes.PNG.value]
-                # A markdown file a connector synced: never a pushed blocks document.
-                base64_urls = await image_parser.urls_to_base64(urls_to_convert, allow_remote_fetch=True)
+                base64_urls = await image_parser.urls_to_base64(urls_to_convert, allow_remote_fetch=allow_remote_fetch)
 
                 # Create caption map with base64 URLs
                 for i, image in enumerate(images):
@@ -2525,7 +2542,8 @@ class Processor:
             if not file_path:
                 file_path = await self._lookup_code_file_path(record_id)
             file_path = file_path or record_name
-            language = language or detect_language(record_name) or detect_language(file_path)
+            if language is None:
+                language = detect_language(record_name) or detect_language(file_path)
             if not language:
                 return
 
@@ -2584,7 +2602,8 @@ class Processor:
             )
             if record is None:
                 raise RecordDeletedError(recordId)
-            repository_file = record.get("recordType") == RecordTypes.CODE_FILE.value
+            repository_file = is_judged_by_name(record)
+            connector_name = record.get("connectorName")
             # A repository's text and data files keep their lines: the Markdown and structured readers rewrite them.
             repository_connector = is_repository_connector(record.get("connectorName"))
             as_lines = repository_connector and not is_document_name(recordName)
@@ -2597,7 +2616,8 @@ class Processor:
             file_path = file_path or recordName
 
             plan = plan_code_file(
-                recordName, file_path, extension, code_binary, repository_file=repository_file,
+                *labels_that_type(connector_name, recordName, file_path), extension, code_binary,
+                repository_file=repository_file,
                 repository_connector=repository_connector,
             )
 

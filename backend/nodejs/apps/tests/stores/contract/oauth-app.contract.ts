@@ -112,6 +112,7 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
         await repo.create(mk(org, me, { clientId: `pat-system:${org}` })),
         await repo.create(mk(org, me, { clientId: `svc-system:${org}` })),
         await repo.create(mk(org, me, { clientId: 'pipeshub-agent' })),
+        await repo.create(mk(org, me, { clientId: `ingest-${fx.newId()}` })),
         await repo.create(mk(org, me, { isDynamic: true })),
       ];
       const gone = await repo.create(mk(org, me));
@@ -366,6 +367,25 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
     });
 
+    it('updateOwned over a client secret that was replaced refuses with a conflict, so a rotation is not undone', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      const read = app.clientSecretEncrypted;
+      // An offboarding rotation lands between the read and the write.
+      await repo.updateOwned(org, me, app._id, { clientSecretEncrypted: 'rotated' });
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { clientSecretEncrypted: 'regenerated' }, { overClientSecretEncrypted: read });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      expect((await repo.findOwned(org, me, app._id))?.clientSecretEncrypted).to.equal('rotated');
+      await repo.updateOwned(org, me, app._id, { clientSecretEncrypted: 'regenerated' }, { overClientSecretEncrypted: 'rotated' });
+      expect((await repo.findOwned(org, me, app._id))?.clientSecretEncrypted).to.equal('regenerated');
+    });
+
     it('updateOwned clears a field given undefined, and the key is absent afterwards', async () => {
       const org = fx.newId();
       const me = fx.newId();
@@ -513,6 +533,7 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       const elsewhere = await repo.create(mk(fx.newId(), me, { allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS] }));
 
       expect(await repo.listClientIdsActingAsCreator(org, me)).to.deep.equal([actsAsMe.clientId]);
+      expect((await repo.listClientCredentialsAppsCreatedBy(org, me)).map((a) => a._id)).to.have.members([actsAsMe._id, actsAsSvc._id]);
       const before = Date.now();
       await repo.softDeleteActingAsCreator(org, me, admin);
       expect(await repo.listClientIdsActingAsCreator(org, me)).to.deep.equal([]);
@@ -557,6 +578,95 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       const onlyA = await repo.listInOrg(org, { skip: 0, limit: 10, createdBy: a });
       expect(onlyA.rows.map((r) => r.name)).to.deep.equal(['A']);
       expect((await repo.listInOrg(org, { skip: 0, limit: 10, search: 'b' })).total).to.equal(1);
+    });
+  });
+
+  describe('push clients', () => {
+    const push = (org: string, me: string) =>
+      mk(org, me, {
+        clientId: `ingest-${fx.newId()}`,
+        allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+        allowedScopes: ['connector:ingest'],
+        redirectUris: [],
+        tokenIdentityUserId: fx.newId(),
+      });
+
+    it('are in no list of apps, and are found by client id and by their own list', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(push(org, me));
+      expect(await repo.findInOrg(org, app._id)).to.equal(null);
+      expect(await repo.findOwned(org, me, app._id)).to.equal(null);
+      expect(
+        await repo.updateOwned(org, me, app._id, { name: 'Renamed' }),
+      ).to.equal(null);
+      for (const page of [
+        await repo.listInOrg(org, { skip: 0, limit: 10 }),
+        await repo.listOwned(org, me, { skip: 0, limit: 10 }),
+      ]) {
+        expect(page.total).to.equal(0);
+        expect(page.rows).to.deep.equal([]);
+      }
+      expect((await repo.findByClientId(app.clientId))?.name).to.equal('App');
+      expect(await repo.listIngestClientIds(org)).to.deep.equal([app.clientId]);
+      expect(await repo.listIngestClientIds(fx.newId())).to.deep.equal([]);
+    });
+
+    it('softDeleteIngestClient ends one push client of the org and empties its secret', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(push(org, me));
+      const other = await repo.create(push(org, me));
+      await repo.softDeleteIngestClient(fx.newId(), app.clientId, me);
+      expect(await repo.findLiveByClientId(app.clientId)).to.not.equal(null);
+      await repo.softDeleteIngestClient(org, app.clientId, me);
+      await repo.softDeleteIngestClient(org, app.clientId, null);
+      const gone = await repo.findByClientId(app.clientId);
+      expect(gone).to.include({
+        isDeleted: true,
+        status: OAuthAppStatus.REVOKED,
+        deletedBy: me,
+        clientSecretEncrypted: '',
+      });
+      expect(await repo.listIngestClientIds(org)).to.deep.equal([
+        other.clientId,
+      ]);
+    });
+
+    it('detachIngestClients makes only the removed push clients of that org and account forget it', async () => {
+      const org = fx.newId();
+      const elsewhere = fx.newId();
+      const me = fx.newId();
+      const account = fx.newId();
+      const make = async (in_: string, over: Parameters<typeof mk>[2]) =>
+        repo.create({ ...push(in_, me), ...over });
+      const removed = await make(org, { tokenIdentityUserId: account });
+      const live = await make(org, { tokenIdentityUserId: account });
+      const anothers = await make(org, {});
+      const theirs = await make(elsewhere, { tokenIdentityUserId: account });
+      const ordinary = await repo.create(mk(org, me, { tokenIdentityUserId: account }));
+      await repo.softDeleteIngestClient(org, removed.clientId, me);
+      await repo.softDeleteIngestClient(org, anothers.clientId, me);
+      await repo.softDeleteIngestClient(elsewhere, theirs.clientId, me);
+      await repo.updateOwned(org, me, ordinary._id, { isDeleted: true });
+
+      await repo.detachIngestClients(org, account);
+
+      const actsAs = async (clientId: string) =>
+        (await repo.findByClientId(clientId))?.tokenIdentityUserId ?? null;
+      expect(await actsAs(removed.clientId)).to.equal(null);
+      expect(await actsAs(live.clientId)).to.equal(account);
+      expect(await actsAs(anothers.clientId)).to.equal(anothers.tokenIdentityUserId);
+      expect(await actsAs(theirs.clientId)).to.equal(account);
+      expect(await actsAs(ordinary.clientId)).to.equal(account);
+    });
+
+    it('softDeleteIngestClient touches no other kind of client', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      await repo.softDeleteIngestClient(org, app.clientId, me);
+      expect(await repo.findLiveByClientId(app.clientId)).to.not.equal(null);
     });
   });
 

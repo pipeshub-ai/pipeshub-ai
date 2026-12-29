@@ -55,6 +55,7 @@ from app.modules.pipeline.stages.classify import (
     resolution_is_absent,
 )
 from app.modules.pipeline.stages.entities import MENTION_SNAPSHOT_KEY
+from app.services.graph_db.common.record_visibility import holds_replaced_text
 from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
@@ -548,6 +549,7 @@ class FollowerEnrichment:
             if (
                 org_of(document) != org_of(row)
                 or str(document.get("contentRev") or "") not in (rev, "")
+                or holds_replaced_text(document)
             ):
                 continue
             if document.get("indexingStatus") in _INDEXING_AHEAD or _parked_while_connector_off(document):

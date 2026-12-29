@@ -2,6 +2,7 @@ import mongoose, { Types } from 'mongoose';
 import { OAuthApp } from '../../../modules/oauth_provider/schema/oauth.app.schema';
 import {
   FIRST_PARTY_DEVICE_CLIENT_ID,
+  INGEST_APP_CLIENT_ID_PREFIX,
   PAT_APP_CLIENT_ID_PREFIX,
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
 } from '../../../modules/oauth_provider/constants/constants';
@@ -28,12 +29,12 @@ import {
 const oid = (id: string): Types.ObjectId => new Types.ObjectId(id);
 const ID_FIELDS = new Set(['tokenIdentityUserId', 'deletedBy']);
 
-/** Not an internal client: the per-org personal-token and service-token apps, the first-party device app. */
+/** Not an internal client: the per-org personal-token and service-token apps, the first-party device app, push clients. */
 const notInternalClient = (): Record<string, unknown> => ({
   clientId: {
     $nin: [FIRST_PARTY_DEVICE_CLIENT_ID],
     $not: new RegExp(
-      `^(?:${PAT_APP_CLIENT_ID_PREFIX}|${SERVICE_TOKEN_APP_CLIENT_ID_PREFIX})`,
+      `^(?:${PAT_APP_CLIENT_ID_PREFIX}|${SERVICE_TOKEN_APP_CLIENT_ID_PREFIX}|${INGEST_APP_CLIENT_ID_PREFIX})`,
     ),
   },
 });
@@ -192,6 +193,9 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
           ? null
           : oid(opts.overTokenIdentityUserId);
     }
+    if (opts?.overClientSecretEncrypted !== undefined) {
+      over.clientSecretEncrypted = { $eq: opts.overClientSecretEncrypted };
+    }
     if (Object.keys(over).length > 0) {
       app.$where = over;
     }
@@ -335,6 +339,57 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
     );
   }
 
+  async listIngestClientIds(
+    orgId: string,
+    options?: { removed?: boolean },
+  ): Promise<string[]> {
+    const apps = await OAuthApp.find({
+      orgId: oid(orgId),
+      clientId: new RegExp(`^${INGEST_APP_CLIENT_ID_PREFIX}`),
+      ...(options?.removed === true ? {} : { isDeleted: false }),
+    })
+      .select('clientId')
+      .lean()
+      .exec();
+    return apps.map((a) => a.clientId);
+  }
+
+  async softDeleteIngestClient(
+    orgId: string,
+    clientId: string,
+    deletedBy: string | null,
+    options?: { detach?: boolean },
+  ): Promise<void> {
+    if (!clientId.startsWith(INGEST_APP_CLIENT_ID_PREFIX)) return;
+    await OAuthApp.updateOne(
+      { orgId: oid(orgId), clientId: { $eq: clientId }, isDeleted: false },
+      {
+        $set: {
+          isDeleted: true,
+          status: OAuthAppStatus.REVOKED,
+          deletedBy: deletedBy === null ? null : oid(deletedBy),
+          deletedAt: Date.now(),
+          clientSecretEncrypted: '',
+        },
+        ...(options?.detach === true
+          ? { $unset: { tokenIdentityUserId: 1 as const } }
+          : {}),
+      },
+    );
+  }
+
+  async detachIngestClients(orgId: string, userId: string): Promise<void> {
+    await OAuthApp.updateMany(
+      {
+        orgId: oid(orgId),
+        tokenIdentityUserId: oid(userId),
+        clientId: new RegExp(`^${INGEST_APP_CLIENT_ID_PREFIX}`),
+        isDeleted: true,
+      },
+      { $unset: { tokenIdentityUserId: 1 as const } },
+    );
+  }
+
   async listClientIdsActingAs(userId: string): Promise<string[]> {
     const apps = await OAuthApp.find({
       tokenIdentityUserId: userId,
@@ -355,6 +410,20 @@ export class MongoOAuthAppRepository implements OAuthAppRepository {
       .lean()
       .exec();
     return apps.map((a) => a.clientId);
+  }
+
+  async listClientCredentialsAppsCreatedBy(
+    orgId: string,
+    userId: string,
+  ): Promise<Array<{ _id: string; clientId: string }>> {
+    const apps = await OAuthApp.find({
+      ...ownedFilter(orgId, userId),
+      allowedGrantTypes: OAuthGrantType.CLIENT_CREDENTIALS,
+    })
+      .select('clientId')
+      .lean()
+      .exec();
+    return apps.map((a) => ({ _id: String(a._id), clientId: a.clientId }));
   }
 
   async softDeleteActingAsCreator(

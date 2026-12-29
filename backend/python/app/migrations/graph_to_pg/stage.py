@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org, system
 from app.migrations.code_path_scope_migration import fill_org
 from app.migrations.graph_to_pg import oracle
@@ -37,6 +38,8 @@ REFUSED_KEPT = 50          # refused rows kept in the job state, with their dige
 ACCESS_NODES = 250         # per sampled user: as many records it can open on the source, and as many drawn at random
 RESTART_SLACK = 5.0        # seconds: clocks read a moment apart
 WIPE_PAGE = 5000
+# The type of a custom source's app document. Its rows are not graph data, so a copy would leave them behind.
+_CUSTOM_SOURCE_TYPE = "Custom Source"
 _LIVE_ORGS = "/* pipeshub:graph_to_pg.live_orgs */ SELECT o.org_id AS live FROM identity.gauge_live_orgs() o"
 
 Accept = frozenset[tuple[str, str, str]]
@@ -85,6 +88,12 @@ class GraphStage:
     async def preflight(self, accept: Accept = frozenset()) -> tuple[int, dict[str, Any], str | None]:
         org, problems = await self.install_org()
         if org is not None:
+            with for_org(org, job=JOB):
+                sources = await self.s.source.get_nodes_by_filters(
+                    CollectionNames.APPS.value, {"type": _CUSTOM_SOURCE_TYPE}, raise_on_error=True)
+            if sources:
+                problems.append(Problem("custom_source", f"the source holds {len(sources)} custom source(s), whose rows this copy "
+                                        "does not carry; delete them, then copy"))
             problems += await self.s.reader.preflight(org)
             with for_org(org, job=JOB):
                 if await self.s.source.code_path_scope_pending(org_id=org):

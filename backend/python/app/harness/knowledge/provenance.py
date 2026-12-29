@@ -47,6 +47,7 @@ UNTRUSTED_CONNECTORS: Final[Mapping[str, str]] = {
     Connectors.ZAMMAD.value: "Zammad",
     Connectors.SERVICENOW.value: "ServiceNow",
     Connectors.ZOOM.value: "Zoom",
+    Connectors.CUSTOM_SOURCE.value: "Custom source",
     Connectors.UNKNOWN.value: "an unknown source",
 }
 _KNOWN: Final = frozenset(c.value for c in Connectors)

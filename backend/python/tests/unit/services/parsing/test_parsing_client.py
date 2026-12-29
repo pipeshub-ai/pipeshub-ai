@@ -757,3 +757,19 @@ async def test_a_parse_under_a_delivery_sends_the_record_id_so_a_hand_back_keeps
                 guard.closed = True  # a closed guard is never returned: nothing leaks into the next test
     keys = [call.kwargs["data"]["request_key"] for call in post.await_args_list]
     assert keys == ["rec-1", "rec-1", "rec-2"]
+
+
+@pytest.mark.asyncio
+async def test_a_language_is_sent_only_when_the_caller_names_one() -> None:
+    client = ParsingClient(service_url="http://fake-parsing:8092", max_retries=1)
+    post = AsyncMock(return_value=_make_response(200, _success_response()))
+
+    with patch.object(client, "_post_multipart", new=post):
+        await client.parse(file_content=b"x = 1\n", record_name="x.go", mime_type="text/x-python", extension="py")
+        await client.parse(
+            file_content=b"x = 1\n", record_name="x.go", mime_type="text/x-python", extension="py", language="python",
+        )
+
+    sent = [call.kwargs["data"] for call in post.await_args_list]
+    assert "language" not in sent[0]
+    assert sent[1]["language"] == "python"

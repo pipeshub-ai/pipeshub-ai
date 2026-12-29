@@ -1620,6 +1620,26 @@ describe('Application', () => {
       expect(isShuttingDown()).to.equal(true);
     });
 
+    it('a pass over the holds that is still running keeps its own next one out, not the other part, and one that failed does not', async () => {
+      let end: (error?: Error) => void = () => undefined;
+      const minute = sandbox.stub((app as any).holdRepair, 'changes').resolves(0);
+      const start = sandbox.stub((app as any).holdRepair, 'accounts').callsFake(() => new Promise<void>((resolve, reject) => {
+        end = (error) => (error ? reject(error) : resolve());
+      }));
+      (app as any).repairHolds();
+      await (app as any).holdRepairPasses.changes;
+      (app as any).repairHolds();
+      expect([start.callCount, minute.callCount], 'the walk is still running, the changes were looked at again').to.deep.equal([1, 2]);
+      const pass = (app as any).holdRepairPasses.accounts as Promise<void>;
+      end(new Error('no database'));
+      await pass;
+      (app as any).repairHolds();
+      expect(start.callCount).to.equal(2);
+      const last = (app as any).holdRepairPasses.accounts as Promise<void>;
+      end(new Error('no database'));
+      await last;
+    });
+
     it('waits at most as long for the session-end rewrite still doing I/O, then goes on', async () => {
       (app as any).notificationContainer = new Container();
       process.env.SHUTDOWN_DRAIN_MS = '240000';

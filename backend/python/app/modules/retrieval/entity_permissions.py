@@ -31,7 +31,12 @@ from app.modules.indexing.entity_facets import (
     item_types_of,
 )
 from app.modules.record_index.packs import KindRule, pack_registry
-from app.modules.retrieval.person_identity import expand_person_nodes, people_of
+from app.modules.retrieval.person_identity import (
+    expand_person_nodes,
+    is_address,
+    non_members,
+    people_of,
+)
 from app.modules.retrieval.selection_scope import (
     SelectionScope,
     candidate_filters,
@@ -236,7 +241,8 @@ class EntitySearchHits(list[EntityHit]):
 
     ``incomplete``: a match the user can reach may be missing, for one of two
     reasons, each its own flag. ``timed_out``: the deadline passed before some
-    vector matches were checked at all. ``preparing``: an app's kind facets are
+    vector matches were checked at all, or before it was known whether a
+    person named by an address may be listed. ``preparing``: an app's kind facets are
     still being prepared, so its points were searched unfiltered, and the top
     ones checked filled the request: an entity of the kind may rank below them.
     Every hit listed passed the access check either way; an unchecked match is
@@ -1166,6 +1172,9 @@ async def search_entities_for_user(
             kept_probes = [
                 p for p in kept_probes if p.entity_type in plain or (p.entity_type, p.entity_id) in found_kinds
             ]
+        kept_probes, members_timed_out = await _without_addresses_as_names(
+            graph_provider, context.org_id, kept_probes, max(deadline, time.monotonic() + NAME_LOOKUP_MIN_SECONDS),
+        )
         shown_names, naming_timed_out = await _names_from_permitted_records(
             graph_provider, context, kept_probes, deadline,
         )
@@ -1213,10 +1222,11 @@ async def search_entities_for_user(
             ",".join(asked_kinds) or "-", len(plan.pending_apps) if plan is not None else 0, preparing,
             int((time.monotonic() - started) * 1000),
         )
-        if not kept and (unchecked or (naming_timed_out and kept_probes)):
+        if not kept and (unchecked or members_timed_out or (naming_timed_out and kept_probes)):
             raise EntitySearchTimedOut("Entity search timed out before it could check the matches the user may reach")
         return EntitySearchHits(
-            kept[:top_k], incomplete=bool(unchecked) or naming_timed_out, preparing=preparing, cut=kept[top_k:],
+            kept[:top_k], incomplete=bool(unchecked) or members_timed_out or naming_timed_out, preparing=preparing,
+            cut=kept[top_k:],
         )
     finally:
         # Whichever way the search ends, a grants read only it still needs does not outlive it.
@@ -1348,6 +1358,26 @@ def _record_indexing(probe: _Probe) -> dict[str, Any]:
 
 def _stored_name(probe: _Probe) -> str:
     return str(probe.hit.get("name") or probe.hit.get("canonicalName") or probe.entity_id)
+
+
+async def _without_addresses_as_names(
+    graph_provider: "IGraphDBProvider", org_id: str, probes: list[_Probe], deadline: float,
+) -> tuple[list[_Probe], bool]:
+    """``probes`` without the non-members whose point is named by an e-mail address: such a person is not listed. A
+    point may have been stored that way before this rule. All of them count as non-members when the deadline passes first;
+    the second value says that it did."""
+    named_so = [p.entity_id for p in probes
+                if p.entity_type == PERSON_ENTITY_TYPE and is_address(_stored_name(p))]
+    if not named_so:
+        return probes, False
+    timed_out = False
+    try:
+        hidden = await _within(deadline, non_members(graph_provider, org_id, named_so))
+    except TimeoutError:
+        logger.warning("entity search org=%s: membership of %d people not read in time", org_id, len(named_so))
+        hidden, timed_out = set(named_so), True
+    return [p for p in probes
+            if not (p.entity_type == PERSON_ENTITY_TYPE and p.entity_id in hidden and is_address(_stored_name(p)))], timed_out
 
 
 async def _names_from_permitted_records(

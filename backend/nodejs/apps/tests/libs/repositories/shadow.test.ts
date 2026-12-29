@@ -148,11 +148,14 @@ describe('shadow reads (DOC_STORE=shadow)', () => {
   });
 
   const g = (id: string, users?: string[]) => ({ _id: id, name: `n-${id}`, type: 'custom', ...(users && { users }) });
+  const holder = (accountId: string) => ({ address: `${accountId}@example.com`, accountId, hold: null, life: null, switchedOff: false });
   // [method, MongoDB answer, the same in another order, a real difference]
   const groupReads: Array<[string, unknown, unknown, unknown]> = [
     ['groupsOfUser', [g('g1'), g('g2')], [g('g2'), g('g1')], [g('g1'), { ...g('g2'), name: 'other' }]],
     ['summariesForUsers', [g('g1', ['u1', 'u2']), g('g2', ['u3'])], [g('g2', ['u3']), g('g1', ['u2', 'u1'])], [g('g1', ['u1']), g('g2', ['u3'])]],
     ['memberIdsOfTypes', ['u1', 'u2', 'u2'], ['u2', 'u1', 'u2'], ['u1', 'u2']],
+    ['findHolders', [holder('a1'), holder('a2')], [holder('a2'), holder('a1')], [holder('a1'), { ...holder('a2'), hold: 'full' }]],
+    ['listIngestClientIds', ['c1', 'c2'], ['c2', 'c1'], ['c1']],
   ];
   for (const [method, left, reordered, different] of groupReads) {
     it(`${method} is compared in any order: the same answer reordered is equal, a real difference is reported`, async () => {

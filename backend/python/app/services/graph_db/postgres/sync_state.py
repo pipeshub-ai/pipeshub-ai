@@ -21,6 +21,8 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     indexed_copy_fields,
     reference_still_stands,
+    revision_fields_of_copy,
+    taken_index_fields,
 )
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_ATTEMPTS_FIELD,
@@ -214,11 +216,12 @@ class SyncStateMixin(PgBase):
 
     async def update_queued_duplicates_status(self, record_id: str, new_indexing_status: str, virtual_record_id: str | None = None,
                                               transaction: str | None = None, reason: str | None = None, *, entities_owed: bool = False,
-                                              promoted_ids: list[str] | None = None, run_md5: str | None = None) -> int:
+                                              promoted_ids: list[str] | None = None, run_md5: str | None) -> int:
         """Give the QUEUED live records of the same org with the reference record's md5 (and size, when it has one) its new status. One statement
         writes the status, the vrid and ``copy_enrichment_fields`` (the owed markers and due times) of every promoted copy, so a copy never holds
         COMPLETED without the markers of the enrichment it still owes. The count updated; -1 on a failure; 0 when the reference record has no md5
-        or org, or no longer holds the content of ``run_md5``. ``promoted_ids``, when given, gets the ids of the records updated."""
+        or org. ``promoted_ids``, when given, gets the ids of the records updated.
+        ``run_md5`` is the checksum of the content the status is about: 0 when the reference record holds other content by now, or it is None."""
         org = current_org_id()
         try:
             ref = await self._one("/* pipeshub:graph.queued_duplicates_ref */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = $2"
@@ -232,7 +235,8 @@ class SyncStateMixin(PgBase):
                 return 0
             args = [org, ref["md5Checksum"], record_id, ref[_ORG_FIELD], None if ref.get("sizeInBytes") is None else _j(ref["sizeInBytes"])]
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.queued_duplicates */ SELECT n.id, n.doc->>'mimeType' AS mime,
-                  n.doc->>'recordName' AS record_name, n.doc->>'recordType' AS record_type, f.doc->>'extension' AS extension
+                  n.doc->>'recordName' AS record_name, n.doc->>'recordType' AS record_type, f.doc->>'extension' AS extension,
+                  n.doc->>'connectorName' AS "connectorName", n.doc->>'externalRevisionId' AS revision, n.doc->>'indexedRevisionId' AS indexed_revision
                 FROM graph.nodes n LEFT JOIN graph.nodes f ON f.org_id = n.org_id AND f.coll = 'files' AND f.id = n.id
                 WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'md5Checksum' = $2 AND n.id <> $3 AND n.doc->>'indexingStatus' = 'QUEUED'
                   AND n.doc->>'orgId' = $4 AND coalesce(n.doc->'isDeleted', 'null'::jsonb) <> 'true'::jsonb
@@ -252,8 +256,11 @@ class SyncStateMixin(PgBase):
             if not rows:
                 return 0
             enrichment = copy_enrichment_fields(new_indexing_status, _arango(ref, "records"), now, entities_owed=entities_owed)
-            updates = [{"id": r["id"], "indexingStatus": new_indexing_status, **indexed_copy_fields(new_indexing_status), "lastIndexTimestamp": now,
-                        "isDirty": False, "virtualRecordId": virtual_record_id, "md5Checksum": ref["md5Checksum"], **enrichment, **({"reason": reason} if reason else {}),
+            updates = [{"id": r["id"], "indexingStatus": new_indexing_status, **indexed_copy_fields(new_indexing_status),
+                        **revision_fields_of_copy({"connectorName": r["connectorName"], "externalRevisionId": r["revision"],
+                                                   "indexedRevisionId": r["indexed_revision"]}, new_indexing_status),
+                        "lastIndexTimestamp": now,
+                        "isDirty": False, **taken_index_fields(new_indexing_status, virtual_record_id), "md5Checksum": ref["md5Checksum"], **enrichment, **({"reason": reason} if reason else {}),
                         **reference({}, WriteKind.STATUS_VAR, now, status=new_indexing_status), **(plan or {}).get(r["id"], {})}
                        for r in rows]
             if new_indexing_status in _RECONCILED_STATUSES:     # first: a crash between the writes leaves a marker that finds no copies, never promoted copies with nothing to trigger their taxonomy

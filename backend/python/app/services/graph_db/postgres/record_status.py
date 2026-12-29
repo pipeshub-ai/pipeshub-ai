@@ -25,6 +25,12 @@ _whole: set[str] = set()      # the orgs this process has seen read whole: a lat
 _LOCK = "/* pipeshub:graph.record_status_lock */ SELECT pg_try_advisory_xact_lock($1::int, hashtext($2))"
 # A writer that waits for a page's row can hold a row the page waits for. The page gives up first, well before the database looks for a deadlock and ends one of the two; a later pass reads it again.
 _YIELD = "/* pipeshub:graph.record_status_yield */ SELECT set_config('lock_timeout', '200ms', true)"
+# The same lock for a unit that waits for it: the end of the org erase.
+_LOCK_WAIT = "/* pipeshub:graph.record_status_lock_wait */ SELECT pg_advisory_xact_lock($1::int, hashtext($2))"
+_ANY_NODE = "/* pipeshub:graph.record_status_any_node */ SELECT EXISTS (SELECT 1 FROM graph.nodes WHERE org_id = $1)"
+_ERASE = """/* pipeshub:graph.record_status_erase */ WITH d AS (DELETE FROM graph.record_status WHERE org_id = $1
+    AND id IN (SELECT id FROM graph.record_status WHERE org_id = $1 LIMIT $2) RETURNING 1) SELECT count(*) FROM d"""
+_ERASE_SWEEP = "/* pipeshub:graph.record_status_erase_sweep */ DELETE FROM graph.record_status_sweeps WHERE org_id = $1"
 SWEEP = "/* pipeshub:graph.record_status_sweep */ SELECT after, done FROM graph.record_status_sweeps WHERE org_id = $1"
 SWEEP_SET = """/* pipeshub:graph.record_status_sweep_set */ INSERT INTO graph.record_status_sweeps (org_id, after, done) VALUES ($1, $2, $3)
     ON CONFLICT (org_id) DO UPDATE SET after = excluded.after, done = excluded.done"""
@@ -57,6 +63,8 @@ async def _page(db: KernelDB, org: str) -> bool:
         await tx.fetchval(_YIELD)
         async with seeks(tx):
             got = await tx.fetchrow(FILL, org, after, PAGE)
+        if not got["n"] and not await tx.fetchval(_ANY_NODE, org):
+            return False      # nothing of the org is left: it was erased since this pass listed it, and a mark would stay for good
         last, whole = got["last"] or after, got["n"] < PAGE
         await tx.execute(SWEEP_SET, org, last, whole)
         if whole and last:
@@ -67,6 +75,17 @@ async def _page(db: KernelDB, org: str) -> bool:
             return await db.run(go, write=True)
         except LockTimeout:
             return False
+
+
+async def erase_page(tx: Tx, org: str, limit: int) -> int:
+    """The end of the org erase (``delete_org_data_page``), once the org has no node: up to ``limit`` status rows that outlived their record; 0 when none is left, and then the mark is gone too.
+    Under the lock of :func:`_page`: a page being read in commits first, and one that begins later finds no node of the org and writes nothing."""
+    await tx.execute(_LOCK_WAIT, LOCK_CLASS, f"{org}|record_status")
+    _whole.discard(org)
+    if (gone := int(await tx.fetchval(_ERASE, org, limit) or 0)):
+        return gone
+    await tx.execute(_ERASE_SWEEP, org)
+    return 0
 
 
 async def run(db: KernelDB, org: str, *, stop: asyncio.Event | None = None) -> int:

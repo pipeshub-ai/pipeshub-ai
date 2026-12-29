@@ -15,6 +15,8 @@ from app import edition_services
 from app.modules.record_rows import engine
 from app.modules.record_rows.ext import NoRowsExt, RowsExtras
 from tests.permissions.gen.proptest import random_world
+from tests.permissions.graph import Namespace
+from tests.support import record_rows_stores as stores
 from tests.support.record_rows_checks import (
     ask,
     assert_matches_oracle,
@@ -188,3 +190,26 @@ def test_plant_5_answering_a_failure_when_found_turns_the_timing_gate_red(monkey
     monkeypatch.setattr(route_tests.route, "asyncio", SimpleNamespace(wait_for=asyncio.wait_for, sleep=no_wait))
     with pytest.raises(AssertionError):
         _timing_gate(monkeypatch)
+
+
+def test_the_store_twins_read_a_records_own_page_without_the_worlds_prefix_and_no_other_link() -> None:
+    """The prefix leaves the link of the world's own record only: a link into the other world, or to another record,
+    stays a difference, and the message names the key."""
+    one, two = Namespace("w1"), Namespace("w2")
+
+    def answer(ns: Namespace, linked: str) -> list[dict[str, Any]]:
+        return stores.localized(ns, [{"asOf": 1, "rows": [{"recordId": ns.id("r"), "webUrl": f"/record/{linked}"}], "nextCursor": None}])
+
+    base = answer(one, one.id("r"))
+    assert answer(two, two.id("r")) == base
+    for linked in (one.id("r"), two.id("hidden")):
+        moved = answer(two, linked)
+        assert moved != base
+        assert [d.split(":")[0] for d in stores.differing(base, moved)] == ["page 0 row 0 webUrl"]
+
+
+async def test_the_store_twins_refuse_a_seed_without_hidden_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A twin that is its own world would pass whatever the store answers."""
+    monkeypatch.setattr(stores, "with_crowd", lambda world, _user, _size: world)
+    with pytest.raises(AssertionError, match="too few hidden records"):
+        await stores.store_conformance(None, None, [0])

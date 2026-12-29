@@ -19,6 +19,7 @@ from app.modules.retrieval.entity_permissions import (
     list_accessible_person_records,
     probe_permitted_entities,
 )
+from app.services.graph_db.common.push_door import is_custom_source
 from app.services.graph_db.taxonomy import TaxonomyLink
 
 if TYPE_CHECKING:
@@ -232,7 +233,8 @@ async def memberships(
     """The caller's own groups and roles as ``(kind, id) -> name``. No other member is read.
 
     All of them: visibility is decided from this, so a cap would hide the caller's own memberships. Except those of a
-    connector whose access limit keeps the caller out (no licence allows permission sync): they give access to nothing.
+    connector whose access limit keeps the caller out (no licence allows permission sync), or of a custom source the
+    caller cannot enter (its door needs no limit): they give access to nothing. ``gated_app_ids`` has weighed both.
     """
     access = await graph.get_knowledge_hub_access_v3(user_key, org_id)
     others = sorted(_ids(access, "grantee_ids") - {user_key, org_id} - team_ids)
@@ -251,10 +253,13 @@ async def memberships(
     shut = sorted(set(connector_of.values()) - _ids(access, "gated_app_ids") - {""})
     if shut:
         apps = await graph.get_nodes_by_field_in(
-            CollectionNames.APPS.value, "_key", shut, return_fields=["_key", "accessLimit"], raise_on_error=True,
+            CollectionNames.APPS.value, "_key", shut, return_fields=["_key", "type", "accessLimit"], raise_on_error=True,
         )
-        limited = {str(app.get("_key") or app.get("id")) for app in apps if app.get("accessLimit") is not None}
-        found = {key: name for key, name in found.items() if connector_of[key] not in limited}
+        closed = {
+            str(app.get("_key") or app.get("id")) for app in apps
+            if app.get("accessLimit") is not None or is_custom_source(app.get("type"))
+        }
+        found = {key: name for key, name in found.items() if connector_of[key] not in closed}
     return found
 
 

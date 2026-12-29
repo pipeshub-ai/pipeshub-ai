@@ -8,7 +8,10 @@ from aiokafka import AIOKafkaProducer  # type: ignore
 
 from app.core.envelope import sign_message
 from app.services.messaging import broker_events
-from app.services.messaging.interface.producer import IMessagingProducer
+from app.services.messaging.interface.producer import (
+    SEND_UNCONFIRMED,
+    IMessagingProducer,
+)
 from app.services.messaging.kafka.config.kafka_config import (
     KafkaProducerConfig,
     kafka_security_kwargs,
@@ -215,7 +218,8 @@ class KafkaMessagingProducer(IMessagingProducer):
                 continue
             result = next(settled)
             if isinstance(result, BaseException):
-                acked.append(False)
+                # Buffered and possibly sent: a timeout or a lost ack does not say the broker refused it.
+                acked.append(SEND_UNCONFIRMED)
                 first_error = first_error or result
             else:
                 acked.append(True)

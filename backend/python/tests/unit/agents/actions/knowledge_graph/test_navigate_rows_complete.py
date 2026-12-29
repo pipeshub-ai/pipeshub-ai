@@ -44,7 +44,7 @@ from tests.unit.agents.actions.knowledge_graph.test_knowledge_graph_navigate imp
 _SPACE = NodeRef(id="space-1", name="Space", node_type="recordGroup", sub_type=None, is_record=False)
 _ROW_ID = re.compile(r"^- \[.*?\| record_id=(\S+)", re.MULTILINE)
 _HEADER = re.compile(r"^Children (\d+)-(\d+) of (\d+):$", re.MULTILINE)
-_NEXT = re.compile(r'navigate\((?:node_id="[^"]+", )?(cursor|page)="?([\w-]+)"?\) for more')
+_NEXT = re.compile(r'navigate\((?:node_id="[^"]+", )?(?:limit=\d+, )?(cursor|page)="?([\w-]+)"?\) for more')
 
 
 def _size(text: str) -> int:

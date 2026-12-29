@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
@@ -13,12 +14,15 @@ from app.connectors.services.connector_intents import IntentWriteUnanswered
 from app.connectors.services.delete_notices import intent_fields
 from app.connectors.services.storage_release import (
     ASKED,
+    note_unconfirmed_delete,
     record_pending_storage_release,
 )
 from app.core.org_context import spawn_in_request
+from app.services.graph_db.common.cascade_retry import ended_by_lock_or_limit
 from app.services.graph_db.conditions import EQ, IS_NULL, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
-from app.utils.error_class import log_failure
+from app.utils.error_class import chain_has, log_failure
+from app.utils.store_deadline import store_deadline
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -28,6 +32,20 @@ if TYPE_CHECKING:
 _MARK_ATTEMPTS = 5
 # Seconds before each new try to clear the mark: a store that failed the request may be back a moment later.
 _CLEAR_RETRY_SECONDS = (0.5, 1.0, 2.0)
+# How long the graph may take to mark the connector, and again to clear the mark: somebody waits on a page for the answer.
+REQUEST_WAIT_SECONDS = 15.0
+# The store ends a statement itself; this ends the wait when the store does not even answer. Later than the store's own limit, so
+# a statement it was still running has ended before the mark is cleared.
+_NO_ANSWER_SECONDS = REQUEST_WAIT_SECONDS + 5.0
+
+
+class ConnectorBusyError(RuntimeError):
+    """The connector could not be marked for as long as the request may wait. Nothing was changed; asking again may work."""
+
+
+class ConnectorLeftMarkedError(RuntimeError):
+    """The delete was not started (the cause says why), but the connector may show as being deleted until the storage-release loop
+    clears its mark. Only a request with a ``recheck`` ends so."""
 
 
 async def request_connector_delete(
@@ -47,14 +65,16 @@ async def request_connector_delete(
 
     The caller has checked who may delete it and whether something still uses it. Returns False, having changed
     nothing, when the connector is already being deleted (or is gone): of concurrent requests only one marks it.
-    Raises when the connector could not be marked or its delete not recorded, once the DELETING mark is gone. Once it is
-    recorded it is under way, whatever becomes of the events: the storage-release loop starts one whose event never
-    arrives. It is accepted too when nobody can say whether it is recorded or marked, as either is enough for that loop;
+    Raises when the connector could not be marked or its delete not recorded, once the DELETING mark is gone:
+    ``ConnectorBusyError`` when another write held the connector, or the graph did not answer, for as long as a request
+    may wait; ``ConnectorLeftMarkedError`` when, with a ``recheck``, the mark may still be there. Once it is recorded it is under way, whatever becomes of the events: the storage-release loop starts one whose event never
+    arrives. It is accepted too when nobody can say whether it is recorded or, without a ``recheck``, marked, as either is enough for that loop;
     if it turns out to be neither, the connector's status shows that it was not deleted. Returns None while not even the
     mark is certain: nobody may be told yet that the connector is being removed. The run that finds the mark tells them.
 
     ``recheck`` runs once the connector is marked, from when nobody can be given access to it, and before its delete is
-    recorded: what it raises ends the request, with the mark cleared and nothing recorded or sent. A request cancelled
+    recorded: what it raises ends the request, with the mark cleared and nothing recorded or sent. With a ``recheck`` a mark
+    is a delete only once that delete is recorded: the storage-release loop clears one that could not be cleared here. A request cancelled
     before that has passed clears its mark too; one cancelled later is confirmed, and the loop ends it. Clearing leaves the
     connector without a status, whatever it was: a sync that was queued has to be started again.
     """
@@ -64,8 +84,23 @@ async def request_connector_delete(
     # caller does, so a later write would hit a node that no longer exists; and a failed write here leaves the
     # connector and its sync untouched.
     deleting_at, step, marked = get_epoch_timestamp_in_ms(), "mark", True
+
+    async def roll_back(*, may_be_unmarked: bool) -> bool | None:
+        """``_unmark``, in one coroutine with the read before it, so that a cancel cannot come between them. ``may_be_unmarked``:
+        the store ended the mark and rolled it back, so there is none to clear, which would wait for the same lock again. Unless it
+        was a second try, after one that was written and whose answer was lost: the read tells."""
+        if may_be_unmarked and await _is_unmarked(graph_provider, connector_id):
+            return True
+        return await _unmark(graph_provider, connector_id, deleting_at, logger)
+
+    if recheck is not None:
+        # Before the mark: one that stays behind, whatever ended this request, is then cleared and not taken for a delete.
+        await note_unconfirmed_delete(config_service, org_id, connector_id)
     try:
-        if not await mark_deleting(graph_provider, connector_id, instance.get("status"), deleting_at):
+        async with asyncio.timeout(_NO_ANSWER_SECONDS):
+            with store_deadline(time.monotonic() + REQUEST_WAIT_SECONDS):
+                is_marked = await mark_deleting(graph_provider, connector_id, instance.get("status"), deleting_at)
+        if not is_marked:
             logger.info(f"Connector {connector_id} is already being deleted; no second delete is sent")
             return False
         if recheck is not None:
@@ -81,15 +116,21 @@ async def request_connector_delete(
         step = "recorded"
     except asyncio.CancelledError:
         if step in ("mark", "recheck"):
-            await _to_its_end(_unmark(graph_provider, connector_id, deleting_at, logger))
+            await _to_its_end(roll_back(may_be_unmarked=False))
         raise
     except Exception as e:
+        held = step == "mark" and ended_by_lock_or_limit(e)
         # Only the record's write was not answered: the mark is there, and stays.
         marked = isinstance(e.__cause__, IntentWriteUnanswered)
         if not marked:
-            unmarked = await _to_its_end(_unmark(graph_provider, connector_id, deleting_at, logger))
-            # A caller told of a failure must keep the connector; one refused by the recheck may lose it to a newer request.
-            if unmarked or (unmarked is False and step == "recheck"):
+            # A ``TimeoutError`` is this side giving up: the store may write the mark yet.
+            unmarked = await _to_its_end(roll_back(may_be_unmarked=held and not chain_has(e, TimeoutError)))
+            # A caller told of a failure must keep the connector. Noted as unconfirmed it does, also while the mark is still there.
+            if unmarked is None and recheck is not None:
+                raise ConnectorLeftMarkedError(f"the delete of connector {connector_id} was not started; its mark is cleared later") from e
+            if unmarked or recheck is not None:
+                if held:
+                    raise ConnectorBusyError(f"connector {connector_id} could not be marked in time; its delete was not started") from e
                 raise
         log_failure(
             logger, "connector_delete.request_unanswered", e, level=logging.WARNING, include_error_text=False,
@@ -179,6 +220,19 @@ async def _to_its_end(cleanup: Coroutine[Any, Any, bool | None]) -> bool | None:
     return task.result()
 
 
+async def _is_unmarked(
+    graph_provider: Any,  # noqa: ANN401 - IGraphDBProvider
+    connector_id: str,
+) -> bool:
+    """Whether the connector is certainly not DELETING. A read, so it waits for no write that holds the connector."""
+    with contextlib.suppress(Exception):
+        async with asyncio.timeout(_NO_ANSWER_SECONDS):
+            with store_deadline(time.monotonic() + REQUEST_WAIT_SECONDS):
+                app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        return app is None or app.get("status") != APP_STATUS_DELETING
+    return False
+
+
 async def _unmark(
     graph_provider: Any,  # noqa: ANN401 - IGraphDBProvider
     connector_id: str,
@@ -188,21 +242,25 @@ async def _unmark(
     """Clears the DELETING mark set at ``deleting_at``, not a newer one. Whether the connector is certainly not DELETING;
     None when the store never answered."""
     apps = CollectionNames.APPS.value
-    for delay in (*_CLEAR_RETRY_SECONDS, None):
-        try:
-            await graph_provider.update_node_fields_if_match(
-                connector_id, apps,
-                {"status": None, "updatedAtTimestamp": get_epoch_timestamp_in_ms()},
-                {"status": APP_STATUS_DELETING, "updatedAtTimestamp": deleting_at},
-            )
-            app = await graph_provider.get_document(connector_id, apps, raise_on_error=True)
-        except Exception:
-            if delay is None:
-                logger.exception(f"Could not clear DELETING for connector {connector_id}")
-                return None
-            await asyncio.sleep(delay)
-        else:
-            return app is None or app.get("status") != APP_STATUS_DELETING
+    try:
+        async with asyncio.timeout(_NO_ANSWER_SECONDS):
+            with store_deadline(time.monotonic() + REQUEST_WAIT_SECONDS):
+                for delay in (*_CLEAR_RETRY_SECONDS, None):
+                    try:
+                        await graph_provider.update_node_fields_if_match(
+                            connector_id, apps,
+                            {"status": None, "updatedAtTimestamp": get_epoch_timestamp_in_ms()},
+                            {"status": APP_STATUS_DELETING, "updatedAtTimestamp": deleting_at},
+                        )
+                        app = await graph_provider.get_document(connector_id, apps, raise_on_error=True)
+                    except Exception:
+                        if delay is None:
+                            raise
+                        await asyncio.sleep(delay)
+                    else:
+                        return app is None or app.get("status") != APP_STATUS_DELETING
+    except Exception:
+        logger.exception(f"Could not clear DELETING for connector {connector_id}")
     return None
 
 

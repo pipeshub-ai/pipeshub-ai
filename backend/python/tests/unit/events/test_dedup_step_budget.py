@@ -15,6 +15,13 @@ from tests.support.loop_clock import virtual_loop_time
 from tests.unit.events.test_events import DedupDecision, _drain
 from tests.unit.events.test_events_resume import _marker, _setup
 
+#: (organisation, id) of the finished copies these tests take as given: each is of the content its record names.
+_TWIN = {
+    "_key": "twin", "orgId": "org-1", "connectorName": "GOOGLE_DRIVE", "virtualRecordId": "vr-1",
+    "indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "summaryDocumentId": "sum-1",
+}
+FINISHED_COPIES = {(twin["orgId"], twin["virtualRecordId"]) for twin in (_TWIN,)}
+
 
 async def test_a_dedup_check_that_never_answers_is_cancelled_and_raises_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("INDEXING_DEDUP_STEP_TIMEOUT_SECONDS", "0.05")
@@ -203,10 +210,10 @@ async def test_another_holders_lease_still_blocks_a_write() -> None:
         await asyncio.create_task(another_task())
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 async def test_the_real_duplicate_path_attaches_settles_and_frees_the_heavy_permit_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """_check_duplicate_by_md5 -> attach -> inline settle, with fakes, inside the heavy permit and the event's record lease."""
-    from app.models.entities import ProgressStatus
     from app.modules.pipeline.leases import holding_record_lease
     from app.services.resource_governor.models import Pool
     from tests.unit.events.test_events import _make_multi_collection_event_processor
@@ -215,11 +222,7 @@ async def test_the_real_duplicate_path_attaches_settles_and_frees_the_heavy_perm
     monkeypatch.setenv("INDEXING_INLINE_SETTLE_BUDGET_SECONDS", "3")  # the backstop, far above what the fix needs
     leases, manager = _leases_held_elsewhere()
     ep, gp = _make_multi_collection_event_processor()
-    gp.find_duplicate_records.return_value = [{
-        "_key": "twin", "connectorName": "GOOGLE_DRIVE", "virtualRecordId": "vr-1",
-        "indexingStatus": ProgressStatus.COMPLETED.value, "extractionStatus": ProgressStatus.COMPLETED.value,
-        "summaryDocumentId": "sum-1",
-    }]
+    gp.find_duplicate_records.return_value = [dict(_TWIN)]
     settled: list[tuple[str, str]] = []
 
     async def still_current() -> bool:
@@ -340,17 +343,12 @@ async def test_an_attach_that_has_not_committed_is_still_cut_by_the_dedup_deadli
 
 def _duplicate_world(monkeypatch: pytest.MonkeyPatch) -> tuple[object, object, dict, list[tuple[str, str]]]:
     """The real duplicate check and attach on a finished twin, the status write left to the test."""
-    from app.models.entities import ProgressStatus
     from tests.unit.events.test_events import _make_multi_collection_event_processor
 
     monkeypatch.setenv("INDEXING_DEDUP_STEP_TIMEOUT_SECONDS", "0.3")
     monkeypatch.setenv("INDEXING_INLINE_SETTLE_BUDGET_SECONDS", "1")
     ep, gp = _make_multi_collection_event_processor()
-    gp.find_duplicate_records.return_value = [{
-        "_key": "twin", "connectorName": "GOOGLE_DRIVE", "virtualRecordId": "vr-1",
-        "indexingStatus": ProgressStatus.COMPLETED.value, "extractionStatus": ProgressStatus.COMPLETED.value,
-        "summaryDocumentId": "sum-1",
-    }]
+    gp.find_duplicate_records.return_value = [dict(_TWIN)]
     settled: list[tuple[str, str]] = []
 
     async def settle_owed_copy(copy_id: str, stage: str) -> None:
@@ -373,6 +371,7 @@ def _status_write(ep: object, on_status: object) -> None:
     ep.update_record_fields = update_record_fields  # type: ignore[attr-defined]
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 async def test_an_attach_committed_before_the_deadline_but_answered_after_it_stays_indexed(monkeypatch: pytest.MonkeyPatch) -> None:
     """The status write lands at 0.2 s of a 0.3 s deadline and its answer comes at 1.2 s: the restore finds the record
     COMPLETED, so the duplicate is indexed and the check returns. It used to raise TimeoutError, and the handler then
@@ -397,6 +396,7 @@ async def test_an_attach_committed_before_the_deadline_but_answered_after_it_sta
         "a committed attach must keep its identity"
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 async def test_an_attach_that_never_committed_is_still_cut_and_restored(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.models.entities import ProgressStatus
 
@@ -416,6 +416,7 @@ async def test_an_attach_that_never_committed_is_still_cut_and_restored(monkeypa
     assert restores and restores[-1].args[2]["virtualRecordId"] is None
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 async def test_a_restore_that_never_answers_is_bounded_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     """The deadline cancels the attach; its restore then reads a graph that never answers. The cancel that fired does not
     cut it again, so the check held the index permit for the graph's own request timeout. Now it ends within the restore's
@@ -443,6 +444,7 @@ async def test_a_restore_that_never_answers_is_bounded_after_the_deadline(monkey
     assert asyncio.get_running_loop().time() - began < 2, "the restore's budget ended it, not the test's outer guard"
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 async def test_a_shutdown_cancel_after_the_commit_still_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     """Only the duplicate check's own deadline is absorbed by a committed attach: a shutdown still cancels the event."""
     from app.models.entities import ProgressStatus

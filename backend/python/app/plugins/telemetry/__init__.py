@@ -75,6 +75,9 @@ class TelemetryPlugin:
         # Whatever the collection flag says, as before: the harness's ops metrics follow the backend the flag picks.
         harness_capabilities.provide(ctx)
         _OpsExporterWiring(service_name.removesuffix("_service")).attach(ctx)
+        if service_name in ("connector_service", "query_service"):
+            from app.plugins.telemetry.custom_source_series import publish
+            publish(service_name.removesuffix("_service"))
 
 
 # The services whose agents make model calls: their senders are matched across workers through the install's Redis.

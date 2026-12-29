@@ -33,7 +33,7 @@ from app.services.messaging.kafka.handlers.entity import _superseded_by_a_newer_
 from app.services.notification.notification_service import NotificationService
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     import pytest
 
@@ -114,10 +114,11 @@ class World:
 
     # -- what people and the service do -----------------------------------------------------------------------------------
 
-    async def ask(self) -> bool | None:
+    async def ask(self, recheck: Callable[[], Awaitable[None]] | None = None) -> bool | None:
         with for_org(ORG, job="test"):
             return await connector_delete_request.request_connector_delete(
                 self.graph, self.broker, ORG, CONNECTOR, dict(self.app or {}), config_service=self.settings, actor=USER, logger=logger,
+                recheck=recheck,
             )
 
     async def delete(self) -> None:
