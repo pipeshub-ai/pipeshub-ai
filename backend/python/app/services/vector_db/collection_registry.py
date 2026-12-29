@@ -1388,9 +1388,29 @@ class CollectionRegistry:
                 dropped.append(entry.name)
         return dropped
 
+    async def check_records_rebuild(self, records_dimension: int | None) -> None:
+        """Raise what ``recreate_records_collections`` would meet before its first drop: a manifest that cannot be read,
+        a dimension nobody knows, a vector store that does not answer. Changes nothing."""
+        for entry in await self._rebuildable(records_dimension):
+            await self._vector_db_service.get_collection_info(entry.name)
+
+    async def _rebuildable(self, records_dimension: int | None) -> list[ManagedCollection]:
+        """Every managed collection, read strictly; raises when a records one has no dimension to be recreated at."""
+        managed = await self.list_managed_collections(fresh=True, strict=True)
+        unknown = [
+            entry.name for entry in managed
+            if entry.collection_type == CollectionType.RECORDS.value and not (records_dimension or entry.embedding_dimension)
+        ]
+        if unknown:
+            raise VectorStoreError(
+                "The embedding model does not answer and the vector size of its collection is not recorded; nothing was dropped",
+                details={"collections": unknown},
+            )
+        return managed
+
     async def recreate_records_collections(
         self,
-        records_dimension: int,
+        records_dimension: int | None,
         *,
         current_strategy: str | None = None,
         embedding_model: str | None = None,
@@ -1429,9 +1449,12 @@ class CollectionRegistry:
 
         ``embedding_model`` is the model the rebuilt collections are for, recorded on each of them: the outgoing
         model would refuse every search and write of the new one. None records no model, which the first write names.
+
+        ``records_dimension`` None (the model does not answer) recreates each collection at the dimension recorded for it.
+        Empty, it holds up no model change: picking one of another dimension recreates it.
         """
+        managed = await self._rebuildable(records_dimension)
         await self.drop_memory_collections()
-        managed = await self.list_managed_collections(fresh=True, strict=True)
         recreated: list[str] = []
         for entry in managed:
             if entry.collection_type != CollectionType.RECORDS.value:
@@ -1450,9 +1473,10 @@ class CollectionRegistry:
                     entry.strategy_name,
                 )
                 continue
+            dimension = records_dimension or entry.embedding_dimension
             await self._drop(entry.name)
             absent_at = self._pins().now()
-            config = self._collection_config_factory(records_dimension)
+            config = self._collection_config_factory(dimension)
             await self._vector_db_service.create_collection(collection_name=entry.name, config=config)
             # Placed like any new collection's indexes (see ensure_collection).
             await self._ensure_payload_indexes(entry.name, memory=config.tiers.payload_indexes, new_collection=True)
@@ -1461,13 +1485,13 @@ class CollectionRegistry:
                 ManagedCollection(
                     name=entry.name,
                     collection_type=entry.collection_type,
-                    embedding_dimension=records_dimension,
+                    embedding_dimension=dimension,
                     strategy_name=self.strategy_name,
                     embedding_model=embedding_model,
                 )
             )
             # Marked only once the manifest holds it, as in ensure_collection.
-            self._existence.mark(entry.name, dimension=records_dimension, embedding_model=embedding_model)
+            self._existence.mark(entry.name, dimension=dimension, embedding_model=embedding_model)
             recreated.append(entry.name)
         return recreated
 

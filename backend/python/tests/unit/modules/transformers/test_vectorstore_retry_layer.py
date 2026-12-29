@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -105,6 +106,23 @@ async def test_a_request_fault_is_raised_unchanged() -> None:
     vs = _store(fault, [[0.2]])
     result, _sleep = await _run(vs, EmbeddingGateway(retry_budget=RetryBudget()))
     assert result is fault and vs.dense_embeddings.aembed_documents.await_count == 1
+
+
+@pytest.mark.parametrize(("provider", "endpoint", "requests"), [
+    ("openAI", None, 2), ("openAICompatible", "http://10.0.0.5:8000/v1", 1),
+])
+async def test_asking_the_model_repeats_a_failed_request_to_a_paid_one_only(
+    provider: str, endpoint: str | None, requests: int,
+) -> None:
+    vs = _store()
+    vs.embedding_provider, vs.embedding_endpoint = provider, endpoint
+    vs.dense_embeddings.aembed_query = AsyncMock(side_effect=[_error(503), [0.1]])
+    gateway = EmbeddingGateway(retry_budget=RetryBudget())
+    with patch("app.modules.transformers.vectorstore.get_embedding_gateway", return_value=gateway), \
+            patch("app.services.llm_gateway.embedding_gateway.asyncio.sleep", AsyncMock()), \
+            nullcontext() if requests == 2 else pytest.raises(openai.InternalServerError):
+        await vs.ask_embedding_model()
+    assert vs.dense_embeddings.aembed_query.await_count == requests
 
 
 async def test_a_local_embedding_server_is_probed_without_the_gateway() -> None:

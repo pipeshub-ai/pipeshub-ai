@@ -25,6 +25,7 @@ JOB_LOCK_KEY = "vector_store_rebuild:job"
 CLEANUP_PHASE_KEY = "vector_store_cleanup:phase"
 
 PHASE_DROPPING = "dropping"
+PHASE_CHECKED = "checked"  # the drop can succeed; nothing is dropped yet
 PHASE_READY = "ready"
 PHASE_FAILED = "failed"
 

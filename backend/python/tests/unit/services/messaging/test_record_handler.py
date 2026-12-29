@@ -31,6 +31,7 @@ from app.exceptions.indexing_exceptions import (
     BlockContainerValidationError,
     DocumentProcessingError,
     IndexingError,
+    VectorStoreError,
 )
 from app.models.entities import FIELDS_ONLY_RECORD_TYPES, is_fields_only
 from app.modules.indexing import deleted_org, run_copy
@@ -62,7 +63,11 @@ from app.services.messaging.kafka.handlers.record import (
     RecordEventHandler,
     logged_file_type,
 )
-from app.services.vector_db.rebuild_state import PHASE_FAILED, PHASE_READY
+from app.services.vector_db.rebuild_state import (
+    PHASE_CHECKED,
+    PHASE_FAILED,
+    PHASE_READY,
+)
 from app.utils import indexing_timing, user_errors
 from app.utils.user_errors import CONNECTOR_OFF, INDEXING_STOPPED
 from tests.support.platform_event_capture import event_calls
@@ -1211,6 +1216,73 @@ class TestDeleteVectorCollectionEvent:
             )
 
         registry.recreate_records_collections.assert_not_awaited()
+
+    @staticmethod
+    async def _with_real_registry(handler, *, recorded: int = 768) -> tuple[Any, Any]:
+        """The handler on the real registry, over a store holding one records collection."""
+        from app.services.vector_db.collection_manifest import ManagedCollection
+        from tests.unit.services.vector_db.test_collection_registry import (
+            _make_registry,
+            _make_vdb,
+        )
+
+        vdb = _make_vdb(exists=True, dimension=768)
+        registry = _make_registry(vector_db_service=vdb)
+        await registry._manifest_store.record(ManagedCollection("records", "records", recorded, registry.strategy_name, "gone/model"))
+        handler.event_processor.processor.indexing_pipeline.collection_registry = registry
+        return registry, vdb
+
+    @staticmethod
+    async def _cleanup_event(handler, **payload) -> tuple[list[str], list[str]]:
+        with patch("app.services.messaging.kafka.handlers.record.mark_cleanup_phase", new_callable=AsyncMock) as mark:
+            events = await _collect_events(handler, EventTypes.DELETE_VECTOR_COLLECTION.value, payload)
+        return [e.event for e in events], [call.args[1] for call in mark.await_args_list]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("client_from_before", [False, True])
+    async def test_a_model_that_does_not_answer_does_not_stop_the_cleanup(self, client_from_before) -> None:
+        """The model is gone and cannot be replaced while vectors exist, so the cleanup must run without it."""
+        handler, sink, _ = self._handler_with_vector_store()
+        store = sink.vector_store
+        gone = AsyncMock(side_effect=RuntimeError("404: no such model"))
+        if client_from_before:  # built while the model was there, so only asking the model shows that it is gone
+            store.ask_embedding_model = gone
+        else:
+            store.get_embedding_model_instance = gone
+        registry, vdb = await self._with_real_registry(handler)
+
+        _, phases = await self._cleanup_event(handler)
+
+        assert phases == [PHASE_READY]
+        vdb.delete_collection.assert_awaited_once_with("records")
+        [entry] = await registry.list_managed_collections(fresh=True)
+        assert (entry.embedding_dimension, entry.embedding_model) == (768, None)
+        sink.entity_vector_store.reset_collection.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_model_that_does_not_answer_and_a_size_nobody_recorded_drops_nothing(self) -> None:
+        handler, sink, _ = self._handler_with_vector_store()
+        sink.vector_store.get_embedding_model_instance = AsyncMock(side_effect=RuntimeError("404: no such model"))
+        _, vdb = await self._with_real_registry(handler, recorded=0)
+
+        with pytest.raises(VectorStoreError, match="nothing was dropped"):
+            await self._cleanup_event(handler)
+        vdb.delete_collection.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("store_down", [False, True])
+    async def test_asked_whether_the_drop_can_succeed_it_answers_and_drops_nothing(self, store_down) -> None:
+        handler, sink, _ = self._handler_with_vector_store()
+        _, vdb = await self._with_real_registry(handler)
+        if store_down:
+            vdb.get_collection_info = AsyncMock(side_effect=ConnectionError("vector store down"))
+
+        events, phases = await self._cleanup_event(handler, checkOnly=True)
+
+        assert phases == [PHASE_FAILED if store_down else PHASE_CHECKED]
+        assert events == ["parsing_complete", "indexing_complete"]  # answered either way, so it is not delivered again
+        vdb.delete_collection.assert_not_awaited()
+        sink.entity_vector_store.reset_collection.assert_not_awaited()
 
 
 class TestVectorDbOnlyReindex:
