@@ -328,6 +328,33 @@ async def test_who_opens_a_moved_item_keeps_it_when_a_group_goes(
     assert not _groups(ws, "f") and not _owed(ws)
 
 
+async def test_an_owed_grant_is_not_listed_twice_when_no_access_is_written_any_more(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Copying access ends while Zoe is asked, and she gives no answer."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(ZOE)
+    ws.records.active_users.append(User(id="u-zoe", email=ZOE, is_active=True))
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(ZOE)]
+    await ws.connector._park_holder_recheck("f", f"=0={ZOE}", changed_drive=True)
+    copies = ws.records.skips_permission_writes
+
+    async def ends(*_: object, **__: object) -> None:
+        ws.records.skips_permission_writes = AsyncMock(return_value=True)
+        raise RuntimeError("no answer")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ws.connector, "_settle_moved_item", ends)
+        await ws.connector._recheck_parked_holders()
+    assert _owed(ws) == [f"f:=0={ZOE}:moved"] and ZOE not in _people(ws, "f")
+
+    ws.records.skips_permission_writes = copies
+    await ws.sync()
+    assert ZOE in _people(ws, "f") and not _owed(ws)
+
+
 @pytest.mark.parametrize("answer", ["opens it", "in the trash", "cannot open it", "refused", "no answer", "switched off"])
 async def test_an_owed_grant_is_given_only_when_drive_says_the_person_opens_the_item(
     drives: Workspace, monkeypatch: pytest.MonkeyPatch, answer: str,

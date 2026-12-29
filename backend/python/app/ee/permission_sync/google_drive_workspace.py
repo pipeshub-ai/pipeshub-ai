@@ -1654,10 +1654,11 @@ class GoogleDriveWorkspacePermissionsMixin:
         self, *, owed: set[str] | None = None, answered: set[str] | None = None, unless_synced: bool = True,
     ) -> None:
         """Every write of the list, on what it holds now: a check that came to be owed meanwhile stays on it. None
-        leaves it while no access is written: what was answered, or read, is then not in the stored grants. A re-index and
-        a sync may write it from two processes, so it is locked before it is read."""
+        leaves it while no access is written: what was answered, or read, is then not in the stored grants, and what is
+        ``owed`` in place of the answered ones is not added beside them. A re-index and a sync may write it from two
+        processes, so it is locked before it is read."""
         if answered and await self._copies_no_source_access():
-            answered = None
+            answered = owed = None
         async with self._holder_recheck_lock:
             if owed or answered:
                 # One that was answered replaces nothing: a later one may be listed by now.
