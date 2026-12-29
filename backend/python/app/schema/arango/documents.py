@@ -148,7 +148,7 @@ user_schema = {
 # Raised by one with every change to ``user_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is. The rule is strict, so
 # one an older start put back refuses every write of a person that carries a newer field, closing its door included.
 # tests/unit/schema/test_record_schema_generation.py pins its hash.
-USER_SCHEMA_GENERATION = 1
+USER_SCHEMA_GENERATION = 2
 user_schema["rule"]["$comment"] = f"pipeshub-user-schema gen={USER_SCHEMA_GENERATION}"
 
 user_group_schema = {

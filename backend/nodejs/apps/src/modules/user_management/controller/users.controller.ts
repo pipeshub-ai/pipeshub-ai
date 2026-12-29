@@ -1802,7 +1802,7 @@ export class UserController {
       await this.eventService.stop();
       // Save the updated user
       res.json({
-        ...updatedUser,
+        ...withoutOthersInstructions(updatedUser, req.user?.userId),
         meta: {
           emailChangeMailStatus: emailChangeRequested,
         },
@@ -1857,7 +1857,7 @@ export class UserController {
 
       await this.eventService.publishEvent(event);
       await this.eventService.stop();
-      res.json(user);
+      res.json(withoutOthersInstructions(user, req.user.userId));
     } catch (error) {
       next(error);
     }
@@ -1902,7 +1902,7 @@ export class UserController {
 
       await this.eventService.publishEvent(event);
       await this.eventService.stop();
-      res.json(user);
+      res.json(withoutOthersInstructions(user, req.user.userId));
     } catch (error) {
       next(error);
     }
@@ -1947,7 +1947,7 @@ export class UserController {
 
       await this.eventService.publishEvent(event);
       await this.eventService.stop();
-      res.json(user);
+      res.json(withoutOthersInstructions(user, req.user.userId));
     } catch (error) {
       next(error);
     }
@@ -1992,7 +1992,7 @@ export class UserController {
 
       await this.eventService.publishEvent(event);
       await this.eventService.stop();
-      res.json(user);
+      res.json(withoutOthersInstructions(user, req.user.userId));
     } catch (error) {
       next(error);
     }

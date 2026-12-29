@@ -2390,6 +2390,39 @@ describe('UserController', () => {
       expect(mockEventService.publishEvent.calledOnce).to.be.true;
     });
 
+    it("leaves another person's personal instructions out of the answer, and keeps one's own", async () => {
+      const target = '507f1f77bcf86cd799439011';
+      const stored = () => {
+        const doc: any = {
+          _id: target,
+          orgId: new mongoose.Types.ObjectId(req.user.orgId),
+          fullName: 'Old Name',
+          email: 'test@test.com',
+          personalInstructions: 'private words',
+          save: sinon.stub().resolves(),
+          toObject() {
+            const { ...rest } = this as any;
+            delete rest.save;
+            delete rest.toObject;
+            return { ...rest };
+          },
+        };
+        return doc;
+      };
+      req.params.id = target;
+      req.body = { fullName: 'New Full Name' };
+
+      req.user.userId = '507f1f77bcf86cd799439022';
+      sinon.stub(Users, 'findOne').resolves(stored());
+      await controller.updateFullName(req, res, next);
+      expect(res.json.firstCall.args[0]).to.not.have.property('personalInstructions');
+
+      (Users.findOne as sinon.SinonStub).resolves(stored());
+      req.user.userId = target;
+      await controller.updateFullName(req, res, next);
+      expect(res.json.secondCall.args[0]).to.have.property('personalInstructions', 'private words');
+    });
+
     it('should call next with UnauthorizedError when user is missing', async () => {
       req.user = undefined;
 
