@@ -407,13 +407,13 @@ async def execute_find_records(
             run_record_query, state, context, apps=apps or None, anchor=anchor, correlation_id=qid, user_id=knowledge_user_id_of(state),
             people_and_companies=policy.people_and_companies, deadline=deadline, turn_window=query.turn_window,
         )
-        refused, containers = await record_words.resolve_containers(state, context, query)
+        refused, containers = await record_words.resolve_containers(state, context, query, deadline=deadline)
         if refused:
             return True, refused
-        refused, people = await record_words.resolve_people(state, context, query, known=ask)
+        refused, people = await record_words.resolve_people(state, context, query, known=ask, deadline=deadline)
         if refused:
             return True, refused
-        if refused := await record_words.unknown_records(state, context, query, apps=apps or None):
+        if refused := await record_words.unknown_records(state, context, query, apps=apps or None, deadline=deadline):
             return True, refused
         asks_containers = query.per_container
         if sources and not apps:
@@ -458,7 +458,7 @@ async def execute_find_records(
                 result.stopped_before_any = False
                 result.page_stopped = False
             unknown, word_lines = await _words_said(
-                state, context, query, result, containers if asks_containers else None, people, ask)
+                state, context, query, result, containers if asks_containers else None, people, ask, deadline)
             if unknown:
                 if recall_task is not None:
                     recall_task.cancel()
@@ -543,7 +543,7 @@ async def execute_find_records(
 async def _words_said(
     state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult,
     containers: Mapping[str, record_words.Container] | None, people: record_words.People,
-    ask: Callable[..., Awaitable[RecordQueryResult]],
+    ask: Callable[..., Awaitable[RecordQueryResult]], deadline: float,
 ) -> tuple[str | None, list[str]]:
     """What the answer says of the question's words: the reply to give in place of a count over a word no record holds, else
     the lines beside the count (which people and containers it counted, what "open" left out). The count is finished: a line
@@ -559,7 +559,7 @@ async def _words_said(
     lines: list[str] = []
     for read in (
         lambda: record_words.person_lines(query, people, ask),
-        *([lambda: record_words.container_lines(state, context, query, result, containers)] if containers is not None else []),
+        *([lambda: record_words.container_lines(state, context, query, result, containers, deadline=deadline)] if containers is not None else []),
         lambda: record_words.open_line(query, result, ask),
     ):
         try:

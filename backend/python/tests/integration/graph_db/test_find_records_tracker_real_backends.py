@@ -393,6 +393,52 @@ async def test_who_has_the_very_name_and_is_not_shown_changes_no_answer(world: W
         assert (total, listed) == (1, [unread.n]), name
 
 
+def _crowd(tag: str, names: list[str], *, outside: bool = False) -> dict[str, tuple[str, str, bool]]:
+    return {f"{tag}{i:04}": (name, f"{tag}{i:04}", outside) for i, name in enumerate(names)}
+
+
+# Who is on a ticket Sam reads, who is on the one he does not, and what he asks. More people have each name than are asked about at once.
+CROWDS = {
+    "an outsider past the end of the list": ({**_crowd("aa", [f"Bavok A{i:03}" for i in range(22)]), **_crowd("az", ["Bavok Zoe"], outside=True)}, _crowd("am", [f"Bavok M{i:03}" for i in range(300)]),
+                                             ["bavok"]),
+    "a member without a name shares an address": ({**_crowd("ba", [f"Cemil A{i:03}" for i in range(19)]), "bn": ("", "bnemo", False), "bp": ("Cemil Nemo", "bnemo", True)},
+                                                  _crowd("bb", [f"Cemil B{i:03}" for i in range(180)]), ["cemil"]),
+    "one of a very common name": ({"cl": ("Dovid Lee", "clee", True), "cs": ("Dovid Leeson", "cleeson", False)}, {**_crowd("cm", ["Dovid Lee"] * 280), **_crowd("co", ["Dovid Lee"] * 280, outside=True)},
+                                  ["dovid lee", "dovid le", "dovid", "lee dovid"]),
+    "a name that only begins with it": ({"dl": ("Elvar Lee", "dlee", True)}, {**_crowd("dm", ["Elvar Le"] * 80 + [f"Elvar L{i:04}" for i in range(200)]),
+                                                                               **_crowd("do", ["Elvar Le"] * 80 + [f"Elvar M{i:04}" for i in range(200)], outside=True)}, ["elvar le", "elvar", "elvar l"]),
+    "nobody Sam may be told of": ({}, _crowd("em", ["Fjora Lee"] * 1_300, outside=True), ["fjora"]),
+    "two letters": ({"fq": ("Qz", "fqz", True)}, {**_crowd("fm", ["Qz"] * 200), **_crowd("fo", ["Qz"] * 100 + ["Qzz"] * 5, outside=True)}, ["qz"]),
+}
+
+
+async def test_a_crowd_on_an_unread_ticket_changes_no_answer(world: World) -> None:
+    unread, read = next(t for t in TICKETS if t.assignee == "omar"), next(t for t in world.readable("sam") if t.priority == "HIGH")
+
+    async def put(ticket: Ticket, crowd: dict[str, tuple[str, str, bool]]) -> None:
+        members = [{"id": world.key(i), "userId": world.key(i), "orgId": world.org, "email": f"{address}@{world.org}.test", "fullName": name, "isActive": True}
+                   for i, (name, address, outside) in crowd.items() if not outside]
+        others = [Person(id=world.key(i), org_id=world.org, email=f"{address}@{world.org}.test", full_name=name).to_arango_person() for i, (name, address, outside) in crowd.items() if outside]
+        for nodes, collection in ((members, C.USERS.value), (others, C.PEOPLE.value)):
+            if nodes:
+                await world.graph.batch_upsert_nodes(nodes, collection)
+                await world.graph.batch_create_entity_relations([{"_from": f"{C.RECORDS.value}/{world.key(f't{ticket.n}')}", "_to": f"{collection}/{n.get('id') or n['_key']}", "edgeType": "ASSIGNED_TO",
+                                                                  "createdAtTimestamp": 1} for n in nodes])
+
+    asked = {(crowd, name, wanted): [assigned(name) if wanted else {"not": assigned(name)}, HIGH] for crowd, (_, _, names) in CROWDS.items() for name in names
+             for wanted in (True, False)[:1 if name != names[0] else 2]}
+    for seen, _, _ in CROWDS.values():
+        await put(read, seen)
+    await world.call("sam", where=[assigned("bavok")])        # the first question of a store that was just started can run out of the time for finding a person
+    before = {k: await world.call("sam", where=where) for k, where in asked.items()}
+    text = before["an outsider past the end of the list", "bavok", True][1]
+    assert text.count("\n- Bavok A") == 20 and "(not a member)" not in text and "The name fits more people" in text, text
+    for _, unseen, _ in CROWDS.values():
+        await put(unread, unseen)
+    for k, where in asked.items():
+        assert await world.call("sam", where=where) == before[k], k
+
+
 async def test_what_an_unread_ticket_calls_an_address_is_not_told_and_finds_nobody(world: World) -> None:
     """Sam reads tickets of Dan Keller. The one ticket he does not read has Dan's address too, under another name: a person outside the organisation, to the tracker."""
     people = [*(assigned(name) for name in (world.email("dan"), "Dan Keller", "Night Heron", "Heron")), {"person": {"role": "assignee", "ids": [world.key("heron")]}}]

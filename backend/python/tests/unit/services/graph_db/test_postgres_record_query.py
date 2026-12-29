@@ -190,3 +190,55 @@ async def test_a_scan_past_its_cap_stops_and_a_scan_of_exactly_the_cap_is_whole(
     assert (len(found.keys), found.capped) == (95, False)
     found, _ = await scan(step=0.0, timeout=None, cap=94)
     assert (len(found.keys), found.capped) == (94, True)
+
+
+class _Slow:
+    """A store in which each statement costs ``step`` seconds of the clock. Its one container holds ``pages`` full pages, and each record of a walk holds one more."""
+
+    def __init__(self, step: float, pages: int = 0) -> None:
+        self.now, self.step, self.pages, self.sent = 100.0, step, pages, []
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        tag = re.search(r"pipeshub:(\S+)", sql)[1].split("record_query_")[-1]
+        self.sent.append(tag)
+        self.now += self.step
+        n = self.sent.count(tag)
+        if tag == "seed_groups":
+            return [{"gid": "team", "id": f"r{n:03d}-{i:04d}"} for i in range(pg.PAGE)] if n <= self.pages else []
+        if tag == "walk":
+            return [{"id": f"level{n}", "parent": f"level{n - 1}", "connector": "app"}]
+        return [{"id": f"in-org-{i}", "sort_ts": 1.0, "more": i == pg.WINDOW_FIRST} for i in range(pg.WINDOW_FIRST + 1)] if tag == "in_org" else []
+
+    async def candidates(self, pushdown: Pushdown, timeout: float | None) -> Any:  # noqa: ANN401
+        provider = pg.RecordQueryMixin.__new__(pg.RecordQueryMixin)
+        provider._q = lambda fn, _transaction, **_unit: fn(self)
+        with clock.use_monotonic(lambda: self.now), bind(OrgContext(ORG, None, "job", "job:t", "t")):
+            return await provider.get_record_query_candidates(ORG, connector_ids=["app"], pushdown=pushdown, scan_cap=100_000, timeout_seconds=timeout)
+
+
+@pytest.mark.asyncio
+async def test_the_pages_of_a_container_stop_when_the_time_is_up_and_the_scan_says_so() -> None:
+    """100 pages may be read of a container, and each statement may run for 5 seconds. What was read of it so far is no start: a record it lacks would be missing without a word."""
+    team = Pushdown(containers=[["team"]])
+    store = _Slow(step=0.0, pages=12)
+    found = await store.candidates(team, 22)
+    assert (store.sent.count("seed_groups"), found.capped) == (13, False) and "in_org" not in store.sent
+    store = _Slow(step=6.0, pages=12)
+    found = await store.candidates(team, 22)      # 22 seconds are given: it stops at 20, and one window is read as whenever the time is up
+    assert store.sent == ["groups", "seed_groups", "seed_groups", "seed_groups", "in_org"] and found.capped
+
+
+@pytest.mark.asyncio
+async def test_a_walk_stops_between_two_levels_when_the_time_is_up_and_says_so() -> None:
+    walk = Pushdown(walk={"ids": ["level0"], "record_types": ["TICKET"], "link_relations": [], "link_direction": "any", "depth": 8})
+    store = _Slow(step=0.0)
+    found = await store.candidates(walk, 22)
+    assert (store.sent.count("walk"), len(found.walk), found.walk_capped) == (pg.walk_levels(walk), pg.walk_levels(walk), False)
+    store = _Slow(step=6.0)
+    found = await store.candidates(walk, 22)
+    assert (store.sent.count("walk"), len(found.walk), found.walk_capped) == (4, 4, True)
+    # The last level is whole, however late it is.
+    walk["walk"]["depth"] = 2
+    store = _Slow(step=8.0)
+    found = await store.candidates(walk, 22)
+    assert (store.sent.count("walk"), found.walk_capped) == (3, False)

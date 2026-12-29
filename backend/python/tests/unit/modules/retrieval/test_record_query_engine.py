@@ -8,6 +8,7 @@ import datetime as dt
 import random
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -765,6 +766,14 @@ async def test_a_parent_the_user_can_open_is_found_behind_any_number_they_cannot
     assert [r["record_id"] for r in result.rows] == [rows[3]["_key"]] and not result.approximate
 
 
+async def test_the_window_in_hand_is_finished_when_the_time_is_over(readable: set[str]) -> None:
+    """As the scan's own first window: its parents take one access check more. Without it a grouping by parent that began late would count nothing at all."""
+    rows = _of_26({"field": "parent"})[:20]
+    readable.update([r["_key"] for r in rows], [f"parent{i}" for i in range(20)])
+    result = await run_record_query(FakeProvider(rows), CONTEXT, q(group_by={"field": "parent"}, top=20, limit=0), deadline_seconds=0.0)
+    assert (result.total, len(result.groups), result.approximate) == (20, 20, False)
+
+
 async def test_only_a_record_with_more_parents_than_a_row_carries_is_read_again(readable: set[str]) -> None:
     rows = _of_26({"field": "parent"})
     rows[3]["parentIds"] = [f"hidden{n}" for n in range(PARENTS_PER_ROW)]
@@ -909,6 +918,30 @@ async def test_an_outsider_id_and_an_id_that_names_no_one_read_the_same(readable
 
     assert await notes_for("ext-1") == await notes_for("never-held")
     assert await notes_for("ext-1")
+
+
+async def test_the_note_speaks_of_the_id_and_not_of_whose_address_it_has(readable: set[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    # A member has the outsider's address too. No record the asker can open says so, and the note must not either.
+    rows = [_row(1, assignee="ext-1")]
+    readable.update(r["_key"] for r in rows)
+    outside = {"id": "ext-1", "name": "Outside", "email": "two@x.io", "orgId": "org", "collection": "person"}
+    member = {"id": "m-1", "name": "Member", "email": "two@x.io", "orgId": "org", "collection": "users"}
+    monkeypatch.setattr(engine, "readable_people", AsyncMock(return_value=([True], True)))
+
+    async def notes_with(nodes: list[dict[str, Any]], **who: Any) -> list[str]:  # noqa: ANN401
+        result = await run_record_query(FakeProvider(rows, nodes=nodes), CONTEXT, q(where=[{"person": {"ids": ["ext-1"], **who}}, {"field": "priority", "in": ["LOW"]}]))
+        assert result.total == 0
+        return result.notes
+
+    assert await notes_with([outside]) == await notes_with([outside, member]) == [policy.PERSON_NOT_MEMBER_ZERO.format(person_id="ext-1")]
+    # Somebody asked for by name was looked up just now: no id came from an earlier answer.
+    assert await notes_with([outside], name="Outside") == []
+
+
+def test_a_row_lists_its_roles_in_one_order_however_the_store_reads_them() -> None:
+    row, author = _row(1, assignee="ama"), {"role": "AUTHORED_BY", "id": "zed", "collection": "users", "name": "Zed"}
+    shown = [list(engine.row_view({**row, "people": people})["people"].items()) for people in ([*row["people"], author], [author, *row["people"]])]
+    assert shown[0] == shown[1] == [("assignee", ["Ama"]), ("author", ["Zed"])]
 
 
 async def test_a_zero_over_a_member_or_me_has_no_person_note(readable: set[str]) -> None:

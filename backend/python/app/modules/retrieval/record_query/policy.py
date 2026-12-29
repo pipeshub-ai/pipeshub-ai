@@ -66,7 +66,10 @@ ROLES_NOT_READ_YET = ("not exact yet: who holds the asked role is still being re
 # A count over a word nobody uses is no fact about the records: said, never counted as 0. What is listed as known is
 # from readable containers and admitted records only, so a word that only hidden records hold reads as one found nowhere.
 NOTHING_COUNTED = "Nothing was counted, so this is not a zero. Ask again with one that is known."
-UNKNOWN_WORD = "I do not know {field} {words}: no record {among}you can open has it. Known {field} values here: {values}."
+UNKNOWN_WORD = "I do not know {field} {words}: no record {among}you can open has it."
+KNOWN_VALUES = " Known {field} values here: {values}."
+# In place of the list when its read failed or stopped before the first value: an empty list would say there are none.
+VALUES_NOT_READ = " The {field} values there are could not be read."
 OF_THE_ASKED = "of the asked source or type that "
 NOT_ALL_READ = ", among the records read in the time there was"
 STATUS_BY_CATEGORY = ('For open, unfinished or finished work of every source ask state_category, not a status: open or not done is '
@@ -93,6 +96,7 @@ SEVERAL_CONTAINERS = ('"{asked}" fits several containers: {names}. Nothing was c
                       "or with several of them.")
 UNKNOWN_PERSON = 'I do not know a person "{asked}"{role} on the records you can open, so nothing was counted.'
 NEAR_NAMES = "Close to that name: {names}."
+MORE_PEOPLE = "These are the first by name. The name fits more people: ask with more of it."
 # The time was over before everybody the name could mean was looked at. Never told as one no one has.
 PERSON_UNDECIDED = ('It could not be decided in time whom "{asked}" means, so nothing was counted. This does not say that there is '
                     "no such person: ask again, or with the email or more of the name.")
@@ -221,10 +225,12 @@ __all__ = [
     "INSIDE_NOT_OFFERED_MSG",
     "INSIDE_ZERO_GUARD",
     "KNOWN_PEOPLE",
+    "KNOWN_VALUES",
     "LINKED_ZERO_GUARD",
     "MAX_GROUP_KEYS",
     "MAX_ZERO_GUARD_ROOTS",
     "MIXED_MEMBERSHIP_MSG",
+    "MORE_PEOPLE",
     "NEAR_NAMES",
     "NOBODY_IN_ROLE",
     "NOTHING_COUNTED",
@@ -263,6 +269,7 @@ __all__ = [
     "UNKNOWN_RECORD_TYPE",
     "UNKNOWN_SOURCE",
     "UNKNOWN_WORD",
+    "VALUES_NOT_READ",
     "WORDS_NOT_CHECKED",
     "WORDS_ONLY_RANKING",
     "WORDS_WITHOUT_MATCH",

@@ -8,6 +8,7 @@ exactly as one found nowhere.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import unicodedata
 from dataclasses import dataclass, field
@@ -127,20 +128,22 @@ class Container:
 
 
 async def readable_containers(
-    state: ChatState, context: EntityAccessContext, *, among: Iterable[str] | None = None,
+    state: ChatState, context: EntityAccessContext, *, deadline: float, among: Iterable[str] | None = None,
 ) -> dict[str, Container]:
     """The containers the asker reaches by themselves, not only through a record in them, and that this run may name; under a
-    selection below app level, those it covers. ``among``: only those of these ids."""
+    selection below app level, those it covers. ``among``: only those of these ids. Raises ``EntityAccessError`` when they
+    could not all be read by ``deadline`` (``clock.monotonic``)."""
     graph, group = state["graph_provider"], CollectionNames.RECORD_GROUPS.value
     ids, rows = sorted(context.record_group_ids if among is None else set(among)), []
     try:
-        for start in range(0, len(ids), _CONTAINERS_PER_READ):
-            rows += await graph.get_nodes_by_field_in(
-                group, "id", ids[start:start + _CONTAINERS_PER_READ], return_fields=_CONTAINER_FIELDS, raise_on_error=True)
-        if among is None and context.app_level_app_ids:
-            # Reaching such an app opens everything it holds; its containers are not among the ids of the grants.
-            rows += await graph.get_nodes_by_field_in(
-                group, "connectorId", sorted(context.app_level_app_ids), return_fields=_CONTAINER_FIELDS, raise_on_error=True)
+        async with asyncio.timeout(max(0.0, deadline - clock.monotonic())):
+            for start in range(0, len(ids), _CONTAINERS_PER_READ):
+                rows += await graph.get_nodes_by_field_in(
+                    group, "id", ids[start:start + _CONTAINERS_PER_READ], return_fields=_CONTAINER_FIELDS, raise_on_error=True)
+            if among is None and context.app_level_app_ids:
+                # Reaching such an app opens everything it holds; its containers are not among the ids of the grants.
+                rows += await graph.get_nodes_by_field_in(
+                    group, "connectorId", sorted(context.app_level_app_ids), return_fields=_CONTAINER_FIELDS, raise_on_error=True)
     except Exception as exc:
         raise EntityAccessError("container lookup failed") from exc
     nameable, limited = nameable_source_ids(state), context.limited_group_ids
@@ -177,7 +180,7 @@ def _containers_named(asked: str, containers: Iterable[Container]) -> tuple[list
 
 
 async def resolve_containers(
-    state: ChatState, context: EntityAccessContext, query: RecordQuery,
+    state: ChatState, context: EntityAccessContext, query: RecordQuery, *, deadline: float,
 ) -> tuple[str | None, dict[str, Container]]:
     """Each container named in ``query`` by its name or key is asked by its id, as an id is. Returns the reply to give instead
     of running when a name is no container the asker can open, or fits several of different names, and the containers known
@@ -186,7 +189,7 @@ async def resolve_containers(
     reached = context.record_group_ids | context.limited_group_ids
     if all(v in reached for c in conditions for v in c.in_ or ()):
         return None, {}
-    known = await readable_containers(state, context)
+    known = await readable_containers(state, context, deadline=deadline)
     sources = {canonical_keyword(v, Case.UPPER) for c in query.where
                if isinstance(c, FieldCondition) and c.field == "source" for v in c.in_ or ()}
     named = [c.connectors for c in _scope_conditions(query) if c.connectors is not None]
@@ -225,14 +228,15 @@ def _listed(names: list[str], *, of: int | None = None) -> str:
 
 
 async def container_lines(
-    state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, known: Mapping[str, Container],
+    state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, known: Mapping[str, Container], *,
+    deadline: float,
 ) -> list[str]:
     """How many matches lie in each container, for a question that names some (the asked ones and, apart, each one inside them
     that holds a match) or asks for a number per container."""
     asked = [c for c in query.where if isinstance(c, FieldCondition) and c.field == "container" and c.in_]
     ids = list(dict.fromkeys(i for c in asked for i in c.in_ or ()))
     counts, at_least = result.by_container, "at least " if result.approximate else ""
-    named = dict(known) if known else await readable_containers(state, context, among={*ids, *counts})
+    named = dict(known) if known else await readable_containers(state, context, deadline=deadline, among={*ids, *counts})
     if asked and not any(i in named for i in ids):
         return []
     others = sorted((i for i in counts if i not in ids and i in named), key=lambda i: (-counts[i], named[i].name.casefold(), i))
@@ -270,14 +274,14 @@ class People:
 
 
 async def resolve_people(
-    state: ChatState, context: EntityAccessContext, query: RecordQuery, *, known: Callable[[RecordQuery], Any],
+    state: ChatState, context: EntityAccessContext, query: RecordQuery, *, known: Callable[[RecordQuery], Any], deadline: float,
 ) -> tuple[str | None, People]:
     """Each person condition given by name gets the ids of the person it names, as ``people_named`` finds them. A name that
     fits several takes them all, up to ``MAX_COUNTED_PEOPLE``: the answer then counts each apart (``person_lines``). Returns a
     reply instead of running for more than those, to choose from, and for a name no one has: also inside any_of or not, where
     running it would count the records of the very person who was meant. ``known`` runs the query that lists who holds a
     role, for that reply. A name whose people share no readable record with the asker reads as one no one has."""
-    graph, people, until = state["graph_provider"], People(), clock.monotonic() + named_op.NAMES_SECONDS
+    graph, people, until = state["graph_provider"], People(), min(deadline, clock.monotonic() + named_op.NAMES_SECONDS)
     email = (state.get("user_email") or "").strip()
     # One name in several conditions is one person: resolved once over the edges of every role asked for it.
     by_name: dict[str, list[PersonCondition]] = {}
@@ -307,7 +311,9 @@ async def resolve_people(
         accounts = _accounts([m.group for m in found if not m.near])
         near = _accounts([m.group for m in found if m.near])
         if len(accounts) > MAX_COUNTED_PEOPLE:
-            return people_op._ambiguous(asked, [m.group for m in found if not m.near], again=_AGAIN, ids_hint=_IDS_HINT), People()
+            groups = [m.group for m in found if not m.near]
+            listed = people_op._ambiguous(asked, groups[:named_op.ENOUGH], again=_AGAIN, ids_hint=_IDS_HINT)
+            return "\n".join([listed, *([policy.MORE_PEOPLE] if len(groups) > named_op.ENOUGH else [])]), People()
         if not accounts:
             return await _unknown_person(state, context, query, asked, roles, near, known), People()
         for cond in conds:
@@ -506,14 +512,15 @@ async def _unknown_values(query: RecordQuery, unknown: Mapping[str, list[str]], 
     except EntityAccessError as exc:  # the list is advice: the reply stands without it
         log_failure(logger, "record_query.known_values_not_read", exc, level=logging.WARNING, include_error_text=False)
         held = None
-    if held is not None and not held.total and not held.approximate:
+    if held is not None and not held.total and not held.approximate and not held.stopped_before_any:
         return None
     among = policy.OF_THE_ASKED if _scope_conditions(query) else ""
     lines = []
     for name, words in unknown.items():
         values = next((groups for h in _HELD_IN.get(name, (name,)) if held and (groups := held.described.get(h))), [])
-        listed = _known(held, values, query, "{} ({})") if held else ""
-        lines.append(policy.UNKNOWN_WORD.format(field=name, words=_quoted(words), among=among, values=listed or "none"))
+        read = held is not None and (values or not held.approximate and not held.stopped_before_any)
+        listed = policy.KNOWN_VALUES.format(field=name, values=_known(held, values, query, "{} ({})") or "none") if read else policy.VALUES_NOT_READ.format(field=name)
+        lines.append(policy.UNKNOWN_WORD.format(field=name, words=_quoted(words), among=among) + listed)
         if name == "status":
             lines.append(policy.STATUS_BY_CATEGORY)
     return "\n".join([*lines, policy.NOTHING_COUNTED])
@@ -550,7 +557,7 @@ async def _unknown_ids(query: RecordQuery, result: RecordQueryResult, ask: Calla
 
 
 async def unknown_records(
-    state: ChatState, context: EntityAccessContext, query: RecordQuery, *, apps: Iterable[str] | None,
+    state: ChatState, context: EntityAccessContext, query: RecordQuery, *, apps: Iterable[str] | None, deadline: float,
 ) -> str | None:
     """The reply for a condition that names a record by an id no record the asker can open has (a ticket key passed as an
     id, for example); None when every one is known."""
@@ -564,7 +571,7 @@ async def unknown_records(
             asked += cond.in_ or ()
     if not asked:
         return None
-    known = await readable_records(state["graph_provider"], context, asked, apps=apps)
+    known = await readable_records(state["graph_provider"], context, asked, apps=apps, timeout_seconds=max(0.0, deadline - clock.monotonic()))
     unknown = [i for i in dict.fromkeys(asked) if i not in known]
     return "\n".join([policy.UNKNOWN_RECORDS.format(words=_quoted(unknown)), policy.NOTHING_COUNTED]) if unknown else None
 

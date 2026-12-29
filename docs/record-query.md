@@ -369,11 +369,13 @@ node reads as an id that names nothing (`engine._unseen_outsiders`).
 
 Who is meant is the answer of the same world without the records the asker cannot
 read. The people a name could mean are asked about the closest first, a hundred
-at a time, until it is decided, however many of them have no record the asker can
+at a time and after the first hundred a few hundred side by side, until it is
+decided, however many of them have no record the asker can
 read in the condition's role (`readable_people`): those are not named, counted or
 hinted at, and how close the name comes is compared among the others alone. A
 record counts here from the moment it is synced, indexed or not, as it does in
-the count. Only time ends the search early (`NAMES_SECONDS`), and the reply then
+the count. Only time ends the search early (`NAMES_SECONDS`), or 10,000 people
+of one address or one name of two letters, and the reply then
 says that it could not be decided, never that there is no such person.
 
 One person: the condition takes all their nodes and the result says who
@@ -381,7 +383,9 @@ they are. Several, up to five (`record_words.MAX_COUNTED_PEOPLE`): the
 condition takes them all, and the result gives each one's number, or, where
 the name stands under `any_of` or `not`, says who was taken. More: the reply
 lists them to pick by email (while the install shows emails) or by the id
-shown with namesakes, and the query does not run. None: see the next section.
+shown with namesakes, and the query does not run. It lists the first twenty by
+name (`people_named.ENOUGH`), speaks of those alone, and says when there are
+more. None: see the next section.
 `find_records_by_person` resolves a name by its own rule (`people.match_people`).
 
 ### The words of a question
@@ -411,9 +415,11 @@ A name, a container and a record id are looked at before the query runs; the
 rest when nothing matched, or when the word stands under a `not`, which would
 leave every record in without a word. The word itself is asked for, so the
 stores narrow the read to it; the list of known ones is advice, read for at
-most `ADVICE_SECONDS`, and without numbers when that was too short. Once the
+most `ADVICE_SECONDS`, and without numbers when that was too short. A list that
+could not be read is said to be that, never told as an empty one. Once the
 time of the question is over nothing more is read: the count stands, and what
-could not be looked at is said. A word is
+could not be looked at is said. What is looked at before the query runs is held
+to the same time. A word is
 known whatever the dates the turn is limited to. What is said to be known
 comes from the containers the asker reaches and from admitted records alone,
 so a word, a name or an id that only records they cannot open hold gives the
@@ -1120,7 +1126,9 @@ over a person id that is not a member's adds "find the person again with
 search_entities": an id from an earlier turn stops matching when the person
 becomes a member or is merged. The line is the same whether the id names a
 person only records name or nothing at all, so it never tells the asker which
-ids exist; a member's id and `me` get no line. N counts
+ids exist; a member's id and `me` get no line, and neither does a person asked
+for by name, whose ids were read for this question. That a member has the address
+of an outsider the id names is not told: the id is no member's either way. N counts
 only admitted records of the apps the request reads (from the depth-1 walk,
 under its cap, else "at least N"), and no line is said when it is 0, so a
 hidden record never changes the answer. Archived records are in N only when
@@ -1592,8 +1600,10 @@ candidates are found is its own:
   records are read instead: slower, with the same answer.
 - **Windows.** The query service ends any statement after 5 seconds, so ids and
   records are read in windows, one statement each, in one snapshot. When the
-  time of the question is up the scan stops between two windows and is `capped`:
-  the count is then "at least", over the records the asker can open.
+  time of the question is up the scan stops between two windows, two pages of a
+  container or two levels of a walk and is `capped`: the count is then "at
+  least", over the records the asker can open. A part of the ids is never taken
+  for the start of a scan, which would leave records out without a word.
 - **Reads by key.** Every record, edge and node is looked up in a form only the
   index of its key can answer (`sql_node`, `sql_edges_at`), because the
   statistics are missing or old exactly during a first sync, and the planner

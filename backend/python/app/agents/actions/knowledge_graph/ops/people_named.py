@@ -40,6 +40,9 @@ ENOUGH = 20
 NEAR_TOLD, _NEAR_SECONDS = 5, 1.0
 _DIRECTORY_PAGE = 1000
 _ASKED_AT_ONCE = 100
+# When the first of those did not decide it, so many batches are asked about side by side: many people of one name of whom the
+# user may be told of few. A store may read them one person after the other, and one question is not to hold all its connections.
+_SIDE_BY_SIDE = 4
 # The accounts one address has are a handful; an address on more than so many for each person asked about is no person's.
 _ACCOUNTS_EACH = 20
 # More than can hold one address, or one name of two letters.
@@ -90,7 +93,8 @@ async def people_named(
 ) -> list[Match]:
     """The people ``asked`` means who are linked by one of ``edge_types`` to a record the user can read: ``me``, an address,
     or a name or a part of one. Those it comes closest to are named, however it comes close; up to ``NEAR_TOLD`` others are
-    ``near``. More than ``ENOUGH`` named ones are not all of them. ``until``: when the search has to be over
+    ``near``. More than ``ENOUGH`` named ones are not all of them, and how many they are depends on where the search stopped:
+    only the first ``ENOUGH`` may be told of, and that there are more. ``until``: when the search has to be over
     (``clock.monotonic``).
 
     Raises:
@@ -121,6 +125,8 @@ async def _candidates(graph: Any, org_id: str, asked: str, until: float) -> list
             members, outsiders = await asyncio.gather(
                 graph.find_users(org_id, asked, limit=_WHOLE_MATCHES, match_email=emails),
                 graph.find_people(org_id, asked, limit=_WHOLE_MATCHES))
+        if max(len(members), len(outsiders)) >= _WHOLE_MATCHES:
+            raise TimeoutError  # there are more, and whoever may be shown can be one of those
         found = [(_WHOLE, n) for n in (*({**u, "collection": _USERS} for u in members), *({**p, "collection": _PEOPLE} for p in outsiders))]
     else:
         found = [(how, n) for n in await _directory(graph, org_id, asked, until)
@@ -135,8 +141,8 @@ async def _directory(graph: Any, org_id: str, asked: str, until: float) -> list[
     of them finds all of them: the longest, or, where that one is everywhere (the company's name stands in every address), one
     that fits a page."""
     words = "".join(c if c.isalnum() else " " for c in asked.lower()).split()  # as the stores compare, not case folded
-    # Of a name of short words alone the whole of it, else half the directory holds it.
-    fragments = sorted({w for w in words if len(w) >= _MIN_WORD}, key=lambda w: (-len(w), w)) or [_as_stored(asked)]
+    # The short words of a name are parts of half the directory: read by only when it has no other.
+    fragments = sorted({w for w in words if len(w) >= _MIN_WORD} or set(words), key=lambda w: (-len(w), w)) or [_as_stored(asked)]
     nodes: list[Node] = []
     async with asyncio.timeout(_left(until)):
         for fragment in fragments:
@@ -197,19 +203,24 @@ async def _shown(
     """Those of ``candidates`` the user may be shown, in their order: all of them, or as many as decide the answer."""
     shown: list[tuple[_Place, list[Node]]] = []
     settled = False
-    for start in range(0, len(candidates), _ASKED_AT_ONCE):
-        following = candidates[start].first
+    batches = [candidates[i:i + _ASKED_AT_ONCE] for i in range(0, len(candidates), _ASKED_AT_ONCE)]
+    done = 0
+    while done < len(batches):
+        following = batches[done][0].first
         if _settled(shown, following, near=NEAR_TOLD):
             break
         if not settled and _settled(shown, following, near=0):
             # Whom the name means is known. Who only comes close is told as a help and does not hold the answer up.
             settled, until = True, min(until, clock.monotonic() + _NEAR_SECONDS)
+        asked = batches[done:done + (_SIDE_BY_SIDE if done else 1)]
         try:
-            shown += await _readable(graph, context, candidates[start:start + _ASKED_AT_ONCE], edge_types, until)
+            for found in await asyncio.gather(*(_readable(graph, context, batch, edge_types, until) for batch in asked)):
+                shown += found
         except TimeoutError:
             if not settled:
                 raise
             break
+        done += len(asked)
         shown.sort(key=lambda one: one[0])
     return shown
 

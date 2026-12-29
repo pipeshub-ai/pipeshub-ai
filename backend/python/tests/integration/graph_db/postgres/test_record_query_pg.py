@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import random
+import re
 from collections import Counter
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
@@ -424,6 +425,33 @@ async def test_a_container_key_the_vetted_page_refuses_is_read_all_the_same(s: S
     await s.nodes("recordGroups", {"id": wide, "connectorId": "app-a"})
     await s.nodes("records", {"id": "r1", "connectorId": "app-a", "recordGroupId": wide}, {"id": "r2", "connectorId": "app-a", "recordGroupId": "other"})
     assert await s.scan(Pushdown(containers=[[wide]])) == ["r1"]
+
+
+async def test_the_pages_of_a_container_and_the_levels_of_a_walk_end_with_the_time_and_say_so(s: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Either takes many statements, of which each may run for 5 seconds. What is read once the time is up is one window, and a cut answer holds no record that is no match."""
+    await s.nodes("recordGroups", {"id": "team", "connectorId": "app-a"})
+    await s.nodes("records", *({"id": f"r{i:02d}", "connectorId": "app-a", "recordGroupId": "team" if i % 2 else "other", "recordType": "TICKET"} for i in range(60)))
+    await s.edges(C.NODE_RELATIONS.value, *(("records", f"r{i:02d}", "records", f"r{i + 1:02d}", {"relationshipType": "PARENT_CHILD"}) for i in range(9)))
+    monkeypatch.setattr(pg, "PAGE", 4)
+    monkeypatch.setattr(pg, "WINDOW_FIRST", 10)
+    now, cost, sent = [0.0], [0.0], []
+    real = uow.Tx.fetch
+
+    async def fetch(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        if (tag := re.search(r"record_query_(seed_groups|walk)", sql)) is not None:
+            sent.append(tag[1])
+            now[0] += cost[0]
+        return await real(self, sql, *args)
+    monkeypatch.setattr(uow.Tx, "fetch", fetch)
+    walk = Pushdown(walk={"ids": ["r00"], "link_relations": [], "depth": 8, "record_types": ["TICKET"], "link_direction": "any"})
+    with clock.use_monotonic(lambda: now[0]):
+        for pushed, whole, statements in ((Pushdown(containers=[["team"]]), {f"r{i:02d}" for i in range(1, 60, 2)}, 8), (walk, {f"r{i:02d}" for i in range(1, 9)}, 9)):
+            for seconds, reads in ((0.0, statements), (7.0, 3)):      # 22 seconds are given, and it stops at 20
+                cost[0] = seconds
+                sent.clear()
+                found = await s.graph.get_record_query_candidates(s.org, connector_ids=["app-a"], pushdown=pushed, scan_cap=1_000, timeout_seconds=22)
+                ids = {k.id for k in found.keys} if pushed is not walk else {e.id for e in found.walk if e.id in whole}
+                assert len(sent) == reads and (found.capped or found.walk_capped) is (seconds > 0) and ids <= whole and (ids == whole) is (seconds == 0), (sent, sorted(ids))
 
 
 async def test_an_uploads_time_is_the_oldest_where_the_deployment_says_so(s: Store, monkeypatch: pytest.MonkeyPatch) -> None:

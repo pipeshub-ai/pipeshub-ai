@@ -1112,7 +1112,7 @@ async def resolve_people(
 async def resolve_people_and_outsiders(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, *, query_id: str = "",
 ) -> tuple[RecordQuery, list[str]]:
-    """The resolved query, and the asked ids that name no member: a person
+    """The resolved query, and the ids it was asked with that are no member's: a person
     only records name, or an id the org does not hold (out of date, or
     never valid). The two are one list so that a note built from it cannot
     tell the asker which ids exist.
@@ -1149,8 +1149,11 @@ async def resolve_people_and_outsiders(
         logger.debug("record query id=%s people: node limit reached asked=%d", query_id, len(asked))
         raise QueryNotRunnable(TOO_MANY_PEOPLE_MSG)
     mates = {i: person.ids for person in people for i in person.ids if i not in unseen}
-    members = {i for person in people if person.member for i in person.ids if i not in unseen}
-    outsiders = [i for i in asked if i != context.user_key and i not in members]
+    # An id names a member when it is one's account. That a member has the address of the outsider it names is told by no
+    # record. Whoever was asked for by name was looked up for this question: none of their ids is out of date.
+    by_id = {i for c in conditions if c.person.name is None for i in named(c.person.ids)}
+    members = {i for person in people for collection, i in person.nodes if collection == CollectionNames.USERS.value}
+    outsiders = [i for i in asked if i in by_id and i != context.user_key and i not in members]
     for cond in conditions:
         ids = named(cond.person.ids)
         cond.person.ids = list(dict.fromkeys([*ids, *(m for i in ids for m in mates.get(i, ()))]))
@@ -1416,7 +1419,7 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
         "outcome": field_value(row, "deal_outcome"), "close_date": stored("close_date"),
         # Bound attribute keys' stored values (an enum's option id); the tool shows keys and options by label.
         "attributes": dict(row.get(attr.VALUES) or {}) or None,
-        "people": {k: sorted(set(v)) for k, v in people.items()} or None,
+        "people": {k: sorted(set(v)) for k, v in sorted(people.items())} or None,
         "organizations": sorted({o.get("name") or o["id"] for o in row.get("organizations") or []}) or None,
         # No URL: a row is cited by record_id, and a link the source hides must never show.
         "record_id": row.get("_key"),

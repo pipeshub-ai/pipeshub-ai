@@ -426,6 +426,11 @@ async def _first(tx: Tx, statement: str, *args: Any) -> Any:  # noqa: ANN401
     return next(iter(await _read(tx, statement, *args)), None)
 
 
+def _over(stop_at: float | None) -> bool:
+    """Whether the time of a scan is up. Asked between two statements of whatever may take many: one that is started is read to its end."""
+    return stop_at is not None and clock.monotonic() >= stop_at
+
+
 def _next_window(size: int, seconds: float) -> int:
     """How many records the window after one of ``size`` that took ``seconds`` reads: at most four times as many, and a tenth at least."""
     return max(1, min(WINDOW_MAX, int(size * min(4.0, max(0.1, WINDOW_SECONDS / max(seconds, 0.001))))))
@@ -455,7 +460,7 @@ class RecordQueryMixin(PgBase):
         async def go(tx: Tx) -> RecordCandidates:
             pushed, walk, walk_capped = pushdown, (), False
             if "walk" in pushed:
-                walk, walk_capped = await self._record_query_walk(tx, org, pushed, cap)
+                walk, walk_capped = await self._record_query_walk(tx, org, pushed, cap, stop_at)
                 if not walk:
                     return RecordCandidates(walk_capped=walk_capped)
                 pushed = with_walked_records(pushed, walk)
@@ -467,7 +472,7 @@ class RecordQueryMixin(PgBase):
     async def _record_query_scan(self, tx: Tx, org: str, pushed: Pushdown, connector_ids: list[str], within: list[dict[str, list[str]]] | None, cap: int,
                                  stop_at: float | None) -> tuple[list[CandidateKey], bool]:
         groups = await self._container_groups(tx, org, pushed)
-        ids = await self._seed_ids(tx, org, pushed, connector_ids, groups)
+        ids = await self._seed_ids(tx, org, pushed, connector_ids, groups, stop_at)
         p = Params([org, None, None, None])
         where = _conditions(pushed, p, connector_ids, within, groups)
         if where is None:
@@ -482,12 +487,11 @@ class RecordQueryMixin(PgBase):
             rows, start = await _read(tx, sql, *p.values), start + size
             found.update((r["id"], int(r["sort_ts"] or 0)) for r in rows if not r["more"])
             after = next((r["id"] for r in reversed(rows) if r["more"]), None) if ids is None else None
-            now = clock.monotonic()
             left = after is not None if ids is None else start < len(ids)
-            capped = left and stop_at is not None and now >= stop_at
+            capped = left and _over(stop_at)
             if not left or capped or len(found) > cap:
                 break
-            size = _next_window(size, now - began)
+            size = _next_window(size, clock.monotonic() - began)
         keys = sorted((CandidateKey(i, ts) for i, ts in found.items()), key=lambda k: (-k.sort_ts, k.id))
         return keys[:cap], capped or len(keys) > cap
 
@@ -501,14 +505,14 @@ class RecordQueryMixin(PgBase):
             clauses.append({*named, *(r["id"] for r in below)})
         return sorted(set.intersection(*clauses))
 
-    async def _seed_ids(self, tx: Tx, org: str, pushed: Pushdown, connector_ids: list[str], groups: list[str] | None) -> list[str] | None:
-        """Ids that hold every candidate, or None when no condition names at most ``SEED_MAX`` of them."""
+    async def _seed_ids(self, tx: Tx, org: str, pushed: Pushdown, connector_ids: list[str], groups: list[str] | None, stop_at: float | None) -> list[str] | None:
+        """Ids that hold every candidate, or None when no condition names at most ``SEED_MAX`` of them, or not in the time there is."""
         if pushed.get("records"):
             return sorted(set.intersection(*(set(ids) for ids in pushed["records"])))
-        ids = await self._condition_ids(tx, org, pushed, record_query_seed(pushed), groups)
-        return ids if ids is not None else await self._copied_ids(tx, org, connector_ids, pushed.get("record_types"))
+        ids = await self._condition_ids(tx, org, pushed, record_query_seed(pushed), groups, stop_at)
+        return ids if ids is not None or _over(stop_at) else await self._copied_ids(tx, org, connector_ids, pushed.get("record_types"))
 
-    async def _condition_ids(self, tx: Tx, org: str, pushed: Pushdown, seed: Seed, groups: list[str] | None) -> list[str] | None:
+    async def _condition_ids(self, tx: Tx, org: str, pushed: Pushdown, seed: Seed, groups: list[str] | None, stop_at: float | None) -> list[str] | None:
         most = SEED_MAX + 1
         rows: Iterable[Any] | None = None
         if seed.key == "entities":
@@ -528,14 +532,16 @@ class RecordQueryMixin(PgBase):
         elif seed.key == "links":
             rows = await _read(tx, _LINK_SEED, org, list(seed.entry["ids"]), most)
         elif seed.key == "containers":
-            return await self._group_ids(tx, groups or [])
+            return await self._group_ids(tx, groups or [], stop_at)
         if rows is None:
             return None
         if seed.with_pending and len(rows) < most:
             rows = [*rows, *await _read(tx, _UNDECIDED_SEED, org, most)]
         return sorted({r["id"] for r in rows}) if len(rows) <= SEED_MAX else None
 
-    async def _group_ids(self, tx: Tx, groups: list[str]) -> list[str] | None:
+    async def _group_ids(self, tx: Tx, groups: list[str], stop_at: float | None) -> list[str] | None:
+        """The records of the containers, page by page; None when there are more than ``SEED_MAX`` or than time allows. A part of them is no start: a record it lacks would be
+        missing from the answer without a word, where the scan of the organisation's records says how far it came."""
         if any(not 0 < len(g) <= KEY_MAX for g in groups):
             return None
         found: set[str] = set()
@@ -549,6 +555,8 @@ class RecordQueryMixin(PgBase):
             if len(found) > SEED_MAX:
                 return None
             after = {g: ids[-1] for g, ids in pages.items() if len(ids) == PAGE}      # in the function's order, which is the database's and not Python's
+            if after and _over(stop_at):
+                return None
         return sorted(found)
 
     async def _copied_ids(self, tx: Tx, org: str, connector_ids: list[str], record_types: Sequence[str] | None) -> list[str] | None:
@@ -566,8 +574,8 @@ class RecordQueryMixin(PgBase):
         return sorted({r["id"] for r in (*rows, *waiting)}) if len(rows) < most else None
 
     # ---- the walk ---------------------------------------------------------------------------------------------------------------------------------------
-    async def _record_query_walk(self, tx: Tx, org: str, pushed: Pushdown, cap: int) -> tuple[tuple[WalkEdge, ...], bool]:
-        """The walk, level by level from the roots, as edges: at most ``cap`` records and ``WALK_EDGES_PER_NODE`` edges a record, and whether a bound stopped it."""
+    async def _record_query_walk(self, tx: Tx, org: str, pushed: Pushdown, cap: int, stop_at: float | None) -> tuple[tuple[WalkEdge, ...], bool]:
+        """The walk, level by level from the roots, as edges: at most ``cap`` records and ``WALK_EDGES_PER_NODE`` edges a record, and whether a bound or the time stopped it."""
         spec = pushed["walk"]
         if not spec["link_relations"] and not spec.get("root_children", True):
             return (), False
@@ -577,6 +585,7 @@ class RecordQueryMixin(PgBase):
         edges: list[WalkEdge] = []
         seen, frontier, capped = set(roots), sorted(set(roots)), False
         for level in range(walk_levels(pushed)):
+            capped = capped or level > 0 and bool(frontier) and _over(stop_at)
             if not frontier or capped:
                 break
             sql, args = _walk_level(spec, frontier, budget - len(edges) + 1, first=level == 0)

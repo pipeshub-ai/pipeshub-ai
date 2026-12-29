@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.agents.actions.knowledge_graph.ops import people_named
 from app.agents.actions.knowledge_graph.ops import record_query as op
 from app.modules.retrieval.record_fields import ROLE_EDGES
 from tests.unit.agents.actions.knowledge_graph import test_find_records_words as words
@@ -112,6 +113,50 @@ async def test_a_question_is_answered_as_if_the_unseen_record_were_not_there(
         assert (ok, text) == await answer(readable, asked), asked
         counted += "Total:" in text
     assert counted > 10
+
+
+def _crowd(rng: random.Random, tag: str, count: int, told: dict[str, tuple[str, str]]) -> dict[str, tuple[str, str]]:
+    """``count`` people whose names resemble each other: members and others, some without a name, some with the address of one of ``told``. Accounts of one address are one
+    member, so a member has only addresses of people outside the organisation."""
+    members = {address for i, (_, address) in told.items() if i.startswith("u-")}
+    outside = [address for _, address in told.values() if address not in members]
+    out = {}
+    for n in range(count):
+        kind = rng.choice("up")
+        name = f"{rng.choice(('Bavok', 'Bavo', 'Bo', 'Ann'))} {rng.choice(('Lee', 'Le', 'Leeson', 'Li', 'Bo', ''))}".strip() if rng.random() < 0.92 else ""
+        addresses = [address for _, address in told.values()] if kind == "p" else outside
+        address = rng.choice(addresses) if addresses and rng.random() < 0.2 else f"{rng.choice(('bavok', 'ann.lee', 'x'))}{tag}{n}@x.io"
+        out[f"{kind}-{rng.choice('amz')}{tag}{n:03}"] = (name, address)
+    return out
+
+
+@pytest.mark.parametrize("seed", range(60))
+async def test_a_name_means_the_same_people_whoever_else_has_one_like_it(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch, seed: int,  # noqa: F811
+) -> None:
+    """More and more people are added whom only the unseen ticket names. Who is found, listed or only comes close, in which order and with which words, stays the same."""
+    rng = random.Random(seed)
+    monkeypatch.setattr(people_named, "_ASKED_AT_ONCE", rng.choice((1, 3, 10, 100)))      # where one batch of them ends is nothing an answer may show
+    told = _crowd(rng, "r", rng.choice((0, 1, 4, 9, 24, 70)), {})
+    told |= _crowd(rng, "s", rng.choice((0, 3)), told)
+    unseen = _crowd(rng, "h", rng.choice((2, 40, 130, 400)), told)
+
+    def on(ticket: dict[str, Any], people: dict[str, tuple[str, str]]) -> None:
+        ticket["people"] = [{"role": "ASSIGNED_TO", "id": i, "collection": words.OUTSIDERS if i.startswith("p-") else "users", "name": name, "email": address}
+                            for i, (name, address) in people.items()]
+
+    for i, somebody in told.items():
+        monkeypatch.setitem(words.PEOPLE, i, somebody)
+    on(tracker.rows[4], told)
+    names = ("Bavok Lee", "bavok", "Lee", "Bo", "li bo", "Ann Le", "Leeson Bavok", "ann.lee", *(address for _, address in list(told.values())[:2]))
+    people = [*(words.assignee(name) for name in names), *({"person": {"role": "assignee", "ids": [i]}} for i in list(told)[:3])]
+    asked = [[person, *more] for person in people for more in ([], [words.field("priority", "LOW")])]      # nothing they hold is of low priority
+    before = [await words.tell(tracker, *question) for question in asked]
+    on(next(r for r in tracker.rows if r["_key"] == words.HIDDEN), unseen)
+    for i, somebody in unseen.items():
+        monkeypatch.setitem(words.PEOPLE, i, somebody)
+    for question, was in zip(asked, before, strict=True):
+        assert await words.tell(tracker, *question) == was, question
 
 
 async def test_that_ticket_is_in_the_answers_of_who_can_open_it(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
