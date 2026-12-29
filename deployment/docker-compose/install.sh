@@ -4770,7 +4770,7 @@ keep_edited_files() {
 # Pulls what a new version runs before anything is changed. An image that is already here counts when the registry does
 # not answer; any that is neither stops the run, all named at once. args: tag compose-args...
 pull_before_change() {
-  local tag="$1" images built image absent="" sandbox profiles; shift
+  local tag="$1" images image absent="" sandbox profiles; shift
   sandbox="$(_unquote "$(_saved_env_val SANDBOX_DOCKER_IMAGE)")"
   [[ "$sandbox" != pipeshubai/pipeshub-sandbox:* ]] || sandbox="pipeshubai/pipeshub-sandbox:${tag}"
   profiles="${COMPOSE_PROFILES:-$(_unquote "$(_saved_env_val COMPOSE_PROFILES)")}"
@@ -4785,17 +4785,16 @@ pull_before_change() {
     || die "Docker Compose cannot read this configuration (its message is above). Nothing was changed."
   info "Pulling the images of ${tag} before anything is changed..."
   new_compose pull --ignore-pull-failures || true
-  images="$(new_compose config --images)" \
-    || die "Docker Compose cannot read the new version's configuration (output above). Nothing was changed."
-  # Services with pull_policy: build are made on this host, not pulled.
-  built="$(new_compose config 2>/dev/null | awk '
+  # A service made on this host (pull_policy: build) or scaled to 0 needs no image from a registry.
+  images="$(new_compose config | awk '
     /^[^ ]/ { in_services = ($0 == "services:") }
-    in_services && /^  [^ ]/ { if (build) print image; build = 0; image = "" }
-    in_services && /^    image: / { image = $2 }
-    in_services && /^    pull_policy: build$/ { build = 1 }
-    END { if (build) print image }')"
+    in_services && /^  [^ ]/ { if (image != "" && !skip) print image; skip = 0; image = "" }
+    in_services && /^    image: / { image = $2; gsub(/"/, "", image) }
+    in_services && /^    [^ ]/ { in_deploy = ($0 == "    deploy:") }
+    in_services && (/^    (pull_policy: build|scale: 0)$/ || (in_deploy && /^      replicas: 0$/)) { skip = 1 }
+    END { if (image != "" && !skip) print image }')" \
+    || die "Docker Compose cannot read the new version's configuration (output above). Nothing was changed."
   for image in $(printf '%s\n' $images | sort -u); do
-    if grep -qxF "$image" <<<"$built"; then continue; fi
     docker image inspect "$image" >/dev/null 2>&1 || absent="${absent} ${image}"
   done
   [[ -z "$absent" ]] \
@@ -5860,13 +5859,21 @@ refuse_unapplied_stores_request() {
 # Reads which services to cover (stack_has_parsing) from the run's files without the CA override, which would name its own
 # stale entries, then adds the override back while it exists.
 apply_ca_settings() {
-  local i
-  local -a kept=()
+  local i entry
+  local -a kept=() entries=()
   for ((i = 0; i < ${#COMPOSE_FILES[@]}; i++)); do
     if [[ "${COMPOSE_FILES[i]}" == -f && "${COMPOSE_FILES[i + 1]:-}" -ef "$CA_COMPOSE_FILE" ]]; then i=$((i + 1)); continue; fi
     kept+=("${COMPOSE_FILES[i]}")
   done
   COMPOSE_FILES=("${kept[@]}")
+  if $FLAG_REMOVE_CA_CERTS && [[ -f "$CA_COMPOSE_FILE" && -n "${SAVED_COMPOSE_FILE:-}" ]]; then
+    IFS="${SAVED_COMPOSE_PATH_SEPARATOR:-:}" read -r -a entries <<< "$SAVED_COMPOSE_FILE"
+    for entry in ${entries[@]+"${entries[@]}"}; do
+      # Deleting it would leave .env naming a missing file, which the next engine step and every bare `docker compose` stop on.
+      [[ ! "$entry" -ef "$CA_COMPOSE_FILE" ]] \
+        || die "COMPOSE_FILE in ${ENV_FILE} names ${entry}, the file --remove-ca-certs deletes. Nothing was changed. Take it out of COMPOSE_FILE, then run ./install.sh --remove-ca-certs again."
+    done
+  fi
   if [[ ${#CLI_CA_CERTS[@]} -gt 0 ]]; then
     mkdir -p "$CA_DIR"
     chmod 755 "$CA_DIR"
@@ -6375,9 +6382,10 @@ if ! ${SKIP_WIZARD:-false}; then
 
   # What an override fixes is shown as it is and not asked: the app runs it whatever .env says.
   _graph_fixed=""
-  if pg_only_override; then _graph_fixed="postgres (docker-compose.postgres-only.yml)"
-  elif pg_graph_override; then _graph_fixed="postgres (docker-compose.postgres-graph.yml)"
-  elif [[ -n "$_custom_graph" ]]; then _graph_fixed="${_custom_graph} (PIPESHUB_COMPOSE_OVERRIDES)"; fi
+  # A file that sets the graph wins over the file names: a later one can put back what an earlier one moved.
+  if [[ -n "$_custom_graph" ]]; then _graph_fixed="${_custom_graph} (PIPESHUB_COMPOSE_OVERRIDES)"
+  elif pg_only_override; then _graph_fixed="postgres (docker-compose.postgres-only.yml)"
+  elif pg_graph_override; then _graph_fixed="postgres (docker-compose.postgres-graph.yml)"; fi
 
   if pg_only_override; then
     GRAPH_DB="$DEFAULT_GRAPH"; BROKER="$DEFAULT_BROKER"; KV_STORE="$DEFAULT_KV"
