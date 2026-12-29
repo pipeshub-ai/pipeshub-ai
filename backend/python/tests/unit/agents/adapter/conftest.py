@@ -58,6 +58,18 @@ def _explicit_sandbox_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SANDBOX_ALLOW_LOCAL", "true")
 
 
+@pytest.fixture(autouse=True)
+def _deep_research_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`make_context` hands the factory a MagicMock config service, from which the Labs ENABLE_DEEP_RESEARCH flag
+    cannot be read: it would answer its safe value, off, and every deep-mode wiring test would run as react. Pin it
+    on, its release default; the flag-off path is tested on the router (`deep_allowed=False`)."""
+
+    async def _on(_config_service: object = None) -> bool:
+        return True
+
+    monkeypatch.setattr("app.agents.agent_loop.factory.is_deep_research_enabled", _on)
+
+
 def make_context(**overrides: Any) -> AgentContext:
     defaults: dict[str, Any] = {
         "org_id": "org-1",
