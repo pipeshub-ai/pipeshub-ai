@@ -436,6 +436,7 @@ from app.utils.pdf_stream_conversion import (
 )
 from app.utils.render_budget import FETCH_MAX_CHARS
 from app.utils.request_context import current_request_id
+from app.utils.request_deadline import PersonWaiting, person_waits
 from app.utils.retry import retry_async
 from app.utils.spool import SpoolFull, SpoolHandle
 from app.utils.store_deadline import limit_statements_from_here
@@ -9864,6 +9865,10 @@ async def get_connector_instance_filters(
 
 # Saved values one filter options call may look up (``ids``).
 MAX_FILTER_LABEL_IDS = 100
+# How long a filter list waits for a source that does not answer, before it says so. Only for these types,
+# whose calls retry for minutes and read it (``person_waits``).
+FILTER_OPTIONS_WAIT_SECONDS = 15.0
+_FILTER_OPTIONS_WAIT_TYPES = frozenset({"github", "github teams", "gitlab", "gitlab personal"})
 
 
 @router.get("/api/v1/connectors/{connector_id}/filters/{filter_key}/options", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
@@ -9994,19 +9999,24 @@ async def get_filter_field_options(
         # Get or initialize connector from container
         # get connector from container, if not found, initialize it
         connector = _get_connector_from_container(container, connector_id)
+        waiting = (
+            PersonWaiting(FILTER_OPTIONS_WAIT_SECONDS) if connector_type.casefold() in _FILTER_OPTIONS_WAIT_TYPES
+            else contextlib.nullcontext()
+        )
         if not connector:
             # Connector not in container, try to initialize it
-            connector = await _ensure_connector_initialized(
-                container=container,
-                connector_id=connector_id,
-                connector_type=connector_type,
-                connector_registry=connector_registry,
-                graph_provider=graph_provider,
-                user_id=user_context["user_id"],
-                org_id=user_context["org_id"],
-                is_admin=user_context["is_admin"],
-                logger=logger
-            )
+            with waiting:
+                connector = await _ensure_connector_initialized(
+                    container=container,
+                    connector_id=connector_id,
+                    connector_type=connector_type,
+                    connector_registry=connector_registry,
+                    graph_provider=graph_provider,
+                    user_id=user_context["user_id"],
+                    org_id=user_context["org_id"],
+                    is_admin=user_context["is_admin"],
+                    logger=logger
+                )
 
             # If still None, it means Gmail/Drive which don't support filter options via this endpoint
             if not connector:
@@ -10038,13 +10048,14 @@ async def get_filter_field_options(
             if wanted:
                 response = await _filter_option_labels(connector, filter_key, wanted, limit)
             else:
-                response = await connector.get_filter_options(
-                    filter_key=filter_key,
-                    page=page,
-                    limit=limit,
-                    search=search,
-                    cursor=cursor,
-                )
+                with waiting:
+                    response = await connector.get_filter_options(
+                        filter_key=filter_key,
+                        page=page,
+                        limit=limit,
+                        search=search,
+                        cursor=cursor,
+                    )
         except HTTPException:
             raise
         except Exception as e:
@@ -10422,7 +10433,14 @@ async def _ensure_connector_initialized(
     if hasattr(container, "connectors_map") and connector_id in container.connectors_map:
         return container.connectors_map.get(connector_id)
 
-    async with connector_init_lock(connector_id):
+    lock = connector_init_lock(connector_id)
+    try:
+        # Another caller may be starting it, with nobody waiting there. Giving up here leaves that start alone.
+        async with asyncio.timeout(person_waits()):
+            await lock.acquire()
+    except TimeoutError as e:
+        raise connection_failure(e) from e
+    try:
         return await _build_and_store_connector(
             container=container,
             connector_id=connector_id,
@@ -10435,6 +10453,8 @@ async def _ensure_connector_initialized(
             logger=logger,
             for_file_read=for_file_read,
         )
+    finally:
+        lock.release()
 
 
 def _changed_while_loading() -> HTTPException:

@@ -21228,6 +21228,26 @@ class JiraDataSource:
         """Alias for GET /rest/api/2/myself — matches Cloud naming (get_current_user)."""
         return await self.get_myself_v2(expand=expand, headers=headers)
 
+    async def get_user_v2(
+        self,
+        key: str,
+        expand: str | None = None,
+        headers: dict[str, Any] | None = None,
+    ) -> HTTPResponse:
+        """GET /rest/api/2/user?key= (Data Center / Server): one user as a UserBean; not only for administrators
+        (https://dac-static.atlassian.com/server/jira/platform/jira_software_dc_11003_swagger.v3.json)."""
+        if self._client is None:
+            raise ValueError('HTTP client is not initialized')
+        req = HTTPRequest(
+            method='GET',
+            url=self.base_url + '/rest/api/2/user',
+            headers=_as_str_dict(dict(headers or {})),
+            path={},
+            query=_as_str_dict({'key': key, **({'expand': expand} if expand is not None else {})}),
+            body=None,
+        )
+        return await self._client.execute(req)
+
     async def get_create_meta_issue_types_v2(
         self,
         projectIdOrKey: str,

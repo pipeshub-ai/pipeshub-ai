@@ -985,6 +985,7 @@
       "queued": "Ve frontě",
       "waitingForParsingCapacity": "Čeká se na kapacitu zpracování. Indexování pokračuje automaticky.",
       "stoppedByAdmin": "Indexování tohoto souboru zastavil správce. Znovu ho spustíte přeindexováním; u souboru z repozitáře kódu je třeba přeindexovat celý repozitář.",
+      "tooLargeForModel": "Tento soubor lze vyhledat, ale je příliš velký na to, aby k němu model AI doplnil další údaje, například témata a kategorie. Správce může v části Pracovní prostor → Modely AI snížit délku kontextu modelu a pak soubor přeindexovat (u souboru z repozitáře kódu celý repozitář). Pomůže také rozdělit soubor na menší.",
       "manualIndexing": "Ruční indexování",
       "empty": "Prázdné",
       "paused": "Pozastaveno",

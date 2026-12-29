@@ -24,6 +24,7 @@ from app.models.blocks import BlocksContainer, SemanticMetadata
 from app.modules.transformers.document_extraction import (
     DEFAULT_CONTEXT_LENGTH,
     ExtractionContentFilteredError,
+    ExtractionTooLargeError,
     _classifies_as_code,
     classify_request_blocks,
 )
@@ -160,6 +161,8 @@ class ExtractionClient(BaseServiceClient):
                 raise _unavailable_error(error_msg, body, response)
             if body.get("error_code") == ExtractionContentFilteredError.code:
                 raise ExtractionContentFilteredError
+            if body.get("error_code") == ExtractionTooLargeError.code:
+                raise ExtractionTooLargeError
             if body.get("error_code") == BUDGET_REFUSED_CODE:
                 raise ExtractionBudgetRefusedError(message=error_msg)
             if body.get("error_code") == MODEL_ACCESS_DENIED_CODE:

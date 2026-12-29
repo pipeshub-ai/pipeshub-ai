@@ -1083,7 +1083,7 @@ class TestReconciliationEmbedIsPlanned:
         now = [1000.0]
         monkeypatch.setattr(loop, "time", lambda: now[0])
         store, _ = _reconciling_store()
-        member = object()
+        member = _text_block("b-code", "def f(): ...", 1)
         store._build_record_summary_document = lambda *_a: Document(page_content="record summary", metadata={})
 
         async def queued(docs: Any, *_args: Any, **_kwargs: Any) -> None:
