@@ -2004,6 +2004,34 @@ async def test_the_holders_are_asked_when_drive_refuses_the_sharing_to_who_may_s
         assert CAROL not in _people(ws, "f") and DAVE in _people(ws, "f") and not _owed(ws)
 
 
+@pytest.mark.parametrize("place", ["a My Drive", "a shared drive"])
+async def test_a_refusal_takes_a_grant_only_once_somebody_opens_the_item(drives: Workspace, place: str) -> None:
+    """Refused to everybody, the item may be there all the same: its grants stay, and it stays listed."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    where = {"parent": "private", "owner": BOB}
+    if place == "a shared drive":
+        ws.world.drives["sd-1"]["members"][ALICE] = "organizer"
+        where = {"parent": "sd-1", "drive_id": "sd-1"}
+    ws.world.add_item("f", "f.txt", **where, perms=[reader(CAROL), reader(DAVE)])
+    await ws.sync()
+    before = _people(ws, "f")
+    assert {CAROL, DAVE} <= before
+    ws.world._mutate("f", lambda: ws.world._bump("f"))
+    _refuse_sharing(ws)
+    ws.http.fail("GET", "/drive/v3/files/f", 403, "insufficientFilePermissions")
+    for _ in range(2):
+        await ws.sync()
+        assert _people(ws, "f") == before and len(_owed(ws)) == 1
+
+    ws.http.clear_faults()
+    _refuse_sharing(ws)
+    ws.http.fail("GET", "/drive/v3/files/f", 403, "insufficientFilePermissions", when=lambda r: r.identity == CAROL)
+    await ws.sync()
+    assert _people(ws, "f") == before - {CAROL} and not _owed(ws)
+
+
 @pytest.mark.parametrize("can_share", [False, None])
 async def test_who_may_not_share_an_item_has_nobody_asked(drives: Workspace, monkeypatch: pytest.MonkeyPatch, can_share: bool | None) -> None:
     ws = drives  # noqa: F811

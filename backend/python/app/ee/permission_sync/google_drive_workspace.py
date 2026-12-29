@@ -1843,8 +1843,9 @@ class GoogleDriveWorkspacePermissionsMixin:
         With ``only`` the groups asked about are that user's, and when that user still opens the item (perhaps through a
         share of their own) up to AUDIENCE_PROBES of the group's other members are asked too; otherwise up to
         AUDIENCE_PROBES members of each group, picked at random. With ``named`` (as `get_roles_on_record` answers) only
-        those people and groups are asked about. A person whom Google refuses the item loses their own grant like one
-        who gets the 404. For a group, a refusal or other error on a member's check decides nothing: a group whose asked
+        those people and groups are asked about, and a refusal takes a person's grant only once somebody asked opens the
+        item (as in `_ask_holders_again`): it does not say the item is gone. Until then it raises, so the check stays
+        listed. Without ``named`` a person whom Google refuses the item loses their own grant like one who gets the 404. For a group, a refusal or other error on a member's check decides nothing: a group whose asked
         members all failed to answer is undecided. Every holder and group is tried; then the first failure, or an
         undecided group, raises, so the item, change or parked item is read again rather than taken as kept. A group the
         directory will not list keeps its grant.
@@ -1858,6 +1859,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             record.id, CollectionNames.RECORDS.value, raise_on_error=True
         )
         failure: Exception | None = None  # the first; every other holder and group is still tried
+        refused: list[str] = []
+        opens = False
         for holder in holders:
             email = (holder.email or "").lower()
             if (
@@ -1870,7 +1873,12 @@ class GoogleDriveWorkspacePermissionsMixin:
             ):
                 continue
             try:
-                if not await self._user_can_open(record, by_email[email], sources, trashed_opens=True):
+                state = await self._file_state_for(record, by_email[email], sources)
+                if state in ("open", "trashed"):
+                    opens = True
+                elif state == "refused" and named is not None:
+                    refused.append(holder.email)
+                else:
                     self.logger.debug(f"Removing a grant on {record.record_name}: its holder can no longer open it")
                     await self.data_entities_processor.delete_permission_from_record(
                         record_id=record.id, user_email=holder.email, connector_id=record.connector_id
@@ -1936,6 +1944,15 @@ class GoogleDriveWorkspacePermissionsMixin:
                     failure = failure or e
             elif found and all(f is None for f in found):
                 undecided = True  # nobody asked answered: retried, never taken as kept
+        if refused and not (opens or any(answers.values())):
+            raise failure or _RemovalUndecided(f"Drive refuses {record.record_name} to everybody asked about it")
+        for email in refused:
+            try:
+                await self.data_entities_processor.delete_permission_from_record(record.id, email, record.connector_id)
+            except ReindexSuperseded:
+                raise
+            except Exception as e:
+                failure = failure or e
         if failure is not None:
             raise failure
         if undecided:
