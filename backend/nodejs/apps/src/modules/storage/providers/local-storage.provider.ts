@@ -747,8 +747,9 @@ class LocalStorageAdapter implements StorageServiceInterface {
     limits: UploadWriteLimits,
   ): Promise<UploadWriteOutcome> {
     let staged: string | undefined;
+    const expired = new Error('Upload link expired');
     const expiry = setTimeout(
-      () => source.destroy(new Error('Upload link expired')),
+      () => source.destroy(expired),
       Math.max(0, limits.notAfter - Date.now()),
     );
     try {
@@ -782,7 +783,8 @@ class LocalStorageAdapter implements StorageServiceInterface {
       await fs.rename(staged, target);
       return 'stored';
     } catch (error) {
-      if (Date.now() >= limits.notAfter) return 'expired';
+      // The timer can fire up to a millisecond before Date.now() reaches its time.
+      if (error === expired || Date.now() >= limits.notAfter) return 'expired';
       if (error instanceof StorageError) throw error;
       throw new StorageUploadError(
         'Failed to write an upload to local storage',
