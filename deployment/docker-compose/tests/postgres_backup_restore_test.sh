@@ -76,6 +76,21 @@ writable() {
   echo "FAIL $major: the server does not accept writes (status and restart count '${st:-no container}', ${restarts:-?} restarts before); its log:"
   $DOCKER logs --tail 30 "$c" 2>&1; fail=1; return 1
 }
+# Until pg-backup's own `pgbackrest check` has passed since $1 (a start of pg-backup), at most 2 minutes. The drill's check must not run
+# beside it: each check makes a restore point, switches the WAL segment and waits 60 s for the segment it closed. When the other check
+# switches in between, there is nothing left to close, and it waits for the next, empty segment, which archive_timeout closes too late.
+backup_checked() {
+  for _ in $(seq 1 120); do
+    [ "$($DOCKER logs --since "$1" "$proj-pg-backup-1" 2>&1 | grep -c 'check command end: completed successfully')" -gt 0 ] && return 0
+    sleep 1
+  done
+  return 1
+}
+# Printed after a failed check: PostgreSQL's own archiver counts and the end of both containers' logs.
+archive_state() {
+  echo "info $major: pg_stat_archiver:"; sql -x -c 'select now(), pg_current_wal_lsn(), * from pg_stat_archiver' 2>&1 || true
+  for c in postgres pg-backup; do echo "info $major: the end of the log of $c:"; $DOCKER logs --tail 40 "$proj-$c-1" 2>&1 || true; done
+}
 sql() { $DOCKER exec -i "$proj-postgres-1" psql -X -v ON_ERROR_STOP=1 -U postgres -d pipeshub -tAq "$@"; }
 copy_sql() { $DOCKER exec -i "$1" psql -X -v ON_ERROR_STOP=1 -h /tmp -U postgres -d pipeshub -tAq -c "$2"; }
 # one line per schema that holds tables: schema, tables, rows, checksum of every row of every table in it
@@ -226,9 +241,14 @@ for major in ${DRILL_MAJORS:-17 18}; do
     check "$major: role setup logs no failure during recovery" "$n" 0
     [ "$n" = 0 ] || grep -B3 'read-only transaction\|role setup failed' "$work/pg-inplace.log" | sed "s/^/info $major: postgres log: /"
   fi
+  started="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
   dc up -d --no-build pg-backup > /dev/null 2>&1
-  check "$major: archiving and backups go on after an in-place restore" \
-    "$(bk pgbackrest check > "$work/check.log" 2>&1 && bk pgbackrest backup --type=incr >> "$work/check.log" 2>&1 && echo ok || tail -5 "$work/check.log")" ok
+  t0=$(now); checked="$(backup_checked "$started" && echo yes || echo no)"
+  echo "info $major: waited $(secs "$t0" "$(now)")s for pg-backup's own archive check"
+  check "$major: pg-backup's own archive check passes after an in-place restore" "$checked" yes
+  went_on="$(bk pgbackrest check > "$work/check.log" 2>&1 && bk pgbackrest backup --type=incr >> "$work/check.log" 2>&1 && echo ok || tail -5 "$work/check.log")"
+  check "$major: archiving and backups go on after an in-place restore" "$went_on" ok
+  [ "$checked $went_on" = "yes ok" ] || archive_state
 
   for _ in $(seq 1 75); do [ "$($DOCKER inspect -f '{{.State.Health.Status}}' "$proj-pg-backup-1")" = healthy ] && break; sleep 2; done
   check "$major: pg-backup is healthy after its restart, with no new backup" "$($DOCKER inspect -f '{{.State.Health.Status}}' "$proj-pg-backup-1")" healthy
@@ -339,9 +359,14 @@ for major in ${DRILL_MAJORS:-17 18}; do
       echo "info $major: restore after losing the machine, server accepting writes: $(secs "$t0" "$(now)")s"
       check "$major: after losing the machine: rows and checksums per schema equal those at the regular backup's restore point" \
         "$(sql -c "$checksums")" "$at_loss"
+      started="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
       dc up -d --no-build pg-backup > /dev/null 2>&1
-      check "$major: and archiving and backups go on" \
-        "$(bk pgbackrest check > "$work/check.log" 2>&1 && echo ok || tail -5 "$work/check.log")" ok
+      t0=$(now); checked="$(backup_checked "$started" && echo yes || echo no)"
+      echo "info $major: waited $(secs "$t0" "$(now)")s for pg-backup's own archive check"
+      check "$major: and pg-backup's own archive check passes" "$checked" yes
+      went_on="$(bk pgbackrest check > "$work/check.log" 2>&1 && echo ok || tail -5 "$work/check.log")"
+      check "$major: and archiving and backups go on" "$went_on" ok
+      [ "$checked $went_on" = "yes ok" ] || archive_state
     fi
   else
     echo "FAIL $major: restore after losing the machine:"; tail -20 "$work/loss.log"; fail=1
