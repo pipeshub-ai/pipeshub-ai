@@ -59,6 +59,27 @@ describe('PersonalInstructionsSection', () => {
     expect(input().value).toBe('Answer briefly.');
   });
 
+  it('a read answering late does not replace what was typed (only the latest read counts)', async () => {
+    let lateAnswer: (value: { personalInstructions: string }) => void = () => {};
+    api.getUser
+      .mockImplementationOnce(() => new Promise((resolve) => { lateAnswer = resolve; }))
+      .mockResolvedValueOnce({ personalInstructions: 'Saved text' });
+    // React's development mode runs the effect twice in one component: the second read is the one that counts.
+    render(
+      <React.StrictMode>
+        <Theme>
+          <PersonalInstructionsSection userId="u1" />
+        </Theme>
+      </React.StrictMode>,
+    );
+    await waitFor(() => expect(input().value).toBe('Saved text'));
+    fireEvent.change(input(), { target: { value: 'Typed after loading' } });
+    lateAnswer({ personalInstructions: 'Old answer' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(input().value).toBe('Typed after loading');
+    expect(save().disabled).toBe(false);
+  });
+
   it('keeps the typed text and says why when the save fails', async () => {
     api.getUser.mockResolvedValue({});
     api.updatePersonalInstructions.mockRejectedValue(new Error('down'));

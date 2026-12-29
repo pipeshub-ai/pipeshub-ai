@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Text, TextArea } from '@radix-ui/themes';
 import { ProfileApi } from '../api';
@@ -16,21 +16,29 @@ export function PersonalInstructionsSection({ userId }: { userId: string | null 
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<'idle' | 'saved' | 'failed' | 'loadFailed'>('idle');
 
+  // Only the latest read counts: an earlier one answering late must not replace what the person has typed since.
+  const reads = useRef(0);
   const read = useCallback(async () => {
     if (!userId) return;
+    const mine = ++reads.current;
     setStatus('idle');
     try {
       const user = await ProfileApi.getUser(userId);
+      if (mine !== reads.current) return;
       const value = user.personalInstructions ?? '';
       setSaved(value);
       setText(value);
     } catch {
-      setStatus('loadFailed');
+      if (mine === reads.current) setStatus('loadFailed');
     }
   }, [userId]);
 
   useEffect(() => {
     void read();
+    // A read still on its way when this effect is undone (React runs effects twice in development) is dropped.
+    return () => {
+      reads.current += 1;
+    };
   }, [read]);
 
   const save = async () => {
