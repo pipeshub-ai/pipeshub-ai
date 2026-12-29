@@ -1280,7 +1280,7 @@ class TestAMemoryDropFollowsTheKeysNotTheNames:
         config = _make_config_service()
         await config.set_config(MANIFEST_ENTRY_PREFIX + "entities", dict(self.ENTITIES))
         await config.set_config(MANIFEST_ENTRY_PREFIX + key, value)
-        vdb = _make_vdb(exists=True, dimension=1024)
+        vdb = _make_vdb(exists=True, dimension=1024, name=key)
         refused = False
         try:
             await _make_registry(vector_db_service=vdb, config_service=config).drop_memory_collections()
