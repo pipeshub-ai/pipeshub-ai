@@ -9,6 +9,7 @@ and the run records which list it used.
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import time
 from dataclasses import dataclass
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
 OK, ERROR, USAGE, RED = 0, 1, 2, 3
 PAGE = {NODE: 1000, EDGE: 5000}
 REFUSED_KEPT = 50          # refused rows kept in the job state, with their digests and reasons; the count is exact
-REASON_KEPT = 300          # characters of a reason: the job state has a size limit
+REASON_KEPT = 300          # characters of a reason, as JSON escapes them in the job state, which has a size limit
 KEYS_SHOWN = 20            # rows a preflight problem names
 REASONS_SHOWN = 100        # different reasons preflight counts apart
 ACCESS_NODES = 250         # per sampled user: as many records it can open on the source, and as many drawn at random
@@ -61,6 +62,13 @@ class Stores:
 
 def accept_digest(accept: Accept) -> str:
     return canonical_sha256([list(row) for row in sorted(accept)])
+
+
+def _short(why: str) -> str:
+    why = why[:REASON_KEPT]
+    while len(json.dumps(why)) - 2 > REASON_KEPT:
+        why = why[:-1]
+    return why
 
 
 def _as_entries(entries: list[tuple[str, str, str]]) -> list[dict[str, str]]:
@@ -182,7 +190,7 @@ class GraphStage:
                     async with lock:      # the one writer of the job's progress, after the page committed
                         st["after"], st["done"], st["rows"] = page.after, page.after is None, st["rows"] + len(page.rows)
                         progress["refused_count"] += len(refused)
-                        progress["refused"] = (progress["refused"] + [[i, f"{digest(by_ident[i]):064x}", why[:REASON_KEPT]]
+                        progress["refused"] = (progress["refused"] + [[i, f"{digest(by_ident[i]):064x}", _short(why)]
                                                                     for i, why in refused if i in by_ident])[:REFUSED_KEPT]
                         await jobs.save(progress)
                         pages[0] += bool(page.rows)
