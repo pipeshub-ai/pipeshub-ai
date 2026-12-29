@@ -915,6 +915,7 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "lastRepublishedAt",
     "republishCount",
     "firstQueuedAt",
+    "rebuildClaimToken",
     "failedAt",
     "indexingAttempts",
     "pageCount",

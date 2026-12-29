@@ -80,6 +80,7 @@ PINNED = {
     23: "876d5d04fc9de6cd32872b66ea9f91d0b1cc4ce4e3aea88f427034f078e8b857",  # 22 + linkKeysDigest, linkRefsDigest, linksJoinPending (links between records of different connectors)
     24: "edddba1fe138fe81cae83495ed14ef0a84cf8d3a3c9a81ef22a216bc83a38151",  # + contentState
     25: "d63eef6d1bd5401a14626fd75b9763eb2b45aad163fdd38a78518e5bbf91cce7",  # + CUSTOM SOURCE connectorName
+    26: "07218bcee9231afec2e8d0a3150fbe4734eac0f004f9f097c90ae1828b0b9013",  # + rebuildClaimToken
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {

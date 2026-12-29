@@ -17,6 +17,9 @@ key such as ``label``, a bare epoch), ``sync_window_start`` applies the start it
 that read kept (null, or the ``{start, end}`` it parsed) and the same operator, which is what the old read made of it and the strict read accepts; the stored row
 is kept verbatim in ``legacyIgnoredFilters``. Only a row the lenient read skipped is moved out.
 
+The manual-indexing toggle is the one row the lenient read treats differently from v1.3.0: saved without a ``type`` or ``operator`` it now applies, so it stays
+active with both filled in (moving it out would switch manual indexing off and queue every record).
+
 A pin or an Include row (``CODE_ENTRY_ROWS``, which only the two GitHub connectors have) is never touched: an Include row that reads as absent reads as removed
 entries and widens the repository. Box and SharePoint Online have no such rows, so a row of theirs that happens to carry one of those keys is handled like any other.
 """
@@ -29,6 +32,7 @@ from typing import Any
 from app.connectors.core.registry.filters import (
     FilterCollection,
     FilterSettingsUnavailableError,
+    IndexingFilterKey,
     SyncFilterKey,
 )
 
@@ -68,8 +72,14 @@ def crashed_the_old_read(key: str, row: object) -> bool:
 
 
 def _as_the_old_read_kept_it(key: str, row: object) -> dict[str, Any] | None:
-    """For a date row the lenient read keeps as a filter: the row holding what that read kept (same operator, value null or the parsed range); None otherwise."""
-    if not isinstance(row, dict) or str(row.get("type") or "").lower() != "datetime":
+    """For a date row or the manual-indexing toggle that the lenient read keeps as a filter: the row holding what that read kept (same operator, and for a date
+    the value null or the parsed range); None otherwise."""
+    if not isinstance(row, dict):
+        return None
+    if key == IndexingFilterKey.ENABLE_MANUAL_SYNC.value:
+        toggle = FilterCollection.from_dict({key: row}, _SILENT).get(key)
+        return None if toggle is None else {**row, "operator": toggle.operator_value, "type": toggle.type.value, "value": toggle.value}
+    if str(row.get("type") or "").lower() != "datetime":
         return None
     kept = FilterCollection.from_dict({key: row}, _SILENT).get(key)
     if kept is None:

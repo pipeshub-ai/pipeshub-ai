@@ -188,6 +188,7 @@ from app.modules.indexing.parse_now_marker import PARSE_NOW_STATUS
 from app.modules.indexing.record_diagnostics import (
     FIRST_QUEUED_AT,
     INDEXING_ATTEMPTS,
+    REBUILD_CLAIM,
     WriteKind,
 )
 from app.modules.indexing.record_diagnostics import reference as run_reference
@@ -227,6 +228,7 @@ from app.services.graph_db.push_claim import (
     PushSet,
 )
 from app.services.messaging.config import Topic
+from app.services.messaging.interface.producer import SEND_UNCONFIRMED
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.record_titles import (
     DELETE as TITLE_DELETE,
@@ -3206,6 +3208,8 @@ class DataSourceEntitiesProcessor:
             patch = run_reference(stored_run, WriteKind.QUEUE, now)
             record.first_queued_at = patch.get(FIRST_QUEUED_AT)
             record.indexing_attempts = patch.get(INDEXING_ATTEMPTS)
+            held = getattr(stored, "_stored_run", None)
+            record.clear_rebuild_claim = bool(held and held.get(REBUILD_CLAIM))
 
     @classmethod
     def _content_changed(cls, new_record: Record, old_record: Record) -> bool:
@@ -6763,6 +6767,7 @@ class DataSourceEntitiesProcessor:
         stages: list[str] | None = None,
         stage_revisions: Mapping[str, str | None] | None = None,
         automatic: bool = False,
+        unconfirmed: set[str] | None = None,
     ) -> list[str]:
         """
         Publish reindex events for existing records without DB operations.
@@ -6780,6 +6785,8 @@ class DataSourceEntitiesProcessor:
                 indexing reads the event is left to that revision's own stages.
             automatic: Nobody asked for these runs: a record whose automatic indexing is
                 turned off before its event is read is left off.
+            unconfirmed: When given, filled with the ids whose event may or may not
+                have reached the broker; they are not among the returned ids.
 
         Returns:
             The ids whose reindex event reached the broker.
@@ -6847,6 +6854,8 @@ class DataSourceEntitiesProcessor:
             # QUEUED; marking a failed publish would strand the record, since nothing
             # consumes QUEUED.
             published_ids = [r.id for r, ok in zip(to_publish, acked) if ok]
+            if unconfirmed is not None:
+                unconfirmed.update(r.id for r, ok in zip(to_publish, acked) if ok is SEND_UNCONFIRMED)
             if not stages:
                 # A stage re-run leaves the record searchable; only its stages are queued.
                 await self._mark_queued_after_publish(published_ids)

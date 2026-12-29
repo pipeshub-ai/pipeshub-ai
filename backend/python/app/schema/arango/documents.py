@@ -541,6 +541,8 @@ record_schema = {
             # when the record first went in line for the current run, when its
             # last run failed, how many attempts it has had, and the PDF page count.
             "firstQueuedAt": {"type": ["number", "null"]},
+            # Internal: a vector-store reindex's claim on the record's QUEUED mark.
+            "rebuildClaimToken": {"type": ["string", "null"]},
             "failedAt": {"type": ["number", "null"]},
             "indexingAttempts": {"type": ["integer", "null"], "minimum": 0},
             "pageCount": {"type": ["integer", "null"], "minimum": 1},
@@ -745,7 +747,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 25
+RECORD_SCHEMA_GENERATION = 26
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
