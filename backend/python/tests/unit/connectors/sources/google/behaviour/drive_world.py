@@ -554,7 +554,7 @@ class DriveWorld:
         state = self.files[file_id]
         if req.query.get("alt") == "media":
             return self._media(state.content, req)
-        names = [f.strip() for f in req.query["fields"].split(",")] if req.query.get("fields") else None
+        names = _mask(f"file({req.query['fields']})", "file") if req.query.get("fields") else None
         return _project(self._for_viewer(state, email), names)
 
     def _files_export(self, req: ApiRequest) -> object:
