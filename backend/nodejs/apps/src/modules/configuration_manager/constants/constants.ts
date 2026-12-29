@@ -209,6 +209,14 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
       'Not available yet when PipesHub stores its data in PostgreSQL.',
   },
   {
+    key: 'ENABLE_CODING_SESSIONS',
+    label: 'Enable Coding Sessions',
+    description:
+      "Let people upload their own Claude Code sessions with the PipesHub plugin and find them in search and chat. Each person's sessions go to a collection only they can open. Disable to reject new uploads; sessions already uploaded are kept.",
+    defaultEnabled: false,
+    beta: true,
+  },
+  {
     key: 'ENABLE_PROMPT_LIBRARY',
     label: 'Enable Prompt Library',
     description:

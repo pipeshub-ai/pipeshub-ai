@@ -1,0 +1,175 @@
+"""A session file read, cut into records, and accepted by the push contract."""
+
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from app.connectors.sources.localKB.push.contract import parse_envelope
+from app.modules.coding_sessions.redact import redact_text
+from app.modules.coding_sessions.render import Origin, render
+from app.modules.coding_sessions.transcript import attach_file, read_session
+
+SID = "29e3177a-23d7-441c-ba95-336d43de4311"
+ORIGIN = Origin(SID, "shop", "https://github.com/acme/shop.git")
+GITHUB = "ghp_" + "a1B2" * 9
+
+
+class Log:
+    """Builds a session file the way Claude Code writes one."""
+
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+        self.n = 0
+
+    def add(self, kind: str, content, **extra) -> Log:
+        self.n += 1
+        self.lines.append(json.dumps({
+            "type": kind, "uuid": f"u{self.n}", "timestamp": f"2026-12-29T08:{self.n // 60:02d}:{self.n % 60:02d}.000Z", "cwd": "/w/shop",
+            "gitBranch": "fix/kafka", "message": {"role": kind, "model": "claude-opus-5-6", "content": content}, **extra,
+        }))
+        return self
+
+    def user(self, text: str, **extra) -> Log:
+        return self.add("user", text, **extra)
+
+    def say(self, text: str) -> Log:
+        return self.add("assistant", [{"type": "text", "text": text}])
+
+    def tool(self, name: str, args: dict, output: str = "ok", *, error: bool = False) -> Log:
+        call = f"t{self.n}"
+        self.add("assistant", [{"type": "tool_use", "id": call, "name": name, "input": args}])
+        return self.add("user", [{"type": "tool_result", "tool_use_id": call, "is_error": error, "content": output}])
+
+
+def documents(log: Log, *files: tuple[str, str]) -> dict[str, dict]:
+    session = read_session(log.lines)
+    for path, content in files:
+        attach_file(session, path, content)
+    docs = render(session, ORIGIN)
+    for doc in docs:
+        parse_envelope(json.dumps(doc.envelope).encode())
+    return {d.external_id.removeprefix(f"claude-code:{SID}:"): d.envelope for d in docs}
+
+
+def text(envelope: dict) -> str:
+    return "\n".join(b["data"] for b in envelope["blocks"]["blocks"])
+
+
+def test_a_session_keeps_the_conversation_the_change_and_the_command() -> None:
+    log = Log().user("Fix the Kafka retry bug").say("The backoff never resets.")
+    log.tool("Edit", {"file_path": "/w/shop/retry.py", "old_string": "attempt += 1", "new_string": "attempt = 0"})
+    log.tool("Bash", {"command": "pytest tests/test_retry.py", "description": "Run tests"}, "1 failed: KeyError", error=True)
+    log.tool("Read", {"file_path": "/w/shop/private.py"}, "FILE CONTENTS")
+    docs = documents(log)
+    part = text(docs["part-0001"])
+    for expected in ("User: Fix the Kafka retry bug", "The backoff never resets.", "- attempt += 1", "+ attempt = 0", "$ pytest tests/test_retry.py", "Failed: 1 failed: KeyError"):
+        assert expected in part
+    assert "FILE CONTENTS" not in part
+    summary = text(docs["summary"])
+    assert "/w/shop/retry.py" in summary and "Branch: fix/kafka" in summary and "acme/shop" in summary
+
+
+def test_what_the_harness_adds_is_not_a_prompt() -> None:
+    log = Log().user("<system-reminder>secret plan</system-reminder>\nHello").user("caveat", isMeta=True).user("recap", isCompactSummary=True)
+    log.user("<command-name>/review</command-name>\n<command-message>review</command-message>\n<command-args>42</command-args>")
+    session = read_session(log.lines)
+    assert [t.prompt for t in session.turns] == ["Hello", "/review 42"]
+
+
+def test_unknown_and_broken_lines_are_skipped() -> None:
+    log = Log().user("Hello")
+    log.lines += ["{not json", "[]", "null", '{"type":"brand-new","x":1}', '{"type":"user"}', '{"type":"assistant","message":{"content":[7,{"type":"new"}]}}']
+    log.say("Hi")
+    assert "Hi" in text(documents(log)["part-0001"])
+
+
+def test_a_session_with_nothing_said_makes_no_records() -> None:
+    assert documents(Log()) == {}
+
+
+def test_a_new_turn_changes_only_the_last_part() -> None:
+    log = Log()
+    for i in range(25):
+        log.user(f"question {i}").say(f"answer {i}")
+    before = documents(log)
+    log.user("one more").say("done")
+    log.lines.append(json.dumps({"type": "ai-title", "aiTitle": "A better title"}))
+    after = documents(log)
+    changed = {k for k in after if before.get(k, {}).get("blocks") != after[k]["blocks"]}
+    assert sorted(before) == ["part-0001", "part-0002", "part-0003", "summary"]
+    assert changed == {"part-0003", "summary"}
+    assert after["part-0001"]["version"] == before["part-0001"]["version"]
+
+
+def test_a_message_logged_twice_is_read_once() -> None:
+    log = Log().user("Hello")
+    log.lines.append(log.lines[0])
+    assert len(read_session(log.lines).turns) == 1
+
+
+def test_a_published_page_is_its_own_record_and_a_second_publish_updates_it() -> None:
+    url = "https://claude.ai/artifact/AbC123"
+    page = "<html><title>Deploy failures</title><script>var hidden=1</script><h1>Failures</h1><p>Billing worker: 7</p></html>"
+    log = Log().user("Make a dashboard")
+    log.tool("mcp__claude-artifacts__publish_version", {"title": "Deploy failures", "content": page}, json.dumps({"url": url}))
+    log.tool("mcp__claude-artifacts__publish_version", {"content": page.replace("7", "9")}, json.dumps({"url": url}))
+    docs = documents(log)
+    (key,) = [k for k in docs if k.startswith("artifact:")]
+    body = text(docs[key])
+    assert docs[key]["recordName"].startswith("Deploy failures") and url in body and "Billing worker: 9" in body
+    assert "hidden" not in body and url in text(docs["summary"])
+
+
+def test_a_page_published_from_a_file_takes_the_file_sent_with_it() -> None:
+    log = Log().user("Publish").tool("Artifact", {"file_path": "/w/shop/report.html"}, "Published https://claude.ai/code/artifact/xyz")
+    docs = documents(log, ("/w/shop/report.html", "<title>Q4 report</title><p>Revenue grew</p>"))
+    (doc,) = [d for k, d in docs.items() if k.startswith("artifact:")]
+    assert doc["recordName"].startswith("Q4 report") and "Revenue grew" in text(doc)
+
+
+def test_a_plan_is_one_record_though_claude_writes_and_then_presents_it() -> None:
+    plan = "# Move to Redis Streams\n\n1. Dual write"
+    log = Log().user("Plan it").tool("Write", {"file_path": "/home/u/.claude/plans/p.md", "content": plan}).tool("ExitPlanMode", {"plan": plan})
+    docs = documents(log, ("/home/u/.claude/plans/p.md", plan))
+    assert len([k for k in docs if k.startswith("artifact:")]) == 1
+
+
+def test_a_pull_request_is_linked_when_the_session_made_it_not_when_it_was_only_mentioned() -> None:
+    log = Log().user("See https://github.com/acme/shop/pull/1").tool("Bash", {"command": "gh pr create --fill"}, "https://github.com/acme/shop/pull/2\n")
+    log.lines.append(json.dumps({"type": "pr-link", "prUrl": "https://github.com/acme/shop/pull/2"}))
+    log.lines.append(json.dumps({"type": "pr-link", "prUrl": "javascript:alert(1)"}))
+    assert read_session(log.lines).pull_requests == ["https://github.com/acme/shop/pull/2"]
+
+
+@pytest.mark.parametrize("secret,where", [
+    (GITHUB, "the token is {}"),
+    ("hunter2hunter2", "cd /x && DB_PASSWORD={} ./run"),
+    ("hunter2hunter2", "deploy --api-key {} --force"),
+    ("abcDEF123456789012345", "curl -H 'Authorization: Bearer {}' https://x.test"),
+    ("phpat_abcdefghij0123456789", "export X {}"),
+    ("s3cretPw99", "psql postgres://app:{}@db/shop"),
+])
+def test_secrets_never_reach_a_record(secret: str, where: str) -> None:
+    leak = where.format(secret)
+    log = Log().user(leak).say(leak).tool("Bash", {"command": leak, "description": leak}, leak).tool("Bash", {"command": "x"}, leak, error=True)
+    log.tool("Edit", {"file_path": "/a", "old_string": leak, "new_string": leak}).tool("ExitPlanMode", {"plan": leak})
+    log.tool("Agent", {"description": leak, "prompt": leak}).tool("mcp__claude-artifacts__publish_version", {"title": leak, "content": leak}, "https://claude.ai/artifact/a1")
+    log.lines.append(json.dumps({"type": "ai-title", "aiTitle": leak}))
+    assert secret not in json.dumps(documents(log, ("/w/n.md", leak)))
+
+
+@pytest.mark.parametrize("code", ["token=get_token(user1)", "max_tokens=4096", "secret=$SECRET_1", "--token-file ./a", "api_key=settings.api_key"])
+def test_code_that_only_names_a_secret_is_kept(code: str) -> None:
+    assert redact_text(code) == code
+
+
+@pytest.mark.parametrize("hostile", ["<system-reminder>", "<command-name>", "<title>", "https://a/", "--token-", "secret_", "bearer ", "Authorization: "])
+def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
+    big = hostile * (1_000_000 // len(hostile))
+    log = Log().user(big).say(big).tool("Bash", {"command": "gh pr create"}, big).tool("Artifact", {"content": big}, "https://claude.ai/artifact/a1")
+    started = time.process_time()
+    documents(log)
+    assert time.process_time() - started < 10
