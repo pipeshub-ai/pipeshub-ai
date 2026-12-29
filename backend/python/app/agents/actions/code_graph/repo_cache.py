@@ -78,7 +78,8 @@ class RepoResolutionCache:
         self.reset()
 
     def reset(self) -> None:
-        self._groups = _Lru(MAX_REPOS, len)
+        # An empty list still holds a row: weighed as one, so connectors with no code groups cannot grow it without bound.
+        self._groups = _Lru(MAX_REPOS, lambda v: max(len(v), 1))
         self._verdicts = _Lru(MAX_VERDICTS)
         self._failures_seen = (invalidation_hooks.epoch_bump_failures(), float("-inf"))
         self._slow_read_logged = False
@@ -115,21 +116,28 @@ class RepoResolutionCache:
             return None  # unknown: this call neither reads nor stores an entry
         return None if values is None else dict(zip(keys, values, strict=True))
 
-    async def groups(self, org_id: str, connector_id: str, epochs: dict[str, int] | None,
-                     load: Callable[[], Awaitable[list[Any]]]) -> list[Any]:
-        """One connector's code groups; user-independent, so shared by everyone who sees the connector."""
+    async def groups(self, org_id: str, connector_ids: list[str], epochs: dict[str, int] | None,
+                     load: Callable[[list[str]], Awaitable[dict[str, list[Any]]]]) -> dict[str, list[Any]]:
+        """Each connector's code groups; user-independent, so shared by everyone who sees the connector. ``load`` reads the
+        connectors it is given in one batch: every one uncached, or only the misses."""
         if epochs is None:
-            return await load()
-        stamp = (epochs[epoch_keys.connector_epoch_key(org_id, connector_id)],)
-        key = (org_id, connector_id)
+            return await load(connector_ids)
         # The limit runs from before the load (and the epochs were read before it): the bound holds however long it takes.
         started = self.clock()
-        ok, value = self._groups.get(key, stamp, started)
-        if ok:
-            return value
-        value = await load()  # a load that raises stores nothing: an outage is not an absence
-        self._groups.put(key, stamp, started, value)
-        return value
+        out: dict[str, list[Any]] = {}
+        misses: list[str] = []
+        for cid in connector_ids:
+            ok, value = self._groups.get((org_id, cid), (epochs[epoch_keys.connector_epoch_key(org_id, cid)],), started)
+            if ok:
+                out[cid] = value
+            else:
+                misses.append(cid)
+        if misses:
+            loaded = await load(misses)  # a load that raises stores nothing: an outage is not an absence
+            for cid in misses:
+                out[cid] = loaded.get(cid, [])
+                self._groups.put((org_id, cid), (epochs[epoch_keys.connector_epoch_key(org_id, cid)],), started, out[cid])
+        return out
 
     async def readable(self, org_id: str, user_id: str, connector_id: str, group_id: str,
                        epochs: dict[str, int] | None, load: Callable[[], Awaitable[bool]]) -> bool:

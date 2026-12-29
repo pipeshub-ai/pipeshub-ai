@@ -119,23 +119,27 @@ async def _readable(
 
 
 async def _connector_groups(
-    graph_provider: "IGraphDBProvider", org_id: str, connector_id: str,
-) -> list[tuple[str, str, str | None]]:
-    """(group id, name, synced commit) of one connector's code groups; user-independent."""
+    graph_provider: "IGraphDBProvider", org_id: str, connector_ids: list[str],
+) -> dict[str, list[tuple[str, str, str | None]]]:
+    """(group id, name, synced commit) of each connector's code groups, read in one batch; user-independent."""
+    wanted = set(connector_ids)
     groups = [
         g for g in (
             _unwrap(row) for row in await graph_provider.get_nodes_by_field_in(
                 collection=CollectionNames.RECORD_GROUPS.value, field_name="connectorId",
-                field_values=[connector_id],
+                field_values=sorted(wanted),
                 return_fields=["_key", "orgId", "connectorId", "externalGroupId", LAST_SYNCED_COMMIT],
                 raise_on_error=True,
             ) or []
         )
-        if g.get("orgId") == org_id and g.get("_key") and g.get("connectorId") == connector_id
+        if g.get("orgId") == org_id and g.get("_key") and g.get("connectorId") in wanted
         and str(g.get("externalGroupId") or "").endswith(CODE_GROUP_SUFFIX)
     ]
     names = await repo_names(graph_provider, org_id, (g["_key"] for g in groups)) if groups else {}
-    return [(g["_key"], names.get(g["_key"]) or g["_key"], g.get(LAST_SYNCED_COMMIT) or None) for g in groups]
+    out: dict[str, list[tuple[str, str, str | None]]] = {cid: [] for cid in connector_ids}
+    for g in groups:
+        out[g["connectorId"]].append((g["_key"], names.get(g["_key"]) or g["_key"], g.get(LAST_SYNCED_COMMIT) or None))
+    return out
 
 
 async def _candidates_and_epochs(
@@ -144,12 +148,11 @@ async def _candidates_and_epochs(
     connectors = await _code_connectors(graph_provider, org_id, user_id)
     if not connectors:
         return [], None
-    epochs = await CACHE.epochs(org_id, user_id, sorted(connectors))
-    out: list[CodeRepo] = []
-    for cid in sorted(connectors):
-        rows = await CACHE.groups(org_id, cid, epochs, lambda cid=cid: _connector_groups(graph_provider, org_id, cid))
-        out += [CodeRepo(name=n, connector_id=cid, connector_name=connectors[cid], group_id=g, synced_commit=c)
-                for g, n, c in rows]
+    ids = sorted(connectors)
+    epochs = await CACHE.epochs(org_id, user_id, ids)
+    by_connector = await CACHE.groups(org_id, ids, epochs, lambda wanted: _connector_groups(graph_provider, org_id, wanted))
+    out = [CodeRepo(name=n, connector_id=cid, connector_name=connectors[cid], group_id=g, synced_commit=c)
+           for cid in ids for g, n, c in by_connector.get(cid, ())]
     return out, epochs
 
 

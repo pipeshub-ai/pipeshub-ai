@@ -410,3 +410,71 @@ def test_app_disable_moves_the_disabled_connectors_epoch() -> None:
     calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "notify_connector_permissions_changed"]
     assert calls
     assert all([getattr(a, "id", None) for a in c.args] == ["connector_id", "org_id"] for c in calls)
+
+
+class _GroupReads(AnyUser):
+    """AnyUser that records the connector ids of each record-group read."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.group_reads: list[list[str]] = []
+
+    async def get_nodes_by_field_in(self, *a, **k):  # noqa: ANN202
+        if k.get("field_name") == "connectorId":
+            self.group_reads.append(list(k["field_values"]))
+        return await super().get_nodes_by_field_in(*a, **k)
+
+
+@pytest.mark.parametrize("cached", [True, False])
+async def test_every_connectors_groups_are_read_in_one_query(env, monkeypatch, cached) -> None:
+    """With the cache off the listing reads every connector's groups at once, as before; with it on, only the misses."""
+    if not cached:
+        monkeypatch.setattr(repo_cache, "TTL_S", 0)
+    graph = _GroupReads(mirror=True)
+    names = {r.group_id for r in await list_code_repos(graph, ORG, USER)}
+    assert graph.group_reads == [sorted([CONN, MIRROR])]
+    assert {"m-shop-code", "g-shop-code"} <= names
+    graph.group_reads.clear()
+    await env[0].bump([connector_epoch_key(ORG, MIRROR)])
+    await list_code_repos(graph, ORG, USER)
+    assert graph.group_reads == ([[MIRROR]] if cached else [sorted([CONN, MIRROR])])
+
+
+def test_an_empty_group_list_counts_toward_the_cap(monkeypatch) -> None:
+    """Connectors with no code groups hold a row each: they are counted, so they cannot grow the cache without bound."""
+    monkeypatch.setattr(repo_cache, "MAX_REPOS", 3)
+    repo_cache.CACHE.reset()
+    groups = repo_cache.CACHE._groups
+    for n in range(10):
+        groups.put((ORG, f"c{n}"), (1,), 0.0, [])
+    assert len(groups.rows) == 3 and groups.held == 3
+
+
+async def test_an_epoch_that_rolls_back_is_never_trusted_past_the_ttl(env) -> None:
+    """A store that loses a move (failover to a lagging replica) reads the old value again: the reader cannot tell, so
+    the 30 s limit from the entry's own start is what bounds it."""
+    epochs, clock = env
+    graph = AnyUser()
+    assert await _names(graph) == ["acme/admin"]
+    key = connector_epoch_key(ORG, CONN)
+    before = epochs.v.get(key, 0)
+    graph.deny_records.add("rec-admin")
+    await epochs.bump([key])
+    epochs.v[key] = before  # the move is lost before any call read it (a call that did would have replaced the entry)
+    clock.t += repo_cache.TTL_S - 1
+    assert await _names(graph) == ["acme/admin"]  # the old entry's stamp matches again, inside its limit
+    clock.t += 1
+    assert await _names(graph) == []
+
+
+async def test_the_default_sample_raises_on_a_failed_read_not_an_empty_one() -> None:
+    """Neo4j and ArangoDB use the interface's sampler: a failed read must raise, or the cache keeps it as "unreadable"."""
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+    class Down:
+        async def get_records_by_record_group(self, *, raise_on_error=False, **_k):  # noqa: ANN202
+            if raise_on_error:
+                raise ConnectionError("graph down")
+            return []
+    with pytest.raises(ConnectionError):
+        await IGraphDBProvider.sample_record_ids_in_group(Down(), "g1", CONN, ORG, "CODE_FILE", 5)
