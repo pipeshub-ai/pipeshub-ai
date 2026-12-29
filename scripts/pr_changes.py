@@ -113,10 +113,16 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "contracts/dashboards/**",
         # Cases the Node and Python tests both run.
         "contracts/custom-source/**",
+        # telemetry-is-a-plugin.test.ts runs the plug-in generator; the enterprise tests run with the others.
+        "backend/nodejs/apps/scripts/**",
+        "backend/nodejs/apps/plugins.dependencies.json",
+        "backend/nodejs/apps/ee/**",
         ".github/workflows/unit-test.yml",
     ),
     "python_unit": PYTHON_APP
     + (
+        # tests/unit/plugins builds the app without a plug-in with write_plugins_manifest.py.
+        f"{PYTHON}/scripts/**",
         # test_contract_vectors.py reads a dashboard definition's schemas and vectors.
         "contracts/dashboards/**",
         # A frontend file a Python unit test checks against the API

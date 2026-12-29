@@ -12,8 +12,10 @@ on:
       - 'backend/nodejs/apps/tsconfig*.json'
       - 'backend/nodejs/apps/.mocharc.yaml'
       - 'backend/nodejs/apps/.c8rc.json'
-      # The route inventory check and the file it keeps current.
-      - 'backend/nodejs/apps/scripts/route-inventory/**'
+      # The route inventory check, with the file it keeps current, and the plug-in generator a Node test runs.
+      - 'backend/nodejs/apps/scripts/**'
+      - 'backend/nodejs/apps/plugins.dependencies.json'
+      - 'backend/nodejs/apps/ee/**'
       - 'integration-tests/helper/node_routes.json'
       # The Node epoch tests (doc-store-epochs.test.ts) read the migration files; two more read the surface snapshot.
       - 'backend/db/versions/**'
@@ -25,6 +27,8 @@ on:
       - 'backend/python/harness_engines/**'
       - 'scripts/engines/**'
       - 'backend/python/tests/**'
+      # tests/unit/plugins runs write_plugins_manifest.py.
+      - 'backend/python/scripts/**'
       - 'backend/python/pyproject.toml'
       - 'backend/python/requirements/**'
       - 'backend/python/pytest.ini'
