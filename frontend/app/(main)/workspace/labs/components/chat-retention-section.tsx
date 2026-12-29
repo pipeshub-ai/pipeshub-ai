@@ -110,7 +110,7 @@ export function ChatRetentionSection({ retention, editable = true, onSaved }: Ch
             </Box>
             <Switch
               checked={enabled}
-              disabled={!editable}
+              disabled={!editable || saving}
               onCheckedChange={turnOn}
               aria-label={t('workspace.labs.chatRetention.enabledLabel')}
               data-testid="chat-retention-enabled"
@@ -138,7 +138,7 @@ export function ChatRetentionSection({ retention, editable = true, onSaved }: Ch
                   value={daysText}
                   onChange={(e) => setDaysText(e.target.value)}
                   inputMode="numeric"
-                  readOnly={!editable}
+                  readOnly={!editable || saving}
                   aria-label={t('workspace.labs.chatRetention.daysLabel')}
                   aria-invalid={daysInvalid}
                   data-testid="chat-retention-days"
@@ -157,7 +157,7 @@ export function ChatRetentionSection({ retention, editable = true, onSaved }: Ch
                 </Box>
                 <Switch
                   checked={dryRun}
-                  disabled={!editable}
+                  disabled={!editable || saving}
                   onCheckedChange={setDryRun}
                   aria-label={t('workspace.labs.chatRetention.dryRunLabel')}
                   data-testid="chat-retention-dry-run"

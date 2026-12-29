@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { Theme } from '@radix-ui/themes';
 import { i18n } from '@/lib/i18n';
 import { ChatRetentionSection } from '../components/chat-retention-section';
+import { ErrorType } from '@/lib/api/api-error';
 import { LabsApi, type DataRetentionPayload } from '../api';
 
 vi.mock('../api', async (importOriginal) => {
@@ -160,13 +161,28 @@ describe('ChatRetentionSection', () => {
 
   it("shows the server's refusal and keeps what was typed", async () => {
     save.mockRejectedValueOnce({
+      type: ErrorType.AUTHORIZATION_ERROR,
       statusCode: 403,
       message: 'You are not allowed to change this setting.',
     });
     show({ ...SAVED, tasks: { chatRetention: { enabled: true, dryRun: true } } });
     fireEvent.change(screen.getByTestId('chat-retention-days'), { target: { value: '30' } });
     fireEvent.click(saveButton());
-    expect(await screen.findByTestId('chat-retention-error')).toBeTruthy();
+    expect((await screen.findByTestId('chat-retention-error')).textContent).toContain(
+      'You are not allowed to change this setting.',
+    );
     expect((screen.getByTestId('chat-retention-days') as HTMLInputElement).value).toBe('30');
+  });
+  it('locks the inputs while a save is under way, so a newer draft is not overwritten', async () => {
+    let finish: (v: unknown) => void = () => {};
+    save.mockReturnValueOnce(new Promise((r) => { finish = r; }));
+    show({ ...SAVED, tasks: { chatRetention: { enabled: true, dryRun: true } } });
+    fireEvent.change(screen.getByTestId('chat-retention-days'), { target: { value: '30' } });
+    fireEvent.click(saveButton());
+    await waitFor(() =>
+      expect((screen.getByTestId('chat-retention-days') as HTMLInputElement).readOnly).toBe(true),
+    );
+    expect((screen.getByTestId('chat-retention-enabled') as HTMLButtonElement).disabled).toBe(true);
+    finish(undefined);
   });
 });
