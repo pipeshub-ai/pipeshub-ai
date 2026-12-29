@@ -442,7 +442,9 @@ def _line_range(
             # A span can end mid-line (a header ends on the indentation of the
             # first member); the next span carries the rest of that line.
             lines[line] = lines.get(line, "") + text
-    first, last = span[0], min(span[1], span[0] + budget - 1)
+    # The window starts at the first line held, so a gap longer than the budget does not end the read.
+    first = min((n for n in lines if span[0] <= n <= span[1]), default=span[0])
+    last = min(span[1], first + budget - 1)
     present = [n for n in range(first, last + 1) if n in lines]
     out: dict[str, Any] = {
         "file_path": file_path,

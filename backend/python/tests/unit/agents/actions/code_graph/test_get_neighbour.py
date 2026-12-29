@@ -379,12 +379,8 @@ class TestPagination:
                 break
             assert f"offset={offset + 1}" in page["next"]
             offset += 1
-        # Pages partition rank order; the full result is displayed anchor-
-        # grouped. Same edges, so compare as a multiset, not a sequence.
-        def key(n: dict) -> tuple:
-            return (n["file_path"], n["qualified_name"], n["relation"])
-
-        assert sorted(map(key, pages)) == sorted(map(key, full["neighbors"]))
+        # Pages partition rank order and show it, so a page cut to a prefix continues at an offset.
+        assert pages == full["neighbors"]
 
     @pytest.mark.asyncio
     async def test_offset_past_the_end_is_empty_not_truncated(self, graph) -> None:

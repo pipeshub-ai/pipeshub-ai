@@ -704,7 +704,6 @@ async def get_neighbour_impl(
     anchor_names = {k: a.get("qualifiedName") for a in anchors
                     if (k := a.get("_key") or a.get("id"))}
     anchor_keys = list(anchor_names)
-    anchor_order = {k: i for i, k in enumerate(anchor_keys)}
 
     # Rank each row among its own anchor's, then take rank 0 from every anchor
     # before rank 1 from any: a whole-file walk otherwise spends the entire
@@ -728,11 +727,9 @@ async def get_neighbour_impl(
         ranked.append((rank, row.get("hop", 1), order, row, block))
     ranked.sort(key=lambda item: item[:3])
     total = len(ranked)
-    # Pages partition RANK order (so `offset` keeps the round-robin above),
-    # while each page is displayed anchor-grouped below. Consecutive pages
-    # therefore cover the full set, but not in the full result's display order.
+    # Pages partition RANK order (so `offset` keeps the round-robin above) and are shown in it: a page
+    # cut to fit the result size keeps a prefix, and only a rank prefix continues at an `offset`.
     kept = ranked[offset:offset + limit]
-    kept.sort(key=lambda item: (anchor_order.get(item[3].get("_origin"), 0), *item[:3]))
 
     neighbors: list[dict[str, Any]] = []
     for _rank, _hop, _order, row, block in kept:
