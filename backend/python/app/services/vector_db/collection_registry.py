@@ -1118,7 +1118,8 @@ class CollectionRegistry:
             bound = await self._pins().epochs.bound_model(entry.name)
             if bound and not same_embedder(bound, model):
                 return "epoch_binds_another_model"
-        if await self._manifest_store.record(replace(entry, embedding_model=model), only_if_still=entry):
+        # Its own entry only (``repair=False``): naming one model is no reason to drop what the read could not use.
+        if await self._manifest_store.record(replace(entry, embedding_model=model), only_if_still=entry, repair=False):
             return None
         # Not written: another replica may have restored the same label first, which is a heal, not a refusal.
         now = await self._manifest_store.get(entry.name, fresh=True, raise_if_unreadable=True)
