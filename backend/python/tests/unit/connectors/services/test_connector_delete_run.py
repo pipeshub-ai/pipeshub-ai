@@ -378,6 +378,26 @@ class TestTheCacheMark:
         await self._delete(world, marks)
         assert world.untouched() if refusals else world.gone()
 
+    @pytest.mark.parametrize("running", [False, True, RuntimeError("no answer")])
+    async def test_the_cache_goes_after_the_rows_unless_a_sync_did_not_stop(
+        self, world: World, monkeypatch: pytest.MonkeyPatch, running: bool | Exception,
+    ) -> None:
+        """A sync that goes on learns from the mark alone that it must stop fetching."""
+        coordinator = MagicMock(cancel_and_wait=AsyncMock(), request_stop=AsyncMock(return_value=False), is_running=AsyncMock(side_effect=[running]))
+        monkeypatch.setattr(event_service, "get_coordinator", lambda: coordinator)
+        rows_then: list[int] = []
+        marks = MagicMock(write_delete_marks=AsyncMock(), remove_deleted=AsyncMock(side_effect=lambda *_: rows_then.append(len(world.records))))
+        await self._delete(world, marks)
+        assert world.gone() and rows_then == ([0] if running is False else [])
+
+    async def test_a_cache_that_cannot_be_removed_does_not_fail_the_delete(self, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        coordinator = MagicMock(cancel_and_wait=AsyncMock(), request_stop=AsyncMock(return_value=False), is_running=AsyncMock(return_value=False))
+        monkeypatch.setattr(event_service, "get_coordinator", lambda: coordinator)
+        marks = MagicMock(write_delete_marks=AsyncMock(), remove_deleted=AsyncMock(side_effect=OSError("stale file handle")))
+        await self._delete(world, marks)
+        marks.remove_deleted.assert_awaited_once_with(ORG, CONNECTOR)
+        assert world.gone()
+
     async def test_a_delete_refused_for_another_org_leaves_no_mark(self, world: World) -> None:
         marks = MagicMock(write_delete_marks=AsyncMock())
         world.app |= {"orgId": "org-2", "status": "DELETING"}

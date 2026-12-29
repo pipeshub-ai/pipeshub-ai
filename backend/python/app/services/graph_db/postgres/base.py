@@ -106,6 +106,14 @@ async def _hold_taxonomy_nodes(tx: Tx, org: str, nodes: set[tuple[str, str]]) ->
         raise TaxonomyNodeGoneError(f"{len(gone)} of the {len(nodes)} taxonomy nodes to link are gone")
 
 
+async def _lock_people(tx: Tx, org: str, people: list[str]) -> None:
+    """Before people nothing links are removed: each one's email lock (``upsert_person_by_email``'s, which a writer of a grant from the person holds to its commit). A
+    grant committed by then is seen by the next statement and keeps the person; a writer that comes later finds it gone and creates it."""
+    await tx.execute("""/* pipeshub:graph.reap_lock_persons */ SELECT pg_advisory_xact_lock(hashtextextended('person:' || $1 || ':' || e.email, 0))
+        FROM (SELECT DISTINCT p.doc->>'email' AS email FROM graph.nodes p WHERE p.org_id = $1 AND p.coll = 'person' AND p.id = ANY($2::text[])
+          AND p.doc->>'email' IS NOT NULL ORDER BY 1) e""", org, people)
+
+
 def _timeout_ms(timeout: float | None) -> int | None:
     """A per-statement limit in seconds (``check_access``, a gauge's count), in the milliseconds a unit of work takes."""
     return max(1, int(timeout * 1000)) if timeout is not None else None
