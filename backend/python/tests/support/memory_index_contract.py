@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
     from app.services.vector_db.interface.vector_db import IVectorDBService
+    from app.services.vector_db.strategy import CollectionStrategy
 
 DIM = 8
 MODEL = "stub:hash"
@@ -138,7 +139,7 @@ def wake_up(org_id: str, partition: PartitionKey) -> StreamMessage:
 
 class World:
     def __init__(self, service: IVectorDBService, backend: str, prefix: str | None = None, config: object | None = None,
-                 strategy: SingleCollectionStrategy | None = None) -> None:
+                 strategy: CollectionStrategy | None = None) -> None:
         # Tests of one class may share a collection (``prefix`` and the KV ``config`` holding its manifest and epochs): each
         # has an org of its own, and every call pins the org.
         self.service, self.backend = service, backend

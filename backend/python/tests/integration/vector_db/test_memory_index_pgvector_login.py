@@ -12,6 +12,7 @@ import json
 import pathlib
 import re
 import subprocess
+from contextlib import asynccontextmanager
 from unittest.mock import patch
 
 import pytest
@@ -71,43 +72,84 @@ async def test_the_harness_workers_login_writes_and_searches_memory_on_pgvector(
         await svc.disconnect()
 
 
-async def test_the_harness_workers_logins_build_the_memory_index_with_the_settings_in_postgresql(env) -> None:  # noqa: F811
-    """The whole job on both logins of the worker: its keys (manifest, epochs, watermarks) through PG_CORE_URL's login under the
-    enforced key-value access, its points through PGVECTOR_DSN's, in the collection's real name."""
+@asynccontextmanager
+async def _worker_stores(env):  # noqa: ANN001, ANN202, F811
+    """The worker's two stores on its own two logins: its settings in PostgreSQL (key access enforced) and its vectors."""
     from app.config.configuration_service import ConfigurationService
-    from app.config.providers import postgres_store
+    from app.config.providers.postgres_store import PostgresKeyValueStore
     from app.core.db import DbConfig
     from app.services.pg_runtime import RuntimeDb
-    from app.services.vector_db.collection_manifest import MANIFEST_ENTRY_PREFIX
     from app.services.vector_db.pgvector.config import PgVectorConfig
     from app.services.vector_db.pgvector.pgvector import PgVectorService
-    from app.services.vector_db.strategies.single import SingleCollectionStrategy
 
     port = env.start_bouncer()
     settings = _worker_login("PG_CORE_URL")
     runtime = RuntimeDb(DbConfig(service=settings, dsn=env.dsn(settings, port)))
-    store = postgres_store.PostgresKeyValueStore(lambda v: json.dumps(v).encode(), json.loads, runtime=runtime)
     with patch.object(ConfigurationService, "_start_watch"):
-        config = ConfigurationService(logger, store)
+        config = ConfigurationService(logger, PostgresKeyValueStore(lambda v: json.dumps(v).encode(), json.loads, runtime=runtime))
     svc = await PgVectorService.create(PgVectorConfig(
         dsn=env.dsn(_worker_login("PGVECTOR_DSN"), port), jobs_dsn=env.dsn("jobs", port), pool_max=4, placement="none"))
     admin = await env.admin()
     try:
         assert await admin.fetchval("SELECT enforce FROM platform.kv_access") is True
-        world = World(svc, "pgvector", config=config, strategy=SingleCollectionStrategy())
-        assert world.index.collection == "memory"
-        world.authority.put(world.org, world.item(PERSON, 1))
-        assert (await world.run(world.projector().catch_up(world.org, PERSON))).complete
-        assert await world.held(PERSON) == {"item-1": "v1"}
-        entries = await admin.fetch("SELECT key FROM platform.kv_entries WHERE starts_with(key, $1)", MANIFEST_ENTRY_PREFIX)
-        assert [row["key"] for row in entries] == [MANIFEST_ENTRY_PREFIX + "memory"]
-        # the next job, in a process that knows nothing of the first: the entry stands and the changes since are projected
-        world.authority.put(world.org, world.item(PERSON, 2))
-        again = World(svc, "pgvector", config=config, strategy=SingleCollectionStrategy())
-        again.org, again.authority = world.org, world.authority
-        assert (await again.run(again.projector().catch_up(world.org, PERSON))).complete
-        assert await again.held(PERSON) == {"item-1": "v1", "item-2": "v1"}
+        yield svc, config, admin
     finally:
         await admin.close()
         await svc.disconnect()
         await (await runtime.db()).close()
+
+
+async def test_the_harness_workers_logins_build_the_memory_index_with_the_settings_in_postgresql(env) -> None:  # noqa: F811
+    """The whole job: its keys (manifest, epochs, watermarks) through PG_CORE_URL's login, its points through PGVECTOR_DSN's,
+    in the collection's real name, which is the same under every collection strategy."""
+    from app.services.vector_db.collection_manifest import MANIFEST_ENTRY_PREFIX
+    from app.services.vector_db.strategies.per_connector_type import (
+        PerConnectorTypeStrategy,
+    )
+    from app.services.vector_db.strategies.single import SingleCollectionStrategy
+
+    async with _worker_stores(env) as (svc, config, admin):
+        async def entries() -> dict[str, dict]:
+            rows = await admin.fetch("SELECT key, value FROM platform.kv_entries WHERE starts_with(key, $1)", MANIFEST_ENTRY_PREFIX)
+            return {row["key"].removeprefix(MANIFEST_ENTRY_PREFIX): json.loads(row["value"]) for row in rows}
+
+        world = World(svc, "pgvector", config=config, strategy=SingleCollectionStrategy())
+        world.authority.put(world.org, world.item(PERSON, 1))
+        assert (await world.run(world.projector().catch_up(world.org, PERSON))).complete
+        assert await world.held(PERSON) == {"item-1": "v1"}
+        assert {name: e["strategy_name"] for name, e in (await entries()).items()} == {"memory": "single"}
+        # the next job, in a process that knows nothing of the first and runs another strategy: it changes the same entry
+        world.authority.put(world.org, world.item(PERSON, 2))
+        again = World(svc, "pgvector", config=config, strategy=PerConnectorTypeStrategy())
+        again.org, again.authority = world.org, world.authority
+        assert (await again.run(again.projector().catch_up(world.org, PERSON))).complete
+        assert await again.held(PERSON) == {"item-1": "v1", "item-2": "v1"}
+        assert {name: e["strategy_name"] for name, e in (await entries()).items()} == {"memory": PerConnectorTypeStrategy().strategy_name()}
+
+
+async def test_a_round_indexes_what_a_job_could_not_before_the_worker_might_record_the_collection(env) -> None:  # noqa: F811
+    """A job refused before platform_0033 is not sent again: the worker's next round finds its partition without a watermark."""
+    from app.services.vector_db.strategies.single import SingleCollectionStrategy
+
+    versions = pathlib.Path(__file__).resolve().parents[4] / "db" / "versions" / "platform"
+    env.cluster.psql(env.db, file=versions / "0032_kv_memory_reset.sql")
+    async with _worker_stores(env) as (svc, config, _):
+        async def answer(world: World):  # noqa: ANN202
+            with for_org(world.org, job="test"):
+                await svc.make_searchable(world.index.collection)
+                return await MemorySearch(world.index, world.embedder, logger, world.sparse).search(  # type: ignore[arg-type]
+                    world.org, PERSON, "line 1", authority_seq=world.authority.head(world.org, PERSON))
+
+        before = World(svc, "pgvector", config=config, strategy=SingleCollectionStrategy())
+        before.authority.put(before.org, before.item(PERSON, 1))
+        with pytest.raises(Exception, match="row-level security"):
+            await before.run(before.projector().catch_up(before.org, PERSON))
+        assert (await answer(before)).outcome is SearchOutcome.INCOMPLETE     # not searched in full, never "nothing found"
+
+        env.cluster.psql(env.db, file=versions / "0033_kv_memory_manifest.sql")
+        after = World(svc, "pgvector", config=config, strategy=SingleCollectionStrategy())      # the worker started again
+        after.org, after.authority = before.org, before.authority
+        await after.projector().tick([after.org])
+        found = await answer(after)
+        assert found.outcome is SearchOutcome.RESULTS and found.reasons == ()
+        assert {part.hit.part_id for part in found.items} == {"item-1"}
