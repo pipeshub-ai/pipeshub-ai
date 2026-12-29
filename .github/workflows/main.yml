@@ -454,8 +454,8 @@ jobs:
           COMPOSE_FLOOR_DOWNLOAD: '1'
         run: bash deployment/docker-compose/tests/compose_floor_test.sh
 
-      # The four longest suites, side by side: each works in a temporary directory of its own with a docker of its own on
-      # PATH, so none needs Docker, the network or a port. One after another they took most of an hour.
+      # The four longest suites, side by side: each works in a temporary directory of its own, and none starts a
+      # container, uses the network or opens a port. One after another they took most of an hour.
       - name: Installer, day-2 command, coding-engine and backup tests
         if: steps.changes.outputs.changed == 'true'
         run: |
@@ -481,6 +481,10 @@ jobs:
             (( rc == 0 )) || { echo "::error::${suites[$i]} failed"; failed=1; }
           done
           exit "$failed"
+
+      - name: What the suites had printed when the run was cancelled
+        if: cancelled()
+        run: tail -n 100 "$RUNNER_TEMP"/suite-*.log || true
 
       - name: Image signature and digest pin tests
         if: steps.changes.outputs.changed == 'true'

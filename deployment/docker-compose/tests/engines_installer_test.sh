@@ -292,7 +292,7 @@ if [[ "$1" == compose ]]; then
       done
       svc="$1"; shift
       # The release that finished opening Qdrant's volume. Without an answer every upgrade waits its two minutes for one.
-      if [[ "$svc ${1:-}" == "qdrant cat" ]]; then config_image qdrant | sed 's/.*:v//'; exit 0; fi
+      if [[ "$svc ${1:-} ${2:-}" == "qdrant cat /qdrant/storage/.pipeshub-qdrant-opened" ]]; then config_image qdrant | sed 's/.*:v//'; exit 0; fi
       # The readiness check: the app image's python (this host's) in the fake image tree, its CLI played by STATE's node.
       if [[ "${1:-}" == python3 && "$*" == *pxh-doctor* ]]; then
         awk -v s="$svc" '$1 == s' "$STATE/running" | grep . >/dev/null || { echo "service \"$svc\" is not running" >&2; exit 1; }
