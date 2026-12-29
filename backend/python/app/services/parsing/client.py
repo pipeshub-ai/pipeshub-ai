@@ -225,6 +225,8 @@ class ParsingClient(BaseServiceClient):
         skip_table_enrichment: bool = False,
         file_path: str | None = None,
         record_id: str | None = None,
+        allow_remote_fetch: bool = True,  # noqa: FBT001, FBT002
+        language: str | None = None,
     ) -> ParseResult:
         """Parse *file_content* by calling the Parsing Service. A 410 (``RECORD_GONE``: the service saw the record's delete
         marker change) is never taken at its word: the record is read first (``orphan.DeliveryGuard.confirm_gone``). Gone:
@@ -241,6 +243,7 @@ class ParsingClient(BaseServiceClient):
                 return await self._parse_once(
                     file_content, record_name, mime_type, extension, org_id, provider,
                     skip_table_enrichment=skip_table_enrichment, file_path=file_path, record_id=record_id,
+                    allow_remote_fetch=allow_remote_fetch, language=language,
                     extra_fields={**(guard.request_fields() if guard is not None else {}), "request_key": request_key},
                     earlier_delivered=earlier_delivered,
                 )
@@ -275,9 +278,11 @@ class ParsingClient(BaseServiceClient):
         *,
         skip_table_enrichment: bool,
         file_path: str | None,
+        allow_remote_fetch: bool = True,
         extra_fields: dict[str, str],
         record_id: str | None = None,
         earlier_delivered: bool = False,
+        language: str | None = None,
     ) -> ParseResult:
         """One request to the Parsing Service.
 
@@ -302,8 +307,12 @@ class ParsingClient(BaseServiceClient):
             form_data["provider"] = provider.value
         if file_path:
             form_data["file_path"] = file_path
+        if language:
+            form_data["language"] = language
         if record_id:
             form_data["record_id"] = record_id
+        if not allow_remote_fetch:
+            form_data["allow_remote_fetch"] = "false"
         form_data.update(extra_fields)
         # The record budget this call waits under: the service bounds its stage (and its late writes) by it.
         form_data["record_budget_s"] = str(messaging_env.record_processing_timeout_for(extension, mime_type))

@@ -13,7 +13,11 @@ export {
 // --- Storage & connectors ---
 export { StorageContainer } from './modules/storage/container/storage.container';
 export { createStorageRouter } from './modules/storage/routes/storage.routes';
-export { createConnectorRouter } from './modules/tokens_manager/routes/connectors.routes';
+export {
+  createConnectorRouter,
+  explainRateLimiter,
+  explainRateLimiterOnceReady,
+} from './modules/tokens_manager/routes/connectors.routes';
 
 // --- User management ---
 export { createUserRouter } from './modules/user_management/routes/users.routes';

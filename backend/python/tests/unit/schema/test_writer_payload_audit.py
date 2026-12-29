@@ -786,6 +786,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # lock_external_app_memberships: only the matchLock flag, set and removed in the same statement on the flagged user-app edges a grant keeps,
     # to take their write lock before the grant is written; no caller payload, nothing kept
     'lock_external_app_memberships', 'delete_nodes_if',
+    # lock_records: only the matchLock flag, set and removed in the same statement on the records a transaction is about to write; no caller
+    # payload, nothing kept
+    'lock_records',
     # compare_and_set_nodes: each row's payload is checked by validate_node_update before the statement, as update_nodes_if's
     'compare_and_set_nodes',
     # _cypher_attr_bump: sets a record's attrRev and changedAt from its stored value and the store's clock; no caller payload
@@ -806,6 +809,7 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     '_delete_stage_states_by_connector_id',
     'link_record_to_group', 'migrate_legacy_kb_to_app', '_move_legacy_relation_edges', 'migrate_person_to_user',
     'move_taxonomy_edges', 'normalize_folder_mime_types', 'purge_trash_kept_record_groups',
+    'close_push_doors',     # only removes optional fields
     'purge_trashed_records', 'record_purge_failure', 'reset_indexing_status_for_connector', 'restore_records', 'stamp_kh_children_order', '_kh_stamp_unstamped_children_order',
     'retag_push_record', 'set_directory_link', 'soft_delete_records', 'split_link_edges', 'stage_state_compare_and_set',
     'stage_state_create', 'stage_states_delete_unheld_revisions', 'store_page_token',

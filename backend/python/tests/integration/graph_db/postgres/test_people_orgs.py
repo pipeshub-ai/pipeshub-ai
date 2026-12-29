@@ -466,17 +466,20 @@ async def test_no_org_is_an_error_for_a_replace(pg_provider) -> None:
         await pg_provider.replace_record_entity_relations("case", ["users"], "INFERRED", [])
 
 
-async def test_the_people_of_a_record_are_its_orgs_users_linked_either_way_each_once(w: World) -> None:
+async def test_the_people_of_a_record_are_its_orgs_users_and_outsiders_linked_either_way_each_once(w: World) -> None:
     await w.nodes("users", {"_key": "bob", "fullName": "Bob", "email": "bob@x.io"}, {"_key": "ann", "email": "ann@x.io"}, {"_key": "out", "orgId": "elsewhere", "fullName": "Out"})
     await person(w, "eve", "eve@x.io")
+    await person(w, "zed", "zed@x.io", orgId="elsewhere")
     await w.nodes("records", rec("case"), rec("foreign", orgId="elsewhere"))
     await relate(w, ("records", "case"), ("users", "bob"), "ASSIGNED_TO")
     await relate(w, ("records", "case"), ("users", "bob"), "CREATED_BY")
     await relate(w, ("users", "ann"), ("records", "case"), "MENTIONED_IN")                                 # a mention points at the record
     await relate(w, ("records", "case"), ("users", "out"), "ASSIGNED_TO")                                  # a user of another org
-    await relate(w, ("records", "case"), ("person", "eve"), "AUTHORED_BY")                                 # not a member
+    await relate(w, ("records", "case"), ("person", "eve"), "AUTHORED_BY")                                 # not a member: named, as on Neo4j
+    await relate(w, ("records", "case"), ("person", "zed"), "AUTHORED_BY")                                 # an outsider of another org
     await relate(w, ("records", "foreign"), ("users", "bob"), "ASSIGNED_TO")
-    assert await w.p.get_record_people("case", w.org) == [{"id": "ann", "name": None, "email": "ann@x.io"}, {"id": "bob", "name": "Bob", "email": "bob@x.io"}]
+    assert await w.p.get_record_people("case", w.org) == [{"id": "ann", "name": None, "email": "ann@x.io"}, {"id": "bob", "name": "Bob", "email": "bob@x.io"},
+                                                             {"id": "eve", "name": None, "email": "eve@x.io"}]
     assert await w.p.get_record_people("foreign", w.org) == []                                             # a record of another org names nobody here
     assert await w.p.get_record_people("case", "elsewhere") == [] and await w.p.get_record_people("", w.org) == [] and await w.p.get_record_people("case", "") == []
     assert await w.p.get_record_people("no-such", w.org) == []

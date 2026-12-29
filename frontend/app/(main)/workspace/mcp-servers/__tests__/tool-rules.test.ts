@@ -5,6 +5,7 @@ import {
   ruleToolFromName,
   ruleToolsFromInfo,
   startingRule,
+  stricterRule,
   toolRuleRows,
 } from '../tool-rules';
 
@@ -105,5 +106,23 @@ describe('tool rules', () => {
       create_issue: 'ask',
     });
     expect(saved).toEqual({ tools: { search: 'ask' } });
+  });
+
+  it('takes the stricter of two rules, either of which may be unset', () => {
+    expect(stricterRule('allow', 'ask')).toBe('ask');
+    expect(stricterRule('block', 'ask')).toBe('block');
+    expect(stricterRule(undefined, 'allow')).toBe('allow');
+    expect(stricterRule('ask', undefined)).toBe('ask');
+    expect(stricterRule(undefined, undefined)).toBeUndefined();
+  });
+
+  it('keeps a rule equal to where its tool starts on a row marked keepRule', () => {
+    const rows = [
+      { name: 'create_issue', kind: 'write' as const, keepRule: true },
+      { name: 'update_issue', kind: 'write' as const },
+    ];
+    const rules = { create_issue: 'ask' as const, update_issue: 'ask' as const };
+    expect(ownRulesToSave(rows, rules)).toEqual({ tools: { create_issue: 'ask' } });
+    expect(ownRulesToSave(rows.map(({ name, kind }) => ({ name, kind })), rules)).toEqual({ tools: {} });
   });
 });

@@ -2960,6 +2960,38 @@
    ]
   },
   {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/ingest-admin/credentials",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "signedIn",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/:connectorId/ingest-admin/credentials",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "signedIn",
+    "whenOn",
+    "refuseWhereNotOffered",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/connectors/:connectorId/ingest-admin/credentials/:clientId",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "signedIn",
+    "validateRequest"
+   ]
+  },
+  {
    "method": "PUT",
    "path": "/api/v1/connectors/:connectorId/name",
    "middleware": [
@@ -3214,6 +3246,14 @@
    "middleware": [
     "authenticate",
     "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/internal/custom-sources/:connectorId/remove-access",
+   "middleware": [
+    "<anonymous>",
+    "validateRequest"
    ]
   },
   {
@@ -4596,6 +4636,13 @@
    ]
   },
   {
+   "method": "PUT",
+   "path": "/api/v1/document/ingest-uploads/local",
+   "middleware": [
+    "validateRequest"
+   ]
+  },
+  {
    "method": "GET",
    "path": "/api/v1/document/internal/:documentId",
    "middleware": [
@@ -4777,6 +4824,30 @@
   {
    "method": "DELETE",
    "path": "/api/v1/document/internal/conversations/:conversationId/purge",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/ingest-uploads/complete",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/ingest-uploads/delete",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/ingest-uploads/sign",
    "middleware": [
     "scopedTokenValidator",
     "validateRequest"
@@ -8466,6 +8537,30 @@
    ]
   },
   {
+   "method": "POST",
+   "path": "/api/v1/users/internal/push-addresses",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/users/internal/push-holds",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/users/internal/push-holds/confirm",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
    "method": "GET",
    "path": "/api/v1/users/me/chat-panel",
    "middleware": [
@@ -8486,6 +8581,7 @@
    "method": "GET",
    "path": "/api/v1/users/me/role",
    "middleware": [
+    "mark",
     "authenticate"
    ]
   },

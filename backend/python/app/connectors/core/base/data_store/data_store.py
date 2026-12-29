@@ -681,6 +681,13 @@ class BaseDataStore(ABC):
 class TransactionStore(BaseDataStore):
     """Abstract transaction-aware data store that operates within a transaction context"""
 
+    @abstractmethod
+    async def lock_stored_records(
+        self, records: list[Record], org_id: str, *, also: Collection[tuple[str, str]] = (),
+    ) -> None:
+        """Lock the stored rows of *records* (and of each ``(connector id, external id)`` of *also*) until the
+        transaction ends, before they are read for a save, and bring records read earlier up to date."""
+
     def is_transient_error(self, error: BaseException) -> bool:
         """Whether *error* rolled this transaction back cleanly so it can be run again."""
         return False

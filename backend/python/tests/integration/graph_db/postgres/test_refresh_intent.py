@@ -92,11 +92,11 @@ async def test_a_twins_completion_leaves_a_queued_copy_that_holds_a_request_alon
     await record(w, "ref", indexingStatus="COMPLETED", extractionStatus="COMPLETED", **same)
     await record(w, "plain", indexingStatus="QUEUED", **same)
     await record(w, "held", indexingStatus="QUEUED", **same, **ri.intent_fields("intent-3", 1))
-    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1") == 1
+    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1", run_md5="m") == 1
     assert (await doc(w, "plain"))["indexingStatus"] == "COMPLETED"
     held = await doc(w, "held")
     assert held["indexingStatus"] == "QUEUED" and held[ri.ID_FIELD] == "intent-3"
-    assert await w.p.update_queued_duplicates_status("ref", "FAILED", None, reason="boom") == 0
+    assert await w.p.update_queued_duplicates_status("ref", "FAILED", None, reason="boom", run_md5="m") == 0
     assert (await doc(w, "held"))["indexingStatus"] == "QUEUED"
 
 

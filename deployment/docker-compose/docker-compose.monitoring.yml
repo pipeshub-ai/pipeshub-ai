@@ -34,6 +34,7 @@ services:
       - ../monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ../monitoring/prometheus/agent-harness.rules.yml:/etc/prometheus/rules/agent-harness.rules.yml:ro
       - ../monitoring/prometheus/indexing.rules.yml:/etc/prometheus/rules/indexing.rules.yml:ro
+      - ../monitoring/prometheus/custom-source.rules.yml:/etc/prometheus/rules/custom-source.rules.yml:ro
       - ../monitoring/prometheus/indexing.scrape.yml:/etc/prometheus/scrape.d/indexing.yml:ro
       - pxh_monitoring_credential:/run/pxh-monitoring:ro
       - prometheus_data:/prometheus

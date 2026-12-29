@@ -22,6 +22,9 @@ on:
       - 'backend/python/app/connectors/api/connector_resolvers.py'
       - 'backend/python/app/modules/agents/knowledge_scope.py'
       - 'backend/python/app/harness/knowledge/**'
+      - 'backend/python/app/connectors/sources/custom_source/**'
+      - 'backend/python/app/connectors/core/base/data_store/graph_data_store.py'
+      - 'backend/python/tests/integration/graph_db/ingest_rows_contract.py'
       - 'scripts/assert_no_skips.py'
       - '.github/workflows/graph-org-isolation.yml'
   push:
@@ -37,6 +40,9 @@ on:
       - 'backend/python/app/connectors/api/connector_resolvers.py'
       - 'backend/python/app/modules/agents/knowledge_scope.py'
       - 'backend/python/app/harness/knowledge/**'
+      - 'backend/python/app/connectors/sources/custom_source/**'
+      - 'backend/python/app/connectors/core/base/data_store/graph_data_store.py'
+      - 'backend/python/tests/integration/graph_db/ingest_rows_contract.py'
       - 'scripts/assert_no_skips.py'
       - '.github/workflows/graph-org-isolation.yml'
   workflow_dispatch:
@@ -138,6 +144,7 @@ jobs:
             tests/integration/graph_permissions/test_limited_apps_org_scope.py
             tests/integration/graph_permissions/test_foreign_org_grants_and_links.py
             tests/integration/graph_permissions/test_inherited_role_of_another_org.py
+            tests/integration/graph_permissions/test_custom_source_isolation.py
             -m integration
           )
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/isolation.collected" "${sel[@]}"

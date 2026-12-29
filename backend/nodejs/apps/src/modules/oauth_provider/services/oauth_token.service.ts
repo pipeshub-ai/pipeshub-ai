@@ -1,3 +1,8 @@
+import {
+  carriesIngestScope,
+  INGEST_SCOPE_REFUSAL_MESSAGE,
+} from '../../../libs/utils/ingest-scope';
+import type { IngestAllowance } from '../../../libs/middlewares/ingest-token';
 import { injectable, inject } from 'inversify';
 import jwt, { Algorithm, Secret } from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
@@ -6,6 +11,8 @@ import {
   forOrg,
   getCurrentOrgId,
   inAccountOrg,
+  makeOrgContext,
+  runWithOrgContext,
 } from '../../../libs/context/orgContext';
 import { docStore } from '../../../libs/repositories/store-select';
 import {
@@ -87,6 +94,23 @@ const isMalformedToken = (error: unknown): boolean =>
 
 /** What the personal-token views show; callers that need more pass their own. */
 const DEFAULT_TOKEN_LIST_LIMIT = 100;
+
+/** Runs the route's question under the organisation of the verified token, whose settings answer it. */
+const asOrgOfToken = (
+  orgId: string | undefined,
+  ask: IngestAllowance,
+): Promise<boolean> =>
+  orgId
+    ? runWithOrgContext(
+        makeOrgContext({
+          orgId,
+          userId: null,
+          kind: 'user',
+          source: 'oauth',
+        }),
+        ask,
+      )
+    : ask();
 
 /** How long after an app was saved a change of its account may still be revoking tokens, or being taken back. */
 const ACCOUNT_CHANGE_SETTLES_MS = 60_000;
@@ -528,7 +552,14 @@ export class OAuthTokenService {
     }
   }
 
-  async verifyAccessToken(token: string): Promise<OAuthTokenPayload> {
+  /**
+   * `acceptsIngest` is what a route marked for the push scope passes
+   * (`acceptsIngestToken`); without it a token carrying that scope is refused.
+   */
+  async verifyAccessToken(
+    token: string,
+    acceptsIngest?: IngestAllowance,
+  ): Promise<OAuthTokenPayload> {
     try {
       // Personal access tokens and service tokens carry a display-only
       // prefix ahead of the underlying JWT so they're grep-able in
@@ -546,6 +577,13 @@ export class OAuthTokenService {
 
       if (parseScopeString(payload.scope).length === 0) {
         throw new InvalidTokenError('Token carries no scopes');
+      }
+
+      if (
+        carriesIngestScope(payload.scope) &&
+        !(acceptsIngest && (await asOrgOfToken(payload.orgId, acceptsIngest)))
+      ) {
+        throw new InvalidTokenError(INGEST_SCOPE_REFUSAL_MESSAGE);
       }
 
       // Check if token is revoked

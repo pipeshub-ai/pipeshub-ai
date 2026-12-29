@@ -12,7 +12,10 @@ import { OrgLifecycleService } from '../../../../src/modules/user_management/ser
 describe('OrgLifecycleService.deactivate', () => {
   const orgId = 'o1';
   let tokens: Record<'revokeAllForClient' | 'revokeAllForUser' | 'revokeAgentRegistrationsForUser' | 'deleteUnusedCodesForUser', sinon.SinonStub>;
-  let apps: Record<'listInOrg' | 'updateOwned' | 'softDeleteActingAsCreator', sinon.SinonStub>;
+  let apps: Record<
+    'listInOrg' | 'updateOwned' | 'softDeleteActingAsCreator' | 'listIngestClientIds' | 'softDeleteIngestClient',
+    sinon.SinonStub
+  >;
   let delegation: Record<'revokeAllFor', sinon.SinonStub>;
   let orgErase: Record<'markDeactivated', sinon.SinonStub>;
   let removeSchedules: sinon.SinonStub;
@@ -38,6 +41,8 @@ describe('OrgLifecycleService.deactivate', () => {
       }),
       updateOwned: sinon.stub().resolves({}),
       softDeleteActingAsCreator: sinon.stub().resolves(),
+      listIngestClientIds: sinon.stub().resolves([]),
+      softDeleteIngestClient: sinon.stub().resolves(),
     };
     delegation = { revokeAllFor: sinon.stub().resolves(1) };
     orgErase = { markDeactivated: sinon.stub().resolves() };
@@ -86,6 +91,14 @@ describe('OrgLifecycleService.deactivate', () => {
     const [id, at] = orgErase.markDeactivated.firstCall.args;
     expect(id).to.equal(orgId);
     expect(at).to.be.instanceOf(Date);
+  });
+
+  it('deletes the push clients, which no list of apps shows, and revokes their tokens', async () => {
+    apps.listIngestClientIds.resolves(['ingest-1']);
+    expect((await service.revokeOrgAccess(orgId)).apps).to.equal(3);
+    expect(apps.listIngestClientIds.calledOnceWithExactly(orgId)).to.equal(true);
+    expect(apps.softDeleteIngestClient.args).to.deep.equal([[orgId, 'ingest-1', null]]);
+    expect(tokens.revokeAllForClient.args.flat()).to.include('ingest-1');
   });
 
   it('is idempotent', async () => {

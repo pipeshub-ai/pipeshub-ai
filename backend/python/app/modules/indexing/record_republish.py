@@ -22,7 +22,10 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
     is_searchable_record,
 )
-from app.services.graph_db.common.utils import RESTORED_AT_FIELD
+from app.services.graph_db.common.utils import (
+    RESTORED_AT_FIELD,
+    STRAND_REPUBLISH_FIELD,
+)
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -144,6 +147,7 @@ def republish_eligible(record: Mapping[str, object], status: str) -> tuple[bool,
     its file reaching storage, except a restored one (its content is stored and the restore was
     the only thing that queued it) and a pushed one: a push writes the row only after its
     content is stored, so a row still waiting means the publish after the commit was lost. So is
+    an upload whose file was replaced (``strandRepublish``): the new file is stored before the save. So is
     an upload put back to QUEUED after its own attempt began (its content was read then), such as
     a copy parked behind an md5 twin: when the twin's content changes before it finishes, the
     twin's completion no longer matches the copy, and nothing else would release it.
@@ -152,9 +156,12 @@ def republish_eligible(record: Mapping[str, object], status: str) -> tuple[bool,
     restored_upload = (
         status == ProgressStatus.NOT_STARTED.value and bool(record.get(RESTORED_AT_FIELD)) and live
     )
-    pushed = (
+    stored_first = (
         record.get("origin") == OriginTypes.UPLOAD.value
-        and is_pushed_revision(record.get("externalRevisionId"))  # type: ignore[arg-type]
+        and (
+            record.get(STRAND_REPUBLISH_FIELD) is True
+            or is_pushed_revision(record.get("externalRevisionId"))  # type: ignore[arg-type]
+        )
         and live
         and status in (ProgressStatus.NOT_STARTED.value, ProgressStatus.QUEUED.value)
     )
@@ -166,5 +173,5 @@ def republish_eligible(record: Mapping[str, object], status: str) -> tuple[bool,
         and isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 0
     )
     from_connector = record.get("origin") == OriginTypes.CONNECTOR.value and not record.get("isInternal")
-    eligible = from_connector or restored_upload or pushed or requeued_upload
+    eligible = from_connector or restored_upload or stored_first or requeued_upload
     return eligible, restored_upload
