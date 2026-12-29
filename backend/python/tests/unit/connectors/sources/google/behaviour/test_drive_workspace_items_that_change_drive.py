@@ -21,8 +21,8 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
     Workspace,
     _folder_of_a_suspended_owner,
     no_pacing_delays,
-    reader,
     reaches,
+    reader,
     ws,
 )
 
@@ -30,13 +30,14 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     ReindexSuperseded,
     removals_refused_after_a_sync,
 )
+from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
 from app.connectors.sources.google.drive.team.connector import (
     _ItemNotes,
     _ItemReadFailed,
 )
 from app.ee.permission_sync import google_drive_workspace
 from app.models.entities import Record, User
-from app.models.permission import EntityType
+from app.models.permission import EntityType, PermissionType
 
 TEAM, DAVE, ZOE = "team@example.com", "dave@example.com", "zoe@example.com"
 
@@ -325,6 +326,45 @@ async def test_who_opens_a_moved_item_keeps_it_when_a_group_goes(
     await ws.sync()
     assert ZOE in _people(ws, "f") and not {CAROL, DAVE} & _people(ws, "f"), "a grant that could not be written is owed"
     assert not _groups(ws, "f") and not _owed(ws)
+
+
+@pytest.mark.parametrize("answer", ["opens it", "in the trash", "cannot open it", "refused", "no answer", "switched off"])
+async def test_an_owed_grant_is_given_only_when_drive_says_the_person_opens_the_item(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, answer: str,
+) -> None:
+    """Zoe's own grant is owed; Dana opens the item as well, and nothing names her."""
+    ws = drives  # noqa: F811
+    for email in (DANA, ZOE):
+        ws.world.add_user(email)
+        ws.records.active_users.append(User(id=f"u-{email}", email=email, is_active=True))
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(DANA), *([] if answer == "cannot open it" else [{**reader(ZOE), "role": "writer"}])]
+    await ws.connector._park_holder_recheck("f", f"=0={ZOE}", changed_drive=True)
+    if answer == "in the trash":
+        ws.world.files["f"].meta["trashed"] = True
+    elif answer == "switched off":
+        ws.world.users[ZOE].suspended = True
+    elif answer in ("refused", "no answer"):
+        status, reason = (403, "insufficientFilePermissions") if answer == "refused" else (500, "backendError")
+        ws.http.fail("GET", "/drive/v3/files/f", status, reason, when=lambda r: r.identity == ZOE)
+
+    asked: list[tuple[str, str]] = []
+    state_for = ws.connector._file_state_for
+
+    async def state(record: Record, user: User, sources: dict) -> str:
+        asked.append((record.external_record_id, user.email))
+        return await state_for(record, user, sources)
+
+    monkeypatch.setattr(ws.connector, "_file_state_for", state)
+    for run in range(1, MAX_HELD_RUNS + 1):
+        await ws.sync()
+        waits = answer == "no answer" and run < MAX_HELD_RUNS
+        assert _owed(ws) == ([f"f:={run}={ZOE}:moved"] if waits else [])
+    roles = {p.email: p.type for p in ws.records.permissions["f"] if p.entity_type == EntityType.USER}
+    assert roles.get(ZOE) == (PermissionType.READ if answer == "opens it" else None)
+    assert roles[BOB] == PermissionType.OWNER and DANA not in roles
+    assert set(asked) == {("f", BOB), *([] if answer == "switched off" else [("f", ZOE)])}
 
 
 @pytest.mark.parametrize("filed", [False, True])
