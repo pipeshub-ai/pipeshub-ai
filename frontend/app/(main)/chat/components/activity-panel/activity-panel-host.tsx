@@ -127,7 +127,7 @@ export function ActivityPanelHost({ run, isMobile, open = true }: { run: PanelRu
     focusViewActivity(run.runId);
   }, [job, closeJob, setOpen, isMobile, run.runId]);
   const paneRef = useRef<HTMLDivElement>(null);
-  useColumnSlide(paneRef, open);
+  const entering = useColumnSlide(paneRef, open);
 
   if (isMobile) {
     return (
@@ -148,6 +148,7 @@ export function ActivityPanelHost({ run, isMobile, open = true }: { run: PanelRu
     <Box
       ref={paneRef}
       style={{
+        position: entering ? 'absolute' : undefined,
         display: 'flex',
         width: wide ? WIDE_PANE_WIDTH : PANE_WIDTH,
         flexShrink: 0,

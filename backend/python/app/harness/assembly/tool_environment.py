@@ -745,6 +745,8 @@ async def _agent_environment(
         "query": run.query,
         "messages": [],
         "previous_conversations": previous_conversations,
+        # A host that gives the turn none of the chat's earlier turns has it told of none of their files either.
+        "thisRunFilesOnly": run.history_pinned and not run.previous_conversations,
         "chatMode": run.chat_mode,
         "filters": filters,
         "systemPrompt": (agent or {}).get("systemPrompt"),
@@ -837,6 +839,8 @@ async def _agent_environment(
         configured_context_window=model.context_length,
         is_reasoning_model=model.is_reasoning,
         run_id=run.run_id,
+        # As the agent route's: the assistant when it runs as the placeholder agent, else the saved agent.
+        invocation=run.invocation(assistant=bool(state.get("is_placeholder_agent"))),
     )
     context.agent_assigned_skills = [
         skill["name"] for skill in (agent or {}).get("skills") or [] if isinstance(skill, dict) and skill.get("name")

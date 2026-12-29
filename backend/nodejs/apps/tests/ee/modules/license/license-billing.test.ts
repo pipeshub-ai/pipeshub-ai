@@ -834,6 +834,8 @@ describe('licence: trial, development key, purchase and renewal through the bill
         seats: 5,
       });
       expect(noAddress.json.reasonCode).to.equal('no_address');
+      // The buy form reads the prices when it opens, and hears it there.
+      expect((await getRoute('plans')).json.reasonCode).to.equal('no_address');
       process.env[PUBLIC_URL_ENV] = ADDRESS;
       for (const body of [
         { plan: 'business_annual', seats: 1001 },
@@ -967,6 +969,33 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(keyIn(calls[0]?.authorization)).to.deep.equal(current);
       const ids = (await installedLicenses(store)).map((l) => l.licenseId);
       expect(ids).to.include(fresh.license.licenseId);
+    });
+
+    it('passes on a seat charge that is not paid, or that none is, but only a link that is safe to open', async () => {
+      const current = signed();
+      await installed(current);
+      const reply = subscriptionAnswer(current);
+      for (const [paymentUrl, safe] of [
+        ['https://invoice.stripe.com/i/1', true],
+        ['javascript:alert(1)', false],
+        ['http://invoice.stripe.com/i/1', false],
+      ] as const) {
+        const unpaidSeats = { seats: 30, paymentUrl };
+        replies['GET /v1/subscription'] = {
+          ...reply,
+          body: { ...(reply.body as object), unpaidSeats },
+        };
+        const answer = await getRoute('subscription');
+        expect(answer.json.subscription.unpaidSeats).to.deep.equal(
+          safe ? unpaidSeats : undefined,
+        );
+      }
+      replies['GET /v1/subscription'] = {
+        ...reply,
+        body: { ...(reply.body as object), unpaidSeats: null },
+      };
+      const { json } = await getRoute('subscription');
+      expect(json.subscription.unpaidSeats).to.equal(null);
     });
 
     it('says revoked, and installs nothing, when the billing service answers 410', async () => {
@@ -1121,6 +1150,33 @@ describe('licence: trial, development key, purchase and renewal through the bill
       });
       expect(answer.status).to.equal(402);
       expect(answer.json.reasonCode).to.equal('payment_failed');
+    });
+
+    it('answers with the page to finish a charge on, and never with one that is not https', async () => {
+      await installed(signed());
+      replies['GET /v1/subscription'] = subscriptionAnswer(signed());
+      const unpaid = (paymentUrl: string) =>
+        refusal(402, 'PAYMENT_FAILED', { paymentUrl });
+      const more = { seats: 30, paidSeats: 25 };
+      const paymentUrl = 'https://invoice.stripe.com/i/acct_1/live_abc';
+      replies['POST /v1/subscription/seats'] = unpaid(paymentUrl);
+      const answer = await route('subscription/seats', more);
+      expect(answer.status).to.equal(200);
+      expect(answer.json).to.deep.equal({ paymentUrl });
+
+      // Nor a link to the billing service's own origin without https, which its other links may be.
+      const base =
+        process.env.PIPESHUB_BILLING_URL ?? 'https://pay.pipeshub.com';
+      for (const unsafe of [
+        'javascript:alert(1)',
+        `blob:${base}/x`,
+        'http://invoice.stripe.com/i/1',
+      ]) {
+        replies['POST /v1/subscription/seats'] = unpaid(unsafe);
+        const refused = await route('subscription/seats', more);
+        expect(refused.status, unsafe).to.equal(402);
+        expect(JSON.stringify(refused.json)).to.not.include(unsafe);
+      }
     });
 
     it('answers the billing portal link, and refuses one that is not https', async () => {

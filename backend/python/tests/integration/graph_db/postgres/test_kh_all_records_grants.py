@@ -129,7 +129,7 @@ async def test_a_change_kg_has_not_drained_reads_every_grant_once_by_node_id(pg_
 
 
 async def test_a_page_that_finds_kg_behind_reads_by_node_id_and_names_the_same_parents(pg_db, monkeypatch, reads) -> None:
-    """kg fell behind between the listing's check and a page (the check said yes): that page reads by node id in its snapshot; the others' grants are unread by id, and the
+    """kg fell behind for a connector between the listing's check and its page (the check said yes): that page reads by node id in its snapshot, the other connector's from kg, and the
     parents are named by the check reading grants per node."""
     p, org = prov(pg_db), new_org()
     await kgg.world(p, pg_db, org, [kgg._perm("u1", "users", "F"), kgg._perm("u1", "users", "A1")])
@@ -142,7 +142,7 @@ async def test_a_page_that_finds_kg_behind_reads_by_node_id_and_names_the_same_p
     monkeypatch.setattr(p, "kh_pages_read_grants", yes)
     reads.clear()
     got = await all_records(p, org, "u1")
-    assert reads and not any(reads), reads
+    assert set(reads) == {False, True}, reads      # app1's by node id; the change is not one of app2
     assert seen(got) == seen(want) | {"L3"}
     k0 = {i: (parent, arrow) for rows, _, _ in got for i, parent, arrow in rows}
     assert k0["k0"] == {i: (parent, arrow) for rows, _, _ in want for i, parent, arrow in rows}["k0"] == ("F", False), k0
@@ -217,7 +217,7 @@ async def test_a_gated_connector_kg_does_not_serve_reads_every_grant_by_node_id_
         return
     reads.clear()
     browse = await kgg.pages(p, org, "u1")
-    assert reads and not any(reads), reads
+    assert reads == [True, False, True, True, False], reads      # app1, app2, F, then the flat pages: app1's own grants still come from kg
     with _switch("0"):
         walk, browse_walk = await all_records(p, org, "u1"), await kgg.pages(p, org, "u1")
     assert (got, browse) == (walk, browse_walk) and "A1" in seen(got)
@@ -258,7 +258,7 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
     (about a fifth of a block a grant, once per connector page: two here).
 
     The reads are judged on tables the test has analysed: a table the planner has not seen the rows of is estimated as empty, and kg's read of the grants then takes
-    ``scope_members_by_node`` (the whole organisation, under the grants' filter) where it takes ``scope_members_viewer`` (the viewer's range) once it knows them. Whether
+    ``scope_members_by_node`` (the whole organisation, under the grants' filter) where it takes ``scope_members_grants`` (the viewer's range) once it knows them. Whether
     autovacuum had analysed ``kg.scope_members`` by then followed the tests that ran before this one: 120 blocks a read at 5,000 grants analysed, 847 not.
     Analysing changes what the planner knows, not what is read: the statements are still the ones the service runs for the viewer (``u1``, scoped by principal and
     connector), the bound is unchanged, and the reads are still measured as the viewer's."""
@@ -292,10 +292,10 @@ async def test_all_records_grant_blocks_grow_by_a_fraction_of_a_block_per_grant(
         assert resp.success and resp.pagination.totalItems == n + 1 and len(resp.items) == 50, resp
         by_size[n] = sum(blocks)
         detail[n] = list(reads)
-    # at 5,000 grants the claim holds because the viewer's grants are read as their own range (scope_members_viewer); a plan that reads the organisation's members
+    # at 5,000 grants the claim holds because the viewer's grants are read as their own range (scope_members_grants); a plan that reads the organisation's members
     # under a filter (scope_members_by_node) or the viewer's by the primary key is the read this test must not pass, and the bound alone lets the second through
     viewer = [indexes.split(",") for statement, _, indexes in detail[5000] if statement == "kg.viewer_grants"]
-    assert viewer and all("scope_members_viewer" in i and "scope_members_by_node" not in i for i in viewer), detail[5000]
+    assert viewer and all("scope_members_grants" in i and "scope_members_by_node" not in i for i in viewer), detail[5000]
     assert by_size[5000] - by_size[500] < 4500 // 2, (by_size, detail)      # under a block for two more grants (read by id: about 6)
 
 

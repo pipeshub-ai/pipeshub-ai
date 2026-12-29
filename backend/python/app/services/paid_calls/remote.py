@@ -111,19 +111,27 @@ def _is_refused(exc: BaseException) -> bool:
     return isinstance(exc, httpx.HTTPError)
 
 
+def _tls_fault(exc: BaseException | None) -> ssl.SSLError | None:
+    """The TLS failure behind a failed attempt, or None when it failed for another reason."""
+    seen = exc
+    for _ in range(6):
+        if seen is None or isinstance(seen, ssl.SSLError):
+            return seen
+        seen = seen.__cause__ or seen.__context__
+    return None
+
+
 def _describe(exc: BaseException | None) -> str:
     """What to say about a failed attempt: the exception's class, and for a TLS failure what the handshake found wrong
     (an expired or mismatched certificate, an unknown authority). Without it every certificate fault reads as a refused
     connection and the operator cannot tell why every record fell back to the legacy path."""
     if exc is None:
         return "at capacity"
-    seen: BaseException | None = exc
-    for _ in range(6):
-        if isinstance(seen, ssl.SSLCertVerificationError):
-            return f"{type(exc).__name__}: certificate verification failed: {seen.verify_message}"
-        if isinstance(seen, ssl.SSLError):
-            return f"{type(exc).__name__}: tls error: {seen.reason or 'handshake failed'}"
-        seen = seen.__cause__ or seen.__context__ if seen is not None else None
+    fault = _tls_fault(exc)
+    if isinstance(fault, ssl.SSLCertVerificationError):
+        return f"{type(exc).__name__}: certificate verification failed: {fault.verify_message}"
+    if fault is not None:
+        return f"{type(exc).__name__}: tls error: {fault.reason or 'handshake failed'}"
     return type(exc).__name__
 
 
@@ -226,7 +234,10 @@ class RemotePaidCalls:
                         raise
                     # This pod is Ready and labelled but its endpoint is not listening (restarting): another address.
                     self.connection_refusals += 1
-                    last = exc
+                    # The last attempt has only the time that is left and can time out for that alone: it does not hide
+                    # the TLS fault an earlier one found, which is what the operator has to fix.
+                    if not (isinstance(exc, httpx.TimeoutException) and _tls_fault(last)):
+                        last = exc
                     continue
                 if response.status_code == 429 and _code(response) == "admission":
                     self.admission_retries += 1

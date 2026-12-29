@@ -162,6 +162,8 @@ spec:
               value: {{ .Values.agentHarness.killSwitch | quote }}
             - name: HARNESS_ENGINE_IMAGE_REGISTRY
               value: {{ include "pipeshub-ai.engineImageRegistry" . | quote }}
+            - name: HARNESS_REPO_MAX_MB
+              value: {{ .Values.agentHarness.repositoryMaxMb | default "" | toString | quote }}
             - name: AGENT_HARNESS_INTERNAL_PORT
               value: {{ .Values.config.agentHarnessInternalPort | quote }}
             - name: AGENT_HARNESS_INTERNAL_HOST
@@ -462,7 +464,7 @@ spec:
         {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "pipeshub-ai") | nindent 8 }}
         {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
         {{- if .Values.parsing.enabled }}
-        {{- include "pipeshub-ai.paidCallsTlsVolume" . | nindent 8 }}
+        {{- include "pipeshub-ai.paidCallsTlsVolume" (dict "root" . "role" "server") | nindent 8 }}
         {{- end }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
         {{- include "pipeshub-ai.outboundCaVolume" . | nindent 8 }}

@@ -138,6 +138,7 @@ export function ToolGroupsList<G extends ToolGroupRow>({
                 >
                   <Checkbox
                     size="1"
+                    aria-label={subtitle ? `${group.label}, ${subtitle}` : group.label}
                     checked={on === 0 ? false : on === group.fullNames.length || 'indeterminate'}
                     onCheckedChange={(v) => onSetGroup(group.fullNames, v === true)}
                   />
@@ -205,6 +206,7 @@ export function ToolGroupsList<G extends ToolGroupRow>({
                       <span style={CHECKBOX_ALIGN}>
                         <Checkbox
                           size="1"
+                          aria-label={humanizeUnderscores(label)}
                           checked={isToolOn(fullName)}
                           onCheckedChange={() => onToggleTool(fullName)}
                           onClick={(e) => e.stopPropagation()}

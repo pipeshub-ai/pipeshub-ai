@@ -155,6 +155,7 @@ from app.models.entities import (
     SourcePerson,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.microsoft.microsoft import (
     GraphMode,
     MSGraphClientWithClientIdSecretConfig,
@@ -384,6 +385,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         self._user_mailbox_ids: set[str] | None = set()
         self._member_ids: dict[str, set[str]] = {}  # group id -> member ids, read once per sync
         self._delegate_ids: set[str] | None = None  # see _delegates, worked out once per sync
+        self._unread_folders: set[str] = set()  # folders of the mailbox in turn whose readers could not be read
         self._user_cache_ttl: int = 3600  # 1 hour TTL in seconds
 
         # Group cache for web URL construction
@@ -610,7 +612,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             return self._user_cache.get(email.lower())
         except Exception as e:
-            log_skipped_part(self.logger, e, f"Error getting user ID from cache for {email}: {e}")
+            log_skipped_part(self.logger, e, f"Error getting a user ID from the cache: {e}")
             return None
 
 
@@ -1887,7 +1889,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 )
                 yield f"User {i+1}/{len(users)}: {email_result}"
             except Exception as e:
-                log_skipped_part(self.logger, e, f"Error processing user {user.email}: {e}")
+                log_skipped_part(self.logger, e, f"Error processing user {user.source_user_id}: {e}")
                 self._full_sync_incomplete = True
                 self._skipped["mailboxes"] += 1
                 yield f"User {i+1}/{len(users)}: Failed - {str(e)}"
@@ -1958,7 +1960,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             await self._apply_mail_removals()
             self._full_sync_incomplete = incomplete_before or bool(failed_folders) or self._full_sync_incomplete
             if failed_folders == len(folders):
-                raise Exception(f"All {len(folders)} folders of {user.email} failed to sync")
+                raise Exception(f"All {len(folders)} folders of user {user.source_user_id} failed to sync")
             self._skipped["folders"] += failed_folders
 
             # After all folders are processed, create email thread edges using collected records
@@ -1967,7 +1969,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 if thread_edges_created > 0:
                     self.logger.debug(f"Created {thread_edges_created} thread edges for user {user.email}")
             except Exception as e:
-                log_skipped_part(self.logger, e, f"Error creating thread edges for user {user.email}: {e}")
+                log_skipped_part(self.logger, e, f"Error creating thread edges for user {user.source_user_id}: {e}")
 
             return f"Processed {total_processed} items across {len(folders)} folders: {'; '.join(folder_results)}"
 
@@ -2088,13 +2090,13 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         lambda tx_store: tx_store.batch_create_edges(edges, collection=CollectionNames.NODE_RELATIONS.value)
                     )
                 except Exception as e:
-                    log_skipped_part(self.logger, e, f"Error creating thread edges batch for user {user.email}: {e}")
+                    log_skipped_part(self.logger, e, f"Error creating thread edges batch for user {user.source_user_id}: {e}")
                     processed_count = 0
 
             return processed_count
 
         except Exception as e:
-            log_skipped_part(self.logger, e, f"Error creating all thread edges for user {user.email}: {e}")
+            log_skipped_part(self.logger, e, f"Error creating all thread edges for user {user.source_user_id}: {e}")
             return 0
 
     def _determine_folder_filter_strategy(self) -> tuple[list[str] | None, str | None]:
@@ -2480,6 +2482,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             # Get all folders for this user (respects filter settings)
             self._folder_listing_complete, self._folders_maybe_present, self._no_mailbox = True, set(), False
+            self._unread_folders = set()
             folder_names, folder_filter_mode = self._determine_folder_filter_strategy()
             folders, top_level_folder_ids = await self._get_all_folders_for_user(
                 user_id,
@@ -2522,6 +2525,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             for folder in folders:
                 is_top_level = folder.id in top_level_folder_ids
                 own = None if keep_folders else folder_readers.get(folder.id, {})
+                if own is None and folder.id:
+                    self._unread_folders.add(folder.id)
                 extra = [] if own is None else sorted(e for e in own if e.lower() not in audience)
                 if folder.id and (own is None or extra):
                     opened.add(folder.id)
@@ -2830,6 +2835,12 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if '@removed' in additional_data:
                 return [removed_mail_update(message_id)], True
 
+            if folder_id in self._unread_folders and in_connector_trash(await self._get_existing_record(org_id, message_id)):
+                # It inherits its folder, whose stored readers may be out by now: the folder's link is held, so a run
+                # that can read them restores it.
+                self.logger.debug("Mail %s stays in the trash until the readers of its folder can be read", message_id)
+                return [], False
+
             # Process email with attachments
             email_update = await self._process_single_email_with_folder(
                 org_id, user.email, message, folder_id, folder_name, metadata_read=metadata_read
@@ -2888,7 +2899,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # Skip DB lookup if existing_record is provided (reindex case)
             if existing_record is None:
                 existing_record = await self._get_existing_record(org_id, message_id)
-            is_new = existing_record is None
+            # A mail back from Deleted Items is as it was. Taken as new, it is written, which takes it out of our trash.
+            is_new = existing_record is None or in_connector_trash(existing_record)
             is_updated = False
             metadata_changed = False
             content_changed = False
@@ -3977,7 +3989,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 all_updated_records_with_permissions.extend(updated)
                 all_non_updated_records.extend(non_updated)
             except Exception as e:
-                log_skipped_part(self.logger, e, f"Error reindexing records for user {user_email}: {e}")
+                log_skipped_part(self.logger, e, f"Error reindexing {len(user_records)} record(s) of a mailbox: {e}")
 
         return (all_updated_records_with_permissions, all_non_updated_records)
 
@@ -3996,7 +4008,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         try:
             user_id = user_id or await self._get_user_id_from_email(user_email)
             if not user_id:
-                self.logger.warning(f"Could not find user ID for email {user_email}")
+                self.logger.warning(f"Could not find the user whose {len(records)} record(s) are reindexed")
                 return ([], records)  # Return all as non-updated if user not found
 
             self.logger.debug(f"Checking {len(records)} records at source for user {user_email}")
@@ -4020,7 +4032,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             self.logger.debug(f"Completed source check for user {user_email}: {len(updated_records_with_permissions)} updated, {len(non_updated_records)} unchanged")
 
         except Exception as e:
-            self.logger.error(f"Error reindexing records for user {user_email}: {e}")
+            self.logger.error(f"Error reindexing records for user {user_id}: {e}")
             raise
 
         return (updated_records_with_permissions, non_updated_records)

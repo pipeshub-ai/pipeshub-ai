@@ -155,6 +155,7 @@ services:
 
       # Rate limit config
       - MAX_REQUESTS_PER_MINUTE=${MAX_REQUESTS_PER_MINUTE:-2000}
+      - INVITE_MAILS_PER_HOUR=${INVITE_MAILS_PER_HOUR:-}
       - MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE=${MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE:-1000}
 
       # Set to true to replace secrets in config API responses with **** markers
@@ -243,6 +244,7 @@ services:
       - INDEXING_TABLE_ROW_BATCH_SIZE=${INDEXING_TABLE_ROW_BATCH_SIZE:-50}
       - EXCEL_MAX_TABLE_ROWS_TO_INDEX=${EXCEL_MAX_TABLE_ROWS_TO_INDEX:-20000}
       - EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT=${EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT:-500}
+      - INDEX_MAX_REMOTE_IMAGES=${INDEX_MAX_REMOTE_IMAGES:-}
 
       - OPIK_API_KEY=${OPIK_API_KEY:-}
       - OPIK_WORKSPACE=${OPIK_WORKSPACE:-}
@@ -347,6 +349,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -393,7 +396,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 240s
 
   zookeeper:
     <<: *hardened
@@ -417,6 +420,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -459,7 +463,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
-      start_period: 30s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -676,7 +680,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 240s
 
 volumes:
   mongodb_data:

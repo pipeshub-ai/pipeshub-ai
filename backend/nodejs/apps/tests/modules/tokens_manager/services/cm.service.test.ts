@@ -1,3 +1,6 @@
+import path from 'path'
+import os from 'os'
+import fs from 'fs'
 import { casViaSet } from '../../../helpers/mock-kv-store';
 import 'reflect-metadata'
 import { SecretUnavailable } from '../../../../src/libs/errors/encryption.errors'
@@ -20,7 +23,16 @@ import {
   DefaultStorageConfig,
 } from '../../../../src/modules/tokens_manager/services/cm.service'
 import { envGuard } from '../../../helpers/env-guard'
+import * as organisationsModule from '../../../../src/libs/config/organisations'
+import {
+  acceptAtStart, appStart, claimEmptyStart,
+  emptyStartCode,
+  OTHER_START_WAIT,
+} from '../../../../src/libs/config/empty-redis-guard'
 import { DefaultMcpScopes } from '../../../../src/modules/oauth_provider/config/scopes.config'
+
+/** A stored entry that lacks nothing. */
+const storedSecrets = { jwtSecret: 'stored-jwt', scopedJwtSecret: 'stored-scoped', cookieSecret: 'stored-cookie' }
 
 describe('tokens_manager/services/cm.service', () => {
   afterEach(() => {
@@ -620,6 +632,7 @@ describe('tokens_manager/services/cm.service', () => {
     beforeEach(() => {
       env.snapshot()
       mockKvStore = {
+        listKeysInDirectory: sinon.stub().resolves([]),
         get: sinon.stub(),
         set: sinon.stub().resolves(),
         compareAndSet: casViaSet(),
@@ -1142,6 +1155,159 @@ describe('tokens_manager/services/cm.service', () => {
       })
     })
 
+    // the Slack bot and scripts/set-password-link.ts come this way too, without the API's start-up check
+    describe('making /services/secretKeys on Redis', () => {
+      let orgs: sinon.SinonStub
+      const env = envGuard()
+      afterEach(() => env.restore())
+
+      beforeEach(() => {
+        env.snapshot()
+        configService.configManagerConfig = { storeType: 'redis' }
+        process.env.PIPESHUB_DATA_DIR = '/nonexistent'
+        delete process.env.PIPESHUB_STORES_CHANGE
+        orgs = sinon.stub(organisationsModule, 'countLiveOrganisations').resolves(1)
+        sinon.stub(appStart, 'env').value(process.env)
+        sinon.stub(appStart, 'mayMake').value(false)
+        mockKvStore.get.resolves(null)
+      })
+
+      it('refuses for an existing install, writing nothing', async () => {
+        const error = await configService.getScopedJwtSecret().then(() => undefined, (e: Error) => e)
+        expect(error?.message).to.contain('has an organisation')
+        expect(mockKvStore.compareAndSet.called).to.be.false
+      })
+
+      it('makes it for a new install', async () => {
+        orgs.resolves(0)
+        await configService.getJwtSecret()
+        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+      })
+
+      it('makes it where the app’s start took the printed code', async () => {
+        process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
+        await acceptAtStart(process.env, async () => true, async () => {})
+        await configService.getJwtSecret()
+        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+      })
+
+      // a key that is there is an entry without fields, whatever it holds: only a key that is not there is missing
+      for (const held of ['', 'encrypted:null'])
+        it(`fills an entry that holds ${JSON.stringify(held)}, asking nobody`, async () => {
+          mockKvStore.get.resolves(held)
+          expect(await configService.getJwtSecret()).to.be.a('string').with.length.greaterThan(0)
+          expect(orgs.called).to.be.false
+          expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+        })
+
+      it('makes the three secrets in one write, so an entry lost in between is asked about', async () => {
+        process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
+        process.env.COOKIE_SECRET = 'seeded-cookie'
+        let stored: string | null = null
+        mockKvStore.get.callsFake(async (key: string) => (key === '/services/secretKeys' ? stored : null))
+        mockKvStore.compareAndSet.callsFake(async (_key: string, _expected: string | null, next: string) => {
+          stored = next
+          return true
+        })
+        await acceptAtStart(process.env, async () => true, async () => {})
+        const secrets = await configService.getSigningSecrets()
+        const made = JSON.parse(String(stored).replace('encrypted:', ''))
+        expect(made).to.have.all.keys('jwtSecret', 'scopedJwtSecret', 'cookieSecret')
+        expect(made).to.deep.equal(secrets)
+        expect(made.cookieSecret).to.equal('seeded-cookie')
+        expect(new Set(Object.values(made)).size).to.equal(3)
+
+        stored = null // lost before the next one is read
+        const error = await configService.getScopedJwtSecret().then(() => undefined, (e: Error) => e)
+        expect(error?.message).to.contain('has an organisation')
+        expect(stored).to.equal(null)
+      })
+
+      it('makes only the secret asked for, where a process needs one: the seeds of the others are not its own', async () => {
+        orgs.resolves(0)
+        process.env.JWT_SECRET = 'seed-of-this-process'
+        const scoped = await configService.getScopedJwtSecret()
+        const written = JSON.parse(String(mockKvStore.compareAndSet.firstCall.args[2]).replace('encrypted:', ''))
+        expect(written).to.deep.equal({ scopedJwtSecret: scoped })
+      })
+
+      it('ends the leave a code gave once the three secrets are made', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-ends-'))
+        process.env.PIPESHUB_DATA_DIR = dir
+        process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
+        let stored: string | null = null
+        mockKvStore.get.callsFake(async (key: string) => (key === '/services/secretKeys' ? stored : null))
+        mockKvStore.compareAndSet.callsFake(async (_key: string, _expected: string | null, next: string) => {
+          stored = next
+          return true
+        })
+        try {
+          await acceptAtStart(process.env, async () => true, async () => {})
+          await configService.getJwtSecret()
+          await configService.getScopedJwtSecret()
+          await configService.getCookieSecret()
+          stored = null // Redis is emptied while the app runs
+          sinon.stub(OTHER_START_WAIT, 'attempts').value(1)
+          sinon.stub(OTHER_START_WAIT, 'ms').value(1)
+          const error = await configService.getJwtSecret().then(() => undefined, (e: Error) => e)
+          expect(error?.message).to.contain('has an organisation')
+          expect(stored).to.equal(null)
+        } finally {
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      })
+
+      describe('with a code another replica has just used', () => {
+        let dir: string
+
+        beforeEach(() => {
+          dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-claim-'))
+          process.env.PIPESHUB_DATA_DIR = dir
+          process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
+          claimEmptyStart({ ...process.env })
+          sinon.stub(OTHER_START_WAIT, 'ms').value(1)
+        })
+        afterEach(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+        it('waits for the entry that replica is writing, and refuses nothing', async () => {
+          const entry = 'encrypted:' + JSON.stringify({ jwtSecret: 'theirs' })
+          let reads = 0
+          mockKvStore.get.callsFake(async (key: string) => (key === '/services/secretKeys' && ++reads > 3 ? entry : null))
+          expect(await configService.getJwtSecret()).to.equal('theirs')
+          expect(orgs.called).to.be.false
+        })
+
+        it('refuses with the next code where the entry does not come', async () => {
+          sinon.stub(OTHER_START_WAIT, 'attempts').value(2)
+          const error = await configService.getJwtSecret().then(() => undefined, (e: Error) => e)
+          expect(error?.message).to.contain('already used').and.contain(emptyStartCode(process.env))
+          expect(mockKvStore.compareAndSet.called).to.be.false
+        })
+      })
+
+      // the guard saw the entry; it is gone by the time of the read that would fill it
+      it('makes nothing where the entry goes away after the guard looked', async () => {
+        let reads = 0
+        mockKvStore.get.callsFake(async () => (++reads === 1 ? 'there' : null))
+        const error = await configService.getJwtSecret().then(() => undefined, (e: Error) => e)
+        expect(error?.message).to.contain('holds none of its settings')
+        expect(mockKvStore.compareAndSet.called).to.be.false
+      })
+
+      it('fills the empty entry that recover regenerate leaves, asking nobody', async () => {
+        mockKvStore.get.resolves('encrypted:{}')
+        expect(await configService.getJwtSecret()).to.be.a('string').with.length.greaterThan(0)
+        expect(orgs.called).to.be.false
+        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+      })
+
+      it('asks the document store nothing where the entry is there, readable or not', async () => {
+        mockKvStore.get.resolves('not a value this key opens')
+        await configService.getJwtSecret().catch(() => undefined)
+        expect(orgs.called).to.be.false
+      })
+    })
+
     describe('getJwtSecret', () => {
       it('should return existing JWT secret from encrypted store', async () => {
         const secretData = { jwtSecret: 'existing-secret-key' }
@@ -1169,9 +1335,19 @@ describe('tokens_manager/services/cm.service', () => {
         expect(result).to.have.lengthOf(SIGNING_SECRET_BYTES * 2)
       })
 
+      it('fills only the missing secrets of a stored entry', async () => {
+        mockKvStore.get.resolves('encrypted:' + JSON.stringify({ jwtSecret: 'kept', scopedJwtSecret: '', other: 'x' }))
+        const secrets = await configService.getSigningSecrets()
+        const written = JSON.parse(String(mockKvStore.compareAndSet.firstCall.args[2]).replace('encrypted:', ''))
+        expect(written).to.deep.equal({ ...secrets, other: 'x' })
+        expect(secrets.jwtSecret).to.equal('kept')
+        expect(secrets.scopedJwtSecret).to.be.a('string').and.not.equal('')
+        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+      })
+
       it('should keep an existing short secret so upgrades do not invalidate tokens', async () => {
         const legacySecret = 'abcdefghij0123456789'
-        mockKvStore.get.resolves('encrypted:' + JSON.stringify({ jwtSecret: legacySecret }))
+        mockKvStore.get.resolves('encrypted:' + JSON.stringify({ ...storedSecrets, jwtSecret: legacySecret }))
         const result = await configService.getJwtSecret()
         expect(result).to.equal(legacySecret)
         expect(mockKvStore.compareAndSet.called).to.be.false
@@ -1186,7 +1362,7 @@ describe('tokens_manager/services/cm.service', () => {
       })
 
       it('should ignore JWT_SECRET env when a stored secret already exists', async () => {
-        mockKvStore.get.resolves('encrypted:' + JSON.stringify({ jwtSecret: 'existing-secret-key' }))
+        mockKvStore.get.resolves('encrypted:' + JSON.stringify({ ...storedSecrets, jwtSecret: 'existing-secret-key' }))
         process.env.JWT_SECRET = 'should-not-win'
         const result = await configService.getJwtSecret()
         expect(result).to.equal('existing-secret-key')
@@ -1324,7 +1500,7 @@ describe('tokens_manager/services/cm.service', () => {
       it('should adopt a peer-created jwtSecret after a lost first-boot CAS', async () => {
         mockKvStore.get
           .onFirstCall().resolves(null)
-          .onSecondCall().resolves('encrypted:' + JSON.stringify({ jwtSecret: 'peer-secret' }))
+          .onSecondCall().resolves('encrypted:' + JSON.stringify({ ...storedSecrets, jwtSecret: 'peer-secret' }))
         mockKvStore.compareAndSet.onFirstCall().resolves(false)
 
         const jwt = await configService.getJwtSecret()

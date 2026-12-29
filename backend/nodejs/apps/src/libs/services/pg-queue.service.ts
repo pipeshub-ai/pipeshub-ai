@@ -106,6 +106,10 @@ const SQL = {
     WITH gone AS (DELETE FROM platform.queue_groups WHERE ephemeral AND seen_at < now() - make_interval(secs => $1::double precision)
                   RETURNING group_id, topic)
     DELETE FROM platform.queue_deliveries d USING gone WHERE d.group_id = gone.group_id AND d.topic = gone.topic`,
+  sweepFinished: `/* pipeshub:queue.sweepfinished */ DELETE FROM platform.queue_messages m WHERE m.id = ANY($1::bigint[])
+      AND NOT EXISTS (SELECT 1 FROM platform.queue_deliveries d WHERE d.message_id = m.id)
+      AND EXISTS (SELECT 1 FROM platform.queue_groups g WHERE g.topic = m.topic)`, // of a topic with no group the search keeps it a while, for a new group that replays
+  // These two find their rows by reading both tables, the backlog included: see sweepFinished() for how often.
   sweepDead: `/* pipeshub:queue.sweepdead */ DELETE FROM platform.queue_deliveries WHERE (group_id, topic, message_id) IN (
       SELECT group_id, topic, message_id FROM platform.queue_deliveries
       WHERE status = 'dead' AND visible_at < now() - make_interval(secs => $1::double precision) LIMIT $2)`,
@@ -266,6 +270,8 @@ const SWEEP_EVERY_MS = 60_000;
 export const IDLE_GROUP_S = 600;
 const SWEEP_BATCH = 5000;
 const SWEEP_MAX_BATCHES = 40; // per sweep: bounds one tick, the next carries on
+const SEARCH_EVERY_MS = 6 * 3_600_000;
+const FINISHED_MAX = 100_000; // acknowledged messages remembered between two sweeps; the search finds one that did not fit
 
 /**
  * Whether a handler failed only because the database could not be reached: a lost connection whose COMMIT was not sent, a pool wait
@@ -313,6 +319,8 @@ export abstract class BasePgQueueConsumerConnection implements IMessageConsumer 
     { topic: string; id: string; attempts: number }
   >();
   private lastSweep = 0;
+  private finished: string[] = []; // messages acknowledged here since the last sweep
+  private nextSearch = 0;
   private handbacks = new Map<string, number>(); // hand-backs per message, for the back-off and the cap
   private readonly groupId: string;
   private readonly clientId: string;
@@ -460,19 +468,39 @@ export abstract class BasePgQueueConsumerConnection implements IMessageConsumer 
     }
   }
 
-  /** Dead letters (counted from when they died) and finished messages, in batches of one short transaction while batches come back full. */
+  /**
+   * The messages this consumer acknowledged since its last sweep that no group still waits for, by their ids. Old dead letters (counted
+   * from when they died) and finished messages nobody remembers (their consumer crashed, or their group was dropped) take a search that
+   * reads the whole backlog, so it runs in the first sweep and then every SEARCH_EVERY_MS. In batches of one short transaction while
+   * batches come back full.
+   */
   private async sweepFinished(): Promise<void> {
+    while (this.finished.length > 0) {
+      const ids = this.finished.splice(0, SWEEP_BATCH);
+      try {
+        await unit(true, (tx) => tx.query(SQL.sweepFinished, [ids]));
+      } catch (e) {
+        this.finished.push(...ids); // the next sweep tries them again
+        throw e;
+      }
+    }
+    if (Date.now() < this.nextSearch) return;
+    this.nextSearch = 0; // a search that fails, or finds more than one sweep removes: the next one carries on
+    let more = false;
     for (const [sql, retention] of [
       [SQL.sweepDead, 7 * 86400],
       [SQL.sweepMessages, 86400],
     ] as const) {
-      for (let i = 0; i < SWEEP_MAX_BATCHES; i++) {
+      let full = true;
+      for (let i = 0; full && i < SWEEP_MAX_BATCHES; i++) {
         const r = await unit(true, (tx) =>
           tx.query(sql, [retention, SWEEP_BATCH]),
         );
-        if ((r.rowCount ?? 0) < SWEEP_BATCH) break;
+        full = (r.rowCount ?? 0) === SWEEP_BATCH;
       }
+      more = more || full;
     }
+    if (!more) this.nextSearch = Date.now() + SEARCH_EVERY_MS;
   }
 
   private async idle(): Promise<void> {
@@ -636,6 +664,8 @@ export abstract class BasePgQueueConsumerConnection implements IMessageConsumer 
         return;
       }
       await finish(SQL.ack);
+      // a claim that had lapsed acknowledges nothing: its delivery is still there, and the sweep keeps the message
+      if (this.finished.length < FINISHED_MAX) this.finished.push(r.message_id);
       this.handbacks.delete(id);
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);

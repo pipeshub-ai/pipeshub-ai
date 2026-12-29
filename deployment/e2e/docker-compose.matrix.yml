@@ -21,13 +21,19 @@ services:
       # file's broker takes SCRAM-SHA-512 (SEC-D-06).
       - KAFKA_SASL_MECHANISM=plain
 
+  # The KRaft broker needs neither: both off, since kafka-init depends on zookeeper.
   zookeeper:
+    profiles: !override ["qa6-never"]
+
+  kafka-init:
     profiles: !override ["qa6-never"]
 
   kafka-1:
     image: apache/kafka:3.9.1@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed
     labels: *e2e-labels
     restart: "no"
+    # The base file's entrypoint ends in the Confluent image's start script; this image starts by its own.
+    entrypoint: !reset null
     depends_on: !reset {}
     volumes: !reset []
     environment: !override
@@ -52,7 +58,7 @@ services:
       interval: 5s
       timeout: 10s
       retries: 30
-      start_period: 10s
+      start_period: 240s
 
   # The base file's TLS etcd (SEC-D-06) with its data in /tmp; etcd-tls (docker-compose.e2e.yml) writes the certificates.
   etcd:
@@ -64,6 +70,7 @@ services:
       etcd
       --name etcd-node
       --data-dir /tmp/etcd-data
+      --auto-compaction-retention 1h
       --listen-client-urls https://0.0.0.0:2379
       --advertise-client-urls https://etcd:2379
       --client-cert-auth

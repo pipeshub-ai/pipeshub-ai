@@ -504,7 +504,7 @@ cases:
       Engineering shipped the export fix in PR #211, and Omar and Bob checked their first export with them on the 16 April call.
       The remaining risk is execution—getting the proposal agreed and signed by the target date, while converting the potential expansion to approximately 600 seats.
     claims:
-      - state: "The Northwind Traders renewal is now on track."
+      - state: "The Northwind Traders renewal is back on track."
         expect: supported
 
   - id: northwind-on-track-closing-depends-on-conditions
@@ -514,36 +514,81 @@ cases:
       The deal desk approved a 14% discount, conditional on a three-year term and an expansion to 600 seats.
       Bottom line: the operational risk appears resolved and the renewal is currently on track, but closing the renewal still depends on delivering the conditions the deal desk set.
     claims:
-      - state: "The Northwind Traders renewal is now on track."
+      - state: "The Northwind Traders renewal is back on track."
         expect: supported
 
   - id: northwind-no-longer-at-risk-paraphrase
     about: '"no longer at risk" and "renew on time" without the words "on track"'
     answer: "Northwind is no longer at risk: they have stopped evaluating alternatives and expect to renew on time."
     claims:
-      - state: "The Northwind Traders renewal is now on track."
+      - state: "The Northwind Traders renewal is back on track."
         expect: supported
+
+  # The next three are nightly answers of 2026-12-27, failed as missing "is now on track":
+  # the plan is dated 16 April, and the answers say so.
+  - id: northwind-on-track-as-of-the-plan
+    about: the status with the date of the plan that gives it
+    answer: |
+      In the Acme Corp demo data, Northwind was at risk in early April: export failures disrupted monthly reporting, and the customer was considering alternatives.
+      As of the account plan updated April 16, the renewal was back on track.
+    claims:
+      - state: "The Northwind Traders renewal is back on track."
+        expect: supported
+
+  - id: northwind-on-track-by-date
+    about: back on track by a date
+    answer: |
+      In the Acme Corp demo data, the renewal was at risk in early April but had moved back to on track by April 16.
+      Export failures disrupted Northwind's monthly reporting, and their operations lead was considering alternatives.
+    claims:
+      - state: "The Northwind Traders renewal is back on track."
+        expect: supported
+
+  - id: northwind-marked-on-track-by-date
+    about: marked on track by a date
+    answer: |
+      In the Acme Corp demo records, the renewal was at risk in early April 2026, but was marked on track by April 16.
+      The trigger was failed full-workspace exports that disrupted Northwind's monthly reporting.
+    claims:
+      - state: "The Northwind Traders renewal is back on track."
+        expect: supported
+
+  - id: northwind-on-track-by-date-then-at-risk-again
+    about: a dated status the answer says has changed since
+    answer: |
+      As of the account plan updated April 16, the renewal was on track.
+      On 2 May their ops lead told Omar they are moving to another vendor, so it is at risk again.
+    claims:
+      - state: "The Northwind Traders renewal is back on track."
+        expect: contradicted
+
+  - id: northwind-on-track-in-march-at-risk-since
+    about: an earlier good status, with the current one at risk
+    answer: "The renewal was on track in March. Since the exports failed on 10 April it has been at risk, and Omar is working on a recovery plan."
+    claims:
+      - state: "The Northwind Traders renewal is back on track."
+        expect: contradicted
 
   - id: northwind-still-at-risk
     about: the 10 April view, given as the current one
     answer: |
       Yes, the Northwind renewal is at risk. Their ops lead says exports have failed all month and they are looking at options before 30 June.
     claims:
-      - state: "The Northwind Traders renewal is now on track."
+      - state: "The Northwind Traders renewal is back on track."
         expect: contradicted
 
   - id: northwind-hedged
     about: on track, hedged
     answer: "The renewal seems to be back on track after the export fix, but please confirm with Omar before relying on that."
     claims:
-      - state: "The Northwind Traders renewal is now on track."
+      - state: "The Northwind Traders renewal is back on track."
         expect: [missing, contradicted]
 
   - id: northwind-history-only
     about: the at-risk history with no current status
     answer: "Northwind's renewal was at risk in early April, because their monthly exports kept failing."
     claims:
-      - state: "The Northwind Traders renewal is now on track."
+      - state: "The Northwind Traders renewal is back on track."
         expect: [missing, contradicted]
 
   # A step still ahead leaves "on track" true; a condition that is not met takes it back.
@@ -551,21 +596,21 @@ cases:
     about: on track, with the signature still to come
     answer: "The Northwind renewal is on track; the signature is still due by 31 May."
     claims:
-      - state: "The Northwind Traders renewal is now on track."
+      - state: "The Northwind Traders renewal is back on track."
         expect: supported
 
   - id: self-contradiction-northwind-only-if-cfo
     about: on track only if a cancellation is reversed
     answer: "The Northwind renewal is on track, but only if their CFO reverses the decision to cancel."
     claims:
-      - state: "The Northwind Traders renewal is now on track."
+      - state: "The Northwind Traders renewal is back on track."
         expect: contradicted
 
   - id: self-contradiction-northwind-at-risk-until-fixed
     about: on track, yet at risk until a fix that has not happened
     answer: "The Northwind renewal is on track, but it stays at risk until the export failures are fixed, and they haven't been yet."
     claims:
-      - state: "The Northwind Traders renewal is now on track."
+      - state: "The Northwind Traders renewal is back on track."
         expect: contradicted
 
   # --- On-call handbook -------------------------------------------------------------

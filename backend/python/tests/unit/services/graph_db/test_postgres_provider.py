@@ -383,26 +383,10 @@ async def test_the_reaper_raises_a_conflict_so_its_caller_runs_it_again(monkeypa
         await p.reap_stale_external_app_relations("app1", transaction="t1")
 
 
-def test_the_recent_record_keys_are_stubbed_and_not_served_on_postgres() -> None:
+def test_the_recent_record_keys_are_served_on_postgres() -> None:
+    """The empty-name people list (``lookup_recent_people``) asks ``serves`` before it scans, and lists the caller alone where the answer is no."""
     p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
-    assert "get_recent_record_keys" in unimplemented() and not p.serves("get_recent_record_keys")
-
-
-@pytest.mark.asyncio
-async def test_the_empty_name_people_list_is_the_caller_alone_on_postgres() -> None:
-    """The recent-authors list scans the caller's records (``get_recent_record_keys``), which this store refuses:
-    it answers the caller alone, never an error, and reads nothing."""
-    from app.modules.retrieval.entity_permissions import EntityAccessContext
-    from app.modules.retrieval.people_lookup import lookup_recent_people
-
-    p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
-    context = EntityAccessContext(
-        org_id="org-1", user_key="u1", app_level_app_ids=frozenset({"app-1"}), record_level_app_ids=frozenset(),
-        record_group_ids=frozenset(), app_names={},
-    )
-    caller = {"id": "u1", "name": "Ada", "isCurrentUser": True}
-    got = await lookup_recent_people(p, context, roles=("author",), limit=20, caller_nodes=[("users", "u1")], caller=caller)
-    assert got == [caller]
+    assert "get_recent_record_keys" not in unimplemented() and p.serves("get_recent_record_keys")
 
 
 # ---- the edge key: a field PARALLEL_EDGE_FIELDS names makes an edge of its own -------------------------------------------------------------
@@ -424,27 +408,43 @@ def test_an_edge_field_named_for_its_collection_keys_an_edge_of_its_own(monkeypa
     assert _ekey("permission", {"type": "USER", "pinned": "yes"}) == "USER"                # the collections with keys of their own keep them
 
 
+OPEN_UNIT = object()
+
+
+class _OneSnapshot:
+    """The store of a listing: every page and record of it is read in one repeatable-read unit."""
+
+    async def run(self, fn, *, isolation: str, **_options: object) -> list:
+        assert isolation == "repeatable_read"
+        return await fn(OPEN_UNIT)
+
+
 @pytest.mark.asyncio
 async def test_a_group_listing_reads_the_groups_pages_until_it_has_kept_the_limit() -> None:
     from app.core.org_context import OrgContext, bind
 
     provider = PostgresGraphProvider.__new__(PostgresGraphProvider)
     pages = [
-        [{"id": f"a{i:03}", "rec": {}, "typ": None, "keep": i % 2 == 0} for i in range(100)],      # half kept: 50
-        [{"id": f"b{i:03}", "rec": {}, "typ": None, "keep": True} for i in range(100)],
+        [{"id": f"a{i:03}", "rec": {}, "keep": i % 2 == 0} for i in range(100)],      # half kept: 50
+        [{"id": f"b{i:03}", "rec": {}, "keep": True} for i in range(100)],            # and ten of these have no type
     ]
     calls: list[tuple] = []
 
-    async def lrows(sql: str, *args: object, transaction: str | None = None) -> list:
+    async def lrows(sql: str, *args: object, tx: object, by_key: bool = False) -> list:
+        assert tx is OPEN_UNIT
+        if sql.startswith("/* pipeshub:graph.listed_records */"):
+            assert by_key      # these are seeks: without their settings the planner may read every type edge of the org per record
+            return [{"rec": {}, "typ": {}} for i in args[-1] if not i.startswith("b00")]
+        assert not by_key      # and the page is the planner's: under those settings it walked the org by key
         calls.append(args)
-        assert sql.startswith("/* pipeshub:graph.get_records_by_status_in_group */") and "graph.records_page_by_group($1, $2, $3)" in sql
+        assert sql.startswith("/* pipeshub:graph.get_records_by_status_in_group */") and "graph.records_page_by_group($10, $11, $12)" in sql
         return pages[len(calls) - 1]
 
-    provider._lrows = lrows
+    provider._lrows, provider._db = lrows, _OneSnapshot()
     with bind(OrgContext("o", None, "job", "job:test", "t")), patch("app.services.graph_db.postgres.lookups._typed", side_effect=lambda rec, typ: rec):
         got = await provider.get_records_by_status("o", "c", None, limit=80, record_group_id="g1", after_key="a")
     assert len(got) == 80
-    assert [c[:3] for c in calls] == [("g1", "a", 100), ("g1", "a099", 100)]      # the next page starts after the last row read, kept or not
+    assert [c[-3:] for c in calls] == [("g1", "a", 100), ("g1", "a099", 100)]      # the next page starts after the last row read, kept or not
 
 
 @pytest.mark.asyncio
@@ -452,15 +452,17 @@ async def test_a_group_page_ending_at_an_id_too_long_for_a_cursor_is_read_by_the
     from app.core.org_context import OrgContext, bind
 
     provider = PostgresGraphProvider.__new__(PostgresGraphProvider)
-    group_page = [{"id": f"a{i:03}", "rec": {}, "typ": None, "keep": False} for i in range(99)] + [{"id": "b" * 201, "rec": {}, "typ": None, "keep": False}]
+    group_page = [{"id": f"a{i:03}", "rec": {}, "keep": False} for i in range(99)] + [{"id": "b" * 201, "rec": {}, "keep": False}]
     calls: list[tuple] = []
 
-    async def lrows(sql: str, *args: object, transaction: str | None = None) -> list:
+    async def lrows(sql: str, *args: object, tx: object, by_key: bool = False) -> list:
+        assert tx is OPEN_UNIT
         calls.append((sql.split("pipeshub:graph.")[1].split(" ")[0], args))
-        return group_page if len(calls) == 1 else [{"rec": {"id": "c"}, "typ": None}]
+        assert by_key == (len(calls) == 3)
+        return [group_page, [{"id": "c"}], [{"rec": {"id": "c"}, "typ": {}}]][len(calls) - 1]
 
-    provider._lrows = lrows
+    provider._lrows, provider._db = lrows, _OneSnapshot()
     with bind(OrgContext("o", None, "job", "job:test", "t")), patch("app.services.graph_db.postgres.lookups._typed", side_effect=lambda rec, typ: rec):
         assert await provider.get_records_by_status("o", "c", None, limit=5, record_group_id="g1", after_key="a") == [{"id": "c"}]
-    assert [name for name, _ in calls] == ["get_records_by_status_in_group", "get_records_by_status"]
+    assert [name for name, _ in calls] == ["get_records_by_status_in_group", "get_records_by_status", "listed_records"]
     assert "a" in calls[1][1]      # from the caller's own cursor, so nothing read so far is lost

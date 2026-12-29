@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from .support import REPO, generator
+from .support import CODEGEN_TIMEOUT_S, REPO, generator
 from .test_c5_codegen_drift import _skip_or_fail, _tree, _ts_unavailable
 
 if TYPE_CHECKING:
@@ -145,6 +145,7 @@ def test_the_repository_carries_an_overlay_directory_only_for_an_overlay_present
 
 
 @pytest.mark.skipif(importlib.util.find_spec("datamodel_code_generator") is None, reason="datamodel-code-generator not installed")
+@pytest.mark.timeout(CODEGEN_TIMEOUT_S)
 def test_python_overlay_models_generate_beside_the_built_in_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     overlay = _overlay(tmp_path / "overlay")
     into = tmp_path / "out"

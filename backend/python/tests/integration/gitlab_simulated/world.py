@@ -34,12 +34,14 @@ from app.connectors.core.base.connector.stream_purpose import streaming_for_inde
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.source_accounts import graph_mode_key
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.gitlab import deleted_work_items as deletions
 from app.connectors.sources.gitlab import repos as repos_module
 from app.connectors.sources.gitlab import runtime as runtime_module
 from app.connectors.sources.gitlab.connector import GitLabConnector
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 from app.connectors.sources.gitlab_personal.connector import GitLabPersonalConnector
 from app.modules.parsers.code_parser.path_policy import PathPolicy
 from app.sources.client.gitlab import gitlab as gitlab_client_module
@@ -477,6 +479,11 @@ class World:
         self.connector = connector
         return connector
 
+    async def keep_accounts_in_graph(self) -> None:
+        """Before the first sync: a grant that names a GitLab account is stored on the account's own node, not on its user."""
+        await self.start()
+        await self.config_service.set_config(graph_mode_key(self.connector_id), {"enabled": True})
+
     # ------------------------------------------------------------------ running
 
     async def index(self) -> None:
@@ -679,7 +686,7 @@ class World:
             item = next((i for i in p.issues.values() if str(i.id) == external_id and not i.deleted), None)
             return None if item is None else self.gl.can_read_issue(viewer, item)
         if rtype == "PULL_REQUEST":
-            item = next((m for m in p.mrs.values() if str(m.id) == external_id and not m.deleted), None)
+            item = next((m for m in p.mrs.values() if merge_request_key(m.id) == external_id and not m.deleted), None)
             return None if item is None else self.gl.can_read_mr(viewer, item)
         if rtype == "FILE" and "/uploads/" in external_id:
             owners = self.attachment_owners(external_id)
@@ -723,7 +730,7 @@ class World:
                 if not i.deleted and self.gl.can_read_issue(token_user, i) and str(i.id) not in docs:
                     out.missing.append(f"issue #{i.iid} {i.title}")
             for m in p.mrs.values():
-                if not m.deleted and self.gl.can_read_mr(token_user, m) and str(m.id) not in docs:
+                if not m.deleted and self.gl.can_read_mr(token_user, m) and merge_request_key(m.id) not in docs:
                     out.missing.append(f"mr !{m.iid} {m.title}")
             policy = PathPolicy(include_specs=tuple(self.include), exclude_globs=tuple(self.exclude))
             for path in self.code_tree(p) if self.gl.can_read_code(token_user, p) else ():

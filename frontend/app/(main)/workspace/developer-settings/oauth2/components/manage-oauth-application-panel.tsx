@@ -218,6 +218,13 @@ export function ManageOAuthApplicationPanel({
   );
   const [chosenServiceAccountId, setChosenServiceAccountId] = useState<string>('');
   const [bindingIdentity, setBindingIdentity] = useState(false);
+  // Counts each opening on an app, so an answer that comes after the panel has moved on changes nothing in it.
+  const openingRef = useRef(0);
+  useEffect(() => {
+    openingRef.current += 1;
+    setBindingIdentity(false);
+    setChosenServiceAccountId('');
+  }, [open, clientId]);
   const [grantTypes, setGrantTypes] = useState<Set<OAuthGrantTypeValue>>(
     () => new Set()
   );
@@ -301,10 +308,10 @@ export function ManageOAuthApplicationPanel({
 
   const needsServiceAccount =
     grantTypes.has('client_credentials') && !tokenIdentityUserId;
-  // Listing service accounts and binding one are both administrator-only, and
-  // `setTokenIdentity` additionally filters on `createdBy`, so asking for the
-  // list as a member, or for someone else's app, earns a refusal and nothing else.
-  const canBindServiceAccount = needsServiceAccount && isAdmin === true && isCreator;
+  // Listing service accounts and binding one are both administrator-only, so
+  // asking for the list as a member earns a refusal and nothing else. An
+  // administrator may bind one for any app, their own or not.
+  const canBindServiceAccount = needsServiceAccount && isAdmin === true;
 
   useEffect(() => {
     if (!open || !canBindServiceAccount) return;
@@ -340,6 +347,7 @@ export function ManageOAuthApplicationPanel({
 
   const bindServiceAccount = useCallback(async () => {
     if (!clientId || !chosenServiceAccountId) return;
+    const opening = openingRef.current;
     setBindingIdentity(true);
     try {
       const updated = await Oauth2Api.setOAuthClientTokenIdentity(
@@ -348,8 +356,10 @@ export function ManageOAuthApplicationPanel({
       );
       // Read from the response, not from what we sent: the server is what
       // decides, and a fallback here would hide it failing to come back.
-      setTokenIdentityUserId(updated.tokenIdentityUserId ?? '');
-      setChosenServiceAccountId('');
+      if (openingRef.current === opening) {
+        setTokenIdentityUserId(updated.tokenIdentityUserId ?? '');
+        setChosenServiceAccountId('');
+      }
       addToast({
         variant: 'success',
         title: t('workspace.oauth2.manageApplication.identityBound'),
@@ -358,7 +368,7 @@ export function ManageOAuthApplicationPanel({
     } catch (err: unknown) {
       toastApiFailure(err, t('workspace.oauth2.manageApplication.identityBindFailed'));
     } finally {
-      setBindingIdentity(false);
+      if (openingRef.current === opening) setBindingIdentity(false);
     }
   }, [clientId, chosenServiceAccountId, addToast, t, onSaved]);
 
@@ -845,6 +855,59 @@ export function ManageOAuthApplicationPanel({
 
   const oauthClientIdDisplay = detail?.clientId ?? '';
 
+  // Outside the creator-only fieldset for anyone else: a disabled fieldset would switch the picker off too.
+  const unboundIdentity = needsServiceAccount && (
+      <Notice tone="warning" mt="3">
+        <Flex direction="column" gap="2" align="start">
+          <Text size="2">{t('workspace.oauth2.manageApplication.identityUnboundNote')}</Text>
+          {!canBindServiceAccount ? (
+            <Text size="2">{t('workspace.oauth2.manageApplication.identityAdminOnly')}</Text>
+          ) : serviceAccountsError !== null ? (
+            <Flex align="center" gap="2" wrap="wrap" role="alert">
+              <Text size="2">{serviceAccountsError}</Text>
+              <Button intent="secondary" size="sm" type="button" onClick={retryServiceAccounts}>
+                {t('workspace.oauth2.create.serviceAccountRetry')}
+              </Button>
+            </Flex>
+          ) : serviceAccounts === null ? (
+            <Text size="1">{t('workspace.oauth2.create.serviceAccountLoading')}</Text>
+          ) : serviceAccounts.length === 0 ? (
+            <Text size="2">{t('workspace.oauth2.create.serviceAccountNone')}</Text>
+          ) : (
+            <Flex align="center" gap="2" wrap="wrap">
+              <Select.Root value={chosenServiceAccountId} onValueChange={setChosenServiceAccountId}>
+                <Select.Trigger
+                  placeholder={t('workspace.oauth2.create.serviceAccountPlaceholder')}
+                  aria-label={t('workspace.oauth2.create.serviceAccountHeading')}
+                />
+                <Select.Content>
+                  {serviceAccounts.map((a) => (
+                    <Select.Item key={a.id} value={a.id}>
+                      {a.fullName} ({a.email})
+                    </Select.Item>
+                  ))}
+                </Select.Content>
+              </Select.Root>
+              <Button
+                type="button"
+                loading={bindingIdentity}
+                disabled={!chosenServiceAccountId}
+                onClick={() => void bindServiceAccount()}
+              >
+                {t('workspace.oauth2.manageApplication.identityBindAction')}
+              </Button>
+            </Flex>
+          )}
+          {canBindServiceAccount && (
+            <Text size="1">
+              {t('workspace.oauth2.manageApplication.identityBindRevokes')}{' '}
+              {t('workspace.oauth2.manageApplication.identityBindHolder')}
+            </Text>
+          )}
+        </Flex>
+      </Notice>
+  );
+
   return (
     <>
       <WorkspaceRightPanel
@@ -901,7 +964,11 @@ export function ManageOAuthApplicationPanel({
 
             {!isCreator && (
               <Text as="p" size="2" style={{ color: 'var(--text-secondary)', marginBottom: 'var(--space-3)' }}>
-                {t('workspace.oauth2.manageApplication.creatorOnlyNotice')}
+                {t(
+                  canBindServiceAccount
+                    ? 'workspace.oauth2.manageApplication.creatorOnlyNoticeAccount'
+                    : 'workspace.oauth2.manageApplication.creatorOnlyNotice'
+                )}
               </Text>
             )}
 
@@ -966,6 +1033,8 @@ export function ManageOAuthApplicationPanel({
                     </Flex>
                   </Card>
                 )}
+
+                {!isCreator && unboundIdentity}
 
                 <fieldset disabled={!isCreator} style={EDITABLE_FIELDSET_STYLE}>
                   <Card surface="subtle">
@@ -1041,54 +1110,7 @@ export function ManageOAuthApplicationPanel({
                     {grantTypes.has('client_credentials') && !needsServiceAccount && (
                       <Notice mt="3">{t('workspace.oauth2.manageApplication.identityBoundNote')}</Notice>
                     )}
-                    {needsServiceAccount && (
-                      <Notice tone="warning" mt="3">
-                        <Flex direction="column" gap="2" align="start">
-                          <Text size="2">{t('workspace.oauth2.manageApplication.identityUnboundNote')}</Text>
-                          {!canBindServiceAccount ? (
-                            <Text size="2">{t('workspace.oauth2.manageApplication.identityAdminOnly')}</Text>
-                          ) : serviceAccountsError !== null ? (
-                            <Flex align="center" gap="2" wrap="wrap" role="alert">
-                              <Text size="2">{serviceAccountsError}</Text>
-                              <Button intent="secondary" size="sm" type="button" onClick={retryServiceAccounts}>
-                                {t('workspace.oauth2.create.serviceAccountRetry')}
-                              </Button>
-                            </Flex>
-                          ) : serviceAccounts === null ? (
-                            <Text size="1">{t('workspace.oauth2.create.serviceAccountLoading')}</Text>
-                          ) : serviceAccounts.length === 0 ? (
-                            <Text size="2">{t('workspace.oauth2.create.serviceAccountNone')}</Text>
-                          ) : (
-                            <Flex align="center" gap="2" wrap="wrap">
-                              <Select.Root value={chosenServiceAccountId} onValueChange={setChosenServiceAccountId}>
-                                <Select.Trigger
-                                  placeholder={t('workspace.oauth2.create.serviceAccountPlaceholder')}
-                                  aria-label={t('workspace.oauth2.create.serviceAccountHeading')}
-                                />
-                                <Select.Content>
-                                  {serviceAccounts.map((a) => (
-                                    <Select.Item key={a.id} value={a.id}>
-                                      {a.fullName} ({a.email})
-                                    </Select.Item>
-                                  ))}
-                                </Select.Content>
-                              </Select.Root>
-                              <Button
-                                type="button"
-                                loading={bindingIdentity}
-                                disabled={!chosenServiceAccountId}
-                                onClick={() => void bindServiceAccount()}
-                              >
-                                {t('workspace.oauth2.manageApplication.identityBindAction')}
-                              </Button>
-                            </Flex>
-                          )}
-                          {canBindServiceAccount && (
-                            <Text size="1">{t('workspace.oauth2.manageApplication.identityBindRevokes')}</Text>
-                          )}
-                        </Flex>
-                      </Notice>
-                    )}
+                    {isCreator && unboundIdentity}
                   </Card>
 
                   {usesAuthorizationCode && (

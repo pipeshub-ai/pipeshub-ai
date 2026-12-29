@@ -82,6 +82,56 @@ async def test_a_grouping_leaves_them_out_too(readable: set[str]) -> None:
     assert [(g.key, g.count) for g in result.groups] == [("CONFLUENCE_PAGE", 3)]
 
 
+async def test_a_record_with_no_stored_state_may_be_in_a_group_not_known(readable: set[str]) -> None:
+    rows = [page(1, "current"), page(2, None)]
+    readable.add("p001")
+    by_state = q(group_by={"field": "content_state"})
+    stated = await run(rows, by_state)
+    assert ([g.key for g in stated.groups], stated.other_groups, stated.other_groups_at_least) == (["current"], 0, False)
+
+    readable.add("p002")
+    unstated = await run(rows, by_state)
+    assert ([g.key for g in unstated.groups], unstated.other_groups, unstated.other_groups_at_least) == (["current"], 0, True)
+
+
+async def test_an_archived_page_is_no_latest_month_and_in_no_other_group(readable: set[str]) -> None:
+    """The archived pages hold the last month, and one of the older ones alone."""
+    rows = [{**page(i, state), "createdAt": day_start_ms(f"2026-{month:02d}-10")} for i, (month, state) in enumerate(
+        [(1, "archived"), (2, "current"), (3, "current"), (3, "archived"), (4, "current"), (5, "archived")])]
+    readable.update(r["_key"] for r in rows)
+    query = q(where=[{"field": "source", "in": ["CONFLUENCE"]}], group_by={"month": "created"}, top=2)
+    query.keep_latest_months()
+
+    result = await run(rows, query)
+
+    assert [(g.key, g.count) for g in result.groups] == [("2026-03", 1), ("2026-04", 1)]
+    assert (result.total, result.other.count, result.other_groups, result.other_groups_at_least) == (3, 1, 1, False)
+    assert result.archived_not_counted == 3
+
+
+async def test_an_archived_page_is_not_told_as_without_a_value_nor_as_not_judged(readable: set[str]) -> None:
+    unwritten = [page(200 + i, state, record_type="TICKET") for i, state in enumerate(["current", "archived", "archived"])]
+    rows = [*_space(3, 2), *unwritten]
+    readable.update(r["_key"] for r in rows)
+
+    by_label = await run(rows, q(group_by={"field": "labels"}))
+    assert (by_label.total, [(g.label, g.count) for g in by_label.unassigned]) == (
+        4, [("(no labels kept)", 3), ("unknown (labels not stored)", 1)])
+
+    labelled = await run(rows, q(where=[{"field": "record_type", "in": ["TICKET"]}, {"field": "labels", "in": ["x"]}]))
+    assert (labelled.total, labelled.unknown, labelled.unjudged) == (0, {"labels": 1}, 1)
+
+
+async def test_an_archived_page_is_not_told_as_one_whose_labels_are_not_kept(readable: set[str]) -> None:
+    rows = _space(3, 2)
+    readable.update(r["_key"] for r in rows)
+
+    result = await run(rows, q(where=[{"field": "labels", "in": ["x"]}]))
+
+    assert (result.total, result.unknown, result.unjudged) == (0, {}, 0)
+    assert (result.never_carried, result.archived_not_counted) == ({"labels": 3}, 0)
+
+
 async def test_naming_content_state_counts_the_archived_pages_and_says_nothing(readable: set[str]) -> None:
     rows = _space(3, 2)
     readable.update(r["_key"] for r in rows)

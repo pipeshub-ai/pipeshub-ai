@@ -30,10 +30,19 @@ function close(...servers: http.Server[]) {
   }
 }
 
-type Leave = 'before-headers' | 'at-headers' | 'mid-body' | 'after-end'
+/** Fails before the suite's own timeout, which would leave the test's `finally` waiting and its servers open. */
+function within<T>(ms: number, what: string, wait: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} within ${ms} ms`)), ms)
+  })
+  return Promise.race([wait, late]).finally(() => clearTimeout(timer))
+}
+
+type Leave = 'at-headers' | 'mid-body' | 'after-end'
 
 /** Requests `path` on `port` and leaves as told. Resolves with what the client saw. */
-function client(port: number, p: string, leave: Leave, headers: Record<string, string> = {}, leaveAfterMs = 150) {
+function client(port: number, p: string, leave: Leave, headers: Record<string, string> = {}) {
   return new Promise<{ status?: number; bytes: number; ended: boolean }>((resolve) => {
     let bytes = 0
     let status: number | undefined
@@ -53,12 +62,6 @@ function client(port: number, p: string, leave: Leave, headers: Record<string, s
       res.on('end', () => resolve({ status, bytes, ended: true }))
     })
     req.on('error', () => undefined)
-    if (leave === 'before-headers') {
-      setTimeout(() => {
-        req.destroy()
-        resolve({ status, bytes, ended: false })
-      }, leaveAfterMs)
-    }
   })
 }
 
@@ -79,34 +82,32 @@ describe('getRecordBuffer releases the upstream read on every way out', function
     return listen((req, res) => void a(req, res))
   }
 
-  function bigUpstream(status: 200 | 206, headerDelayMs = 0, size = SIZE) {
+  function bigUpstream(status: 200 | 206, size = SIZE) {
     const st = { closed: false, sent: 0, finished: false }
     const up = listen((_req, res) => {
       res.on('close', () => {
         st.closed = true
       })
-      setTimeout(() => {
-        res.writeHead(status, {
-          'content-type': 'application/pdf',
-          'content-length': String(size),
-          ...(status === 206 ? { 'content-range': `bytes 0-${size - 1}/${size * 2}` } : {}),
-          etag: '"t1"',
-        })
-        const chunk = Buffer.alloc(64 * 1024, 1)
-        const pump = () => {
-          while (st.sent < size) {
-            st.sent += chunk.length
-            if (!res.write(chunk)) {
-              res.once('drain', pump)
-              return
-            }
+      res.writeHead(status, {
+        'content-type': 'application/pdf',
+        'content-length': String(size),
+        ...(status === 206 ? { 'content-range': `bytes 0-${size - 1}/${size * 2}` } : {}),
+        etag: '"t1"',
+      })
+      const chunk = Buffer.alloc(64 * 1024, 1)
+      const pump = () => {
+        while (st.sent < size) {
+          st.sent += chunk.length
+          if (!res.write(chunk)) {
+            res.once('drain', pump)
+            return
           }
-          res.end(() => {
-            st.finished = true
-          })
         }
-        pump()
-      }, headerDelayMs)
+        res.end(() => {
+          st.finished = true
+        })
+      }
+      pump()
     })
     return { st, up }
   }
@@ -134,24 +135,34 @@ describe('getRecordBuffer releases the upstream read on every way out', function
     })
   }
 
-  it('a client that leaves BEFORE the upstream answers (a slow conversion) releases the upstream read within 3 s of its answer', async () => {
-    const { st, up } = bigUpstream(200, 600)
-    const u = await up
+  it('a client that leaves BEFORE the upstream answers (a slow conversion) releases the upstream read without waiting for the answer', async () => {
+    let asked!: () => void
+    let released!: () => void
+    const upstreamAsked = new Promise<void>((r) => (asked = r))
+    const upstreamReleased = new Promise<void>((r) => (released = r))
+    // Never answers: only the gateway cancelling its request can close it.
+    const u = await listen((_req, res) => {
+      res.on('close', released)
+      asked()
+    })
     const gw = await gateway(`http://127.0.0.1:${u.port}`)
+    let req: http.ClientRequest | undefined
     try {
-      const seen = await client(gw.port, '/stream/r1', 'before-headers', {}, 150)
-      expect(seen.status).to.equal(undefined)
-      const t0 = Date.now()
-      while (!st.closed && Date.now() - t0 < 3600) await tick(25)
-      expect(st.closed, `upstream open ${Date.now() - t0} ms after the client left (${st.sent} of ${SIZE} sent)`).to.equal(true)
+      req = http.get({ host: '127.0.0.1', port: gw.port, path: '/stream/r1', headers: { authorization: 'Bearer t' } })
+      const failed = new Promise<never>((_, reject) => req!.on('error', reject))
+      // Leaving on a timer could be before the gateway had asked, and then there is no upstream read to release.
+      await within(15000, 'the gateway did not ask the upstream', Promise.race([upstreamAsked, failed]))
+      req.destroy()
+      await within(10000, 'the upstream read was not released', upstreamReleased)
     } finally {
+      req?.destroy()
       close(gw.server, u.server)
     }
   })
 
   it('a client that reads to the end gets every byte and the upstream ends normally', async () => {
     const small = 3 * 1024 * 1024
-    const { st, up } = bigUpstream(200, 0, small)
+    const { st, up } = bigUpstream(200, small)
     const u = await up
     const gw = await gateway(`http://127.0.0.1:${u.port}`)
     try {

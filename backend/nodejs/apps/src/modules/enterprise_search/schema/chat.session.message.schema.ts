@@ -177,6 +177,7 @@ const withoutLabel = (
   ret: Record<string, unknown>,
 ): Record<string, unknown> => {
   delete ret['label'];
+  delete ret['carriedThread'];
   return ret;
 };
 
@@ -284,6 +285,8 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     // A durable run's answer (P2.5a): the turn's confidentiality label. It names
     // records and live items, so it is never read unless asked for by name.
     label: { type: Schema.Types.Mixed, select: false },
+    // Memory v2: this answer drew on nothing and may be served as the assistant's words (`markAnswerServable`).
+    memoryServable: { type: Schema.Types.Mixed, select: false },
     citations: [messageCitationSchema],
     confidence: { type: String, enum: CONFIDENCE_LEVELS },
     answerMatchType: { type: String, enum: ['Capability Card'] },
@@ -349,6 +352,8 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     sourcesRead: { type: Schema.Types.Mixed, default: undefined },
     // The sources of the earlier answers its run was given: the row is read only while its reader can open them.
     sourcesGiven: { type: Schema.Types.Mixed, default: undefined },
+    // A question sent with what its thread says: the row keeps the typed words. Never returned in a response.
+    carriedThread: { type: Boolean, select: false },
     // What the model calls behind the answer were given, stored whole. A read gets it only by asking for it, so a
     // read that forgets it gets no label, and a row without a label is shown only to its asker.
     provenance: { type: Schema.Types.Mixed, select: false },

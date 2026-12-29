@@ -105,7 +105,7 @@ describe('TenantsPlaceholderPage', () => {
     expect(Array.from(related.querySelectorAll('a')).map((a) => a.getAttribute('href')?.replace(/\/$/, ''))).toEqual([
       '/workspace/groups',
       '/workspace/enterprise/scim',
-      '/workspace/enterprise/usage',
+      '/workspace/enterprise/webhooks',
     ]);
   });
 });

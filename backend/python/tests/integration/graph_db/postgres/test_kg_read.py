@@ -33,7 +33,7 @@ from tests.permissions.runner import vrids as world_vrids
 from tests.permissions.scenario import load_all
 from tests.support import plan_gate
 
-from .pg_support import statements
+from .pg_support import read_statuses, statements
 from .test_conformance import CHUNK, PgLayer, _describe
 
 if TYPE_CHECKING:
@@ -89,6 +89,7 @@ async def flip(db, org: str) -> tuple[int, int]:
     with _bound(org):
         ids = await db.run(apps)
     done = 0
+    await read_statuses(db, org)
     try:
         await drain_org(db, org)
         for a in ids:

@@ -33,6 +33,9 @@ const redactedRecordSchema = new Schema<IRedactedRecord>(
 
 // The org's rows, for removing them with the org, and in record order for the sweep of unfinished ones.
 redactedRecordSchema.index({ orgId: 1, recordId: 1 });
+// The check before each agent run (`redactionsSince`): whether any row is unfinished, or finished a moment ago. The rows
+// are kept for good, so without it the check grows with every record ever deleted.
+redactedRecordSchema.index({ orgId: 1, version: 1, doneAt: 1 });
 
 export const RedactedRecord: Model<IRedactedRecord> =
   mongoose.model<IRedactedRecord>('RedactedRecord', redactedRecordSchema);

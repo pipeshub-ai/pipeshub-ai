@@ -11,6 +11,7 @@ import { isReplicaSet } from '../../src/libs/utils/replica-set';
 import { MongoService } from '../../src/libs/services/mongo.service';
 import { MongoConversationRepository } from '../../src/libs/repositories/conversation/mongo';
 import { setConversationRepository } from '../../src/libs/repositories/conversation';
+import { ChatSessionMessage } from '../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import { describeEarlierTurnsContract } from './contract/earlier-turns.contract';
 
 describe('the earlier turns a model is told of, on MongoDB', function () {
@@ -34,5 +35,10 @@ describe('the earlier turns a model is told of, on MongoDB', function () {
     }
   });
 
-  describeEarlierTurnsContract({ repo, newId: () => new mongoose.Types.ObjectId().toHexString(), transactional: isReplicaSet() });
+  describeEarlierTurnsContract({
+    repo, newId: () => new mongoose.Types.ObjectId().toHexString(), transactional: isReplicaSet(), branches: true,
+    withoutVersions: async (sessionId) => {
+      await ChatSessionMessage.collection.updateMany({ sessionId: new mongoose.Types.ObjectId(sessionId) }, { $unset: { labelVer: '' } });
+    },
+  });
 });

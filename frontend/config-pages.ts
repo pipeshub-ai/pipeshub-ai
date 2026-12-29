@@ -10,6 +10,7 @@ export {
   GroupsPlaceholderPage as GroupsPage,
   TenantsPlaceholderPage as TenantsPage,
   ScimPlaceholderPage,
+  WebhooksPlaceholderPage,
   AuditLogsPlaceholderPage,
   AgentActivityPlaceholderPage,
   UsagePlaceholderPage,

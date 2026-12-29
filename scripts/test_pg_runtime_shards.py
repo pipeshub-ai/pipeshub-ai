@@ -346,8 +346,8 @@ class TimingsTest(unittest.TestCase):
         self.assertEqual(sorted(n for n in legs if n.startswith("17-")), sorted(f"17-{k}" for k in range(1, shards.PLAN_SHARDS + 1)))
         self.assertEqual(shards.leg_problems(legs, folders, every=shards.SHARDS), [])
         # a leg of 17 that collected something else than the same shard of 18 is caught
-        bad = {**legs, "17-2": legs["17-2"][1:]}
-        self.assertTrue(any("17-2" in p and "different set" in p for p in shards.leg_problems(bad, folders, every=shards.SHARDS)))
+        bad = {**legs, "17-6": legs["17-6"][1:]}
+        self.assertTrue(any("17-6" in p and "different set" in p for p in shards.leg_problems(bad, folders, every=shards.SHARDS)))
         other = {**folders, "17-3": "1 deadbeef"}
         self.assertTrue(any("different folders" in p for p in shards.leg_problems(legs, other, every=shards.SHARDS)))
         only17 = {n: v for n, v in legs.items() if n.startswith("17-")}
@@ -413,9 +413,9 @@ class TimingsTest(unittest.TestCase):
         reference = {f"{G}/t.py::t{n}": 10.0 for n in range(30)}
         extra = shards.SHARD_EXTRA_SECONDS[2]
         measured = {i: 10.0 for i in reference}                                  # 5 min of folder cases
-        found, table = shards.report({"17-2": measured, "17-3": measured}, reference)
+        found, table = shards.report({"17-2": measured, "17-6": measured}, reference)
         self.assertIn(f"{(300 + extra) / 60:6.1f} min at the committed speed", [t for t in table if t.startswith("17-2")][0])
-        self.assertIn("   5.0 min at the committed speed", [t for t in table if t.startswith("17-3")][0])
+        self.assertIn("   5.0 min at the committed speed", [t for t in table if t.startswith("17-6")][0])
         # a runner twice as fast: the allowance is not a measurement, so it is not scaled by the speed
         fast = {i: 5.0 for i in reference}
         found, table = shards.report({"17-2": fast}, reference)
@@ -601,6 +601,20 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(any("pg_runtime_shards.py report" in s.get("run", "") for s in self.jobs["shard-times"]["steps"]))
         self.assertIn("python", self.jobs["shard-times"]["needs"])
 
+    def test_each_source_account_suite_runs_in_one_place_on_both_versions(self) -> None:
+        job = self.jobs["source-accounts"]
+        run, = [s for s in job["steps"] if "-m pytest" in s.get("run", "")]
+        step, = [s for s in self.python["steps"] if (s.get("env") or {}).get("PERM_SOURCE_ACCOUNTS") == "1"]
+        self.assertEqual((run["env"], job["env"]), (step["env"], self.python["env"]))
+        self.assertIn('sel=("tests/integration/graph_db/postgres/${{ matrix.suite }}.py" -m integration ', run["run"])
+        self.assertIn("matrix.shard == 4", step["if"])
+        self.assertEqual((job["strategy"]["matrix"]["pg"], set(job["strategy"]["matrix"])), (["17", "18"], {"pg", "suite"}))
+        ran = [f"{shards.SUITE}/{name}.py" for name in job["strategy"]["matrix"]["suite"]]
+        ran += re.findall(rf"{shards.SUITE}/test_\w+\.py", step["run"])
+        self.assertEqual(sorted(ran), [f"{shards.SUITE}/test_{name}.py" for name in (
+            "drive_returned_files_pg", "drive_simulated_sync_pg", "drive_unconfirmed_folder_pg", "identity", "source_account_writers")])
+        self.assertEqual([f for f in ran if not (shards.PYTHON / f).is_file()], [])
+
     def test_a_change_to_the_plan_runs_the_workflow(self) -> None:
         paths = yaml.safe_load(WORKFLOW.read_text())[True]["pull_request"]["paths"]
         for p in ("scripts/pg_runtime_shards.py", "scripts/pg_runtime_shard_durations.json", "scripts/test_pg_runtime_shards.py"):
@@ -680,6 +694,16 @@ class PlanCoverageTest(unittest.TestCase):
         for step in steps:
             gate = re.search(r"(?:^\$\{\{|&&) matrix\.shard == (\d+) \}\}$", step.get("if", ""))
             self.assertTrue(gate and int(gate.group(1)) in on_17, f"{step['name']}: runs on no PostgreSQL 17 leg of a pull request")
+
+    def test_every_shard_gets_a_case_of_the_folder(self) -> None:
+        """The graph step of a shard without one ends red (pytest exits 5): the suites beside it must leave it room (SHARD_EXTRA_SECONDS)."""
+        durations = shards.load()
+        self.assertEqual(sorted(set(shards.plan(list(durations), durations).values())), list(range(1, shards.SHARDS + 1)))
+
+    def test_the_suites_beside_the_folder_are_counted_for_the_shard_they_run_in(self) -> None:
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["python"]["steps"]
+        gates = [re.search(r"matrix\.shard == (\d+) \}\}$", s.get("if", "")) for s in steps if "-m pytest" in s.get("run", "")]
+        self.assertEqual({int(g.group(1)) for g in gates if g}, set(shards.SHARD_EXTRA_SECONDS))
 
     def test_a_red_test_step_does_not_keep_the_later_ones_from_running(self) -> None:
         for job in ("python", "faults"):

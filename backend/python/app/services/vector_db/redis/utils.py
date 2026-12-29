@@ -35,6 +35,7 @@ from app.services.vector_db.const.const import (
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
 from app.services.vector_db import scope_expr as sx
+from app.services.vector_db.errors import PartialResult
 from app.services.vector_db.models import (
     FieldCondition,
     FilterExpression,
@@ -88,6 +89,27 @@ def redisearch_any_term_query(query: str) -> str:
     if len(terms) == 1:
         return terms[0]
     return f"({' | '.join(terms)})"
+
+
+def query_words(query: str) -> list[str]:
+    """The words of :func:`redisearch_any_term_query`, each once (the index compares them without case)."""
+    return list({word.lower(): word for word in query.split()}.values())
+
+
+def weighted_terms_query(weights: dict[str, float], filter_query: str) -> str:
+    """The points holding any of the words, for the ``DISMAX`` scorer: a point scores the sum over the words of weight times the number of
+    times it holds the word, and nothing of the index enters the score.
+
+    How Redis (8.4) reads weights decides the shape, and a wrong one leaks what other points hold:
+
+    - the weight of a word sits on the group around it: on the word itself it is dropped from the stemmed forms Redis adds;
+    - the match lists each word twice: a group left with one word, because no point of the index holds the others, loses its weight of 0;
+    - the filter comes last: a leading group of several conditions takes in everything after it, and its weight of 0 with it.
+    """
+    words = {escape_redisearch_text(word): weight for word, weight in weights.items()}
+    match = " | ".join(f"{word} | {word}" for word in words)
+    scored = " ".join(f"((~({word}))=>{{$weight: {weight:.9f}}})" for word, weight in words.items())
+    return f"(({match})=>{{$weight: 0}}) {scored} (({filter_query})=>{{$weight: 0}})"
 
 
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -407,6 +429,31 @@ def within_values_count(fields: Dict[str, Any], limits: List[tuple]) -> bool:
     return True
 
 
+def fields_match(fields: dict[str, Any], expr: FilterExpression) -> bool:
+    """Whether a point's own fields allow what the index found it by. Redis can store a change without indexing it: after a
+    background scan met the memory limit it indexes none until it restarts, and still finds a point by what it held
+    before. A field the reply does not carry decides nothing."""
+    return (
+        all(_meets(fields, c) is not False for c in expr.must)
+        and (not expr.should or any(_meets(fields, c) is not False for c in expr.should))
+        and not any(_meets(fields, c, exactly=True) for c in expr.must_not)
+    )
+
+
+def _meets(fields: dict[str, Any], cond: FieldCondition, *, exactly: bool = False) -> bool | None:
+    """None when the field is not there, or the condition names no value (a range). The index compares tags without case;
+    ``exactly`` does not."""
+    raw = fields.get(cond.key.replace(".", "_"))
+    if raw is None or (cond.value is None and cond.values is None):
+        return None
+
+    def tag(value: object) -> str:
+        return str(value).strip() if exactly else str(value).strip().casefold()
+
+    wanted = {tag(v) for v in (cond.values if cond.values is not None else [cond.value])}
+    return not wanted.isdisjoint(tag(t) for t in _decode(raw).split(","))
+
+
 def _coerce_hash_value(v: Any) -> Union[str, int, float, bytes]:
     """Coerce a metadata value to a type Redis HSET accepts.
 
@@ -651,6 +698,45 @@ def ft_search_cut(reply: Any) -> str | None:  # noqa: ANN401
     if not warnings:
         return None
     return "timeout" if any(_TIMED_OUT_WARNING in w for w in warnings) else "partial"
+
+
+def ft_search_total(reply: Any) -> int:  # noqa: ANN401
+    """How many documents an ``FT.SEARCH`` matched, from a RESP3 map or a RESP2 list."""
+    if isinstance(reply, dict):
+        total = reply.get("total_results", reply.get(b"total_results"))
+    else:
+        total = reply[0] if isinstance(reply, (list, tuple)) and reply else None
+    if total is None:
+        raise ValueError(f"FT.SEARCH reply has no total: {type(reply).__name__}")
+    return int(total)
+
+
+# Says nothing about the reply it comes with: a scan of the stored documents (``FT.ALTER``) once ran out of memory. Every reply carries it until
+# the server restarts, whatever the query names, so refusing on it would stop every delete until then.
+_UNFINISHED_SCAN_WARNING = "Index contains partial data"
+
+
+def whole_ft_reply(reply: Any, index: str, *, ids_only: bool = False) -> Any:  # noqa: ANN401
+    """A RESP3 ``FT.SEARCH`` / ``FT.AGGREGATE`` / ``FT.CURSOR READ`` reply in the RESP2 shape this module's parsers read.
+
+    Raises ``PartialResult`` when the server says it answered with part of the matches. Over its memory limit it answers every query with
+    none, and over RESP2 that reads as "nothing matches": a delete would report success and leave every point. ``ids_only``: the
+    command ran with ``NOCONTENT``. A row whose document changed while the query ran has None for its fields, as over RESP2."""
+    found, cursor = (reply[0], reply[1:]) if isinstance(reply, (list, tuple)) and reply and isinstance(reply[0], dict) else (reply, None)
+    if not isinstance(found, dict):
+        return reply
+    warnings = [w for w in ft_search_warnings(found) if not any(text in w for text in (*_COMPLETE_WARNINGS, _UNFINISHED_SCAN_WARNING))]
+    if warnings:
+        raise PartialResult(f"{index}: {'; '.join(warnings)}")
+    top = _as_map(found)
+    flat: list[Any] = [top.get("total_results", 0)]
+    for row in _resp3_results(found):
+        if cursor is None:
+            flat.append(row["id"])
+        if not ids_only:
+            fields = row.get("extra_attributes")
+            flat.append([part for pair in fields.items() for part in pair] if isinstance(fields, dict) else fields)
+    return flat if cursor is None else [flat, *cursor]
 
 
 def _resp3_results(reply: dict) -> list[dict[str, Any]]:

@@ -78,10 +78,11 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'None'): 3,  # cleared when indexing is switched off for a record, and when one is put back in line
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'keyword', 'row.reason'): 1,  # a stored row's view for the save's decision; never written to a record
-    ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {e}'"): 1,
-    ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'storage delete failed: {e}'"): 1,
+    ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {_text_of(e)}'"): 1,
+    ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'storage delete failed: {_text_of(e)}'"): 1,
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'{result.failed} shared virtual record(s) were not handed over'"): 1,
     ('connectors/core/base/token_service/token_refresh_service.py', 'attribute', "'adopted'"): 1,
     ('connectors/core/base/token_service/token_refresh_service.py', 'attribute', "'superseded'"): 1,
@@ -94,7 +95,9 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/services/vector_cleanup_events.py', 'subscript', 'reason'): 1,
     ('connectors/sources/box/connector.py', 'dict', 'e.code'): 1,
     ('connectors/sources/box/connector.py', 'dict', "redact_error_for_log(response.message or response.error or '', max_len=200)"): 1,
+    ('connectors/sources/box/connector.py', 'keyword', '_NOBODY_TO_FETCH_AS'): 1,  # why nobody could fetch a file: shown on a FAILED record and to whoever opens it, hidden while it is queued
     ('connectors/sources/github_teams/git_source.py', 'attribute', 'reason'): 1,
+    ('connectors/sources/github_teams/comments.py', 'keyword', '_NOT_OF_THIS_REPOSITORY'): 1,  # why a linked file of another repository has no content: shown on the FAILED record and to whoever opens it, hidden while it is queued
     ('connectors/sources/github_teams/repos.py', 'attribute', 'too_large_reason(size)'): 1,
     ('connectors/sources/google_cloud_storage/connector.py', 'keyword', '_problem_reason(code)'): 1,  # a log field: why init skipped a bucket
     ('connectors/sources/google_cloud_storage/connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
@@ -114,10 +117,12 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/local_repo/store.py', 'dict', 'reason'): 1,
     ('connectors/sources/s3/base_connector.py', 'keyword', '_skip_reason(code)'): 1,  # a log field: why init skipped a bucket
     ('connectors/sources/s3/base_connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
+    ('connectors/sources/salesforce/connector.py', 'keyword', "'describe_malformed'"): 2,  # a log field: why a sync registered no custom field; never a record's
+    ('connectors/sources/salesforce/connector.py', 'keyword', "'describe_unread'"): 1,  # a log field, as above
     ('connectors/sources/web/connector.py', 'keyword', 'failed_page_reason(site_status)'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason or failed_page_reason(status_code)'): 1,
-    ('events/events.py', 'dict', 'None'): 1,
+    ('events/events.py', 'dict', 'None'): 2,
     ('events/events.py', 'dict', 'RETRY_SCHEDULED'): 1,
     ('events/events.py', 'dict', "record.get('reason')"): 1,
     ('events/events.py', 'keyword', "'duplicate'"): 1,
@@ -258,7 +263,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Only OWNER can update permissions'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Query execution failed'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Record group does not have a connector id or name'"): 1,
-    ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
+    ('services/graph_db/arango/arango_http_provider.py', 'dict', '"A file of a code repository cannot be reindexed on its own, because the repository\'s files form one code graph. Reindex the whole repository instead: a connector sync only picks up files that changed."'): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Validation failed'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'You do not have access to this record group'"): 1,
@@ -316,7 +321,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'No users or teams provided'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Only OWNER can update permissions'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Record group does not have a connector id or name'"): 1,
-    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
+    ('services/graph_db/neo4j/neo4j_provider.py', 'dict', '"A file of a code repository cannot be reindexed on its own, because the repository\'s files form one code graph. Reindex the whole repository instead: a connector sync only picks up files that changed."'): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete records'"): 1,
     ('services/graph_db/neo4j/neo4j_provider.py', 'dict', "'User lacks permission to delete this record'"): 1,  # the 403 answer of a refused delete, never a record's
@@ -373,7 +378,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/postgres/sync_state.py', 'text', '/* pipeshub:graph.reset_indexing_status_for_connector */ UPD'): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'Cannot reindex deleted record'"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'Record group does not have a connector id or name'"): 1,
-    ('services/graph_db/postgres/trash.py', 'dict', "'Records from GitHub and GitLab cannot be reindexed individually because they belong to a repository-wide code graph. Run a connector sync instead.'"): 1,
+    ('services/graph_db/postgres/trash.py', 'dict', '"A file of a code repository cannot be reindexed on its own, because the repository\'s files form one code graph. Reindex the whole repository instead: a connector sync only picks up files that changed."'): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "'User key not found'"): 2,
     ('services/graph_db/postgres/trash.py', 'dict', "'You do not have access to this record group'"): 1,
     ('services/graph_db/postgres/trash.py', 'dict', "action_failed('check access to this record group')"): 1,
@@ -410,7 +415,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'org_deleted'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'parse_now_refused'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'queued_copies_release_failed'"): 1,
-    ('services/messaging/kafka/handlers/record.py', 'keyword', "'rate_limited'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'source_settling' if waits_for is not None else 'rate_limited'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'refresh_already_ran'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'replayed' if replayed else 'already_indexed'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'stage_moved'"): 1,
@@ -449,6 +454,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/principal_lifecycle/org_purge.py', 'dict', "'orgActive'"): 1,
     ('services/principal_lifecycle/org_purge.py', 'dict', "'projector'"): 1,  # the org erase's busy answer while the record-index projector quiesces; never a record's
     ('services/principal_lifecycle/org_purge.py', 'dict', "'residual'"): 1,
+    ('services/principal_lifecycle/org_purge.py', 'dict', "'storage'"): 1,  # the org erase's busy answer while storage still deletes a knowledge base's files; never a record's
     ('services/resource_governor/explain.py', 'dict', 'reason.value'): 1,
     ('services/resource_governor/controller.py', 'dict', "reasons.get(pool, 'static' if tick is None or not tick.active else 'start')"): 1,  # the capacity stats' reason for a pool's limit; never a record's
     ('services/resource_governor/explain.py', 'dict', 'brake_reason(reason).value if isinstance(reason, str) else None'): 1,  # the same explanation, for the index pools

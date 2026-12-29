@@ -22,6 +22,7 @@ from tests.integration.graph_db.test_conditional_writes_real_backends import (
     SEED,
     delete_in_a_rolled_back_transaction,
     expect_a_nested_value_as_read,
+    expect_the_key_it_reads_back,
     race_deleters_updaters_and_a_re_creator,
 )
 
@@ -376,3 +377,8 @@ async def test_queue_behind_run_never_writes_queued_over_a_live_run(pg_provider,
 
     with org_ctx(org):
         await check_queue_behind_run(pg_provider, "cw-queue-behind", _app_doc("cw-queue-behind"))
+
+
+async def test_a_conditional_write_can_expect_the_key_it_reads_back(pg_provider, org, org_ctx) -> None:
+    with org_ctx(org):
+        await expect_the_key_it_reads_back(pg_provider, "cw-key")

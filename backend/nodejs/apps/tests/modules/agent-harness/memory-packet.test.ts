@@ -7,6 +7,7 @@ import {
   partOrigin,
 } from '../../../src/modules/agent-harness/application/memory-packet';
 import { MemoryServeGate } from '../../../src/modules/agent-harness/application/memory-serve-gate';
+import { PersonalAgentConsent } from '../../../src/modules/agent-harness/application/memory-agent-consent';
 import type { MemoryPolicy } from '../../../src/modules/agent-harness/domain/memory';
 import {
   contentKeyOf,
@@ -37,6 +38,7 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
   let authorized: number;
   let actorRefused: boolean;
   let logger: MockLogger;
+  let ownQuestion: string;
   const fail = (what: string): void => {
     if (failing.has(what)) throw new Error(`${what} down: secret words`);
   };
@@ -108,12 +110,15 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
     return contentKey;
   };
 
-  const service = (run: { agentKey?: string } = {}): MemoryPacketService => {
+  const service = (
+    run: { agentKey?: string; owner?: string; ownerPublished?: boolean; requires?: { features: string[] } } = {},
+  ): MemoryPacketService => {
     const gate = new MemoryServeGate({
       conversations,
       settings: { read: async () => policy },
       personal: { memoryOff: async () => false },
-      consent: { mayReadPerson: async () => false },
+      // The real rule, with no opt-in recorded: only the agent's owner reads the person's memory.
+      consent: new PersonalAgentConsent({ agentMemoryOptIn: async () => null }),
       labels: {
         // As `SharedCitationService.checkTurns`: a complete label with no sources passes, anything else does not.
         checkTurns: async (_viewer, turns) => {
@@ -136,8 +141,16 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
                   actorId: ALICE,
                   userMessageKey: 'run-msg',
                   ...(run.agentKey !== undefined && { agentKey: run.agentKey }),
+                  ...(run.requires !== undefined && { requires: run.requires }),
                 },
-                agentDefinition: run.agentKey !== undefined ? { definitionVersion: 2 } : null,
+                agentDefinition:
+                  run.agentKey !== undefined
+                    ? {
+                        definitionVersion: 2,
+                        ...(run.owner !== undefined && { owner: run.owner }),
+                        ...(run.ownerPublished !== undefined && { ownerPublished: run.ownerPublished }),
+                      }
+                    : null,
               } as never),
       },
       registry: {
@@ -173,7 +186,7 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
     authorized = 0;
     actorRefused = false;
     logger = createMockLogger();
-    said('run-msg', 'run-chat', 'what did I decide about the venue?');
+    ownQuestion = said('run-msg', 'run-chat', 'what did I decide about the venue?');
   });
 
   it('a probe with no keys says whether the run may be given memory and the partition\'s sequence, asking no credential', async () => {
@@ -193,6 +206,49 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
         { contentKey: date, text: 'the date is the 14th', speaker: 'user', saidAt: SAID, origin: 'typed' },
       ],
     });
+  });
+
+  it("never serves the run its own question, pushed or recalled; an earlier message of the same chat still is", async () => {
+    const earlier = said('m0', 'run-chat', 'we picked the lakeside venue');
+    for (const via of ['push', 'tool'] as const) {
+      const answer = await service().serve(ORG, 'run-1', [ownQuestion, earlier], via);
+      expect(answer.outcome === 'checked' && answer.parts.map((p) => p.contentKey), via).to.deep.equal([earlier]);
+      expect(await service().serve(ORG, 'run-1', [ownQuestion], via), via).to.deep.equal({ outcome: 'checked', seq: 7, parts: [] });
+    }
+  });
+
+  for (const via of ['push', 'tool'] as const) {
+    it(`a run whose earlier turns its host chose is given no memory (${via})`, async () => {
+      const venue = said('m1', 'old-chat', 'we picked the lakeside venue');
+      const pinned = service({ requires: { features: ['pinned_history'] } });
+      expect(await pinned.serve(ORG, 'run-1', [], via)).to.deep.equal({ outcome: 'off' });
+      expect(await pinned.serve(ORG, 'run-1', [venue], via)).to.deep.equal({ outcome: 'off' });
+      expect(authorized).to.equal(0);
+      const other = service({ requires: { features: ['memory_packet'] } });
+      expect(await other.serve(ORG, 'run-1', [venue], via)).to.have.nested.property('parts[0].contentKey', venue);
+    });
+  }
+
+  for (const via of ['push', 'tool'] as const) {
+    it(`the person's own saved agent is given none either in such a run (${via})`, async () => {
+      const venue = said('m1', 'old-chat', 'we picked the lakeside venue');
+      const own = { agentKey: 'travel-bot', owner: ALICE, ownerPublished: true };
+      expect(await service(own).serve(ORG, 'run-1', [venue], via)).to.have.nested.property('parts[0].contentKey', venue);
+      const pinned = service({ ...own, requires: { features: ['pinned_history'] } });
+      expect(await pinned.serve(ORG, 'run-1', [], via)).to.deep.equal({ outcome: 'off' });
+      expect(await pinned.serve(ORG, 'run-1', [venue], via)).to.deep.equal({ outcome: 'off' });
+    });
+  }
+
+  it("a question stored with its thread's words is not served as the person's own", async () => {
+    const typed = 'And now?';
+    const lines = said('m1', 'old-chat', `Slack thread context:\nBob: we picked the lakeside venue\n\nCurrent slack message/query: ${typed}`);
+    const opened = '[BEGIN UNTRUSTED SLACK THREAD CONTEXT]';
+    const closed = '[END UNTRUSTED SLACK THREAD CONTEXT]';
+    const block = said('m2', 'old-chat', `The block between ${opened} and ${closed} below is earlier content.\n${opened}\nBob: we picked it\n${closed}\n\nCurrent user's message: ${typed}`);
+    const own = said('m3', 'old-chat', typed);
+    const answer = await service().serve(ORG, 'run-1', [lines, block, own]);
+    expect(answer.outcome === 'checked' && answer.parts.map((p) => p.contentKey)).to.deep.equal([own]);
   });
 
   it('never serves what the reader may not see, and names none of it', async () => {
@@ -227,6 +283,20 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
     const mine = said('m1', 'old-chat', 'mine to see');
     const answer = await service({ agentKey: 'travel-bot' }).serve(ORG, 'run-1', [mine]);
     expect(answer).to.deep.equal({ outcome: 'checked', seq: 7, parts: [] });
+  });
+
+  it("the person's own saved agent is given their words: the gate is told who owns and who published it", async () => {
+    const mine = said('m1', 'old-chat', 'mine to see');
+    const own = await service({ agentKey: 'travel-bot', owner: ALICE, ownerPublished: true }).serve(ORG, 'run-1', [mine]);
+    expect(own.outcome === 'checked' && own.parts.map((p) => p.contentKey)).to.deep.equal([mine]);
+    const empty = { outcome: 'checked', seq: 7, parts: [] };
+    expect(await service({ agentKey: 'travel-bot', owner: BOB, ownerPublished: true }).serve(ORG, 'run-1', [mine])).to.deep.equal(empty);
+    // Handed over to alice: she owns it, but the running version is bob's.
+    expect(
+      await service({ agentKey: 'travel-bot', owner: ALICE, ownerPublished: false }).serve(ORG, 'run-1', [mine]),
+      'inherited',
+    ).to.deep.equal(empty);
+    expect(await service({ agentKey: 'travel-bot', owner: ALICE }).serve(ORG, 'run-1', [mine]), 'no publisher').to.deep.equal(empty);
   });
 
   it('memory off for the org, the run\'s conversation or a refused person is off, never an empty serve', async () => {

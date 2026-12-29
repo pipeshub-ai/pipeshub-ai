@@ -642,6 +642,7 @@
     "required": "Este campo es obligatorio",
     "invalidEmail": "Correo electrónico no válido",
     "invalidUrl": "URL no válida",
+    "invalidSignInAddress": "La dirección de inicio de sesión no es una dirección web válida, por lo que no se ha abierto.",
     "name": "Nombre",
     "optional": "(opcional)"
   },
@@ -952,6 +953,7 @@
       "notStarted": "No iniciado",
       "queued": "En cola",
       "waitingForParsingCapacity": "Esperando capacidad de análisis. La indexación continúa automáticamente.",
+      "stoppedByAdmin": "Un administrador detuvo la indexación de este archivo. Vuelve a indexarlo para reanudarla; si es un archivo de un repositorio de código, hay que reindexar el repositorio completo.",
       "manualIndexing": "Indexación manual",
       "empty": "Vacío",
       "paused": "En pausa",
@@ -1230,7 +1232,8 @@
         "personal": "Esta respuesta está oculta porque se creó con el acceso de la persona que preguntó, y tú no lo tienes.",
         "agent": "Esta respuesta está oculta porque usó un agente que no puedes usar.",
         "deleted": "Esta respuesta está oculta porque se eliminó una fuente que usó.",
-        "stopped": "La persona que preguntó detuvo esta respuesta."
+        "stopped": "La persona que preguntó detuvo esta respuesta.",
+        "sourcesNotKnown": "No todas las personas de este chat pueden ver esta respuesta, porque no se conocen sus fuentes."
       },
       "unconfirmed": "No pudimos comprobar tu acceso a las fuentes que usó esta respuesta, así que está oculta por ahora. Inténtalo de nuevo en un momento.",
       "askAgain": "Preguntar de nuevo"
@@ -1947,9 +1950,10 @@
       "copiedHeading": "Se copia en tu conversación privada",
       "copiesYourTurns": "Tus propios mensajes y sus respuestas",
       "copiesSources": "Las fuentes y archivos de esas respuestas que puedes abrir",
+      "copiesOthersTurns": "Los mensajes y respuestas de otras personas, si puedes abrir todas las fuentes que usó la respuesta",
       "copiesWorkspace": "Los archivos del espacio de trabajo de esta conversación",
       "notCopiedHeading": "No se copia",
-      "othersBecomePlaceholders": "Los mensajes de otras personas: cada uno se convierte en un marcador",
+      "othersBecomePlaceholders": "Los mensajes de otras personas con una fuente que no se puede comprobar o que no puedes abrir fuera de esta conversación: cada uno se convierte en un marcador",
       "noToolResults": "Resultados de herramientas, razonamiento y adjuntos",
       "confirm": "Continuar en privado",
       "forkTitle": "Bifurcar este chat",
@@ -2844,6 +2848,15 @@
           "noManualWork": "Se acabó invitar y quitar usuarios a mano"
         }
       },
+      "webhooks": {
+        "heading": "Los webhooks están disponibles en Enterprise Edition",
+        "message": "Envíe los eventos del espacio de trabajo a sus propios sistemas en cuanto ocurren.",
+        "benefits": {
+          "endpoints": "Envíe eventos a cualquier endpoint HTTPS",
+          "events": "Elija qué eventos recibe cada webhook",
+          "delivery": "Cargas firmadas, con reintentos y registro de entregas"
+        }
+      },
       "auditLogs": {
         "heading": "Los registros de auditoría están disponibles en Enterprise Edition",
         "message": "Vea quién hizo qué en su espacio de trabajo y cuándo.",
@@ -2997,6 +3010,10 @@
           "scim": {
             "name": "Aprovisionamiento SCIM",
             "description": "Automatice el aprovisionamiento y desaprovisionamiento de usuarios desde Okta o Microsoft Entra ID."
+          },
+          "webhooks": {
+            "name": "Webhooks",
+            "description": "Envíe los eventos del espacio de trabajo a sus propios sistemas en cuanto ocurren."
           },
           "collaborativeChat": {
             "name": "Chat colaborativo",
@@ -3165,6 +3182,7 @@
         "saveDisabledInvalid": "Corrige los errores de validación antes de guardar.",
         "tabAdvanced": "Advanced",
         "creatorOnlyNotice": "Solo quien creó esta aplicación puede cambiarla. Aún puede suspenderla o eliminarla en Avanzado.",
+        "creatorOnlyNoticeAccount": "Solo quien creó esta aplicación puede editarla. Aún puede elegir su cuenta de servicio, y suspenderla o eliminarla en Avanzado.",
         "aboutHeading": "About",
         "aboutHelper": "Usa este ID de cliente en tus flujos de OAuth.",
         "copyClientIdAria": "Copiar ID de cliente",
@@ -3233,6 +3251,7 @@
         "identityAdminOnly": "Solo un administrador puede asignar una cuenta de servicio a esta aplicación. Pídaselo a uno.",
         "identityBindAction": "Usar esta cuenta",
         "identityBindRevokes": "Esto revoca los tokens que la aplicación ya emitió. Todo lo que los use necesitará uno nuevo.",
+        "identityBindHolder": "A partir de entonces, quien tenga el secreto del cliente de esta aplicación actuará como la cuenta que elija.",
         "identityBound": "La aplicación ahora actúa como esa cuenta de servicio.",
         "identityBindFailed": "No se pudo cambiar la cuenta de servicio. Inténtelo de nuevo en un momento."
       },
@@ -3816,6 +3835,7 @@
         "users": "Usuarios",
         "groups": "Grupos",
         "scim": "SCIM",
+        "webhooks": "Webhooks",
         "auditLogs": "Registros de auditoría",
         "usage": "Uso y facturación",
         "teams": "Equipos",
@@ -4070,6 +4090,8 @@
       "dataCollection": "Ajustes de recopilación de datos",
       "enableDataCollection": "Activar",
       "dataCollectionDescription": "PipesHub recopila y trata información personal para diversos fines empresariales.",
+      "dataCollectionActive": "Se están recopilando datos de uso y se envían al servidor de métricas configurado. Desactívalo para detenerlo.",
+      "dataCollectionUnknown": "No se ha podido determinar el ajuste guardado, por lo que es posible que se estén recopilando datos de uso. Desactívalo y guarda los cambios para detenerlo.",
       "dataCollectionReason1": "Para ofrecer atención al cliente y soporte de nuestros productos",
       "dataCollectionReason2": "Para enviar comunicaciones de marketing",
       "dataCollectionReason3": "Para gestionar tu suscripción a boletines u otras novedades",
@@ -4114,6 +4136,7 @@
         "description": "Indíquelos al soporte cuando informe de un problema.",
         "product": {
           "community": "PipesHub Community Edition",
+          "business": "PipesHub Business",
           "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "Versión",
@@ -4871,7 +4894,7 @@
           "removingTooltip": "Esta instancia se está eliminando."
         },
         "limited": "Limitado",
-        "limitedTooltip": "El acceso a este conector está limitado. Solo las personas que su límite admite pueden verlo o abrir su contenido. Como administrador, lo ves aquí para poder gestionarlo."
+        "limitedTooltip": "El acceso a este conector está limitado. Solo las personas que su límite admite pueden verlo, y solo pueden abrir lo que ya podían abrir. Como administrador, lo ves aquí para poder gestionarlo."
       },
       "localFsDesktop": {
         "offlineToast": "Abre la aplicación de escritorio de PipesHub en el equipo que gestiona esta carpeta para sincronizar.",
@@ -5174,6 +5197,7 @@
         "off": "Desactivado. No se sincroniza nada.",
         "queued": "Esperando un hueco libre para sincronizar",
         "notSyncedYet": "Aún no sincronizado",
+        "settingUp": "Aún se está configurando",
         "noSyncRecorded": "Se puede buscar · el historial empieza con la próxima sincronización",
         "upToDate": "Actualizado",
         "upToDateAgo": "Actualizado · sincronizado {{time}}",
@@ -5534,6 +5558,7 @@
             "not_found": "Ya no es miembro.",
             "opted_out": "No quiere recordatorios.",
             "recently_sent": "Ya se le envió algo en el último día.",
+            "outside_limit": "El límite de acceso del conector no incluye a esta persona.",
             "not_sent": "No se pudo enviar. Inténtalo más tarde."
           },
           "inviteWho": "Invitar a {{name}}",
@@ -5702,7 +5727,7 @@
         "requiredEnvPlaceholder": "Añadir un nombre de variable (p. ej. API_KEY)",
         "egressHosts": "Hosts a los que accede",
         "egressHostsPlaceholder": "Añadir un host (p. ej. api.example.com)",
-        "egressHostsHint": "Su runner de MCP solo accede a estos hosts. Cambiarlos cierra la sesión de todos en este servidor.",
+        "egressHostsHint": "Su runner de MCP solo accede a estos hosts, por HTTPS. Empieza un host con http:// si usa HTTP sin cifrar. Cambiarlos cierra la sesión de todos en este servidor.",
         "defaultTokenEnvHint": "Si no se indica ninguna variable, el token se pasa al comando como {{name}}.",
         "url": "URL",
         "authMode": "Modo de autenticación",
@@ -7365,7 +7390,7 @@
       "subtitle": "Instala la clave de licencia Business de esta instalación y consulta qué incluye.",
       "loadFailed": "No se pudo cargar el estado de la licencia.",
       "upgradeGrace": "Esta instalación copia los accesos de sus orígenes, lo que requiere una clave de licencia. La sincronización de permisos seguirá activa hasta el {{date}}. Para mantenerla activa, instala una clave que incluya la sincronización de permisos y que siga en vigor en esa fecha.",
-      "permissionSyncOff": "La sincronización de permisos está desactivada. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
+      "permissionSyncOff": "La sincronización de permisos está desactivada. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó, que solo puede abrir lo que ya podía abrir. Si un conector de este tipo se añadió sin clave y nunca se sincronizó con una, nadie puede abrir su contenido. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
       "statusTitle": "Estado",
       "status": {
         "active": "Activa",
@@ -7373,7 +7398,8 @@
         "grace": "En periodo de gracia",
         "expired": "Caducada",
         "pending": "Empieza más adelante",
-        "none": "Sin clave de licencia"
+        "none": "Sin clave de licencia",
+        "overSeats": "Funciones de pago desactivadas: demasiados usuarios"
       },
       "type": {
         "trial": "Prueba de Business",
@@ -7388,7 +7414,7 @@
         "installId": "ID de la instalación",
         "licensee": "Con licencia para",
         "seats": "Usuarios",
-        "endDate": "Termina el",
+        "endDate": "Clave válida hasta",
         "graceEndsAt": "Fin del periodo de gracia",
         "upcoming": "La siguiente clave empieza",
         "permissionSync": "Sincronización de permisos"
@@ -7416,7 +7442,7 @@
         "fileRead": "No se pudo leer el archivo. Inténtalo de nuevo o pega la clave."
       },
       "startsOn": "Esta clave empieza el {{date}}.",
-      "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
+      "keyLacksPermissionSync": "Esta clave no incluye la sincronización de permisos. Los conectores de toda la empresa que copian los accesos de su origen quedan limitados a la persona que los creó, que solo puede abrir lo que ya podía abrir. Si un conector de este tipo se añadió sin clave y nunca se sincronizó con una, nadie puede abrir su contenido. No se ha eliminado nada: instala una clave que incluya la sincronización de permisos y el acceso de cada conector volverá cuando una sincronización completa lea todo su origen.",
       "needMoreTime": "¿Necesita más tiempo? Escriba a <mail>{{email}}</mail>.",
       "procurement": {
         "trialTitle": "Prueba gratuita de Business durante 14 días",
@@ -7430,7 +7456,7 @@
         "cancel": "Cancelar",
         "trialInstalled": "Clave de prueba instalada",
         "buyTitle": "Comprar Business",
-        "buyDescription": "Business activa la sincronización de permisos y el inicio de sesión SAML. Facturación mensual o anual con tarjeta, a través de Stripe. Primero te enviamos un código por correo para confirmar tu dirección. La clave se instala aquí cuando vuelves del pago y se renueva automáticamente mientras la suscripción esté activa.",
+        "buyDescription": "Business activa la sincronización de permisos y el inicio de sesión SAML. Facturación mensual o anual a través de Stripe. Primero te enviamos un código por correo para confirmar tu dirección. La clave se instala aquí cuando vuelves del pago y se renueva automáticamente mientras la suscripción esté activa.",
         "buy": "Comprar",
         "seatsLabel": "Número de usuarios",
         "totalYearly": "{{price}} por usuario al año × {{users}} = {{total}} al año",
@@ -7457,24 +7483,29 @@
         "refunded": "Esta compra se reembolsó, así que no tiene clave.",
         "subscriptionTitle": "Suscripción",
         "subscriptionDescription": "Esta instalación obtiene una clave nueva cada día mientras la suscripción esté activa.",
-        "subscriptionSeats": "{{seats}} usuarios, facturación {{plan}}",
+        "subscriptionSeats": "Usuarios: {{seats}}, facturación {{plan}}",
         "renewsOn": "Se renueva el {{date}}",
         "cancelledEndsOn": "Cancelada, termina el {{date}}",
-        "pastDue": "El último pago falló. Actualiza tu tarjeta en Gestionar suscripción para conservar tu licencia.",
+        "pastDue": "El último pago no se completó: la tarjeta fue rechazada o tu banco quiere que lo confirmes. Abre Gestionar suscripción para pagar la factura pendiente, con esta tarjeta u otra. Después, tu clave de licencia se renueva sola.",
+        "subscriptionEnded": "Esta suscripción ha terminado, así que tu licencia no se renovará. La clave de aquí funciona hasta el {{date}} y después durante su periodo de gracia, en el que puedes volver a comprar en esta página.",
+        "subscriptionEndedBuy": "Esta suscripción ha terminado, así que tu licencia no se renovará. Para seguir usando las funciones de pago, vuelve a comprar Business más abajo.",
         "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante su periodo de gracia.",
         "changeSeats": "Cambiar plazas",
         "seatsChanged": "Plazas cambiadas.",
+        "seatsUnpaid": "El pago de {{seats}} usuarios no ha terminado, así que todavía no ha cambiado nada. Puede que tu banco te pida confirmarlo o que la tarjeta fuera rechazada. Complétalo en la página de Stripe, donde también puedes pagar con otra tarjeta, y vuelve aquí.",
+        "finishPayment": "Completar el pago",
         "seatsGoDown": "El número de usuarios bajará a {{seats}} el {{date}}. Hasta entonces conservas las plazas que pagaste.",
         "seatsHint": "Más usuarios: la diferencia por el resto del período se cobra ahora. Menos usuarios: se aplica en la próxima renovación, sin abono.",
-        "confirmSeatsTitle": "¿Cambiar a {{seats}} usuarios?",
+        "confirmSeatsTitle": "¿Cambiar el número de usuarios a {{seats}}?",
         "confirmSeatsMessage": "Usuarios que paga ahora: {{paid}}. La diferencia por el resto del periodo actual se cobra ahora en su método de pago guardado y no se reembolsa si después reduce el número.",
         "confirmSeats": "Cambiar y pagar",
         "confirmSeatsBusy": "Cobrando…",
         "seatsHintCancelled": "Esta suscripción termina el {{date}}, así que no hay una renovación en la que aplicar un número menor. Más usuarios: la diferencia por el resto del período se cobra ahora.",
         "seatsRenewalShort": "Ahora {{used}} personas ocupan una plaza, pero desde el {{date}} solo se cubren {{seats}}. Elimina usuarios o elige un número mayor antes de esa fecha. De lo contrario, no podrás añadir usuarios nuevos y las funciones de pago dejarán de funcionar 14 días después.",
         "seatsTooMany": "Para más de {{max}} usuarios, escribe a {{email}}.",
+        "seatsAtLeast": "Número mínimo de usuarios: {{people}}. Ese es el número de personas que ya tienen plaza aquí, contando las invitadas y las desactivadas.",
         "manageSubscription": "Gestionar suscripción",
-        "subscriptionNotBilled": "Esta licencia no se cobra con tarjeta, así que aquí no hay ninguna suscripción que gestionar. Para añadir usuarios o renovarla, escribe a {{email}}.",
+        "subscriptionNotBilled": "Esta licencia no se cobra a través de Stripe, así que aquí no hay ninguna suscripción que gestionar. Para añadir usuarios o renovarla, escribe a {{email}}.",
         "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",
         "errors": {
           "domain_used": "Tu empresa ya tuvo una prueba. Compra Business o contacta con PipesHub si necesitas más tiempo.",
@@ -7483,7 +7514,7 @@
           "install_licensed": "Esta instalación ya tiene una clave de licencia, así que no puede iniciar una prueba.",
           "wrong_code": "Ese código no es correcto. Revisa el correo e inténtalo de nuevo.",
           "too_many_tries": "Demasiados códigos incorrectos. Envía uno nuevo.",
-          "unreachable": "No se pudo contactar con el servicio de facturación de PipesHub desde este servidor. Obtén una clave de PipesHub y pégala abajo.",
+          "unreachable": "No se pudo contactar con el servicio de facturación de PipesHub. Vuelve a intentarlo en unos minutos. Si este servidor no tiene acceso a internet, obtén una clave de PipesHub y pégala abajo.",
           "no_address": "Define FRONTEND_PUBLIC_URL con la dirección web que abren tus usuarios y reinicia antes de comprar.",
           "no_checkout": "No se ha iniciado ninguna compra desde esta instalación. Si has pagado, la clave llegará por correo; pégala abajo.",
           "disposable_email": "Las claves no se envían a direcciones de correo desechables. Usa tu correo del trabajo.",
@@ -8527,6 +8558,7 @@
     "refusedApprover": "Solo la persona para quien se ejecuta esta tarea, o un aprobador, puede aprobarla.",
     "refusedNotAllowed": "No puedes decidir sobre esta tarea.",
     "refusedClosed": "Esta solicitud ya no está abierta.",
+    "refusedAccessLost": "Ya no hay acceso a algo que esta acción usaba, así que no se puede ejecutar. Deniégala y vuelve a pedirlo en un chat nuevo.",
     "expired": "Caducada",
     "expiredDescription": "La tarea terminó antes de que nadie decidiera.",
     "noAuthority": "Solo la persona para la que se ejecuta esta tarea, o un aprobador, puede decidir.",
@@ -8814,6 +8846,7 @@
     "serverErrorDescription": "El servidor no pudo completar esto. Inténtalo de nuevo en unos momentos. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
     "timedOutDescription": "El servidor tardó demasiado en responder. Inténtalo de nuevo.",
     "somethingWentWrongDescription": "No ha funcionado. Inténtalo de nuevo. Si sigue ocurriendo, contacta con el administrador de tu espacio de trabajo.",
+    "somethingWentWrongAdminDescription": "No ha funcionado. Inténtalo de nuevo. Si sigue ocurriendo, revisa los registros del servidor.",
     "serverBusyDescription": "Espera un momento y vuelve a intentarlo.",
     "withReference": "{{message}} Referencia: {{requestId}}"
   },
@@ -12291,9 +12324,9 @@
     "grace_many": "Los conectores de toda la empresa que copian los accesos de sus orígenes necesitan una clave de licencia. Sin ella, dentro de {{count}} días, el {{date}}, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "grace_other": "Los conectores de toda la empresa que copian los accesos de sus orígenes necesitan una clave de licencia. Sin ella, dentro de {{count}} días, el {{date}}, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "installKey": "Instalar una clave de licencia",
-    "limited_one": "{{count}} conector de toda la empresa está limitado a la persona que lo creó, porque ninguna clave de licencia permite la sincronización de permisos. No se ha eliminado nada.",
-    "limited_many": "{{count}} conectores de toda la empresa están limitados a las personas que los crearon, porque ninguna clave de licencia permite la sincronización de permisos. No se ha eliminado nada.",
-    "limited_other": "{{count}} conectores de toda la empresa están limitados a las personas que los crearon, porque ninguna clave de licencia permite la sincronización de permisos. No se ha eliminado nada.",
+    "limited_one": "{{count}} conector de toda la empresa está limitado, porque ninguna clave de licencia permite la sincronización de permisos. La persona que lo creó solo puede abrir lo que ya podía abrir. Si se añadió sin clave y nunca se sincronizó con una, nadie puede abrir su contenido. No se ha eliminado nada.",
+    "limited_many": "{{count}} conectores de toda la empresa están limitados, porque ninguna clave de licencia permite la sincronización de permisos. Las personas que los crearon solo pueden abrir lo que ya podían abrir. Si un conector de este tipo se añadió sin clave y nunca se sincronizó con una, nadie puede abrir su contenido. No se ha eliminado nada.",
+    "limited_other": "{{count}} conectores de toda la empresa están limitados, porque ninguna clave de licencia permite la sincronización de permisos. Las personas que los crearon solo pueden abrir lo que ya podían abrir. Si un conector de este tipo se añadió sin clave y nunca se sincronizó con una, nadie puede abrir su contenido. No se ha eliminado nada.",
     "restoring": {
       "admin_one": "Restaurando el acceso: {{count}} conector está ejecutando la sincronización completa que recupera su acceso.",
       "admin_many": "Restaurando el acceso: {{count}} conectores están ejecutando las sincronizaciones completas que recuperan su acceso.",
@@ -12311,7 +12344,7 @@
       "affectedTooltipKeyLater": "Tu clave de licencia empieza el {{start}}, después de que termine el periodo de gracia de la actualización el {{date}}. Entre ambas fechas, solo la persona que creó este conector podrá ver su contenido. No se elimina nada. Los creadores conservan solo lo que ya podían abrir.",
       "affectedTooltipKeyWithoutSync": "Tu clave de licencia empieza el {{start}}, pero no incluye copiar los accesos de los orígenes. A partir del {{date}}, cuando termina el periodo de gracia de la actualización, solo la persona que creó este conector podrá ver su contenido. No se elimina nada. Los creadores conservan solo lo que ya podían abrir.",
       "limited": "Limitado",
-      "limitedTooltip": "Ninguna clave de licencia permite la sincronización de permisos, así que solo la persona que creó este conector puede ver su contenido. Instala una clave para restaurar el acceso. No se ha eliminado nada. Los creadores conservan solo lo que ya podían abrir.",
+      "limitedTooltip": "Ninguna clave de licencia permite la sincronización de permisos, así que el acceso a este conector está limitado. La persona que lo creó solo puede abrir lo que ya podía abrir. Si se añadió sin clave y nunca se sincronizó con una, nadie puede abrir su contenido. No se ha eliminado nada. Instala una clave que incluya la sincronización de permisos.",
       "restoring": "Restaurando el acceso",
       "restoringTooltip": "Hay una clave de licencia instalada. El acceso volverá cuando termine la sincronización completa de este conector."
     },
@@ -12319,7 +12352,8 @@
     "graceKeyWithoutSync": "Tu clave de licencia empieza el {{start}}, pero no incluye copiar los accesos de los orígenes. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, quedarán limitados a las personas que los crearon, también cuando empiece la clave. No se elimina nada.",
     "graceKeyEnded": "Tu clave de licencia terminó el {{ended}}. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "openLicensePage": "Abrir la configuración de la licencia",
-    "seatsFull": "Las {{seats}} plazas de tu licencia están ocupadas, contando los usuarios invitados y los desactivados. Para añadir a alguien más, añade plazas o elimina usuarios.",
+    "ended": "Tu clave de licencia terminó el {{date}}, así que las funciones de pago están desactivadas. No se ha eliminado nada.",
+    "seatsFull": "Todas las plazas de tu licencia ({{seats}}) están ocupadas, contando los usuarios invitados y los desactivados. Para añadir a alguien más, añade plazas o elimina usuarios.",
     "seatsOver": "Tu instalación tiene {{used}} usuarios, contando los invitados y los desactivados; tu licencia cubre {{seats}}. No puedes añadir usuarios nuevos y las funciones de pago dejarán de funcionar el {{date}}.",
     "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos y las funciones de pago están desactivadas hasta que elimines usuarios (desactivarlos no libera plazas) o amplíes la licencia a más usuarios.",
     "syncEndingKeyEnded": "Tu clave de licencia terminó el {{ended}}. Su periodo de gracia mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",

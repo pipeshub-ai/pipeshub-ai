@@ -4,7 +4,10 @@ import json
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+from kiota_abstractions.authentication import AnonymousAuthenticationProvider
+from msgraph import GraphRequestAdapter, GraphServiceClient
 
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
@@ -767,6 +770,36 @@ class TestGetAllUsers:
 
         users = await client.get_all_users()
         assert len(users) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_next_page_that_is_refused_without_the_header(self) -> None:
+        """Graph's paging carries no request header on, so every page has to be asked for with it."""
+        next_link = "https://graph.microsoft.com/v1.0/users?$count=true&$skiptoken=page-"
+        asked: list[str] = []
+
+        def directory(request: httpx.Request) -> httpx.Response:
+            asked.append(str(request.url))
+            number = len(asked)
+            if request.headers.get("ConsistencyLevel") != "eventual":
+                return httpx.Response(400, json={"error": {"code": "Request_UnsupportedQuery", "message": "no header"}})
+            user = {"id": f"u{number}", "displayName": "Ana", "mail": f"u{number}@test.com", "accountEnabled": True}
+            page = {"value": [user]}
+            if number == 1:
+                page["@odata.count"] = 3
+            if number < 3:
+                page["@odata.nextLink"] = f"{next_link}{number + 1}"
+            return httpx.Response(200, json=page)
+
+        client = _make_client()
+        client.client = GraphServiceClient(request_adapter=GraphRequestAdapter(
+            AnonymousAuthenticationProvider(), httpx.AsyncClient(transport=httpx.MockTransport(directory)),
+        ))
+
+        users = await client.get_all_users()
+
+        assert [u.source_user_id for u in users] == ["u1", "u2", "u3"]
+        assert users.complete
+        assert asked[1:] == [f"{next_link}2", f"{next_link}3"]
 
     @pytest.mark.asyncio
     async def test_odata_error(self):

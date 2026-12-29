@@ -16,6 +16,7 @@ import {
   LEGACY_LABEL_VER,
   type AnswerProvenance,
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label.types'
+import { PART_AUTHOR } from '../../../../../../src/modules/agent-harness/domain/memory-parts'
 import type { IMessage } from '../../../../../../src/modules/enterprise_search/types/conversation.interfaces'
 
 /** What the AI backend sends for Dana's answer that read record R and nothing personal. */
@@ -236,9 +237,9 @@ describe('answer label: archived versions', () => {
   })
 
   it('it keeps which tools the version called and what its list said of them, without what either named', () => {
-    const call = { type: 'tool_call', toolName: 'jira__search_issues', status: 'failed', args: { q: 'secret' }, resultPreview: 'secret' }
+    const call = { type: 'tool_call', toolName: 'jira__search_issues', status: 'failed', errorCode: 'invalid_call', args: { q: 'secret' }, resultPreview: 'secret' }
     const parts = [call, { type: 'sub_agent', parts: [call], content: 'secret' }, null]
-    const kept = { type: 'tool_call', toolName: 'jira__search_issues', status: 'failed' }
+    const kept = { type: 'tool_call', toolName: 'jira__search_issues', status: 'failed', errorCode: 'invalid_call' }
     const entryOf = (sourcesRead: unknown) => archivedLabelHistory(stored({ parts, sourcesRead }))?.[0]
     const entry = entryOf({ recordIds: ['secret'], complete: false, callsCounted: true })
     expect(entry?.steps).to.deep.equal([kept, { type: 'sub_agent', parts: [kept] }])
@@ -316,8 +317,14 @@ describe('answer label: what a reader may rely on', () => {
 
 describe('answer label: never in a response', () => {
   it('drops every label field and keeps the rest of the row', () => {
-    const row = { _id: 'm1', content: 'x', labelVer: 'v1', provenance: { v: 5 }, labelHistory: [{ ver: 'v0' }], consentTo: [], shareRequests: [], audience: {} }
+    const row = { _id: 'm1', content: 'x', labelVer: 'v1', provenance: { v: 5 }, labelHistory: [{ ver: 'v0' }], consentTo: [], shareRequests: [], audience: {}, carriedThread: true }
     expect(withoutLabelFields(row)).to.deep.equal({ _id: 'm1', content: 'x', labelVer: 'v1' })
+  })
+
+  it('keeps a field under a symbol, and leaves the row it was given as it was', () => {
+    const row = { _id: 'm1', provenance: { v: 1 }, [PART_AUTHOR]: 'person-1' }
+    expect(withoutLabelFields(row)).to.deep.equal({ _id: 'm1', [PART_AUTHOR]: 'person-1' })
+    expect(row).to.have.property('provenance')
   })
 
   it('names the stored label fields', () => {

@@ -349,6 +349,8 @@ export function messageDto(
   if (r.harness) Object.assign(o, r.harness);
   // Who put the files there stays in the store.
   delete o.filesPutBy;
+  // Read as a label is: only by who asks for the labels.
+  if (r.label === undefined) delete o.carriedThread;
   put(o, 'label', r.label);
   // The answer's provenance and its label history stay in their columns: a row read back never carries them.
   put(o, 'labelVer', r.label_ver);

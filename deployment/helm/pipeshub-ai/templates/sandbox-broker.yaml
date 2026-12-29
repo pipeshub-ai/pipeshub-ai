@@ -125,6 +125,8 @@ spec:
               value: {{ include "pipeshub-ai.sandboxImage" . | quote }}
             - name: HARNESS_ENGINE_IMAGE_REGISTRY
               value: {{ include "pipeshub-ai.engineImageRegistry" . | quote }}
+            - name: HARNESS_REPO_MAX_MB
+              value: {{ .Values.agentHarness.repositoryMaxMb | default "" | toString | quote }}
             - name: SANDBOX_EGRESS_NETWORK
               value: {{ .Values.config.sandboxEgressNetwork | quote }}
             - name: SANDBOX_EGRESS_ALLOW_CIDRS

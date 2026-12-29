@@ -81,20 +81,20 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/api",
         "tests/unit/config/file_types",
     ),
-    # The Microsoft connectors' suites.
+    # The Microsoft connectors' suites, but for the SharePoint ones in sharepoint and sharepoint-access.
     "connectors-ms": ("tests/unit/connectors/sources/microsoft",),
-    # web, localKB and the smaller connector directories, and the graph modules' suites.
+    # web, localKB and the smaller connector directories.
     "connectors-b": (
         "tests/unit/connectors/sources",
-        "tests/unit/modules/named_entities",
-        "tests/unit/modules/graph_view",
-        "tests/unit/modules/retrieval",
     ),
-    # The code graph's edge builder, bounded build and their equivalence suites: about 9 measured minutes (8.9 with the smaller equivalence worlds, about 14 with the full ones), which took connectors-b past its share.
-    # And the dashboards' reference worlds, which the modules shard has less room for.
+    # The code graph's edge builder, bounded build and their equivalence suites, the dashboards' reference worlds, and the
+    # graph modules' suites (out of connectors-b, which outgrew the bound).
     "code-graph": (
         "tests/unit/modules/code_graph",
         "tests/unit/modules/dashboards",
+        "tests/unit/modules/named_entities",
+        "tests/unit/modules/graph_view",
+        "tests/unit/modules/retrieval",
     ),
     # google, and the connector tests outside sources/.
     "connectors-c": (
@@ -108,63 +108,98 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/test_gitlab",
         "tests/unit/connectors/sources/gitlab_behaviour",
     ),
-    # The record consumer's replay and sweep suites, the connector core, the deployment checks and the parsing service.
+    # Box and the result cache, out of git-hosts, and Google Drive's largest suite, out of connectors-c: both outgrew the bound.
+    "box": (
+        "tests/unit/connectors/sources/box",
+        "tests/unit/services/paid_cache",
+        "tests/unit/connectors/sources/google/behaviour/test_drive_workspace_items_that_change_drive.py",
+    ),
+    # The record consumer's replay and sweep suites, the deployment checks, the parsing service and the indexing module.
     "messaging": (
         "tests/unit/services/messaging",
-        "tests/unit/connectors/core",
         "tests/unit/deployment",
         "tests/unit/services/parsing",
+        "tests/unit/modules/indexing",
     ),
-    # The SharePoint folder-filter behaviour suites (the suite proper is ~14 min, the largest file of the four), and the schema suites.
-    "sharepoint": (
-        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
-        "tests/unit/schema",
-    ),
-    # agents, the agent loop library, the result cache, and box.
-    "agents": (
-        "tests/unit/connectors/sources/box",
-        "tests/unit/agents",
-        "tests/unit/agent_loop_lib",
-        "tests/unit/services/paid_cache",
-    ),
-    # modules/pipeline and modules/transformers. Out of agents, which they took past the bound (the pipeline's
-    # followers-model suite alone is about 13 min). And the index admission's world simulations (about 15 min), which
-    # took governor past the bound (#7973).
-    "pipeline": (
-        "tests/unit/modules/pipeline",
-        "tests/unit/modules/transformers",
+    # The connector core, out of messaging, and the index admission's world simulations (about 13 min), out of pipeline.
+    "connectors-core": (
+        "tests/unit/connectors/core",
         "tests/unit/services/resource_governor/test_committed_memory_worlds.py",
         "tests/unit/services/resource_governor/test_committed_memory_rsim_worlds.py",
-        "tests/unit/services/resource_governor/test_start_limits.py",
+    ),
+    # The SharePoint folder-filter behaviour suites (the suite proper is ~14 min, the largest file of the four), the suite about
+    # rights taken away above an item, and the schema suites.
+    "sharepoint": (
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_folder_filter_*.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_rights_taken_above.py",
+        "tests/unit/schema",
+    ),
+    # SharePoint's suites about who may read an item, what comes back and which version readers see (out of connectors-ms, which
+    # took 27 of its job's 30 minutes with them).
+    "sharepoint-access": (
+        "tests/unit/connectors/sources/microsoft/test_sharepoint_draft_worlds.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_access_changed_during_a_run.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_claims_on_files.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_draft_*.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_gone_before_it_is_read.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_groups_made_during_a_run.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_move_between_libraries.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_one_part_unread.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_reindex_beside_a_sync.py",
+        "tests/unit/connectors/sources/microsoft/behaviour/test_sharepoint_what_comes_back.py",
+    ),
+    # agents and the agent loop library.
+    "agents": (
+        "tests/unit/agents",
+        "tests/unit/agent_loop_lib",
+    ),
+    # modules/pipeline: its followers-model suite alone is about 23 min, its pause-budget simulation 9.
+    "pipeline": (
+        "tests/unit/modules/pipeline",
     ),
     # Keeps tests/unit/services/vector_db: unit-test.yml runs the pgvector suites again in this shard.
     "services": (
         "tests/unit/services",
-        "tests/unit/events",
         "tests/unit/sandbox",
         "tests/unit/containers",
         "tests/unit/config",
     ),
-    # The shared rate bucket's suites (about 200 CPU-seconds under coverage), the indexing module and the utilities.
+    # The shared rate bucket's suites (about 10 min under coverage) and the utilities.
     "gateway": (
         "tests/unit/services/llm_gateway/test_rate_bucket*.py",
-        "tests/unit/modules/indexing",
         "tests/unit/utils",
     ),
     # The resource governor's suites, with the closed-loop simulators of its record-concurrency controller (one file, which
     # --dist loadfile gives to a single worker: about 3 minutes alone, more under coverage). In modules they ran at the end of
     # a shard that already took 19 minutes, and it reached its job limit.
     "governor": ("tests/unit/services/resource_governor",),
-    # Keeps tests/unit/modules/parsers: unit-test.yml installs LibreOffice for this shard. Telemetry's suites keep services,
-    # the largest shard, under the bound.
+    # Keeps tests/unit/modules/parsers and tests/unit/modules/ocr: unit-test.yml installs LibreOffice, Tesseract and the PDF and
+    # OCR models for this shard.
     "modules": (
-        "tests/unit/modules",
-        "tests/unit/telemetry",
+        "tests/unit/modules/parsers",
+        "tests/unit/modules/ocr",
     ),
-    # The agent harness: its service tests and its kernel.
+    # The rest of modules, and the parser suites that need none of what the modules shard installs. Telemetry, the events and
+    # the paid calls keep services, once the largest shard, under the bound.
+    "modules-b": (
+        "tests/unit/modules",
+        "tests/unit/modules/transformers",
+        "tests/unit/modules/parsers/code_parser",
+        "tests/unit/modules/parsers/test_excel_*.py",
+        "tests/unit/modules/parsers/test_inline_html.py",
+        "tests/unit/telemetry",
+        "tests/unit/events",
+        "tests/unit/services/paid_calls",
+    ),
+    # The agent harness's service tests.
     "harness": (
         "tests/unit/harness",
+    ),
+    # The harness's kernel, and its assembly and engine suites.
+    "harness-core": (
         "tests/unit/harness_core",
+        "tests/unit/harness/assembly",
+        "tests/unit/harness/engines",
     ),
     # The harness engines, its generated contracts (the generative suite alone is about 27 min) and the control plane.
     "harness-contracts": (
@@ -181,6 +216,7 @@ SHARDS: dict[str, tuple[str, ...]] = {
 # modules run in its shards.
 SHARD_MARKERS: dict[str, str] = {
     "harness": "not slow",
+    "harness-core": "not slow",
     "harness-contracts": "not slow",
 }
 

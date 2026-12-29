@@ -172,6 +172,10 @@ class AgentRunDefinition(_Wire):
     # The agent's owner (its creator) by user id: what they put on the agent is shared with whoever runs it (CPS,
     # CPD-7's ESR-10). Unset when the creator cannot be resolved; nothing is shared through an unknown owner.
     owner: str | None = None
+    # Whether the owner published the version the run pins: their memory reaches the agent only then (ADR-MEM-06 E7),
+    # so a hand-over, which moves the owner and publishes nothing, is not their yes. A fact, not the publisher's id: a
+    # caller who may only run the agent is not told who published it. False for a migrated version, which names none.
+    owner_published: bool = Field(default=False, alias="ownerPublished")
     # The agent's model per sub-agent role (MA1): Node asks for a child's model from it and its pin allows or
     # refuses it. Absent from the wire when the agent sets none, so such a definition reads as it always did.
     role_models: dict[str, RunDefinitionRoleModel] = Field(default_factory=dict, alias="roleModels")
@@ -188,7 +192,7 @@ class AgentRunDefinition(_Wire):
         for key in ("maxChildren", "max_children", "engineProfile", "engine_profile", "modelAccountId", "model_account_id", "owner", "gates", "environment"):
             if key in data and data[key] is None:
                 del data[key]
-        for key in ("roleModels", "role_models"):
+        for key in ("roleModels", "role_models", "ownerPublished", "owner_published"):
             if key in data and not data[key]:
                 del data[key]
         return data

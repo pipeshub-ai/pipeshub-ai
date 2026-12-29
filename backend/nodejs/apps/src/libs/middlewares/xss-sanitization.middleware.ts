@@ -243,6 +243,44 @@ const SCHEDULES_PATH = '/api/v1/agent-harness/schedules';
  */
 const ORG_CREATE_PATH = '/api/v1/org';
 
+/**
+ * Names people give teams, collections, folders and files, and the searches for them. The sanitizer would store the
+ * `>` of "Sales > EMEA" as `&gt;`, which the pages, showing names as text, then print, and drop what follows the `<` of
+ * "Orders < 50".
+ */
+const NAME_FIELDS: readonly (readonly [RegExp, readonly string[]])[] = [
+  [/^\/api\/v1\/teams(?:\/|$)/i, ['name', 'search']],
+  [
+    /^\/api\/v1\/knowledgeBase(?:\/|$)/i,
+    ['kbName', 'folderName', 'recordName', 'search', 'q'],
+  ],
+];
+
+/** A `<` that could open markup. Before a space, a digit, `=` or another `<` it is text to every HTML parser. */
+const MAY_OPEN_MARKUP = /<(?![ \d=<])/;
+
+/**
+ * Puts back, in the sanitized copy, each name in which no `<` can open markup. A tag, a comment or any other markup
+ * starts with `<` and a letter, `/`, `!` or `?`, so such a name can hold none, whoever shows it; any other name keeps
+ * its sanitized form. Runs after `validateNoXSS`.
+ */
+function keepNamesAsTyped<T extends object>(
+  path: string,
+  typed: T,
+  sanitized: T,
+): T {
+  const fields = NAME_FIELDS.find(([route]) => route.test(path))?.[1] ?? [];
+  for (const field of fields as (keyof T & string)[]) {
+    const name: unknown = Object.prototype.hasOwnProperty.call(typed, field)
+      ? typed[field]
+      : undefined;
+    if (typeof name === 'string' && !MAY_OPEN_MARKUP.test(name.trim())) {
+      sanitized[field] = name.trim() as T[typeof field];
+    }
+  }
+  return sanitized;
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Object.prototype.toString.call(value) === '[object Object]';
 }
@@ -648,7 +686,11 @@ export const xssSanitizationMiddleware = (
         const question = findQuestionField(req);
         validateNoXSS(req.body, 'body', question);
         // After validation passes, sanitize to ensure clean data
-        req.body = sanitizeValue(req.body, question, budget);
+        req.body = keepNamesAsTyped(
+          req.path,
+          req.body,
+          sanitizeValue(req.body, question, budget),
+        );
       }
     }
 
@@ -663,7 +705,11 @@ export const xssSanitizationMiddleware = (
       validateNoXSS(checked, 'query');
       // After validation passes, sanitize to ensure clean data
       req.query = {
-        ...(sanitizeValue(checked, undefined, budget) as typeof req.query),
+        ...keepNamesAsTyped(
+          req.path,
+          checked,
+          sanitizeValue(checked, undefined, budget) as typeof req.query,
+        ),
         ...(freeSearch && { search }),
       };
     }

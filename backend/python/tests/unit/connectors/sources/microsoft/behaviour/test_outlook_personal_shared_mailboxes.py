@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 import httpx
 import pytest
@@ -29,9 +30,11 @@ from test_outlook_sync_behaviour import (
 from app.connectors.core.sync.run_context import (
     SyncRunStats,
     bind_run_stats,
+    reset_run_stats,
     unread_parts,
 )
 from app.connectors.sources.microsoft.common.outlook_folders import notify_sync_outcome
+from tests.support.log_capture import assert_not_logged
 
 HELP = "helpdesk@contoso.com"
 HELP_INBOX = "help-inbox"
@@ -67,6 +70,34 @@ class TestOutlookPersonalSharedMailboxes:
         assert help_calls and all(bearer(r) == f"Bearer {delegated_token(1)}" for r in help_calls)
         assert not [r for r in personal_api.requests if ANA in personal_api.path_of(r)]
         assert personal.full_sync_coverage().complete is True
+
+    async def test_its_log_lines_do_not_hold_its_address(self, personal, personal_api, caplog, monkeypatch) -> None:
+        serve_me_delta(personal_api, {
+            None: page([], delta_link=me_delta_url("D1")), "D1": page([], delta_link=me_delta_url("D1")),
+        })
+        self.serve_help(personal_api, message("h1", "Printer down"))
+        pick_shared_mailboxes(personal, HELP)
+
+        def fail_for_it(name: str) -> None:
+            real = getattr(personal, name)
+
+            async def call(org_id: str, user: Any, *args: object, **kwargs: object) -> Any:  # noqa: ANN401
+                if user.source_user_id.startswith("shared:"):
+                    raise RuntimeError(f"no answer for {HELP}")
+                return await real(org_id, user, *args, **kwargs)
+
+            monkeypatch.setattr(personal, name, call)
+
+        with caplog.at_level(logging.DEBUG, logger=personal.logger.name):
+            await personal.run_sync()
+            fail_for_it("_create_all_thread_edges_for_user")
+            await personal.run_sync()
+            fail_for_it("_process_single_folder_messages")
+            await personal.run_sync()
+
+        records = [r for r in caplog.records if r.name == personal.logger.name]
+        assert any("(shared mailbox)" in r.getMessage() for r in records)
+        assert_not_logged(records, HELP)
 
     async def test_an_exclusion_saved_through_the_api_syncs_no_shared_mailbox(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})
@@ -239,7 +270,7 @@ class TestOutlookPersonalSharedMailboxes:
         assert "Authorize tab" in note["message"]
         refusals = [r for r in caplog.records if "Failed to get folders page 1" in r.getMessage()]
         assert [r.levelno for r in refusals if r.levelno > logging.DEBUG] == [logging.WARNING]
-        assert behaviour.end_lines(caplog) == ["Outlook Personal sync finished in part: shared mailboxes refused 1"]
+        assert behaviour.end_lines(caplog) == ["Outlook Personal sync completed, except for shared mailboxes Microsoft refused: 1"]
 
     async def test_every_refused_mailbox_is_named_however_many_there_are(self, personal) -> None:
         refused = [f"box{n:02d}@contoso.com" for n in range(12)]
@@ -360,6 +391,23 @@ class TestOutlookPersonalSharedMailboxes:
         assert unread_parts() == 1
         assert {"h1", "v1"} <= set(self.db.records) and "help-vip" in self.db.record_groups
         assert personal._folder_listing_complete is False
+
+    async def test_a_run_that_left_subfolders_unread_does_not_call_itself_completed(self, personal, personal_api, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        serve_me_delta(personal_api, {None: page([], delta_link=me_delta_url("D1"))})
+        self.serve_inbox_with_vip(personal_api)
+        personal_api.on("GET", f"{HELP_FOLDERS}/{HELP_INBOX}/childFolders", graph_error(403, "ErrorAccessDenied"))
+        personal_api.on("GET", "/v1.0/users/closed@contoso.com/mailFolders", graph_error(403, "ErrorAccessDenied"))
+        personal_api.on("GET", "/v1.0/users/closed@contoso.com/mailFolders/inbox", graph_error(403, "ErrorAccessDenied"))
+        pick_shared_mailboxes(personal, HELP, "closed@contoso.com")
+
+        token = bind_run_stats(SyncRunStats())
+        await personal.run_sync()
+        reset_run_stats(token)
+
+        assert behaviour.end_lines(caplog) == [
+            "Outlook Personal sync finished in part: parts not read 1, shared mailboxes refused 1",
+        ]
 
     async def test_a_full_sync_keeps_the_stored_subfolders_the_user_may_not_list(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {

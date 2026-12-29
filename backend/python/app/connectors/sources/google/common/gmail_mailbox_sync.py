@@ -37,6 +37,8 @@ from app.connectors.sources.google.common.gmail_history_changes import (
 )
 from app.models.entities import Record
 from app.models.permission import Permission
+from app.services.graph_db.common.record_visibility import in_connector_trash
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -194,7 +196,7 @@ class GmailMailboxSync:
         try:
             await self._incremental(state)
         except HistoryExpired:
-            self.logger.info(f"Gmail history for {self.mailbox} has expired; reading the mailbox again in full")
+            self.logger.info("Gmail history of a mailbox has expired; reading the mailbox again in full")
             state.update({"fullSyncHistoryId": None, "fullSyncPageToken": None, "fullSyncReconcile": True})
             await self._save(state)
             await self._full(state)
@@ -220,7 +222,7 @@ class GmailMailboxSync:
             except Exception as error:
                 if saved_token and page_token == saved_token and classify(error) is GmailFailure.OTHER:
                     # The page token an earlier sync saved is no longer accepted: list once more from the start.
-                    self.logger.info(f"Gmail did not accept the saved page token for {self.mailbox}; restarting")
+                    self.logger.info("Gmail did not accept the saved page token of a mailbox; restarting")
                     page_token, saved_token, listed_from_start, seen, failed_threads = (
                         None, None, True, set(), set())
                     continue
@@ -256,8 +258,8 @@ class GmailMailboxSync:
             if classify(error) is GmailFailure.NOT_FOUND:
                 return True
             self.health.record(self.mailbox, error, f"thread {thread_id}")
-            self.logger.warning(f"Could not read Gmail thread {thread_id} of {self.mailbox}; it will be read again "
-                                f"on the next sync: {error}")
+            self.logger.warning(f"Could not read Gmail thread {thread_id}; it will be read again "
+                                f"on the next sync: {error_text(error)}")
             return False
         self.stats["threads"] += 1
         previous: str | None = None
@@ -357,9 +359,15 @@ class GmailMailboxSync:
                       "retryMessages": sorted(failed_messages)})
         await self._save(state)
 
+    async def _stored(self, message_id: str) -> Record | None:
+        """The message's record. None while it is in the trash because Gmail had deleted it: a message Gmail lists
+        again is added like a new one, which brings the record back."""
+        record = await self.processor.get_record_by_external_id(self.connector_id, message_id)
+        return None if in_connector_trash(record) else record
+
     async def _apply_change(self, change: MessageState) -> bool:
         """Brings one message's record in line with Gmail. False when Gmail could not be read (kept for later)."""
-        existing = await self.processor.get_record_by_external_id(self.connector_id, change.message_id)
+        existing = await self._stored(change.message_id)
         labels = change.labels
         message: dict[str, Any] | None = None
         moved = existing is not None and labels is not None and \
@@ -372,8 +380,8 @@ class GmailMailboxSync:
                     await self._remove_message(change.message_id)
                     return True
                 self.health.record(self.mailbox, error, f"message {change.message_id}")
-                self.logger.warning(f"Could not read Gmail message {change.message_id} of {self.mailbox}; it will "
-                                    f"be read again on the next sync: {error}")
+                self.logger.warning(f"Could not read Gmail message {change.message_id}; it will "
+                                    f"be read again on the next sync: {error_text(error)}")
                 return False
             labels = tuple(message.get("labelIds") or [])
         if set(labels) & OUT_OF_SCOPE_LABELS:
@@ -416,7 +424,7 @@ class GmailMailboxSync:
                 continue
             if any(r.external_record_id == mid for r, _ in self._batch):
                 continue
-            if await self.processor.get_record_by_external_id(self.connector_id, mid) is None:
+            if await self._stored(mid) is None:
                 return True
         return False
 
@@ -430,7 +438,7 @@ class GmailMailboxSync:
             queued = next((r.id for r, _ in self._batch if r.external_record_id == mid), None)
             if queued:
                 return queued
-            stored = await self.processor.get_record_by_external_id(self.connector_id, mid)
+            stored = await self._stored(mid)
             if stored is not None:
                 return stored.id
         return None

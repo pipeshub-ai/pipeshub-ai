@@ -110,6 +110,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.confluence.confluence import (
     ConfluenceClient as ExternalConfluenceClient,
 )
@@ -382,6 +383,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         self._sync_read_incomplete = False
         # Spaces this sync wrote to the graph; one whose permissions couldn't be read is listed but not saved.
         self._saved_space_ids: set[str] = set()
+        # Keys and ids of the spaces whose permissions could not be read this sync.
+        self._unread_spaces: set[str] = set()
         # Items the by-id syncs of the current space listing failed to save; counted in failedPages.
         self._id_sync_failed_items: list[FailedItem] = []
         self.audit_log_sync_point = _create_sync_point(SyncDataPointType.RECORDS)
@@ -774,7 +777,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                             except Exception as e:
                                 # Log error but continue with other users
                                 self.logger.warning(
-                                    f"Failed to migrate pseudo-group permissions for user {user.email}: {e}",
+                                    f"Failed to migrate pseudo-group permissions for a user: {e}",
                                     exc_info=True
                                 )
                                 continue
@@ -859,7 +862,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     email = user_data.get("email", "").strip()
                     listing.add_row(email or None, user_data.get("userKey") or user_data.get("accountId"))
                     if not email:
-                        self.logger.warning(f"Skipping user creation with name : {user_data.get('displayName')}, Reason: No email found for the user")
+                        self.logger.warning("Skipping a user that has no email")
                         total_skipped += 1
                         continue
 
@@ -982,6 +985,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             record_groups = []
             self._space_listing_complete = False
             self._saved_space_ids = set()
+            self._unread_spaces = set()
             self._spaces_listed = 0
             # A listed space that couldn't be processed would look like one that left.
             skipped_a_space = False
@@ -1079,6 +1083,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                             await self.data_entities_processor.note_kept_record_group(
                                 self.connector_id, record_group.external_group_id
                             )
+                            self._unread_spaces |= {str(record_group.short_name), str(record_group.external_group_id)}
                             continue
 
                         total_permissions_synced += len(permissions)
@@ -1193,6 +1198,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 connector_id=self.connector_id,
                 external_record_id=item_id,
             )
+            if space_key in self._unread_spaces and in_connector_trash(existing_record):
+                return 0      # it waits for the readers of its space, as in _sync_content
             # None means the ACL could not be read — skip rather than write the
             # page as STRICT, which would expose a restricted one to the space.
             permissions = await self._fetch_page_permissions(item_id)
@@ -1490,6 +1497,10 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                             connector_id=self.connector_id,
                             external_record_id=item_id
                         )
+                        if space_key in self._unread_spaces and in_connector_trash(existing_record):
+                            # It inherits the space, whose stored readers may be out by now. The next sync finds it
+                            # listed but not held, and asks for it again (_reconcile_space_content).
+                            continue
 
                         # Fetch page permissions. None means the ACL could not be
                         # read — skip rather than write the page as STRICT, which

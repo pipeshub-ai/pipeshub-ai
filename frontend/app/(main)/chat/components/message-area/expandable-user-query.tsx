@@ -10,7 +10,7 @@ import { Button } from '@/app/components/ui/button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IconSwap } from '@/app/components/ui/icon-swap';
 import { useCopyText } from '@/lib/hooks/use-copy-text';
-import { selectSkillsEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { selectAgentHarnessOn, selectSkillsEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useSkillsStore } from '@/workspace/skills/personal/store';
 import {
   CommandsApi,
@@ -382,6 +382,8 @@ export function ExpandableUserQuery({
   const [hovered, setHovered] = useState(false);
   const catalog = useCommandCatalog((s) => s.commands);
   const skillsEnabled = useFeatureFlagsStore(selectSkillsEnabled);
+  // Only there does `/` call a saved command.
+  const commandsOn = useFeatureFlagsStore(selectAgentHarnessOn);
   const [focusWithin, setFocusWithin] = useState(false);
   const canHover = useCanHover();
   // A question sent in this session settles in; one loaded with the chat is simply there.
@@ -430,7 +432,7 @@ export function ExpandableUserQuery({
         onEdit={onEdit}
         visible={actionsVisible}
         reserveEdit={Boolean(isStreaming && onEdit)}
-        saveAsCommand={skillsEnabled && !isStreaming}
+        saveAsCommand={skillsEnabled && commandsOn && !isStreaming}
       />
     </span>
   );

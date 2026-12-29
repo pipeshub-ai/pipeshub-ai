@@ -161,6 +161,8 @@ NO_BUMP = {
     "agents/agent_loop/skills/graph_store.py::remove_candidate": "a learning-loop candidate, which holds no edges",
     "modules/agents/service/agent_service.py::_update": "agent sharing edges, not records: no viewer scope reads them",
     "connectors/core/base/data_processor/data_source_entities_processor.py::_drop_shared_groups": SYNC,
+    "connectors/core/base/data_processor/data_source_entities_processor.py::drop_withdrawn_grants":
+        "grants of withdrawn source accounts only: the withdrawal dropped cached access, and every reader leaves such an account out",
     "connectors/core/sync/shares_outside_window.py::settle_shares_outside_window": SYNC,
     "connectors/core/registry/connector_registry.py::discard_connector_instance":
         "takes back an instance its own create just wrote: it holds no permission edge yet and the create never bumped",
@@ -180,6 +182,11 @@ NO_BUMP = {
     "agents/agent_purge.py::purge_agent": AGENT,
     "agents/agent_purge.py::purge_template": AGENT,
     "agents/knowledge_cleanup.py::_drop_one": AGENT,
+    "connectors/services/late_write_sweep.py::_delete_late_nodes":
+        "the groups and roles a late sync wrote for a connector that is gone: what they gave access to went with it",
+    "connectors/services/late_write_sweep.py::_delete_link_state": "the link reconciler's note about a connector that is gone: no grant",
+    "services/janitor/tasks/crm_orphans.py::sweep_page":
+        "the CRM links of people and accounts nothing uses any more: no access query reads them, and a node that holds a grant stays",
     "agents/agent_loop/skills/graph_store.py::_erase_skill": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
     "agents/agent_loop/skills/graph_store.py::move_skills": AGENT,

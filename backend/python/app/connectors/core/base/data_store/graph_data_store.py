@@ -108,6 +108,26 @@ async def wait_out_timeout() -> None:
     await asyncio.sleep(_timeout_delay())
 
 
+# How often a caller that retries a write conflict itself writes one record again: as often as the decorator would.
+CONFLICT_RETRIES = _RETRY_ATTEMPTS - 1
+
+
+async def wait_out_conflict(failed_attempt: int = 0) -> None:
+    """The wait before a write that lost a write conflict runs again. Records written again in a smaller transaction wait
+    the first step of the retry schedule: the smaller transaction is what gets through, not a longer wait."""
+    await asyncio.sleep(_retry_delay(failed_attempt))
+
+
+def mark_conflict_retries_spent(exception: Exception) -> None:
+    """Notes on a conflict that it was already retried in place ``CONFLICT_RETRIES`` times, so that ``retry_on_deadlock``
+    raises it instead of running the whole call, with what it committed, again."""
+    exception.conflict_retries_spent = True  # type: ignore[attr-defined]
+
+
+def _runs_again(instance: object, exception: Exception) -> bool:
+    return _is_retryable(instance, exception) and not getattr(exception, "conflict_retries_spent", False)
+
+
 def take_timeout_retry() -> bool:
     """Claim one retry of a timed-out write from the run's budget (or the outermost write's, outside a run)."""
     budget = current_timeout_budget()
@@ -252,7 +272,7 @@ def will_retry(instance: object, exception: Exception) -> bool:
     failure. A handler inside one logs such a failure as a warning: the decorator
     reports each retry, and an error there alerted on syncs that then succeeded."""
     if _is_retryable(instance, exception):
-        return not _ON_LAST_ATTEMPT.get()
+        return _runs_again(instance, exception) and not _ON_LAST_ATTEMPT.get()
     budget = current_timeout_budget()
     return _RETRIES_TIMEOUTS.get() and budget is not None and budget.retries > 0 and is_timeout(
         instance, exception, explicit=_RETRIED_EXPLICIT.get()
@@ -345,6 +365,8 @@ def retry_on_deadlock(max_retries: int = _RETRY_ATTEMPTS, *, timeout_attempts: i
                             return await func(*args, **kwargs)
                     except Exception as e:
                         if _is_retryable(instance, e):
+                            if not _runs_again(instance, e):
+                                raise
                             if attempt < max_retries - 1:
                                 backoff = _retry_delay(attempt)
                                 logger.warning(
@@ -1643,21 +1665,26 @@ class GraphTransactionStore(TransactionStore):
         Delegates to graph_provider for implementation. Skipped when the connector is gone or
         being deleted: a sync that outlives the delete must not write the app back.
         """
-        if users:
-            connector_id = users[0].connector_id
-            app = await self.graph_provider.get_document(
-                connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True,
-            )
-            if app is None or is_app_deleting(app):
-                self.logger.warning(f"app users skipped: connector gone | connector={connector_id}")
-                return None
+        if users and await self._connector_gone(users[0].connector_id):
+            self.logger.warning(f"app users skipped: connector gone | connector={users[0].connector_id}")
+            return None
         return await self.graph_provider.batch_upsert_app_users(users, transaction=self.txn, org_id=org_id)
+
+    async def _connector_gone(self, connector_id: str) -> bool:
+        app = await self.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True,
+        )
+        return app is None or is_app_deleting(app)
 
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:
         """
         Ensure the org's "All" team has an edge to the app in userAppRelation.
-        Idempotent. Used by TEAM-scope connectors.
+        Idempotent. Used by TEAM-scope connectors. Skipped, as the app users are, when the connector is
+        gone or being deleted: Neo4j and PostgreSQL would write the app back.
         """
+        if await self._connector_gone(connector_id):
+            self.logger.warning(f"team link skipped: connector gone | connector={connector_id}")
+            return None
         return await self.graph_provider.ensure_team_app_edge(connector_id, org_id, transaction=self.txn)
 
     async def upsert_authenticated_as(
@@ -1900,7 +1927,7 @@ class GraphTransactionStore(TransactionStore):
                     from_collection = CollectionNames.USERS.value
                 else:
                     self.logger.warning(
-                        f"User not found for email: {permission.email}"
+                        f"User not found for a permission of record group {record_group_id}"
                     )
                     continue
 
@@ -1917,7 +1944,7 @@ class GraphTransactionStore(TransactionStore):
                     from_collection = CollectionNames.GROUPS.value
                 else:
                     self.logger.warning(
-                        f"Group not found for external_id: {permission.external_id}"
+                        f"Group not found for a permission of record group {record_group_id}"
                     )
                     continue
 
@@ -1998,6 +2025,14 @@ class GraphTransactionStore(TransactionStore):
         return await self.graph_provider.get_nodes_by_field_in(
             collection, field, values, return_fields, transaction=self.txn, raise_on_error=raise_on_error
         )
+
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
+        """The ``keys`` that exist in ``collection``, as this transaction sees them; raises when the read fails."""
+        return await self.graph_provider.get_existing_keys(collection, keys, transaction=self.txn)
+
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str]) -> int:
+        """See the abstract method."""
+        return await self.graph_provider.delete_access_edges_of_missing_records(record_ids, transaction=self.txn)
 
     async def remove_nodes_by_field(self, collection: str, field: str, value) -> int:
         """Remove nodes matching field value"""
@@ -2656,6 +2691,9 @@ _HARMLESS_WRITERS = frozenset({
     "set_app_model_under_limit",
     # an empty write that only locks a record document
     "lock_record_if_present",
+    # edges at records that are not stored: the upsert that creates each record is noted itself. A stored record that inherited from
+    # one is not: it is as after a delete of that record, which sweeps the same edge
+    "delete_access_edges_of_missing_records",
     # a record's link references and the keys it can be found at: link keys, their edges and the record's digests
     "replace_record_refs", "attach_link_keys",
 })

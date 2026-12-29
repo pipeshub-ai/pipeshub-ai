@@ -44,14 +44,16 @@ _BY_EMAIL = ((CollectionNames.USERS.value, "USER"), (CollectionNames.GROUPS.valu
 _BY_EMAIL_COLLS = [c for c, _ in _BY_EMAIL]
 
 # $1 org, $2 record ids, $3 edge types. Both ends belong to the org: the record and the user or person node it points at.
-_PEOPLE_SUMMARY_SQL = """/* pipeshub:graph.get_records_people_summary */ SELECT e.from_id AS record_id, e.doc->>'edgeType' AS edge_type, p.id, p.coll,
+# Each record's own edges are read by the primary key. Joined plainly, the plan walks every author edge of the org, and with
+# from_coll = 'records' written out it picks edges_er_by_person_out, which does not start with from_id.
+_PEOPLE_SUMMARY_SQL = """/* pipeshub:graph.get_records_people_summary */ SELECT r.id AS record_id, e.doc->>'edgeType' AS edge_type, p.id, p.coll,
         p.doc->>'fullName' AS full_name, p.doc->>'firstName' AS first_name, p.doc->>'lastName' AS last_name, p.doc->>'email' AS email,
         CASE WHEN jsonb_typeof(e.doc->'sourceTimestamp') = 'number' THEN (e.doc->>'sourceTimestamp')::float8 END AS source_ts
     FROM graph.nodes r
-    JOIN graph.edges e ON e.org_id = r.org_id AND e.coll = 'entityRelations' AND e.from_coll = 'records' AND e.from_id = r.id
-    JOIN graph.nodes p ON p.org_id = e.org_id AND p.coll = e.to_coll AND p.id = e.to_id
-    WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1
-      AND e.to_coll IN ('users', 'person') AND e.doc->>'edgeType' = ANY($3::text[]) AND p.doc->>'orgId' = $1"""
+    CROSS JOIN LATERAL (SELECT x.to_coll, x.to_id, x.doc FROM graph.edges x WHERE x.org_id = $1 AND x.coll = 'entityRelations' AND x.from_coll = r.coll
+        AND x.from_id = r.id AND x.to_coll IN ('users', 'person') AND x.doc->>'edgeType' = ANY($3::text[]) OFFSET 0) e
+    JOIN graph.nodes p ON p.org_id = $1 AND p.coll = e.to_coll AND p.id = e.to_id
+    WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1 AND p.doc->>'orgId' = $1"""
 
 
 def _created(value: Any) -> int | None:  # noqa: ANN401

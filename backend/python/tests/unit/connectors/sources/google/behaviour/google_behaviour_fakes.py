@@ -430,8 +430,9 @@ class FakeEntitiesProcessor:
     # lookups
     @staticmethod
     def _plain(record: Record) -> Record:
-        """Both graph stores answer these lookups with a plain Record, never a FileRecord."""
-        return Record.model_validate(record.model_dump(include=set(Record.model_fields)))
+        """Both graph stores answer these lookups with a plain Record, never a FileRecord, and with what is saved of one:
+        whether it inherits is not (`inheritance_when_unreadable`)."""
+        return Record.from_arango_base_record(record.to_arango_base_record())
 
     async def get_record_by_external_id(
         self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False
@@ -653,13 +654,16 @@ class FakeEntitiesProcessor:
     async def delete_principal_permission_from_record(self, record_id: str, email: str, connector_id: str) -> None:
         await self.delete_permission_from_record(record_id, email, connector_id)
 
+    async def drop_withdrawn_grants(self, record_id: str, connector_id: str, drops: object) -> None:
+        """The fake keeps no accounts in a graph, so no grant sits on a withdrawn one."""
+
     # writes
     async def on_new_records(
         self,
         records_with_permissions: list[tuple[Any, list[Any]]],
         *,
         replace_permissions: bool = False,
-    ) -> None:
+    ) -> list[Any]:
         del replace_permissions
         for record, _ in records_with_permissions:
             self._check_write(record.external_record_id)
@@ -672,6 +676,7 @@ class FakeEntitiesProcessor:
             self._upsert_permissions(record.external_record_id, permissions)
             self._ensure_parent(record)
             self._note_written(record)
+        return [record for record, _ in records_with_permissions]
 
     def _upsert_permissions(self, external_id: str, permissions: list[Any]) -> None:
         existing = self.permissions.setdefault(external_id, [])

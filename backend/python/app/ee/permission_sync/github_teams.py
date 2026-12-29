@@ -91,10 +91,29 @@ class GitHubTeamsPermissionsMixin:
         except Exception as e:
             permissions = self._permissions_without_collaborators(repo, e)
             if permissions is None:
+                await self._take_back_open_access(
+                    repo, refused=isinstance(e, CollaboratorsUnavailable) and e.is_structural,
+                )
                 return None
 
         permissions.extend(self._visibility_permissions(repo))
         return permissions
+
+    async def _take_back_open_access(self, repo: GhObject, *, refused: bool) -> None:
+        """A skipped repository keeps its stored grants, except those an earlier visibility gave.
+
+        The one everybody had of a public repository goes as soon as GitHub says it no longer is. An internal one gave
+        each organization member a read that looks like a listed collaborator's. GitHub lists collaborators only to an
+        account with push access, so a list has somebody above read; where nobody is, and GitHub refuses the list of
+        what is private now, the stored grants are the members' and go too. (Also when nobody above read is known to
+        PipesHub: who may read it is not known then either.)
+        """
+        if any(p.entity_type == EntityType.ORG for p in self._visibility_permissions(repo)):
+            return  # public still
+        is_private = (getattr(repo, "visibility", None) or "private").lower() == "private"
+        await self.c.data_entities_processor.remove_open_access_from_record_group(
+            self.c.connector_id, str(repo.id), readers_too=refused and is_private,
+        )
 
     async def _sync_repo_members(
         self, owner: str, repo: str, repo_obj: GhObject | None = None,

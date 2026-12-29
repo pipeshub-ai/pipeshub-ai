@@ -11,7 +11,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from fastapi import HTTPException
@@ -147,7 +147,7 @@ def _connector(
             run=step("deletions"), run_one=step("deletions"),
             release_held_account_groups=step("held_groups"),
         ))
-    connector._file_links = MagicMock(return_value=SimpleNamespace(run=step("file_links")))
+    connector._file_links = MagicMock(return_value=SimpleNamespace(run=step("file_links", {})))
     real_cases = connector._sync_cases
 
     async def _cases(pages: object) -> object:
@@ -164,6 +164,7 @@ def _connector(
 
     connector.records_sync_point.read_sync_point = AsyncMock(side_effect=_read_point)
     connector.records_sync_point.update_sync_point = AsyncMock()
+    connector.data_entities_processor.get_records_by_record_type = AsyncMock(return_value=[])
     if incremental:
         connector.data_entities_processor.full_sync_running = MagicMock(return_value=False)
     return connector
@@ -491,8 +492,9 @@ async def test_an_incomplete_sync_removes_nothing_it_did_not_see_deleted(increme
     connector.data_entities_processor.on_record_deleted.assert_not_awaited()
     assert not [q for q in fake.queries if q.startswith("SELECT Id FROM ")]
     assert not {p for p in _saved_points(connector) if p.startswith("deleted_")}
-    # The incremental check that each stored file is still on its record removes what it does not find.
-    assert "file_links" not in order
+    # The incremental check that each stored file is still on its record removes what it does not find. In an incomplete
+    # sync it only reads which files are private.
+    assert connector._file_links.return_value.run.await_args_list == ([call(remove=False)] if incremental else [])
 
 
 @pytest.mark.asyncio
@@ -613,7 +615,9 @@ async def test_the_sync_runs_the_steps_in_order_with_the_queries_their_parents_c
     for name, soql in steps.STEPS:
         if name in read:
             assert read[name] == soql, name
-    assert set(read) == {"Account", "Contact", "Lead", "Product2", "Opportunity", "Case", "Task"}
+    assert set(read) == {
+        "Account", "Contact", "Lead", "Product2", "Opportunity", "OpportunityLineItem", "Case", "Task",
+    }
 
 
 @pytest.mark.asyncio
@@ -703,7 +707,9 @@ def _graph(connector: SalesforceConnector) -> tuple[list[str], list[str]]:
     nodes = [{**n, "connectorId": connector.connector_id} for n in _STORED.values()]
     group = {"externalGroupId": _ACCOUNT_ID, "groupType": "SALESFORCE_ORG", "connectorId": connector.connector_id}
 
-    async def _nodes(*, collection: str, field: str, values: list[str]) -> list[dict[str, Any]]:
+    async def _nodes(
+        *, collection: str, field: str, values: list[str], raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
         if collection != "records":
             return [group] if field == "connectorId" else []
         return [n for n in nodes if n.get(field) in values]
@@ -730,7 +736,8 @@ def _graph(connector: SalesforceConnector) -> tuple[list[str], list[str]]:
 
 
 def _incomplete(connector: SalesforceConnector, fake: _FakeSalesforce, shape: str) -> None:
-    """Make one part of the sync go unread: a step that fails, a row a step skips, or a getDeleted read."""
+    """Make one part of the sync go unread: a step that fails, a row a step skips, a step whose query Salesforce
+    cut short (more rows follow, no URL to them), or a getDeleted read."""
     kind, _, what = shape.partition(":")
     if kind == "getDeleted":
         fake.deleted_fail[what] = 503
@@ -743,6 +750,9 @@ def _incomplete(connector: SalesforceConnector, fake: _FakeSalesforce, shape: st
         if kind == "skipped":
             connector._skip_record(what, "x", ValueError("unreadable row"))
             return await real(*args, **kwargs)
+        if kind == "cut":
+            connector._soql_cut = True
+            return await real(*args, **kwargs)
         from app.connectors.sources.salesforce.api_errors import SalesforceRequestFailed
         raise RuntimeError(f"{what} query failed") from SalesforceRequestFailed(503, "[]")
 
@@ -754,6 +764,7 @@ async def test_no_incomplete_sync_removes_a_record_salesforce_did_not_list_as_de
     shapes = (
         [f"failed:{step}" for step in _STEP_MOCKS]
         + [f"skipped:{step}" for step in ("Account", "Opportunity", "Case", "Task")]
+        + [f"cut:{step}" for step in ("Account", "Opportunity", "Case", "Task")]
         + ["getDeleted:Opportunity"]
     )
     violations: list[str] = []
@@ -856,7 +867,9 @@ class _World:
         _stored_points(c, self.points)
         self.graph: dict[str, dict[str, Any]] = {}
 
-        async def _nodes(*, collection: str, field: str, values: list[str]) -> list[dict[str, Any]]:
+        async def _nodes(
+            *, collection: str, field: str, values: list[str], raise_on_error: bool = False,
+        ) -> list[dict[str, Any]]:
             return [n for n in self.graph.values() if n.get(field) in values]
 
         tx_store = MagicMock()
@@ -1044,3 +1057,45 @@ async def test_a_step_that_skipped_a_row_keeps_its_checkpoint(step: str) -> None
     # Every other step moved on.
     assert {key for name, key in _STEP_POINTS.items() if name != step} <= saved
     assert order[-1] == "permissions"
+
+
+# --- a step whose query Salesforce cut short (done=false with no nextRecordsUrl) ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", list(_STEP_POINTS))
+async def test_a_step_whose_query_was_cut_keeps_its_checkpoint(step: str) -> None:
+    order: list[str] = []
+    fake = _FakeSalesforce()
+    connector = _connector(fake, order, incremental=True)
+    _incomplete(connector, fake, f"cut:{step}")
+
+    await _run(connector)
+
+    saved = _saved_points(connector)
+    assert _STEP_POINTS[step] not in saved
+    assert {key for name, key in _STEP_POINTS.items() if name != step} <= saved
+    assert connector.full_sync_coverage().complete is False
+    assert any("gave no way to read them" in n.message for n in _notices(connector))
+
+
+class _CutCases(_FakeSalesforce):
+    """The case query answers its first page, says more follow, and names no URL to them."""
+
+    def _answer(self, q: str) -> SalesforceResponse:
+        answer = super()._answer(q)
+        if " FROM Case" in q and answer.success:
+            return SalesforceResponse(success=True, data={"records": [], "done": False, "totalSize": 400})
+        return answer
+
+
+@pytest.mark.asyncio
+async def test_a_case_query_cut_short_by_salesforce_keeps_the_case_checkpoint() -> None:
+    order: list[str] = []
+    connector = _connector(_CutCases(), order, incremental=True)
+
+    await _run(connector)
+
+    assert CASES_SYNC_POINT_KEY not in _saved_points(connector)
+    assert DEALS_SYNC_POINT_KEY in _saved_points(connector)
+    assert connector.full_sync_coverage().complete is False

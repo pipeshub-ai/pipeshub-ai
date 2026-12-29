@@ -125,6 +125,8 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "frontend/lib/utils/rate-limit-pause.ts",
         "scripts/unit_shards.py",
         "scripts/unit_shard_durations.json",
+        # Installs LibreOffice and Tesseract in the Python unit job.
+        ".github/actions/apt-packages/**",
         # The core shard runs the key-value access map test (backend/db/tests/test_kv_access_map.py): changed alone, it must still run.
         "backend/db/tests/test_kv_access_map.py",
         # The engine image and licence tooling whose tests the Python unit job runs.
@@ -226,9 +228,17 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/image_harness.py",
     f"{PYTHON}/tests/unit/connectors/api/test_router_update_config.py",
     f"{PYTHON}/tests/unit/connectors/sources/test_connector_workflow_integration.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_field_security.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_files_follow_their_record.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_private_files.py",
+    f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_restored_items.py",
     f"{PYTHON}/tests/unit/connectors/attributes/cases.py",
     f"{PYTHON}/tests/unit/connectors/attributes/conformance.py",
     f"{PYTHON}/tests/unit/connectors/attributes/fakes.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/github_world.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/notion_world.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/salesforce_world.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/zendesk_world.py",
     f"{PYTHON}/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py",
     f"{PYTHON}/tests/unit/services/graph_db/attr_rev_writers.py",
     # The GitLab re-index migration's fakes, shared with its real-store test.
@@ -410,14 +420,13 @@ IT_WORKFLOW = ".github/workflows/integration-tests.yml"
 # integration-tests.yml list them (test_pr_changes.py checks the two agree).
 CONNECTOR_SHARDS = {
     "connectors-1": (
-        "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim", "github",
-        "sharepoint",
+        "nextcloud", "bookstack", "bookstack_sim", "mariadb", "minio", "web", "local_fs", "local_fs_sim",
     ),
     "connectors-2": (
         "jira", "azure_files", "smb", "outlook", "gmail_workspace", "gmail_individual", "zammad_sim",
     ),
     "connectors-3": ("notion", "confluence", "gcs", "zammad", "sharepoint_sim", "postgres"),
-    "connectors-4": ("azure_blob", "rss", "github_teams", "linear", "servicenow_sim", "gitlab_sim", "salesforce"),
+    "connectors-4": ("azure_blob", "rss", "servicenow_sim", "gitlab_sim", "salesforce"),
     "connectors-5": ("google_drive_workspace", "s3", "github_teams_sim"),
     "connectors-6": ("linear_sim", "drupal_wiki_sim", "zoom_sim", "zendesk_sim"),
 }
@@ -541,7 +550,8 @@ for _i, (_kind, _folder) in enumerate(_LISTED):
 # local_fs, notion, web), runs every shard. An empty tuple is a connector with no
 # integration suite, so core alone. test_pr_changes.py checks this list against
 # the imports: a listed folder may be imported only from its own markers'
-# folders, the agents' actions and tools, and the connector registry.
+# folders, the agents' actions and tools, the connector registry, and the
+# steps in migrations/, which core runs because it starts the service.
 CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     **{
         name: ()
@@ -564,14 +574,15 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     "drupal_wiki": ("drupal_wiki_sim",),
     "gcs": ("gcs",),
     "google_cloud_storage": ("gcs",),
-    "github": ("github", "github_teams", "github_teams_sim"),
-    "github_teams": ("github", "github_teams", "github_teams_sim"),
-    # The live gitlab, servicenow, zendesk and google_drive_individual suites run on dispatch only.
+    # The live github, github_teams, gitlab, linear, servicenow, zendesk and google_drive_individual suites run on
+    # dispatch only. github_teams_sim tests both GitHub connectors; GitLab's code sync is built on theirs.
+    "github": ("github_teams_sim", "gitlab_sim"),
+    "github_teams": ("github_teams_sim", "gitlab_sim"),
     "gitlab": ("gitlab_sim",),
     "gitlab_personal": ("gitlab_sim",),
     "google": ("google_drive_workspace", "gmail_workspace", "gmail_individual"),
     # demo/fields.py maps work fields with the Linear, Salesforce and Zendesk connectors' own tables.
-    "linear": ("linear", "linear_sim", "demo"),
+    "linear": ("linear_sim", "demo"),
     "minio": ("minio",),
     "s3": ("s3", "minio"),
     "network_share": ("smb",),
@@ -593,20 +604,22 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "box": (),
     "jira": ("jira",),
     "drupal_wiki": ("drupal_wiki_sim",),
-    # Their live suites (marked servicenow, gitlab, zendesk) run on dispatch only, so only the simulator's counts.
+    # Their live suites (marked servicenow, gitlab, zendesk, github_teams, linear, sharepoint) run on dispatch only, so
+    # only the simulator's counts.
     "servicenow": ("servicenow_sim",),
     "gitlab": ("gitlab_sim",),
     "zendesk": ("zendesk_sim",),
+    "github_teams": ("github_teams_sim",),
+    "linear": ("linear_sim",),
+    "sharepoint": ("sharepoint_sim",),
+    # Marked github, which no shard selects: github_teams_sim, in the github_teams folder, covers this connector.
+    "github_personal": (),
     # Marked google_drive_individual, which no shard selects: a live account, on dispatch only.
     "google_drive_individual": (),
     "zammad": ("zammad", "zammad_sim"),
-    "github_teams": ("github_teams", "github_teams_sim"),
-    "linear": ("linear", "linear_sim"),
     "zoom": ("zoom_sim",),
-    "github_personal": ("github",),
     "gmail": ("gmail_workspace", "gmail_individual"),
     "local_fs": ("local_fs", "local_fs_sim"),
-    "sharepoint": ("sharepoint", "sharepoint_sim"),
     # Marked cifs, which no shard selects; core still collects the files.
     "cifs": (),
     # Marked snowflake, which no shard selects: it needs a live account.
@@ -615,23 +628,25 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "slack": (),
 }
 # Shards whose suites import a connector test folder's helpers, beyond the
-# folder's own: MinIO's tests build on S3's, the personal GitHub suite on GitHub
-# Teams' (which, like GitLab's, uses Jira's block parser), Gmail and the individual
+# folder's own: MinIO's tests build on S3's, the live GitHub and GitLab suites use
+# Jira's block parser, Gmail and the individual
 # Google Drive suite on the workspace Drive suite's helpers, Salesforce on Gmail's
 # user helper, and the cleanup tests on core create MinIO, Postgres and S3 connectors.
-# jira_sim, google_drive_workspace_sim and the live gitlab, servicenow and zendesk suites run on dispatch only, which the
-# rules count as core.
+# jira_sim, google_drive_workspace_sim and the live github, github_teams, gitlab, linear, servicenow, sharepoint and
+# zendesk suites run on dispatch only, which the rules count as core.
 # test_pr_changes.py follows the suite's imports and fails when this misses one.
 CONNECTOR_TESTS_ALSO_RUN: dict[str, tuple[str, ...]] = {
-    "github_teams": ("connectors-1",),
+    "github_teams": ("core",),
     "gitlab": ("core",),
     "gmail": ("connectors-4",),
     "google_drive_workspace": ("connectors-2", "core"),
-    "jira": ("connectors-1", "connectors-4", "core"),
+    "jira": ("core",),
+    "linear": ("core",),
     "minio": ("core",),
     "postgres": ("core",),
     "s3": ("connectors-1", "core"),
     "servicenow": ("core",),
+    "sharepoint": ("core",),
     "zendesk": ("core",),
 }
 

@@ -3,6 +3,8 @@
 from logging import Logger
 from typing import Any
 
+from app.utils.error_class import error_text
+
 
 async def partial_directory_reason(admin_data_source: Any, admin_email: str, logger: Logger) -> str | None:  # noqa: ANN401 - the Admin SDK data source
     """Why ``users.list(customer="my_customer")`` read as ``admin_email`` may leave users out, or None
@@ -16,7 +18,7 @@ async def partial_directory_reason(admin_data_source: Any, admin_email: str, log
     try:
         admin = await admin_data_source.users_get(userKey=admin_email)
     except Exception as e:
-        logger.warning("Could not read whether the Google Workspace admin is a super admin: %s", e)
+        logger.warning("Could not read whether the Google Workspace admin is a super admin: %s", error_text(e))
         return "whether the admin is a super admin could not be read"
     if isinstance(admin, dict) and admin.get("isAdmin") is True:
         return None

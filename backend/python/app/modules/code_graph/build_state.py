@@ -398,6 +398,11 @@ class BuildStateStore:
         await self._upsert(org_id, connector_id, record_group_id,
                            {"edgeBuildFullRequestId": new_request_id()})
 
+    async def forget(self, record_group_id: str) -> None:
+        """Remove the state of a repo whose connector is gone. Nothing else would: the connector's delete is over, and the
+        scheduled full rebuild asks for every state there is."""
+        await self._graph.remove_sync_point(sync_point_key_for(record_group_id), CollectionNames.SYNC_POINTS.value)
+
     # -- one build's lifecycle ---------------------------------------------
 
     async def begin(self, org_id: str, connector_id: str, record_group_id: str,

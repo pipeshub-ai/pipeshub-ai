@@ -28,6 +28,7 @@ RUNNER_LABEL = "pipeshub.mcpRunner"
 # stops what the earlier one left (R36COVER-FU-4).
 POOL_LABEL = "pipeshub.mcpRunnerPool"
 DEFAULT_HTTP_PORTS: tuple[int, ...] = (80,)
+DEFAULT_HTTPS_PORTS: tuple[int, ...] = (443,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,11 +46,15 @@ class RunnerKey:
 
 @dataclass(frozen=True, slots=True)
 class RunnerEgressHost:
-    """A host the server may reach through the egress proxy; ``upstream`` is a trusted deployment override."""
+    """A host the server may reach through the egress proxy; ``upstream`` is a trusted deployment override.
+
+    ``https``: the server's secrets go to this host over TLS only. ``False`` only where an admin listed it as
+    ``http://``."""
 
     host: str
-    ports: tuple[int, ...] = DEFAULT_HTTP_PORTS
+    ports: tuple[int, ...] = DEFAULT_HTTPS_PORTS
     upstream: str | None = None
+    https: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +82,7 @@ class MCPRunnerSpec:
             "command": self.command,
             "args": list(self.args),
             "env": sorted(self.env_names),
-            "egress": [[h.host, list(h.ports), h.upstream] for h in self.egress],
+            "egress": [[h.host, list(h.ports), h.upstream, h.https] for h in self.egress],
             "floor": self.isolation_floor.value,
             "resources": [self.resources.cpus, self.resources.memory_mb, self.resources.pids, self.resources.scratch_mb],
         }
@@ -163,6 +168,7 @@ __all__ = [
     "BRIDGE_PATH",
     "BRIDGE_PORT",
     "BRIDGE_READY",
+    "DEFAULT_HTTPS_PORTS",
     "DEFAULT_HTTP_PORTS",
     "POOL_LABEL",
     "RUNNER_LABEL",

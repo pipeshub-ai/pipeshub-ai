@@ -94,7 +94,9 @@ export const MESSAGE_HARNESS_FIELDS = [
   'earlierResults',
   'sourcesRead',
   'sourcesGiven',
+  'carriedThread',
   'filesPutBy',
+  'memoryServable',
 ];
 
 const jsonArray = (col: string, path: string): FieldMap => ({
@@ -370,6 +372,13 @@ export const searches: CollectionMapping = {
   ],
   children: [sharedChild('conversation.semantic_search_members', 'search_id')],
   derived: [],
+  dropped: [
+    {
+      path: 'recordKeys',
+      reason:
+        "finds the searches that list a deleted record; PostgreSQL indexes the records' own keys",
+    },
+  ],
   transforms: [
     sharedTransform,
     {

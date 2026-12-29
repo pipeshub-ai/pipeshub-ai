@@ -1,3 +1,4 @@
+import type { Member } from './members.helper';
 import { expect, type FrameLocator, type Locator, type Page } from '@playwright/test';
 import { buildAguiConversation } from '../chat/agui-sse-builder';
 
@@ -257,9 +258,18 @@ export async function scrollViewer(page: Page, to: 'top' | 'bottom'): Promise<vo
   }, to);
 }
 
-/** Signs out through the workspace menu: the footer's organisation button, then "Log out". */
-export async function logoutViaUi(page: Page, orgName: string): Promise<void> {
-  await page.getByText(orgName, { exact: true }).last().click();
+/**
+ * Signs out through the workspace menu: the sidebar footer's button, by its name, then "Log out". This ends every session
+ * of the account, in every worker, so it takes the invited `member` who is signed in and refuses the account the tests share.
+ */
+export async function logoutViaUi(page: Page, member: Member): Promise<void> {
+  if (member.email.toLowerCase() === process.env.TEST_USER_EMAIL?.toLowerCase()) {
+    throw new Error('Signing out the shared e2e account ends the session of every other test: invite a teammate');
+  }
+  // A preview beside the chat hides the sidebar for its room.
+  const showSidebar = page.getByRole('button', { name: 'Show sidebar', exact: true });
+  if (await showSidebar.isVisible()) await showSidebar.click();
+  await page.getByRole('button', { name: /workspace and account menu/i }).click();
   await page.getByText('Log out', { exact: true }).click();
   await page.waitForURL('**/login/**', { timeout: 20_000 });
 }

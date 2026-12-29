@@ -186,6 +186,18 @@ async def test_a_licence_not_checked_yet_raises_and_writes_nothing() -> None:
     tx_store.batch_upsert_records.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_a_build_that_includes_permission_sync_reads_no_licence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No answer is ever stored where the licence check does not run: the sync must start and copy access all the same."""
+    monkeypatch.setattr("app.edition_services.permission_sync_included", lambda: True)
+    proc, _ = _gate_processor(None)
+    assert await permission_sync_licensed(proc.config_service) is True
+    assert await proc.apply_licence_gate(CONNECTOR, full_sync=False) is False
+    assert await proc.skips_permission_writes(CONNECTOR) is False
+    proc.set_access_limit.assert_not_awaited()
+    proc.config_service.get_config.assert_not_awaited()
+
+
 def test_the_open_types_are_storage_database_web_and_collections() -> None:
     assert OPEN_CONNECTOR_TYPES == {
         "S3", "MINIO", "CLOUDFLARE R2", "GCS", "AZURE BLOB", "AZURE FILES", "SMB", "CIFS", "POSTGRESQL", "MARIADB", "SNOWFLAKE", "WEB",
@@ -726,6 +738,7 @@ async def test_announced_revocations_and_ungranted_records_keep_their_grants() -
     assert await proc.remove_grants_from_records(["rec-1"], CONNECTOR) == 0
     assert await proc.remove_grants_on_records_owned_by(CONNECTOR, ["a@x.com"], ["drive-1"]) == 0
     assert await proc.link_shared_records(CONNECTOR, "swm-1", ["ext-1"]) == 0
+    await proc.remove_open_access_from_record_group(CONNECTOR, "group-1", readers_too=True)
 
     assert _no_writes(tx_store) == []
     tx_store.get_record_by_external_id.assert_not_awaited()

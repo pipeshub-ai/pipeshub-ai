@@ -111,7 +111,8 @@ requires a full clone — see [Developer / local build](#developer--local-build)
 |---|---|---|---|
 | Image | `pipeshubai/pipeshub-ai:slim` | `pipeshubai/pipeshub-ai:latest` | `pipeshubai/pipeshub-ai:slim` |
 | Embedding model | Downloaded on first use | Bundled in image (~1.3 GB extra) | Downloaded on first use |
-| Graph DB (default) | Neo4j | Neo4j | Neo4j (required) |
+| Documents (default) | PostgreSQL | PostgreSQL | MongoDB |
+| Graph DB (default) | PostgreSQL | PostgreSQL | Neo4j (required) |
 | Broker (default) | Redis Streams | Kafka + Zookeeper | Redis Streams |
 | KV store (default) | Redis | Redis | Redis |
 | Coding sandbox | Sandbox broker + egress proxy (`sandbox` profile) | Same | **Omitted** — `run_code` unavailable |
@@ -127,8 +128,30 @@ without it. Do not drop Neo4j to save RAM.
 PIPESHUB_DEPLOY_TYPE=eval ./install.sh --yes
 ```
 
-Both slim and full default to **Neo4j** for the graph DB and **Redis** for the
-KV store; the difference is the bundled embedding model and the message broker
+A new install, from prebuilt images or built from source (`--build`), puts
+documents and the graph in **PostgreSQL**
+(`docker-compose.postgres-docstore.yml` and `docker-compose.postgres-graph.yml`,
+saved in `PIPESHUB_COMPOSE_OVERRIDES`), with **Qdrant** for vectors and **Redis**
+for the KV store and broker. The installer asks first; `PIPESHUB_STORES=classic`
+keeps MongoDB and Neo4j. Eval keeps them too unless `PIPESHUB_STORES=postgres`
+asks otherwise: search on eval is proven on Neo4j.
+
+With prebuilt images, the PostgreSQL tables come from the release's own
+migration image, `pipeshubai/pipeshub-migrate`, which has the app image's tag.
+Releases before 2.0 have none, so installing one of them (`--version 1.3.0`)
+keeps MongoDB and Neo4j, and so does an app image of your own (`PIPESHUB_IMAGE`)
+unless you name its migration image in `PIPESHUB_MIGRATE_IMAGE`. With `--no-pull`,
+the migration image has to be on the machine already.
+
+These always keep MongoDB and Neo4j: an offline bundle (it carries no PostgreSQL
+or migration image), a directory that already has MongoDB or graph data volumes,
+and an explicit `PIPESHUB_GRAPH_DB`. An existing `.env` (`--reconfigure` and
+`--upgrade` included) keeps the stores it has, and so does a
+`PIPESHUB_COMPOSE_OVERRIDES` file that sets `DATA_STORE` or `DOC_STORE` itself.
+Asked with `PIPESHUB_STORES` for stores one of these does not keep, the
+installer stops and changes nothing.
+
+The difference between slim and full is the bundled embedding model and the message broker
 (Redis Streams for slim, Kafka for full). ArangoDB and etcd are opt-in — choose
 them at the prompts or via `PIPESHUB_GRAPH_DB` / `PIPESHUB_KV_STORE`.
 
@@ -145,7 +168,8 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | Variable | Values | Default |
 |----------|--------|---------|
 | `PIPESHUB_DEPLOY_TYPE` | `full` \| `slim` \| `eval` | interactive |
-| `PIPESHUB_GRAPH_DB` | `arango` \| `neo4j` | per deploy type |
+| `PIPESHUB_STORES` | `postgres` (documents and graph on PostgreSQL, Qdrant, Redis) \| `classic` (MongoDB and Neo4j or ArangoDB) | `postgres` for a new install, `classic` for eval, offline bundles and releases before 2.0 ([details](#deployment-types-slim-vs-full-vs-eval)); an existing `.env` keeps its stores |
+| `PIPESHUB_GRAPH_DB` | `arango` \| `neo4j` (setting it picks `classic`) | per deploy type |
 | `PIPESHUB_BROKER` | `kafka` \| `redis` | per deploy type |
 | `PIPESHUB_KV_STORE` | `etcd` \| `redis` | per deploy type |
 | `PIPESHUB_VERSION` | image tag, e.g. `latest`, `slim`, `0.7.0` | `latest` / `local` |
@@ -341,6 +365,67 @@ Your existing data was written with whatever values the stack ran with. Do not g
    Then put `NEW_MONGO_PW` in `.env` as `MONGO_PASSWORD`, `NEW_ARANGO_PW` as `ARANGO_PASSWORD`, set a new `QDRANT_API_KEY` (`openssl rand -hex 32`), and run `docker compose -f docker-compose.prod-legacy.yml up -d`. Qdrant keeps no copy of its key, so changing `.env` is enough for it.
 4. **Keep `SECRET_KEY`.** Do not change it as part of this step: a new value in `.env` alone makes the saved connector and model credentials unreadable. To change the key on purpose, follow [Rotating SECRET_KEY](../../docs/secret-key-rotation.md), which says which of the two procedures fits your install. Treat it as a secret: keep `.env` readable only by the user that runs Compose.
 
+### Beta compose files: database passwords are required
+
+`beta/docker-compose.build.neo4j.slim.yml` and `beta/docker-compose.build.opensearch.neo4j.yml` no longer fall back to
+built-in values for `MONGO_PASSWORD` and `NEO4J_PASSWORD`: Compose refuses to start until both are set in the `.env` it
+reads. They also publish the app on `127.0.0.1` unless `APP_BIND_ADDRESS` says otherwise. The vector Redis (6379),
+OpenSearch (9200) and OpenSearch Dashboards (5601) ports are published on `127.0.0.1` only; `APP_BIND_ADDRESS` does not
+open them.
+
+**A new stack:** set each password to its own `openssl rand -hex 24`.
+
+**An existing stack:** MongoDB and Neo4j keep the login their volume was created with, so a new value in `.env` alone
+locks the app out.
+
+1. Read the current values from the running containers (`docker ps` lists their names):
+
+   ```bash
+   docker inspect <mongodb container> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -E '^MONGO_INITDB_ROOT_(USERNAME|PASSWORD)='
+   docker inspect <neo4j container> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^NEO4J_AUTH='
+   ```
+
+   Put them in `.env`: `MONGO_INITDB_ROOT_USERNAME` as `MONGO_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD` as `MONGO_PASSWORD`,
+   and the part of `NEO4J_AUTH` after `neo4j/` as `NEO4J_PASSWORD`. Do not leave out `MONGO_USERNAME`: without it the app
+   signs in as `admin`, which fails if the database was created with another name.
+
+   Compose prefers a variable exported in the shell or job it is started from to the one in `.env`. If you set any of the
+   three there, change it there as well or remove it: `unset MONGO_USERNAME MONGO_PASSWORD NEO4J_PASSWORD`.
+2. Check both logins while the old containers still run. Do not go on until both work:
+
+   ```bash
+   read -r MONGO_USER && read -rs MONGO_PW && export MONGO_USER MONGO_PW   # type the name, then the password, from .env
+   docker exec -e MONGO_USER -e MONGO_PW <mongodb container> mongosh --quiet --nodb \
+     --eval "connect('mongodb://localhost:27017/admin').auth(process.env.MONGO_USER, process.env.MONGO_PW)"   # { ok: 1 }
+
+   docker exec -it <neo4j container> cypher-shell -u neo4j -d system   # asks for the password; :exit leaves
+   ```
+
+3. If people reach the app from other machines, or through a proxy on another machine, set `APP_BIND_ADDRESS=0.0.0.0`
+   (see [Remote access and HTTPS](#remote-access-and-https)).
+4. Start the stack and sign in to the app. A healthy MongoDB container does not show that the app's login is right.
+5. If a password was the old built-in value, replace it: that value is public. Do one database at a time, and finish it
+   before the other:
+
+   1. Make the new password with `openssl rand -hex 24` and save it where you keep this deployment's secrets, next to the
+      current one. Keep both until the last step works.
+   2. Change it in the database. For MongoDB, in the shell of step 2:
+
+      ```bash
+      read -rs NEW_MONGO_PW && export NEW_MONGO_PW   # type the new password you saved
+      docker exec -e MONGO_USER -e MONGO_PW -e NEW_MONGO_PW <mongodb container> mongosh --quiet --nodb \
+        --eval "const a = connect('mongodb://localhost:27017/admin'); a.auth(process.env.MONGO_USER, process.env.MONGO_PW); a.changeUserPassword(process.env.MONGO_USER, process.env.NEW_MONGO_PW)"
+      ```
+
+      For Neo4j, open `cypher-shell` as in step 2 and enter
+      `ALTER CURRENT USER SET PASSWORD FROM '<current>' TO '<new>';`.
+   3. Put the new password in `.env`, and wherever else you export it (step 1). Start the stack again and sign in to the
+      app.
+
+   **If you were interrupted,** do not read the password from the container again: it still shows the one it was started
+   with, even after the database has changed. Try the saved new password with the check of step 2, then the old one. Put
+   the one that works in `.env` as in step 1, and go on from there. The two databases are independent, so check each.
+
 ---
 
 ## MongoDB replica set
@@ -534,19 +619,40 @@ $EDITOR .env
 
 ```bash
 DATA_STORE=neo4j \
-COMPOSE_PROFILES=graph-neo4j \
+COMPOSE_PROFILES=graph-neo4j,sandbox,sandbox-broker \
   docker compose -p pipeshub-ai up -d
+```
+
+`sandbox,sandbox-broker` runs code: `env.template` sets `SANDBOX_MODE=broker`, and
+the app then needs the sandbox broker and egress proxy (profile `sandbox-broker`).
+Leave both out only with `SANDBOX_MODE=` (no code execution).
+
+### PostgreSQL documents and graph (Qdrant, Redis Streams, Redis KV)
+
+What `install.sh` runs for a new install. Needs the `PG_*_PASSWORD` values in `.env` (see `env.template`).
+Keep the files and profiles in `.env`, so that every `docker compose` command in this folder reads them, `down` and `logs`
+below included: given to `up` alone, a later `down` reads the template's profiles and leaves PostgreSQL and PgBouncer running.
+
+```bash
+sed -i.bak 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=sandbox,sandbox-broker,postgres,postgres-migrate/' .env
+echo 'COMPOSE_FILE=docker-compose.yml:docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml' >> .env
+docker compose -p pipeshub-ai up -d --build
 ```
 
 ### Full (ArangoDB, Kafka, etcd)
 
 ```bash
 DATA_STORE=arangodb KV_STORE_TYPE=etcd MESSAGE_BROKER=kafka \
-COMPOSE_PROFILES=graph-arango,kv-etcd,broker-kafka \
+COMPOSE_PROFILES=graph-arango,kv-etcd,broker-kafka,sandbox,sandbox-broker \
   docker compose -p pipeshub-ai up -d
 ```
 
 ### Stack lifecycle
+
+These commands read the files and profiles `.env` names (`COMPOSE_FILE`, `COMPOSE_PROFILES`). A service whose profile they
+are not given is left as it is, so a stack started with profiles or files given on the command line, as in the Slim and
+Full examples, is stopped with the same ones. `COMPOSE_PROFILES='*'` stops every profile's services. For a stack `install.sh`
+manages, `scripts/pipeshub-compose.sh` runs `docker compose` with the files the installer saved.
 
 ```bash
 # Stop the stack (data preserved)
@@ -570,7 +676,7 @@ docker compose -p pipeshub-ai exec -T pipeshub-ai bash
 | `broker-kafka` | Kafka + Zookeeper | `MESSAGE_BROKER=kafka` |
 | `sandbox` | sandbox image pull, `docker-socket-proxy` (the only container with the Docker socket), `sandbox-broker`, `egress-proxy`; `-f docker-compose.sandbox-legacy.yml` (`SANDBOX_MODE=docker`) lets the app reach the same proxy | `SANDBOX_MODE=broker` (slim/full); **eval omits this** |
 
-Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`.
+Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`. `docker-compose.postgres-graph.yml` (a new install) removes `mongodb` and the graph servers, and the `postgres` and `postgres-migrate` profiles start PostgreSQL, PgBouncer and the migration job.
 
 > **A profile and its variable must be set together.** `COMPOSE_PROFILES` only decides
 > which containers start. Which backend the application talks to comes from the variable
@@ -586,8 +692,11 @@ Always-on services (no profile needed): `redis`, `mongodb`, `qdrant`.
 > | `KV_STORE_TYPE` | `redis` |
 > | `MESSAGE_BROKER` | `redis` |
 >
-> `install.sh` also chooses Neo4j and writes `DATA_STORE=neo4j` into `.env`, so an install it
-> made already sets all three. A stack that runs ArangoDB must keep `DATA_STORE=arangodb`.
+> `install.sh` writes all three into `.env`, so an install it made already sets them. On the
+> classic stores it writes `DATA_STORE=neo4j`; a stack that runs ArangoDB must keep
+> `DATA_STORE=arangodb`. On PostgreSQL documents and graph (the default for a new install)
+> `.env` still says `DATA_STORE=neo4j`, but `docker-compose.postgres-graph.yml` sets
+> `DATA_STORE=postgres` in the app and wins over it.
 
 ### Durable agent harness topology
 
@@ -1132,6 +1241,23 @@ Off when blank. Set it in `.env`, then run `docker compose up -d`.
 |---|---|
 | `HIDE_EMAIL` | `true` leaves the email address of other people out of every user list and profile the API returns. |
 
+### History kept by etcd
+
+Only with `KV_STORE_TYPE=etcd`. etcd keeps the old versions of every setting, deleted ones and their (encrypted)
+credentials too. The `etcd` service drops them once an hour, keeping the last hour's (`--auto-compaction-retention 1h`),
+so a deleted value can be read for one to two hours more. An install from before this setting drops its whole old history
+an hour after the first start with it. There is nothing to do.
+
+- The file on disk does not shrink, the freed space is used again. To give it back once:
+  `docker compose exec etcd etcdctl --endpoints=https://localhost:2379 --cacert=/tls/ca.crt --cert=/tls/tls.crt --key=/tls/tls.key defrag`
+  (etcd answers nothing while it runs, a few seconds). It also takes the old values out of the data file; the
+  write-ahead log beside it keeps them until etcd rotates it.
+- In a Compose file whose etcd has no TLS (`docker-compose.prod-legacy.yml`, the hot-reload files) the command is
+  `docker compose exec etcd etcdctl --endpoints=http://localhost:2379 defrag`.
+- If etcd already refuses writes (`mvcc: database space exceeded`), run that command after the first compaction, and then
+  once more with `alarm disarm` in place of `defrag`.
+- **Your own etcd** (outside this file): set `--auto-compaction-retention=1h` there.
+
 ### Data of a deleted organization
 
 Deleting an organization ends all access to it at once and cannot be undone. Its stored data (documents, search index,
@@ -1284,6 +1410,38 @@ Two things to know before raising it:
 
 The other services' `*_UVICORN_WORKERS` variables are already forwarded by Compose but are
 not documented here.
+
+### API processes
+
+The API (Node.js) runs in one process by default, and one process uses one CPU for its
+work. When that CPU stays full, `NODEJS_WORKERS` starts more processes behind the same ports.
+
+| Variable | Values | Default |
+|----------|--------|---------|
+| `NODEJS_WORKERS` | `1` to `8` | `1` |
+
+Each process takes a few hundred MB, and more while files are uploaded: one request that
+uploads files to a chat can be up to 512 MB. Each also opens its own database connections, as
+it needs them: up to 64 to MongoDB, or up to 13 to PostgreSQL.
+Before raising it:
+
+- It needs Redis. Without one the setting is ignored, with a warning in the log.
+- Local folder sync from a desktop app needs `1`: only the process the app is connected to
+  knows it. So do browsers that cannot open a WebSocket, for live updates.
+- The limit on requests per minute counts in each process, so it allows that many times more.
+  So do most limits per person, such as those on MCP calls a minute or on two file uploads to
+  a chat at once. The limits on signing in hold for all processes together.
+- A process that ends is started again, but one that hangs is not noticed: the others go on
+  answering the health check, and what is connected to it hangs too. Folder moves in local
+  storage that it had begun keep the organization's next ones waiting. Restart the container then.
+- Only the first process puts back connector schedules that went missing, so while that one
+  hangs, none are put back.
+- `METRICS_PORT` shows the first process only, and `/metrics` on the internal port the one
+  that happens to answer.
+
+The Compose files in this folder pass the setting on, except those for hot reload, which start
+the API another way. In the Helm chart it is `config.nodejsWorkers`: raise the pod's limits with
+it, or run more replicas of the app instead.
 
 ### Query-service flags
 

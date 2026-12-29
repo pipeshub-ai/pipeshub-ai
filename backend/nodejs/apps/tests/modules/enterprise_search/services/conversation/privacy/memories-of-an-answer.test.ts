@@ -30,6 +30,7 @@ import { listsAllGiven } from '../../../../../../src/modules/agent-harness/domai
 import { ExecutionService } from '../../../../../../src/modules/agent-harness/application/execution-service';
 import { MemoryHolderFixture } from '../../../../agent-harness/support/memory-holders';
 import { FakeAIBackend } from '../../../controller/chat-test-harness';
+import { answersWithoutLabels } from '../../../helpers/unlabelled-store';
 
 /**
  * Another person's answer whose stored label names memories: each must be the reader's, or learned in a chat they may
@@ -146,6 +147,7 @@ describe("another person's answer whose label names memories", () => {
         return (q.order === 'desc' ? kept.reverse() : kept).slice(0, q.limit ?? 9999).map((dto) => ({ dto: q.withLabels === true ? structuredClone(dto) : withoutLabel(dto) }));
       },
       listMessageLabels: async () => new Map(),
+      listLabelledAnswers: answersWithoutLabels,
       listRedactedRecordIds: async () => [],
       sourcesReadOf: async () => new Map(),
     } as never);
@@ -229,6 +231,25 @@ describe("another person's answer whose label names memories", () => {
       expect(await last(), memories.join()).to.equal(said);
       expect(reasons(await read(DANA)), 'its asker').to.deep.equal(['open']);
     }
+  });
+
+  it('unconfirmed over a live item it stays so; over a check that got no answer it may still be shown', async () => {
+    await world.keep(ORG, 'm-live', DANA, CHAT, { complete: true, sources: [{ kind: 'live', connector: 'JIRA', externalRecordId: 'PROJ-1' }] });
+    /** Whether the last answer, unconfirmed in one read of the chat, is one no later read makes clearer. */
+    const isFinal = async (label: unknown): Promise<boolean> => {
+      rows = [];
+      turn(label);
+      const known = newReadable();
+      const out = await redactMessagesFor(appConfig, viewerOf(CAROL, ORG), rows.map(withoutLabel) as never[], () => DANA, { sessionId: CHAT, known });
+      expect(reasons((out as unknown as Fields[]).slice(-1))).to.deep.equal(['access_check_unavailable']);
+      return known.unconfirmable?.has(String(rows.at(-1)?._id)) === true;
+    };
+    expect(await isFinal(naming('m-live')), 'a live item').to.equal(true);
+    world.failing = true;
+    expect(await isFinal(naming('m-here')), 'the memories').to.equal(false);
+    world.failing = false;
+    isDown = true;
+    expect(await isFinal(naming('m-open-file')), 'their files').to.equal(false);
   });
 
   it('is unconfirmed, not closed, when it carries others too deep to follow', async () => {
@@ -332,7 +353,7 @@ describe("another person's answer whose label names memories", () => {
       const out = await redactMessagesFor(appConfig, viewerOf(CAROL, ORG), rows.map(withoutLabel) as never[], () => DANA, { sessionId: CHAT, timeoutMs: 300, known });
       expect(reasons((out as unknown as Fields[]).slice(-1))).to.deep.equal([reason]);
       expect(recordChecks, 'no request').to.equal(0);
-      expect([...known.asked, ...(known.unsettled ?? [])], 'nothing is marked').to.deep.equal([...verdict.asked]);
+      expect([...known.asked, ...(known.unsettled ?? []), ...(known.unconfirmable ?? [])], 'nothing is marked').to.deep.equal([...verdict.asked]);
     });
 
   describe('kept before a label or a list named memories, so only its run can tell', () => {

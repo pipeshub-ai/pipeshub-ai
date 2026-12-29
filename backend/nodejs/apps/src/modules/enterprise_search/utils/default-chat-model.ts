@@ -27,6 +27,14 @@ export interface DefaultChatModel {
   modelFriendlyName?: string;
 }
 
+type LlmEntry = Partial<AIModelConfiguration> | null | undefined;
+
+const namesOf = (entry: LlmEntry): string[] =>
+  String(entry?.configuration?.model ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+
 /**
  * The model the AI backend answers with when a chat names none: the LLM marked
  * default, else the first one, and the first name in its model list
@@ -38,10 +46,7 @@ export const pickDefaultChatModel = (
   if (!Array.isArray(llms) || llms.length === 0) return null;
   const configs = llms as Array<Partial<AIModelConfiguration> | null>;
   const config = configs.find((llm) => llm?.isDefault === true) ?? configs[0];
-  const modelNames = String(config?.configuration?.model ?? '')
-    .split(',')
-    .map((name) => name.trim())
-    .filter(Boolean);
+  const modelNames = namesOf(config);
   const [modelName] = modelNames;
   const modelKey = config?.modelKey;
   if (modelKey === undefined || modelKey === '' || modelName === undefined) {
@@ -64,6 +69,28 @@ export const pickDefaultChatModel = (
 const namesAModel = (body: Record<string, unknown>): boolean =>
   (typeof body.modelKey === 'string' && body.modelKey !== '') ||
   (typeof body.modelName === 'string' && body.modelName !== '');
+
+/**
+ * What a chat that names a model not set up here is answered with: the named entry's own first model when only the
+ * name is unknown, else the default model, as `get_model_config` and `chat_model_name` in `chatbot.py` choose. Null when the
+ * named model exists, or runs on a model account of its own.
+ */
+const standInForUnknownModel = (
+  body: Record<string, unknown>,
+  llms: unknown,
+): DefaultChatModel | null => {
+  if (!Array.isArray(llms) || needsNoOrgModel(body)) return null;
+  const key = body.modelKey || undefined;
+  const name = body.modelName || undefined;
+  const entries = llms as LlmEntry[];
+  const keyed = entries.filter((entry) => entry?.modelKey === key);
+  const candidates = key === undefined ? entries : keyed;
+  const known = candidates.some(
+    (entry) => name === undefined || namesOf(entry).includes(name as string),
+  );
+  if (known) return null;
+  return pickDefaultChatModel(keyed.length > 0 ? keyed.slice(0, 1) : entries);
+};
 
 type KvGet = Pick<KeyValueStoreService, 'get'>;
 
@@ -175,11 +202,32 @@ export const fillDefaultChatModel = (container: Container) => {
       next(await setupRequired(req, ['llm']));
       return;
     }
-    // A request that names its model keeps it; it still needs one to be set up.
-    const model = namesAModel(body)
-      ? null
-      : pickDefaultChatModel(aiModels?.llm);
-    if (model !== null) Object.assign(body, model);
+    // A request that names its model keeps it; it still needs one to be set up. One that is not set up is answered
+    // by a stand-in, so that is what gets recorded. A build with its own models reader may know names this list lacks.
+    const named = namesAModel(body);
+    const ownReader =
+      boundReader !== undefined ||
+      conversationExtensions().routes.aiModelsReader() !== undefined;
+    const model = !named
+      ? pickDefaultChatModel(aiModels?.llm)
+      : ownReader
+        ? null
+        : standInForUnknownModel(body, aiModels?.llm);
+    if (model !== null) {
+      if (named) {
+        delete body.modelProvider;
+        delete body.modelFriendlyName;
+      }
+      // Field by field: the model comes from the org's settings, and only these four names are written.
+      body.modelKey = model.modelKey;
+      body.modelName = model.modelName;
+      if (model.modelProvider !== undefined) {
+        body.modelProvider = model.modelProvider;
+      }
+      if (model.modelFriendlyName !== undefined) {
+        body.modelFriendlyName = model.modelFriendlyName;
+      }
+    }
     next();
   };
 };

@@ -122,11 +122,41 @@ describe('enterprise_search/utils/default-chat-model', () => {
     })
 
     it('leaves a chat that names its model alone', async () => {
-      sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({ llm: [llm({ modelKey: 'other', isDefault: true })] })
+      sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({
+        llm: [llm({ modelKey: 'other', isDefault: true }), llm({ modelKey: 'picked', configuration: { model: 'a, b' } })],
+      })
 
-      const body = await run({ query: 'hi', modelKey: 'picked' })
+      for (const named of [{ modelKey: 'picked' }, { modelKey: 'picked', modelName: 'b' }, { modelName: 'b' }]) {
+        expect(await run({ query: 'hi', ...named })).to.deep.equal({ query: 'hi', ...named })
+      }
+    })
 
-      expect(body).to.deep.equal({ query: 'hi', modelKey: 'picked' })
+    it('records the model that answers, not a made-up or removed one the chat names', async () => {
+      sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves({
+        llm: [
+          llm({ modelKey: 'multi', configuration: { model: 'a, b' } }),
+          llm({ modelKey: 'main', isDefault: true }),
+          llm({ modelKey: 'third', configuration: { model: 'c, d' } }),
+        ],
+      })
+      // The backend answers an unknown model with the default, wherever it is in the list.
+      const standIn = { query: 'hi', modelKey: 'main', modelName: 'gpt-4o', modelProvider: 'azureOpenAI' }
+      const madeUp = { modelName: 'no-such-model', modelFriendlyName: 'No such', modelProvider: 'nobody' }
+
+      expect(await run({ query: 'hi', modelKey: 'gone', ...madeUp })).to.deep.equal(standIn)
+      expect(await run({ query: 'hi', ...madeUp })).to.deep.equal(standIn)
+      // The key is right and only the name is not: that entry answers with its first model.
+      expect(await run({ query: 'hi', modelKey: 'third', ...madeUp })).to.deep.equal({
+        query: 'hi', modelKey: 'third', modelName: 'c', modelProvider: 'azureOpenAI',
+      })
+      const own = { query: 'hi', modelKey: 'gone', modelAccountId: 'users/me/x' }
+      expect(await run({ ...own })).to.deep.equal(own)
+    })
+
+    it("leaves a name alone when the build reads its models its own way", async () => {
+      const container = withStore()
+      container.bind('AiModelsReader').toConstantValue(async () => ({ llm: [llm({ modelKey: 'org-default' })] }))
+      expect(await run({ query: 'hi', modelKey: 'special' }, container)).to.deep.equal({ query: 'hi', modelKey: 'special' })
     })
 
     it('refuses a chat that names a model when none is set up', async () => {

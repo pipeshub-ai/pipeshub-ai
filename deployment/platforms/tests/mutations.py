@@ -47,7 +47,7 @@ MUTATIONS = [
     ("build key", C, '    restart: always\n    command: ["mongod"', '    restart: always\n    build: .\n    command: ["mongod"'),
     ("bind mount", C, "- qdrant-data:/qdrant/storage", "- ./qdrant:/qdrant/storage"),
     ("socket mount", C, "- pipeshub-data:/data/pipeshub", "- /var/run/docker.sock:/var/run/docker.sock"),
-    ("no log limit", C, "      start_period: 30s\n    logging: *logging\n", "      start_period: 30s\n"),
+    ("no log limit", C, "      start_period: 240s\n    logging: *logging\n", "      start_period: 240s\n"),
     ("default password", C, "MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?" + _PW + "}",
      "MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-password}"),
     ("sandbox on", C, 'SANDBOX_MODE: ""', "SANDBOX_MODE: docker"),

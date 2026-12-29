@@ -24,6 +24,11 @@ def test_a_model_with_no_saved_credentials_may_use_the_servers_own() -> None:
     assert edition_services.ambient_cloud_credentials_allowed({"provider": "openAI", "configuration": {}}) is True
 
 
+@pytest.mark.skipif(edition_tree_present(), reason="these hooks are another edition's in this checkout")
+def test_the_stored_licence_answer_decides_permission_sync() -> None:
+    assert edition_services.permission_sync_included() is False
+
+
 @pytest.mark.asyncio
 async def test_binding_a_model_probe_records_nothing() -> None:
     config_service = MagicMock()
@@ -171,17 +176,20 @@ def test_domain_packs_default_to_none_and_none_loads() -> None:
     assert load_packs().packs() == []
 
 
-RECORD_QUERY_EXTENSIONS = ("app.modules.retrieval.record_query.inside:INSIDE",)
+RECORD_QUERY_EXTENSIONS = (
+    "app.modules.retrieval.record_query.inside:INSIDE",
+    "app.modules.retrieval.record_query.attached:ATTACHED_TO",
+)
 
 
 @pytest.mark.skipif(_is_set("record_query_extensions", RECORD_QUERY_EXTENSIONS),
                     reason="record_query_extensions is not the default")
-def test_record_query_extensions_default_to_inside() -> None:
+def test_record_query_extensions_default_to_inside_and_attached_to() -> None:
     from app.modules.retrieval.record_query.extensions import registry
 
     registry.cache_clear()
     try:
-        assert set(registry().conditions) == {"inside"}
+        assert set(registry().conditions) == {"inside", "attached_to"}
         assert registry().aggregates == {}
     finally:
         registry.cache_clear()

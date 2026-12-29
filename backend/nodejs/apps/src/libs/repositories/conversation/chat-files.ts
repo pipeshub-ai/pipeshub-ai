@@ -26,6 +26,11 @@ export interface FileRow {
   author?: string | null;
   /** An answer there cites it; set, the row attaches nothing. */
   cited?: true;
+  /** `author` was noted when this very file was put there (`filesPutBy`), neither assumed nor only the row's writer. */
+  noted?: boolean;
+  /** What is noted of it was filled in later, from whose the row was. */
+  assumed?: boolean;
+  copied?: boolean | null;
 }
 
 export interface FileChat {
@@ -33,6 +38,8 @@ export interface FileChat {
   agentKey?: string | null;
   ownerId: string;
   handedOver: unknown;
+  /** Its session's metadata, which says how much of it was copied from another chat (`copiedWithChat`). */
+  metadata?: unknown;
 }
 
 /** What tells whose a chat was at each of its rows. */
@@ -178,6 +185,36 @@ export function writerOf(row: RowAuthorship): string | null {
     (row.copied === true ? null : row.requestedBy);
   return id === undefined || id === null ? null : idText(id);
 }
+
+/** An id as a string: an ObjectId, a string, or undefined. */
+export const idOf = (value: unknown): string | undefined => {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === 'string') return value === '' ? undefined : value;
+  if (typeof value === 'object' && 'toString' in value) {
+    const text = (value as { toString(): string }).toString();
+    return text === '' || text === '[object Object]' ? undefined : text;
+  }
+  return undefined;
+};
+
+export const SHARED_ANSWER = 'shared_answer';
+
+/**
+ * Who a row is: the person who wrote a question or note, or who asked for an answer, card or error. A row that names
+ * neither is its sender's (a collaborator's turn as the harness stores it), else the chat owner's.
+ */
+export const rowAuthorOf = (
+  row: RowAuthorship & { messageType?: unknown },
+  ownerId: string | undefined,
+): string | undefined => {
+  const by =
+    row.messageType === 'user_query' ||
+    row.messageType === 'note' ||
+    row.messageType === SHARED_ANSWER
+      ? (idOf(row.authorUserId) ?? idOf(row.requestedBy))
+      : idOf(row.requestedBy);
+  return by ?? idOf(row.senderId) ?? ownerId;
+};
 
 /**
  * `row` of a chat that was handed over, naming who wrote it as the readers of a row ask for it (`requestedBy`, and
@@ -346,6 +383,9 @@ export function questionAfterEdit(
  * its earlier owner put in it, and an id someone else names, the new owner included, counts for nothing. A citation
  * counts only in a chat where no message attaches the file: a copy may keep just the citation. The chat a file was made in
  * counts while it is, or was, the file owner's. A hand-over filled in later is not looked at.
+ *
+ * `attached`: those its owner attached to this very chat, as a note made then or the row's own writer says. A row that
+ * names nobody, one copied into the chat and a note filled in later do not say who put a file there, so none counts.
  */
 export function chatsHolding(
   files: readonly ChatFileRef[],
@@ -360,21 +400,34 @@ export function chatsHolding(
     else rowsOf.set(row.sessionId, [row]);
   }
   return chats.flatMap(({ sessionId, agentKey, ownerId, ...chat }) => {
+    const metadata = (chat.metadata ?? {}) as Record<string, unknown>;
     const handedOver = givingFiles(chat.handedOver);
     const owners = new Set([ownerId, ...handedOver.map((h) => h.from)]);
     const rowsHere = rowsOf.get(sessionId) ?? [];
     const attached = new Set(
       rowsHere.filter((r) => !r.cited).map((r) => r.recordId),
     );
-    const recordIds = new Set([
-      ...rowsHere
+    const ofTheirOwners = rowsHere.filter(
+      (r) =>
+        !(r.cited && attached.has(r.recordId)) &&
+        ownerOfFile.get(r.recordId) ===
+          (r.author ?? ownerAt({ ownerId, handedOver }, r.seq)),
+    );
+    const byOwner = new Set(
+      ofTheirOwners
         .filter(
           (r) =>
-            !(r.cited && attached.has(r.recordId)) &&
-            ownerOfFile.get(r.recordId) ===
-              (r.author ?? ownerAt({ ownerId, handedOver }, r.seq)),
+            !r.cited &&
+            (r.noted === true ||
+              (r.author != null &&
+                r.assumed !== true &&
+                r.copied !== true &&
+                !copiedWithChat(metadata, r.seq))),
         )
         .map((r) => r.recordId),
+    );
+    const recordIds = new Set([
+      ...ofTheirOwners.map((r) => r.recordId),
       ...files
         .filter((f) => f.conversationId === sessionId && owners.has(f.ownerId))
         .map((f) => f.recordId),
@@ -386,6 +439,7 @@ export function chatsHolding(
             sessionId,
             ...(agentKey ? { agentKey } : {}),
             recordIds: [...recordIds],
+            attached: [...recordIds].filter((id) => byOwner.has(id)),
           },
         ];
   });
@@ -393,19 +447,15 @@ export function chatsHolding(
 
 /** A row that attaches a file, and its chat (none once it is gone), as read to tell whether the file is still needed. */
 export interface CarryingRow extends FileRow {
-  /** `author` was noted when this very file was put there (`filesPutBy`), neither assumed nor only the row's writer. */
-  noted?: boolean;
-  copied?: boolean | null;
   chat?: { metadata?: unknown } | null;
 }
 
 /** `recordId` on a stored row that attaches it, with who put it there and whether that was noted. */
-export function carryingRow(
+export function attachingRow(
   row: RowAuthorship & { seq: number; filesPutBy?: unknown },
   sessionId: string,
   recordId: string,
-  chat: CarryingRow['chat'],
-): CarryingRow {
+): FileRow {
   const putBy = putByOf(row.filesPutBy).find((f) => f.recordId === recordId);
   return {
     sessionId,
@@ -413,13 +463,21 @@ export function carryingRow(
     seq: row.seq,
     author: putBy?.userId ?? writerOf(row),
     noted: putBy !== undefined && putBy.assumed !== true,
+    assumed: putBy?.assumed === true,
     copied: row.copied,
-    chat,
   };
 }
 
+/** `attachingRow` with its chat. */
+export const carryingRow = (
+  row: Parameters<typeof attachingRow>[0],
+  sessionId: string,
+  recordId: string,
+  chat: CarryingRow['chat'],
+): CarryingRow => ({ ...attachingRow(row, sessionId, recordId), chat });
+
 /** Whether the chat's row `seq` was copied into it from another chat. */
-function copiedWithChat(
+export function copiedWithChat(
   metadata: Record<string, unknown>,
   seq: number,
 ): boolean {

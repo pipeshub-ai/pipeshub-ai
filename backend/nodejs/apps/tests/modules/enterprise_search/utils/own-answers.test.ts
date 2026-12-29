@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import { THREAD_LINES_OPEN } from '../../../../src/libs/utils/thread-text'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { asOfItsOwner } from '../../../../src/libs/repositories/conversation/chat-files'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
@@ -33,6 +34,7 @@ import { configureHeldSources, historyForModel, messageActor, redactMessagesFor,
 import { parseSse, readJournal } from '../../../contracts/support/durable'
 import { recordCitation, withCitations } from '../../agent-harness/support/citations'
 import { testCipher } from '../../agent-harness/support/data-protection'
+import { answersWithoutLabels } from '../helpers/unlabelled-store'
 
 /**
  * The two checks the agent harness asks about a person's own answers: which earlier answers a new turn's model may be
@@ -142,6 +144,7 @@ describe("the harness's checks of a person's own answers", () => {
       },
       listMessagesOfRuns: async (orgId: string, _sessions: string[], runIds: string[]) =>
         rows.filter((r) => orgId === ORG && runIds.includes(String(r.runId))),
+      listLabelledAnswers: answersWithoutLabels,
       listRedactedRecordIds: async (_orgId: string, ids: string[]) => ids.filter((id) => removed.includes(id)),
     } as never)
   })
@@ -503,6 +506,15 @@ describe("the harness's checks of a person's own answers", () => {
         expect((await check({ leaving: rows[1]!._id }))?.shownRuns).to.deep.equal([])
         readable = []
         expect((await check({ leaving: rows[5]!._id }))?.shownRuns).to.deep.equal(['run-4'])
+      })
+
+      it('asked again, a question that repeats what its thread said: not all of it is named', async () => {
+        const known = { label: label([]), sourcesRead: NONE, sourcesGiven: NONE }
+        for (const [query, cut] of [[`${THREAD_LINES_OPEN}\nBot: 40.`, true], ['And now?', undefined]] as const) {
+          rows = [ask(1, 'hi'), answer(2, 'Hello.', known), ask(3, query), answer(4, 'Forty.', known)]
+          expect((await check({ leaving: rows[3]!._id }))?.given.readCut, query).to.equal(cut)
+          expect((await check())?.given.readCut, query).to.equal(undefined)
+        }
       })
 
       describe('a run that wrote more than one row', () => {
@@ -1242,6 +1254,7 @@ describe("the harness's checks of a person's own answers", () => {
         listMessages: async (id: string, q: { maxSeq?: number }) =>
           rows.filter((r) => r.sessionId === id && r.seq <= (q.maxSeq ?? Infinity)).map((dto) => ({ dto: structuredClone(dto) })),
         listMessagesOfRuns: async (_orgId: string, _sessions: string[], runIds: string[]) => rows.filter((r) => runIds.includes(String(r.runId))),
+        listLabelledAnswers: answersWithoutLabels,
         listRedactedRecordIds: async () => [],
       } as never)
       const answers = [

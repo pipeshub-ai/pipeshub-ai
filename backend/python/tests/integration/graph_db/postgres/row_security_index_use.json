@@ -2,7 +2,16 @@
  "conversation.attachment_carriers": {
   "conversation.chat_messages": 1
  },
+ "conversation.content_candidate_answers": {
+  "conversation.chat_messages": 1
+ },
+ "conversation.content_candidate_words": {
+  "conversation.chat_messages": 1
+ },
  "conversation.mark_attachments_removed": {
+  "conversation.chat_messages": 1
+ },
+ "conversation.search_content": {
   "conversation.chat_messages": 1
  },
  "graph.access_declared_groups": {
@@ -21,12 +30,6 @@
   "graph.nodes": 1
  },
  "graph.code_path_scope_pending": {
-  "graph.nodes": 1
- },
- "graph.connector_delete_batch_stage_states": {
-  "graph.nodes": 1
- },
- "graph.connector_delete_block_count": {
   "graph.nodes": 1
  },
  "graph.connector_delete_late": {
@@ -150,9 +153,6 @@
   "graph.nodes": 1
  },
  "graph.get_stage_states_with_records": {
-  "graph.nodes": 1
- },
- "graph.get_uploaded_document_ids": {
   "graph.nodes": 1
  },
  "graph.get_user_by_email": {

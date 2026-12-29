@@ -10,8 +10,8 @@
  *
  * At the moment of the call an item is served only if: the org's policy and the person's switch are on; the run's
  * conversation still exists with memory on; for every part the item rests on, some holder is the current version
- * of its message, in a live, non-temporary conversation with memory on, and `mayServe` allows that holder; every
- * holder in its reference set passes the same way; its status and origin allow the path; and its label passes for
+ * of its message, in a live, non-temporary conversation with memory on, is not the run's own request message (already
+ * in its prompt), and `mayServe` allows that holder; every holder in its reference set passes the same way; its status and origin allow the path; and its label passes for
  * the person now. Everything is read live from the conversation store, never from a change row or a cached copy.
  *
  * Fails closed: when any of those cannot be read the answer is `incomplete`, never "allowed" and never "none".
@@ -20,6 +20,7 @@ import type {
   ConversationRepository,
   PartVersionDto,
 } from '../../../libs/repositories/conversation';
+import { opensWithThreadText } from '../../../libs/utils/thread-text';
 import {
   audienceContains,
   mayServe,
@@ -31,6 +32,7 @@ import {
   type ServeSubject,
   type SharedScopeMembership,
 } from '../domain/memory-scopes';
+import { answerDrewOnNothing, answerMark } from '../domain/memory-answers';
 import type { LabelledTurn, TurnLabel } from '../domain/turn-labels';
 import type {
   MemorySettings,
@@ -79,6 +81,8 @@ export interface GateSubject extends ServeSubject {
   requestId?: string;
   /** The run's agent as admission pinned it; absent with an agent key, the person's memory never reaches it. */
   agentDefinition?: RunAgent;
+  /** This call may serve the person's answers (memory v2, answer passages); absent, no answer is served. */
+  answers?: boolean;
 }
 
 /** The paths into a run; the person's own `export` is not one (see the module comment). */
@@ -88,6 +92,8 @@ export type RecallPath = Exclude<ServePath, 'export'>;
 export interface RunAgent {
   /** Its owner by user id; absent when the authority could not say. */
   owner?: string;
+  /** Whether the owner published the running version; absent when the authority could not say. */
+  ownerPublished?: boolean;
   definitionVersion: number;
 }
 
@@ -118,7 +124,9 @@ export type WithheldReason =
   | 'audience'
   | 'agent_consent'
   | 'reference'
-  | 'label';
+  | 'label'
+  | 'answer'
+  | 'own_request';
 
 export type GateResult<T extends ServeItem> =
   | {
@@ -325,10 +333,21 @@ export class MemoryServeGate {
     if (item.orgId !== subject.orgId) return 'org';
     if (!pathAllows(subject.path, item)) return 'path';
     if (item.parts.length === 0) return 'not_current';
+    // On the packet path an answer is a passage of what the assistant said; on the others it is a kept memory.
+    const answer = subject.path === 'packet' && item.speaker === 'assistant';
+    if (answer) {
+      const refused = answerRefusal(subject, versions, item);
+      if (refused !== null) return refused;
+    }
     let worst: WithheldReason | null = null;
     for (const part of item.parts) {
       let best: WithheldReason | null = 'not_current';
       for (const holder of part.holders) {
+        // The run's own request is already in its prompt: as memory it would only echo the question back.
+        if (holder.messageId === subject.requestMessageId) {
+          best = 'own_request';
+          continue;
+        }
         const version = currentHolder(versions, holder);
         if (version === null) continue;
         const refused = mayServe(
@@ -340,6 +359,7 @@ export class MemoryServeGate {
             holderSessionId: version.sessionId,
             holderProjectId: version.session.projectId,
             holderAudience: version.session.audience,
+            answer,
           },
           this.deps.sharedScopes,
         );
@@ -373,6 +393,46 @@ export class MemoryServeGate {
     }
     return null;
   }
+}
+
+/**
+ * Why an answer may not be served, before the rules every item keeps; null when nothing here stops it. Only on a call
+ * that serves answers, only of a label that drew on nothing, and only when every holder is a current version marked at
+ * its run's end for these words, whose question is among the item's references (so an edited or removed question
+ * withdraws its answer).
+ */
+function answerRefusal(
+  subject: GateSubject,
+  versions: ReadonlyMap<string, PartVersionDto>,
+  item: ServeItem,
+): WithheldReason | null {
+  if (subject.answers !== true || !answerDrewOnNothing(item.label))
+    return 'answer';
+  const questions = new Set(
+    item.references.flatMap((ref) =>
+      typeof ref === 'string'
+        ? []
+        : ref.holders.map((h) => `${h.messageId}:${h.contentRev}`),
+    ),
+  );
+  for (const part of item.parts) {
+    for (const holder of part.holders) {
+      const version = currentHolder(versions, holder);
+      const mark = version === null ? null : answerMark(version.memoryServable);
+      if (
+        version === null ||
+        mark === null ||
+        mark.contentRev !== version.contentRev ||
+        // Marked before threads were told apart: its question holds what others said.
+        opensWithThreadText(
+          versions.get(mark.question.messageId)?.content ?? '',
+        ) ||
+        !questions.has(`${mark.question.messageId}:${mark.question.contentRev}`)
+      )
+        return 'answer';
+    }
+  }
+  return null;
 }
 
 /** The holder's message as it is now, when it is still that version, in a live conversation with memory on. */

@@ -204,6 +204,12 @@ def utc_day(epoch_ms: float) -> str | None:
     return f"{moment:%Y-%m-%d}" if moment else None
 
 
+def utc_month(epoch_ms: float) -> str | None:
+    """``2026-09`` in UTC, the year in four digits so months sort in order of time; None for a date no calendar shows."""
+    moment = _in_zone(epoch_ms, timezone.utc)
+    return moment.isoformat()[:7] if moment else None
+
+
 # Pure in (epoch_ms, zone name); ~1.6 ms of CPU per answer uncached.
 @lru_cache(maxsize=4096)
 def _format_epoch_ms(epoch_ms: float, zone_name: str | None) -> str:

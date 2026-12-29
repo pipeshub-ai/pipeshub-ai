@@ -69,17 +69,20 @@ function optionalWrapperNames(source: string): string[] {
   });
 }
 
+// These cases read the whole source tree, which is disk-bound when the file cache is cold, so they get more than vitest's 5 s default.
+const SCAN_TIMEOUT_MS = 60_000;
+
 describe('icon-only controls', () => {
   it('WP84-ICON-5: every icon-only control names itself or is hidden as decoration', () => {
     expect(unnamedIconOnlyControls()).toEqual([]);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it('WP84-ICON-9: a wrapper that takes its icon and its name from its caller requires the name (WP84-FU-4)', () => {
     const found = sourceFiles(APP_DIR).flatMap((file) =>
       optionalWrapperNames(fs.readFileSync(file, 'utf8')).map((hit) => `${path.relative(APP_DIR, file)}:${hit}`),
     );
     expect(found).toEqual([]);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it('WP84-ICON-10: the wrapper check sees an optional name, a renamed prop and a member of an item', () => {
     const wrapper = (decl: string, body: string) => `interface P { icon: string; ${decl} }\nexport function W({ icon, ${body} }: P) {\n  return <button type="button" aria-label={${body.includes(':') ? 'ariaLabel' : 'label'}}><MaterialIcon name={icon} /></button>;\n}`;

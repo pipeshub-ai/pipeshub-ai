@@ -135,9 +135,9 @@ services:
       - --eval
       - db.adminCommand('ping')
       interval: 15s
-      timeout: 10s
+      timeout: 30s
       retries: 5
-      start_period: 60s
+      start_period: 240s
     logging:
       driver: json-file
       options:
@@ -171,6 +171,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 240s
     logging:
       driver: json-file
       options:
@@ -298,7 +299,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-      start_period: 30s
+      start_period: 240s
     logging:
       driver: json-file
       options:
@@ -336,7 +337,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 60s
+      start_period: 240s
     logging:
       driver: json-file
       options:

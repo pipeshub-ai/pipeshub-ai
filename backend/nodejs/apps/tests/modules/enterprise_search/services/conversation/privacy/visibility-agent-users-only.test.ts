@@ -1,4 +1,6 @@
 import { expect } from 'chai'
+import sinon from 'sinon'
+import { getConversationRepository } from '../../../../../../src/libs/repositories/conversation'
 import {
   absentRow,
   agentUsersOnlyOf,
@@ -47,6 +49,8 @@ const session: ReaderSession = {
 }
 
 let n = 0
+/** The rows of the world a test made last. */
+let stored: Row[] = []
 const nextId = (): string => (++n).toString(16).padStart(24, '0')
 
 const label = (ver: string, hash: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -69,6 +73,7 @@ const question = (content: string, over: Record<string, unknown> = {}): Row => (
   orgId: ORG,
   messageType: 'user_query',
   authorUserId: ASKER,
+  seq: ++n,
   content,
   createdAt: T1,
   ...over,
@@ -83,6 +88,7 @@ const answer = (content: string, over: Record<string, unknown> = {}, labelOver: 
     orgId: ORG,
     messageType: 'bot_response',
     requestedBy: ASKER,
+    seq: ++n,
     content,
     parts,
     labelVer,
@@ -99,6 +105,7 @@ interface World {
 
 /** Who may use the agent: `USER`, and the asker unless `askerLost`. */
 const world = (rows: Row[], opts: { askerLost?: boolean; unknown?: boolean } = {}): World => {
+  stored = rows
   const store = new Map(rows.map((r) => [String(r._id), r]))
   const agentAsks: World['agentAsks'] = []
   return {
@@ -144,7 +151,15 @@ const hiddenTurn = () => {
 }
 
 describe('a turn kept to the users of an agent (agentUsersOnly)', () => {
-  afterEach(() => resetVisibility())
+  // As a store gives them: no answer here keeps what a label names beside its lists.
+  beforeEach(() => {
+    sinon.stub(getConversationRepository(), 'listLabelledAnswers').callsFake(async () =>
+      stored.flatMap(({ messageType, seq, labelVer }) => (messageType === 'bot_response' || messageType === 'error' ? [{ seq: seq as number, labelVer: labelVer as string }] : [])))
+  })
+  afterEach(() => {
+    sinon.restore()
+    resetVisibility()
+  })
 
   describe('the mark', () => {
     it('reads a list of agent keys, unique and sorted, and nothing else', () => {

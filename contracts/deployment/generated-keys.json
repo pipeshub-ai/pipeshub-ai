@@ -42,9 +42,19 @@
       "why": "one-time claim with an expiry"
     },
     {
+      "file": "backend/python/app/connectors/core/base/data_processor/storage_cleanup.py",
+      "key": "key",
+      "why": "says that files are being handed over: a new name each time, with an expiry"
+    },
+    {
       "file": "backend/python/app/connectors/services/connector_intents.py",
-      "key": "self.prefix(org_id, connector_id) + uuid4().hex",
+      "key": "key",
       "why": "work still to do: a new name each time"
+    },
+    {
+      "file": "backend/python/app/connectors/services/connector_intents.py",
+      "key": "key",
+      "why": "the name of the entry above again: withdraws a write whose answer was lost, with an expiry"
     },
     {
       "file": "backend/python/app/connectors/services/connector_intents.py",
@@ -55,6 +65,11 @@
       "file": "backend/python/app/connectors/services/conversation_redaction_intents.py",
       "key": "key",
       "why": "work still to do"
+    },
+    {
+      "file": "backend/python/app/connectors/sources/box/connector.py",
+      "key": "path",
+      "why": "how far a sync has read the share history again, not made at start"
     },
     {
       "file": "backend/python/app/connectors/sources/box/governor.py",

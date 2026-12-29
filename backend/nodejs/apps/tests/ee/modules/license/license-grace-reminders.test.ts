@@ -477,6 +477,13 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
       'ended on <strong>December 1, 2026</strong>; a new one is required',
     );
     expect(ended).to.not.contain('No license key is in force');
+    // A bought key that ran out usually has a payment to settle, not a key to buy.
+    const bought = text({ keyEnd: true, keyEndEnded: true, keyBought: true });
+    expect(bought).to.contain('settle it on the License page');
+    expect(bought).to.contain('>Open the License page</a>');
+    const trial = text({ keyEnd: true, keyEndEnded: true, keyBought: false });
+    expect(trial).to.not.contain('settle it');
+    expect(trial).to.contain('>Buy or install a license key</a>');
   });
   describe('a key running out, outside the upgrade grace', () => {
     // No upgrade grace: a 14-day trial, whose default grace keeps permission sync on until STOP.

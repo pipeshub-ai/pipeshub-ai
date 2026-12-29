@@ -72,7 +72,12 @@ from app.modules.code_graph.build_state import (
     claimed_build_already_ran,
     request_is_stale,
 )
-from app.modules.indexing import keep_old_copy, refresh_intent, replay_set
+from app.modules.indexing import (
+    keep_old_copy,
+    refresh_intent,
+    replay_set,
+    run_copy,
+)
 from app.modules.indexing.connector_off_events import (
     HELD_FOR_DELETE_DELAY_S,
     SAME_BYTES_GIVE_UP_LABEL,
@@ -131,6 +136,7 @@ from app.modules.indexing.rate_limit_deferral import (
     provider_refusal_wait,
     rate_limit_retry_after,
     set_aside_updates,
+    source_settling,
 )
 from app.modules.indexing.record_diagnostics import WriteKind
 from app.modules.indexing.record_diagnostics import reference as run_reference
@@ -158,7 +164,7 @@ from app.services.graph_db.common.record_visibility import (
     is_searchable_record,
 )
 from app.services.graph_db.common.utils import record_incarnation_write
-from app.services.graph_db.conditions import IS_NULL, NULL_OR_EQ, Cond, holds
+from app.services.graph_db.conditions import EQ, IS_NULL, NULL_OR_EQ, Cond, holds
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_PENDING_FIELD,  # noqa: F401 - imported from here by the record handler's tests
 )
@@ -278,6 +284,8 @@ from app.utils.user_errors import (
     rate_limited_gave_up,
     rate_limited_will_retry,
     retry_reason,
+    source_settling_gave_up,
+    source_settling_will_retry,
     to_user_reason,
     too_large_refusal,
     unsupported_file_type,
@@ -734,6 +742,7 @@ class RecordEventHandler(BaseEventService):
         gave one (a refusal that names the file's size and the memory limit),
         else the generic retries-exhausted text: ``reason`` is only logged.
         """
+        run_copy.end()  # the delivery's run is over; what is written here is not its
         # Given up after waiting for a parse slot every time: the server was busy, the file is not at fault.
         stored_reason = user_reason or (SERVER_TOO_BUSY if NOT_ADMITTED in reason else RETRIES_EXHAUSTED)
         if message is None:
@@ -2015,8 +2024,11 @@ class RecordEventHandler(BaseEventService):
         retry_after = rate_limit_retry_after(exc)
         if retry_after is None:
             return False
-        handled = await self._defer_for_rate_limit(retry_after, record_id=record_id, record=record, source=source)
-        if handled == "queued" and connector_pause_requested(exc):
+        waits_for = source_settling(exc)
+        handled = await self._defer_for_rate_limit(
+            retry_after, record_id=record_id, record=record, source=source, waits_for=waits_for,
+        )
+        if handled == "queued" and waits_for is None and connector_pause_requested(exc):
             self._connector_pauses.pause(record["connectorId"], retry_after, get_epoch_timestamp_in_ms())
         return handled is not None
 
@@ -2028,12 +2040,17 @@ class RecordEventHandler(BaseEventService):
         record: dict,
         source: str | None,
         quiet: bool = False,
+        waits_for: str | None = None,
     ) -> str | None:
         """Leave the record QUEUED for ``retry_after`` seconds ("queued"), or FAILED once it has
         waited too long ("failed"). None when it could not be put back in line.
 
         ``quiet``: the wait is a known pause of the record's connector, so its lines
         are DEBUG; the pause itself is logged once by ``ConnectorPauseGate``.
+        ``waits_for``: the source is settling, not rate-limiting (``source_settling``). The
+        record says so in the source's words, is counted as ``source_settling``, and its day
+        counts from its own first wait: other records of its connector being indexed do not
+        start it again.
         """
         max_total = messaging_env.rate_limit_defer_max_seconds
         # The stranded sweep is what sends a deferred record again; with it off
@@ -2049,7 +2066,9 @@ class RecordEventHandler(BaseEventService):
         now = get_epoch_timestamp_in_ms()
         plan = plan_deferral(record, retry_after, now_ms=now, max_total_seconds=max_total)
         graph = self.event_processor.graph_provider
-        if plan.give_up and await self._connector_indexed_since(record["connectorId"], plan.since_ms):
+        if plan.give_up and waits_for is None and await self._connector_indexed_since(
+            record["connectorId"], plan.since_ms
+        ):
             # The source has been serving this connector all along; the record
             # is behind the connector's own backlog, not refused.
             self.logger.info(
@@ -2062,7 +2081,10 @@ class RecordEventHandler(BaseEventService):
             )
         try:
             if plan.give_up:
-                reason = rate_limited_gave_up(source, plan.not_before_ms, now, max_total / 3600)
+                reason = (
+                    source_settling_gave_up(waits_for, max_total / 3600) if waits_for is not None
+                    else rate_limited_gave_up(source, plan.not_before_ms, now, max_total / 3600)
+                )
                 if await self.__update_document_status(
                     record_id=record_id,
                     indexing_status=ProgressStatus.FAILED.value,
@@ -2071,20 +2093,24 @@ class RecordEventHandler(BaseEventService):
                 ) is None:
                     return None
                 self.logger.warning(
-                    "Record %s failed: its source has rate-limited it since %s and "
-                    "would not serve it before %s",
-                    record_id, plan.since_ms, plan.not_before_ms,
+                    "Record %s failed: its source has %s since %s and would not serve it before %s",
+                    record_id, "been settling" if waits_for is not None else "rate-limited it",
+                    plan.since_ms, plan.not_before_ms,
                 )
                 await self._trigger_next_queued_duplicate(record_id, record.get("virtualRecordId"))
                 return "failed"
 
-            reason = rate_limited_will_retry(source, plan.not_before_ms, now)
-            if not await graph.update_node(
-                record_id,
-                CollectionNames.RECORDS.value,
-                deferral_updates(plan, reason=reason, record=record, now_ms=now),
+            reason = (
+                source_settling_will_retry(waits_for, plan.not_before_ms, now) if waits_for is not None
+                else rate_limited_will_retry(source, plan.not_before_ms, now)
+            )
+            if not await run_copy.write_while_held(
+                graph, record_id, deferral_updates(plan, reason=reason, record=record, now_ms=now),
+                {"indexingStatus": record.get("indexingStatus")},  # switched off meanwhile, it must not wait for its turn again
             ):
                 return None
+        except run_copy.RecordLeftCopy:
+            raise
         except Exception as write_exc:
             self.logger.warning(
                 "Could not put rate-limited record %s back in line, so it takes the "
@@ -2093,11 +2119,13 @@ class RecordEventHandler(BaseEventService):
             return None
         self.logger.log(
             logging.DEBUG if quiet else logging.INFO,
-            "Record %s is rate-limited by its source for %.0fs; it waits QUEUED "
-            "and is sent again after %s",
-            record_id, retry_after, plan.not_before_ms,
+            "Record %s waits %.0fs for its source (%s); it waits QUEUED and is sent again after %s",
+            record_id, retry_after, "settling" if waits_for is not None else "rate limit", plan.not_before_ms,
         )
-        note(outcome="skipped", reason="rate_limited", end_level=logging.DEBUG if quiet else None)
+        note(
+            outcome="skipped", reason="source_settling" if waits_for is not None else "rate_limited",
+            end_level=logging.DEBUG if quiet else None,
+        )
         return "queued"
 
     async def _set_aside(self, record_id: str, record: dict, payload: dict) -> bool:
@@ -2628,6 +2656,20 @@ class RecordEventHandler(BaseEventService):
             record_id, record.get("virtualRecordId"),
             fail_copies_on_error=messaging_env.stranded_record_republish_after_seconds <= 0,
         )
+
+    async def _release_copies_of_switched_off(self, record_id: str) -> None:
+        """After a last attempt whose failure was not stored: a record switched off meanwhile gets no other delivery, so the copies
+        queued behind it get their turn here. Never raises: the run's own error is on its way out."""
+        try:
+            record = await self.event_processor.graph_provider.get_document(
+                record_id, CollectionNames.RECORDS.value, raise_on_error=True,
+            )
+            if record and record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value:
+                await self._skip_auto_index_off(record_id, record)
+        except Exception as exc:
+            log_failure(
+                self.logger, "index.queued_copies_release_failed", exc, level=logging.WARNING, include_error_text=False, record_id=record_id,
+            )
 
     async def _end_request_unserved(self, record_id: str, run: RefreshRun | None) -> None:
         """The record's connector is off or gone, so no run will serve the request it holds: it ends here (as it does in the intent
@@ -3416,6 +3458,7 @@ class RecordEventHandler(BaseEventService):
                 return
             # Read before the download, so the COMPLETED write never names a revision newer than the bytes it indexed.
             begin_run_revision({**record, "_key": record_id})
+            run_copy.begin(record_id, record)
             run_started_ms = get_epoch_timestamp_in_ms()
             seen = record.get("lastIndexTimestamp")
             run_seen_done = seen if isinstance(seen, int) and not isinstance(seen, bool) else None
@@ -4237,6 +4280,10 @@ class RecordEventHandler(BaseEventService):
                             reason=user_reason,
                             completion_seen=(run_seen_done,) if run_started_ms is not None else None,
                         )
+                    except run_copy.RecordLeftCopy:
+                        # In place of the run's own error, which would have the record given up on for content it left.
+                        run_copy.end()
+                        raise
                     except Exception as status_exc:
                         # A status-write failure here must not replace the
                         # exception already propagating (e.g. a terminal
@@ -4281,7 +4328,9 @@ class RecordEventHandler(BaseEventService):
                             )
                             await self._trigger_next_queued_duplicate(record_id, virtual_record_id)
                     elif record is None:
-                        self.logger.warning(f"Record {record_id} not found, skipping duplicate handling")
+                        self.logger.debug("The status of record %s was not written by this run", record_id)
+                        if not store_only:
+                            await self._release_copies_of_switched_off(record_id)
                 else:
                     # Clear IN_PROGRESS so the record stops counting against
                     # concurrency limits while it waits in the broker re-queue.
@@ -4298,10 +4347,14 @@ class RecordEventHandler(BaseEventService):
                         if updates:
                             updates["reason"] = retry_reason(last_exception)
                             updates["processingStartedAt"] = None
-                            updated = await self.event_processor.graph_provider.update_node(
-                                record_id, CollectionNames.RECORDS.value, shape_status_write(updates)
+                            # Only as it was read, and on this run's copy: a record taken off it meanwhile may have been
+                            # switched off, and must not be queued again.
+                            seen = {"indexingStatus": current.get("indexingStatus")}
+                            if (run := run_copy.held(record_id)) is not None:
+                                seen |= run.expected()
+                            reverted = await self.event_processor.graph_provider.update_node_fields_if_match(
+                                record_id, CollectionNames.RECORDS.value, shape_status_write(updates), seen
                             )
-                            reverted = True
                     except Exception as revert_exc:
                         log_failure(
                             self.logger, "index.status_write_failed", revert_exc, level=logging.WARNING,
@@ -4358,6 +4411,7 @@ class RecordEventHandler(BaseEventService):
             # Last, so every status write above is shaped by the run.
             end_run()
             end_attempt()
+            run_copy.end()
             end_previous_rows()
             replay_set.end_delivery()
 
@@ -4373,7 +4427,11 @@ class RecordEventHandler(BaseEventService):
 
         With ``completion_seen`` (the record's ``lastIndexTimestamp`` when the run began, in a 1-tuple) the write is
         refused when that stamp has changed since: a run that stalled past its lease must not mark FAILED a record a
-        newer run of it has indexed meanwhile."""
+        newer run of it has indexed meanwhile.
+
+        A status given by a run applies only while the record is on the run's copy (``run_copy``). When the record was
+        taken off it and waits for a new copy, ``RecordLeftCopy`` has the event delivered again. A record whose indexing was
+        switched off during the run, on the same copy, stays off (None)."""
         record = await self.event_processor.graph_provider.get_document(
             record_id, CollectionNames.RECORDS.value
         )
@@ -4404,21 +4462,37 @@ class RecordEventHandler(BaseEventService):
         if messaging_env.record_deferral_fields_write and record.get(RATE_LIMITED_SINCE_MS_FIELD) is not None:
             updates[RATE_LIMITED_SINCE_MS_FIELD] = None
 
+        # In the write itself, not only on the read above: a newer run that completes, or a drop of the copy this run was
+        # indexing, between the two must not be overwritten.
+        conditions: list[Cond] = []
         if completion_seen is not None:
-            # In the write itself, not only on the read above: a newer run that completes between the two must not be overwritten.
             (seen,) = completion_seen
-            unchanged = Cond("lastIndexTimestamp", IS_NULL) if seen is None else Cond("lastIndexTimestamp", NULL_OR_EQ, seen)
-            if not holds(unchanged, record):
+            conditions.append(Cond("lastIndexTimestamp", IS_NULL) if seen is None else Cond("lastIndexTimestamp", NULL_OR_EQ, seen))
+        if (run := run_copy.held(record_id)) is not None:
+            run_copy.raise_if_dropped(record_id, record)
+            conditions.append(Cond("virtualRecordId", EQ, run.vrid) if run.vrid else Cond("virtualRecordId", IS_NULL))
+            if not store_only_active():  # such a run writes no status
+                if run_copy.switched_off_since(record_id, record):
+                    self.logger.info("Indexing of record %s was switched off while it ran; it stays off", record_id)
+                    return None
+                stored = record.get("indexingStatus")
+                conditions.append(Cond("indexingStatus", EQ, stored) if stored else Cond("indexingStatus", IS_NULL))
+        if conditions:
+            graph = self.event_processor.graph_provider
+            if not all(holds(cond, record) for cond in conditions):
                 self.logger.info("Record %s was indexed by a newer run; its status is left as it is", record_id)
                 return None
-            if not await self.event_processor.graph_provider.update_node_fields_if(
-                record_id,
-                CollectionNames.RECORDS.value,
-                shape_status_write(updates),
-                [unchanged],
+            if not await graph.update_node_fields_if(
+                record_id, CollectionNames.RECORDS.value, shape_status_write(updates), conditions,
             ):
-                self.logger.info("Record %s was indexed by a newer run (or is gone); its status is left as it is", record_id)
+                if run is not None:
+                    run_copy.raise_if_dropped(
+                        record_id, await graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True) or {},
+                    )
+                self.logger.info("Record %s was indexed by a newer run, given another status, or is gone; its status is left as it is", record_id)
                 return None
+            if not store_only_active():
+                run_copy.status_stored(record_id)
             self.logger.debug(f"Updated document status for record {record_id}")
             return record
         success = await self.event_processor.graph_provider.update_node(

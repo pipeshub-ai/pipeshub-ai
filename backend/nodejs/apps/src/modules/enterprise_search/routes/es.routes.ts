@@ -1,3 +1,4 @@
+import { threadTurn } from '../services/conversation/http/thread-turn';
 import { requireChatCompareEnabled } from '../utils/chat-compare-feature';
 import {
   chooseCompare,
@@ -118,6 +119,7 @@ import {
   readRecordsInternal,
   redactedRecordsInternal,
   unfinishedRecordsInternal,
+  withdrawRecordsInternal,
   finishRecordsInternal,
   admittedHistoryCheck,
   updateAgent,
@@ -171,6 +173,7 @@ import {
   citedRecordsSchema,
   readRecordsSchema,
   unfinishedRecordsSchema,
+  withdrawRecordsSchema,
   finishRecordsSchema,
   agentChatsSoftDeleteSchema,
   enterpriseSearchCreateSchema,
@@ -260,6 +263,7 @@ import {
   AuthenticatedUserRequest,
 } from '../../../libs/middlewares/types';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import { refuseServiceTokens } from '../../../libs/middlewares/refuse-service-token.middleware';
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
@@ -499,11 +503,12 @@ export function createConversationalRouter(container: Container): Router {
     hydrateScopedUser(appConfig),
     ValidationMiddleware.validate(
       withBodyFields(
-        enterpriseSearchCreateSchema,
+        slackStreamCreateSchema,
         extensions.requestFields('firstSend'),
       ),
     ),
     defaultChatModel,
+    threadTurn,
     ...firstSend,
     guards.caller(),
     createConversation(appConfig, turnDeps),
@@ -570,6 +575,14 @@ export function createConversationalRouter(container: Container): Router {
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
     ValidationMiddleware.validate(finishRecordsSchema),
     finishRecordsInternal,
+  );
+
+  // The same sweep: redactions an earlier one asked for a record group or an app that still exists are taken back.
+  router.post(
+    '/internal/records/withdraw',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(withdrawRecordsSchema),
+    withdrawRecordsInternal,
   );
 
   // The same sweep's pass over the records whose redaction was left unfinished, or finished by an older release.
@@ -661,6 +674,7 @@ export function createConversationalRouter(container: Container): Router {
       ),
     ),
     defaultChatModel,
+    threadTurn,
     ...firstSend,
     guards.caller(),
     slackChatRun,
@@ -710,11 +724,12 @@ export function createConversationalRouter(container: Container): Router {
     hydrateScopedUser(appConfig),
     ValidationMiddleware.validate(
       withBodyFields(
-        addMessageParamsSchema,
+        slackAddMessageStreamSchema,
         extensions.requestFields('followUp'),
       ),
     ),
     defaultChatModel,
+    threadTurn,
     guards.authorize('send', 'chat'),
     guards.runLease('chat'),
     addMessage(appConfig, turnDeps),
@@ -762,6 +777,7 @@ export function createConversationalRouter(container: Container): Router {
       ),
     ),
     defaultChatModel,
+    threadTurn,
     slackChatRun,
     legacyChatTurn,
     guards.authorize('send', 'chat'),
@@ -1317,6 +1333,7 @@ export function createSemanticSearchRouter(container: Container): Router {
     '/:searchId/share',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.SEMANTIC_WRITE),
+    refuseServiceTokens,
     ValidationMiddleware.validate(searchShareParamsSchema),
     shareSearch(appConfig),
   );
@@ -1325,6 +1342,7 @@ export function createSemanticSearchRouter(container: Container): Router {
     '/:searchId/unshare',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.SEMANTIC_WRITE),
+    refuseServiceTokens,
     ValidationMiddleware.validate(searchShareParamsSchema),
     unshareSearch(appConfig),
   );
@@ -1535,6 +1553,7 @@ export function createAgentConversationalRouter(container: Container): Router {
       ),
     ),
     agentModel,
+    threadTurn,
     slackAgentRun,
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
@@ -1559,6 +1578,7 @@ export function createAgentConversationalRouter(container: Container): Router {
       ),
     ),
     agentModel,
+    threadTurn,
     ...firstSend,
     guards.caller(),
     slackAgentRun,

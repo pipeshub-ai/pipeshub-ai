@@ -32,8 +32,8 @@ from box_behaviour_fakes import (
 )
 
 from app.connectors.sources.box import governor
-from app.sources.client.box.box import BoxCCGConfig, BoxClient
-from app.sources.external.box.box import BoxDataSource
+from app.sources.client.box.box import CALLER_REFUSALS, BoxCCGConfig, BoxClient
+from app.sources.external.box.box import ALL_FILES_ANSWERS_FOR, BoxDataSource
 from tests.support.settle import settle
 
 if TYPE_CHECKING:
@@ -712,6 +712,141 @@ class TestKeptOwnId:
         assert [(a.success, a.status) for a in unsettled] == [(False, None)] * 2
         assert (settled.success, settled.status) == (False, 403)
         assert len(box_api.calls("GET", "/2.0/users/me")) == 2
+
+
+class TestWhomARefusalIsAbout:
+    """A refused read of content is told apart (``BoxResponse.about_caller``): by Box's code, or, since one code stands for
+    an item someone lost and for a token without the right scope alike, by asking for the same account's All Files."""
+
+    ALICE = "u-alice"
+    LOST = "access_denied_insufficient_permissions"
+
+    async def source(self, api: FakeBoxApi, **options: Any) -> BoxDataSource:  # noqa: ANN401
+        files_of_two(api)
+        api.add_folder("d1", "Folder", self.ALICE)
+        return await data_source(pool=4, service_account_id=SERVICE_ACCOUNT_ID, judge_refusals=True, **options)
+
+    @staticmethod
+    def paths(api: FakeBoxApi) -> list[str]:
+        return [r.path for r in api.requests if r.path not in ("/oauth2/token", "/2.0/users/me")]
+
+    @pytest.mark.parametrize("status", [400, 403])
+    @pytest.mark.parametrize("code", sorted(CALLER_REFUSALS))
+    async def test_a_code_about_the_caller_says_so_with_no_more_calls(self, box_api, code, status) -> None:
+        view = (await self.source(box_api)).for_user(self.ALICE)
+        box_api.fail("GET", "/2.0/files/f1", status, code=code)
+
+        answer = await view.files_get_file_by_id("f1")
+
+        assert (answer.status, answer.code, answer.about_caller) == (status, code, True)
+        assert self.paths(box_api) == ["/2.0/files/f1"]
+
+    async def test_a_429_with_such_a_code_is_only_a_429(self, box_api) -> None:
+        view = (await self.source(box_api)).for_user(self.ALICE)
+        box_api.fail("GET", "/2.0/files/f1", 429, times=100, headers={"Retry-After": "1"}, code="rate_limit_exceeded")
+
+        answer = await view.files_get_file_by_id("f1")
+
+        assert (answer.status, answer.about_caller) == (429, False) and set(self.paths(box_api)) == {"/2.0/files/f1"}
+
+    @pytest.mark.parametrize("read", ["file", "folder", "listing", "file's collaborators", "folder's collaborators"])
+    @pytest.mark.parametrize("app_refused", [False, True], ids=["the item is lost", "the app is refused"])
+    async def test_the_account_s_all_files_tell_the_ambiguous_code(self, box_api, read, app_refused) -> None:
+        view = (await self.source(box_api)).for_user(self.ALICE)
+        call, path = {
+            "file": (lambda: view.files_get_file_by_id("f1"), "/2.0/files/f1"),
+            "folder": (lambda: view.folders_get_folder_by_id("d1"), "/2.0/folders/d1"),
+            "listing": (lambda: view.folders_get_folder_items("d1"), "/2.0/folders/d1/items"),
+            "file's collaborators": (lambda: view.collaborations_get_file_collaborations("f1"), "/2.0/files/f1/collaborations"),
+            "folder's collaborators": (
+                lambda: view.collaborations_get_folder_collaborations("d1"), "/2.0/folders/d1/collaborations"),
+        }[read]
+        if app_refused:
+            box_api.refuse_content(self.LOST)
+        else:
+            box_api.fail("GET", path, 403, code=self.LOST)
+
+        answer = await call()
+
+        assert (answer.success, answer.status, answer.code, answer.about_caller) == (False, 403, self.LOST, app_refused)
+        assert self.paths(box_api) == [path, f"/2.0/folders/{ROOT_ID}"]
+        assert {r.as_user for r in box_api.requests if r.path in (path, f"/2.0/folders/{ROOT_ID}")} == {self.ALICE}
+
+    @pytest.mark.parametrize("path", [f"/2.0/folders/{ROOT_ID}", f"/2.0/folders/{ROOT_ID}/items"])
+    async def test_an_account_refused_its_own_all_files_is_refused(self, box_api, path) -> None:
+        view = (await self.source(box_api)).for_user(self.ALICE)
+        box_api.fail("GET", path, 403, code=self.LOST)
+
+        answer = await (view.folders_get_folder_items(ROOT_ID) if path.endswith("items") else view.folders_get_folder_by_id(ROOT_ID))
+
+        assert answer.about_caller and self.paths(box_api) == [path]
+
+    async def test_when_all_files_fail_too_nobody_knows(self, box_api) -> None:
+        """The failure of the second read is the answer: it may pass, where the 403 would have settled the item."""
+        view = (await self.source(box_api)).for_user(self.ALICE)
+        box_api.fail("GET", "/2.0/files/f1", 403, times=2, code=self.LOST)
+        box_api.fail("GET", f"/2.0/folders/{ROOT_ID}", 503, times=100, code="unavailable")
+        failed = await view.files_get_file_by_id("f1")
+        box_api.faults.pop()
+        box_api.refuse_as_user.add(self.ALICE)
+        shut_out = await view.files_get_file_by_id("f1")
+
+        assert (failed.status, failed.code, failed.about_caller) == (503, "unavailable", False)
+        assert (shut_out.status, shut_out.identity_unusable) == (401, True)
+
+    async def test_the_question_comes_after_each_refusal_of_an_item(self, box_api) -> None:
+        """An answer from before the refusal says nothing: Box may have begun to refuse the app since."""
+        view = (await self.source(box_api)).for_user(self.ALICE)
+        for n in (1, 3):
+            box_api.fail("GET", f"/2.0/files/f{n}", 403, code=self.LOST)
+        first = await view.files_get_file_by_id("f1")
+        box_api.refuse_content(self.LOST)
+
+        second = await view.files_get_file_by_id("f3")
+
+        assert (first.about_caller, second.about_caller) == (False, True)
+
+    async def test_one_answer_a_minute_serves_an_account_s_refused_collaborator_lists(self, box_api) -> None:
+        clock = governor.default_clock()
+        source = await self.source(box_api, governor=governor.RateGovernor(
+            1e9, 1e9, max_concurrency=4, default_class=governor.CallClass.INCREMENTAL, clock=clock,
+        ))
+        alice, app = source.for_user(self.ALICE), source.for_user(None)
+        for n in range(20):
+            box_api.fail("GET", f"/2.0/files/f{n}/collaborations", 403, times=100, code=self.LOST)
+
+        async def asked() -> int:
+            before = len(box_api.requests)
+            for n in range(20):
+                view = alice if n % 2 else app
+                assert not (await view.collaborations_get_file_collaborations(f"f{n}")).about_caller
+            return [r.path for r in box_api.requests[before:]].count(f"/2.0/folders/{ROOT_ID}")
+
+        assert [await asked(), await asked()] == [2, 0]                  # one for each account
+        clock.now += ALL_FILES_ANSWERS_FOR
+        assert await asked() == 2
+
+    async def test_lists_that_are_the_app_s_own_are_not_judged(self, box_api) -> None:
+        """Users, groups, their members and events: Box answers those to the app, and each has its own scope."""
+        source = await self.source(box_api)
+        for path in ("/2.0/users", "/2.0/groups", "/2.0/groups/g/memberships", "/2.0/events"):
+            box_api.fail("GET", path, 403, code="insufficient_scope")
+
+        answers = [await source.users_get_users(), await source.groups_get_groups(),
+                   await source.groups_get_group_memberships("g"), await source.events_get_events()]
+
+        assert [(a.status, a.about_caller) for a in answers] == [(403, False)] * 4
+
+    async def test_a_data_source_not_asked_to_judge_makes_no_more_calls(self, box_api) -> None:
+        files_of_two(box_api)
+        view = (await data_source(pool=4, service_account_id=SERVICE_ACCOUNT_ID)).for_user(self.ALICE)
+        for n, code in ((1, self.LOST), (3, "insufficient_scope")):
+            box_api.fail("GET", f"/2.0/files/f{n}", 403, code=code)
+
+        answers = [await view.files_get_file_by_id("f1"), await view.files_get_file_by_id("f3")]
+
+        assert [a.about_caller for a in answers] == [False, False]
+        assert self.paths(box_api) == ["/2.0/files/f1", "/2.0/files/f3"]
 
 
 class TestRetryAfter:
