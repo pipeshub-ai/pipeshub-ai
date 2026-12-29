@@ -402,3 +402,23 @@ def test_a_processing_instruction_is_kept(unpack: ModuleType, pack: ModuleType, 
     assert "xml-stylesheet" in (out / "word" / "pi.xml").read_text()
     pack.pack(str(out), str(tmp_path / "packed.docx"))
     assert (tmp_path / "packed.docx").is_file()
+
+
+def test_unpack_ignores_directory_entry_size_in_total_limit(
+    unpack: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(unpack, "MAX_TOTAL_UNPACKED_BYTES", 4096)
+    source = _docx(tmp_path / "in.docx")
+    real_infolist = zipfile.ZipFile.infolist
+
+    def infolist_with_dir(self: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+        folder = zipfile.ZipInfo("word/empty/")
+        folder.file_size = 1024 * 1024
+        return [*real_infolist(self), folder]
+
+    monkeypatch.setattr(zipfile.ZipFile, "infolist", infolist_with_dir)
+    out = tmp_path / "out"
+
+    unpack.unpack(str(source), str(out))
+
+    assert (out / "word" / "document.xml").is_file()
