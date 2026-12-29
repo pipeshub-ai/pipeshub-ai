@@ -73,7 +73,7 @@ async def test_the_harness_workers_login_writes_and_searches_memory_on_pgvector(
 
 
 @asynccontextmanager
-async def _worker_stores(env):  # noqa: ANN001, ANN202, F811
+async def _worker_stores(env):  # noqa: ANN202, F811
     """The worker's two stores on its own two logins: its settings in PostgreSQL (key access enforced) and its vectors."""
     from app.config.configuration_service import ConfigurationService
     from app.config.providers.postgres_store import PostgresKeyValueStore
