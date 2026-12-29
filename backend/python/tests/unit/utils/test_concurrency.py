@@ -11,6 +11,7 @@ from app.utils.concurrency import (
     MAX_CONCURRENT_ROW_BATCHES,
     MAX_CONCURRENT_TABLES,
     TABLE_ROW_BATCH_SIZE,
+    gather_or_cancel,
     gather_with_concurrency,
     indexing_llm_slot,
 )
@@ -290,3 +291,42 @@ class TestIndexingLlmSlotsRemaining:
 
         limiter = get_llm_gateway().limiter
         assert concurrency.indexing_llm_slots_remaining() == limiter.limit - limiter.in_use
+
+
+class TestGatherOrCancel:
+    @staticmethod
+    async def _waits(ended: list[str]) -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0)      # what it has to close takes a moment
+            ended.append("cancelled")
+            raise
+
+    async def test_the_results_are_in_the_order_asked(self) -> None:
+        async def after(turns: int) -> int:
+            for _ in range(turns):
+                await asyncio.sleep(0)
+            return turns
+
+        assert await gather_or_cancel(after(3), after(0), after(1)) == [3, 0, 1]
+        assert await gather_or_cancel() == []
+
+    async def test_the_others_have_ended_when_one_raises(self) -> None:
+        async def fails() -> None:
+            await asyncio.sleep(0)
+            raise ConnectionError("down")
+
+        ended: list[str] = []
+        running = asyncio.all_tasks()
+        with pytest.raises(ConnectionError, match="down"):
+            await gather_or_cancel(self._waits(ended), fails(), self._waits(ended))
+        assert ended == ["cancelled"] * 2 and asyncio.all_tasks() == running
+
+    async def test_all_have_ended_when_the_time_of_the_caller_is_over(self) -> None:
+        ended: list[str] = []
+        running = asyncio.all_tasks()
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.01):
+                await gather_or_cancel(self._waits(ended), self._waits(ended))
+        assert ended == ["cancelled"] * 2 and asyncio.all_tasks() == running

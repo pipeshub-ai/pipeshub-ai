@@ -282,6 +282,25 @@ async def test_reading_the_sets_again_does_not_outlast_the_wait_of_the_question(
     assert set(_fresh_worker.queue) == {("org", "gm"), ("org", "jira")}
 
 
+@pytest.mark.usefixtures("paged_once")
+async def test_the_sets_are_not_read_again_once_the_wait_is_over(_fresh_worker: _Work, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [0.0]
+    monkeypatch.setattr(role_carriers.clock, "monotonic", lambda: now[0])
+
+    class _Slow(_OneOfThree):
+        async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+            now[0] += 5.0
+            await super().backfill_role_carriers(org_id, app_id, limit=limit)
+            return True
+
+    async def again() -> dict[str, frozenset[str] | None]:
+        return {"gm": READY, "jira": None}
+
+    graph = _Slow(again)
+    assert await known_role_carriers(graph, "org", ["gm", "jira", "linear"], wait_seconds=4.0) == {"linear": READY}
+    assert graph.steps == ["read", "gm"] and set(_fresh_worker.queue) == {("org", "gm"), ("org", "jira")}
+
+
 async def test_a_large_connector_does_not_use_up_the_time_to_read_what_a_small_one_completed(
     _fresh_worker: _Work, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

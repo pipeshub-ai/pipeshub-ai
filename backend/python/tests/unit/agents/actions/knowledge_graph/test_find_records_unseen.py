@@ -110,6 +110,7 @@ async def test_a_question_is_answered_as_if_the_unseen_record_were_not_there(
     for _ in range(50):
         asked = _question(rng)
         ok, text = await answer(everything, asked)
+        assert text != op.LOOKUP_FAILED_MSG, asked      # two calls that failed are alike as well, and show nothing
         assert (ok, text) == await answer(readable, asked), asked
         counted += "Total:" in text
     assert counted > 10

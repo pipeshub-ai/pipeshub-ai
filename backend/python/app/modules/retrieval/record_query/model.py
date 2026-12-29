@@ -989,6 +989,11 @@ class RecordQueryResult(BaseModel):
     # holder check's evidence that a readable record holds the key.
     named: dict[str, int] = Field(default_factory=dict, exclude=True)
 
+    @property
+    def complete(self) -> bool:
+        """The count came to its end. Else what it did not find is not known to be nowhere, and a number is "at least"."""
+        return not self.approximate and not self.stopped_before_any
+
 
 for _model in (AllOf, AnyOf, Not, RecordQuery):
     _model.model_rebuild()

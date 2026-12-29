@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Awaitable, List, TypeVar, cast
 
+from app.core.org_context import spawn_in_request
 from app.utils.env_utils import env_int
 
 if TYPE_CHECKING:
@@ -143,3 +144,21 @@ async def gather_with_concurrency(
     )
     # With return_exceptions=True the caller is expected to narrow the entries itself.
     return cast(List[T], results)
+
+
+async def gather_or_cancel(*awaitables: Awaitable[T]) -> list[T]:
+    """``asyncio.gather``, but when one of them raises, or the caller is cancelled, the others are cancelled and awaited first.
+
+    A bare gather leaves them running after its error: reads of a store that nobody waits for any more.
+    """
+    async def _run(awaitable: Awaitable[T]) -> T:
+        return await awaitable
+
+    tasks = [spawn_in_request(_run(a)) for a in awaitables]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise

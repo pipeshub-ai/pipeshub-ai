@@ -89,8 +89,8 @@ async def known_role_carriers(
     pending = [app_id for app_id, pairs in stored.items() if pairs is None]
     try:
         if pending and wait_seconds > 0 and await _page_now(graph, org_id, pending, until - wait_seconds * _READ_AGAIN_SHARE):
-            async with asyncio.timeout(max(0.0, until - clock.monotonic())):
-                stored.update(await graph.get_role_carriers(org_id, pending))
+            # Not started once the wait is over.
+            stored.update(await asyncio.wait_for(graph.get_role_carriers(org_id, pending), until - clock.monotonic()))
     except Exception as exc:  # those paged just now stay pending for this question
         logger.info("role carriers: not read again (%s) apps=%d", type(exc).__name__, len(pending))
     finally:

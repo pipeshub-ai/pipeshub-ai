@@ -132,6 +132,12 @@ class World:
         listed = [int(json.loads(line[2:])["record_id"].rsplit("-t", 1)[1]) for line in text.splitlines() if line.startswith("- {")]
         return int(said.group(1)), listed, text
 
+    async def whole(self, who: str, **call: Any) -> str:  # noqa: ANN401
+        """An answer to compare with another one. Two calls that failed, or that ran out of their time, are alike as well, and show nothing."""
+        ok, text = await self.call(who, **call)
+        assert ok and not re.search(r"could not be|not checked|stopped|at least|in the time there was", text), text
+        return text
+
     async def call(self, who: str = "mira", **call: Any) -> tuple[bool, str]:  # noqa: ANN401
         state = {"graph_provider": self.graph, "org_id": self.org, "user_id": self.key(who), "user_email": self.email(who), "config_service": _Labs(), "filters": {},
                  "current_time": NOW.isoformat(), "timezone": "UTC", "logger": logger}
@@ -366,8 +372,8 @@ async def test_what_only_an_unread_ticket_holds_reads_as_found_nowhere(world: Wo
         for around in (lambda c: c, lambda c: {"not": c}):
             if "container" in str(where(there)) and around(1) != 1:
                 continue        # a container condition stands at the top level alone
-            _, one = await world.call("sam", where=[around(where(there))])
-            _, other = await world.call("sam", where=[around(where(nowhere))])
+            one = await world.whole("sam", where=[around(where(there))])
+            other = await world.whole("sam", where=[around(where(nowhere))])
             assert one.replace(there, "?") == other.replace(nowhere, "?") and "Total:" not in one, one
             assert "embargo" not in one.replace(there, "?") and "Omar" not in one.replace(there, "?")
     total, listed, _ = await world.ask(where=[{"field": "labels", "in": ["embargo"]}])        # Mira reads it
@@ -379,15 +385,15 @@ async def test_who_has_the_very_name_and_is_not_shown_changes_no_answer(world: W
     chosen among the people he may be told of: chosen before that, "I do not know" about one of them told that another has that very name."""
     asked = [w(assigned(name)) for name in ("Keller Dan", "Dan Kelle", "Ode") for w in (lambda c: c, lambda c: {"not": c})]
     await world.call("sam", where=[asked[0]])        # the first question of a store that was just started can run out of the time for finding a person
-    before = [await world.call("sam", where=[c], limit=50) for c in asked]
-    assert re.search(r"Total: \d+ .*\(exact\)", before[0][1]) and "Dan Keller" in before[0][1]
+    before = [await world.whole("sam", where=[c], limit=50) for c in asked]
+    assert re.search(r"Total: \d+ .*\(exact\)", before[0]) and "Dan Keller" in before[0]
     nearer = {"n1": "Keller Dan", "n2": "Dan Kelle", "n3": "Ode"}
     await world.graph.batch_upsert_nodes([{"id": world.key(i), "userId": world.key(i), "orgId": world.org, "email": f"{i}@{world.org}.test", "fullName": name, "isActive": True}
                                           for i, name in nearer.items()], C.USERS.value)
     unread = next(t for t in TICKETS if t.assignee == "omar")
     await world.graph.batch_create_entity_relations([{"_from": f"{C.RECORDS.value}/{world.key(f't{unread.n}')}", "_to": f"{C.USERS.value}/{world.key(i)}", "edgeType": "ASSIGNED_TO",
                                                       "createdAtTimestamp": 1} for i in nearer])
-    assert [await world.call("sam", where=[c], limit=50) for c in asked] == before
+    assert [await world.whole("sam", where=[c], limit=50) for c in asked] == before
     for name in nearer.values():        # Mira reads that ticket: to her it is theirs
         total, listed, _ = await world.ask(where=[assigned(name)])
         assert (total, listed) == (1, [unread.n]), name
@@ -430,13 +436,13 @@ async def test_a_crowd_on_an_unread_ticket_changes_no_answer(world: World) -> No
     for seen, _, _ in CROWDS.values():
         await put(read, seen)
     await world.call("sam", where=[assigned("bavok")])        # the first question of a store that was just started can run out of the time for finding a person
-    before = {k: await world.call("sam", where=where) for k, where in asked.items()}
-    text = before["an outsider past the end of the list", "bavok", True][1]
+    before = {k: await world.whole("sam", where=where) for k, where in asked.items()}
+    text = before["an outsider past the end of the list", "bavok", True]
     assert text.count("\n- Bavok A") == 20 and "(not a member)" not in text and "The name fits more people" in text, text
     for _, unseen, _ in CROWDS.values():
         await put(unread, unseen)
     for k, where in asked.items():
-        assert await world.call("sam", where=where) == before[k], k
+        assert await world.whole("sam", where=where) == before[k], k
 
 
 async def test_what_an_unread_ticket_calls_an_address_is_not_told_and_finds_nobody(world: World) -> None:
@@ -444,13 +450,13 @@ async def test_what_an_unread_ticket_calls_an_address_is_not_told_and_finds_nobo
     people = [*(assigned(name) for name in (world.email("dan"), "Dan Keller", "Night Heron", "Heron")), {"person": {"role": "assignee", "ids": [world.key("heron")]}}]
     asked = [w(person) for person in people for w in (lambda c: c, lambda c: {"not": c})]
     await world.call("sam", where=[asked[0]])        # the first question of a store that was just started can run out of the time for finding a person
-    before = [await world.call("sam", where=[c], limit=50) for c in asked]
-    assert re.search(r"Total: \d+ .*\(exact\)", before[0][1]) and before[4][1].startswith('I do not know a person "Night Heron"')
+    before = [await world.whole("sam", where=[c], limit=50) for c in asked]
+    assert re.search(r"Total: \d+ .*\(exact\)", before[0]) and before[4].startswith('I do not know a person "Night Heron"')
     await world.graph.batch_upsert_nodes([Person(id=world.key("heron"), org_id=world.org, email=world.email("dan"), full_name="Night Heron").to_arango_person()], C.PEOPLE.value)
     unread = next(t for t in TICKETS if t.assignee == "omar")
     await world.graph.batch_create_entity_relations([{"_from": f"{C.RECORDS.value}/{world.key(f't{unread.n}')}", "_to": f"{C.PEOPLE.value}/{world.key('heron')}", "edgeType": "ASSIGNED_TO",
                                                       "createdAtTimestamp": 1}])
-    assert [await world.call("sam", where=[c], limit=50) for c in asked] == before
+    assert [await world.whole("sam", where=[c], limit=50) for c in asked] == before
     for person in (people[2], people[4]):        # Mira reads that ticket: to her it is another name of Dan's
         total, _, text = await world.ask(where=[person], limit=0)
         assert total == 1 + sum(t.assignee == "dan" for t in TICKETS), text
@@ -461,9 +467,9 @@ async def test_a_role_only_an_unread_ticket_names_reads_as_one_nobody_has(world:
     for him, and none is worded in another way than before."""
     asked = [{"person": {"role": role, **who}} for role in ("reviewer", "reporter") for who in ({"name": "Dan Keller"}, {"name": "Zoe Nobody"}, {"ids": [world.key("dan")]})]
     await world.call("sam", where=[asked[0]])        # the first question of a store that was just started can run out of the time for finding a person
-    before = [await world.call("sam", where=[c]) for c in asked]
-    for ok, text in before:
-        assert ok and re.match(r"No record you can open names anybody as (reviewer|reporter), which says nothing about the person asked\. Roles people have on them: assignee\.\n", text), text
+    before = [await world.whole("sam", where=[c]) for c in asked]
+    for text in before:
+        assert re.match(r"No record you can open names anybody as (reviewer|reporter), which says nothing about the person asked\. Roles people have on them: assignee\.\n", text), text
     unread = next(t for t in TICKETS if t.assignee == "omar")
     await world.graph.batch_create_entity_relations([{"_from": f"{C.RECORDS.value}/{world.key(f't{unread.n}')}", "_to": f"{C.USERS.value}/{world.key('dan')}", "edgeType": "REVIEWED_BY",
                                                       "createdAtTimestamp": 1}])
@@ -471,7 +477,7 @@ async def test_a_role_only_an_unread_ticket_names_reads_as_one_nobody_has(world:
         pass
     kept = (await world.graph.get_role_carriers(world.org, [world.key("tracker")]))[world.key("tracker")]
     assert kept == {"TICKET:ASSIGNED_TO", "TICKET:REVIEWED_BY"}
-    assert [await world.call("sam", where=[c]) for c in asked] == before
+    assert [await world.whole("sam", where=[c]) for c in asked] == before
     total, listed, _ = await world.ask(where=[{"person": {"role": "reviewer", "name": "Dan Keller"}}])        # Mira reads that ticket
     assert (total, listed) == (1, [unread.n])
     assert "Roles people have on them: assignee, reviewer." in (await world.call(where=[{"person": {"role": "reporter", "name": "Dan Keller"}}]))[1]

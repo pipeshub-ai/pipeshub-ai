@@ -157,7 +157,7 @@ async def test_a_name_no_one_has_is_never_counted_wherever_it_stands(
     assert ok and lines[0] == ('I do not know a person "Nobody Here" as assignee on the records you can open, so nothing was '
                                "counted.")
     assert "Known assignees here, with their number of records: Ann Lee (ann@x.io) 7" in text and "Total:" not in text
-    assert "No readable records are linked to a person matching" in lines[-1]  # and where to look for the name instead
+    assert lines[-1] == "To find records whose text mentions the name, use knowledgegraph__search."
     # The one query that ran asks who holds the role, among the sources and types asked about.
     (asked,) = [c.args[2] for c in engine.await_args_list]
     assert asked.limit == 0 and asked.group_by.person_role == "assignee"

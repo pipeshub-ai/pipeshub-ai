@@ -45,6 +45,7 @@ from app.modules.retrieval.record_query.model import (
     PersonCondition,
     RecordQuery,
 )
+from app.modules.retrieval.record_query.policy import NOT_ALL_READ, count_text
 from app.utils import clock
 from app.utils.logging_fields import log_event
 from app.utils.record_access import knowledge_user_id_of
@@ -307,7 +308,7 @@ async def holders(
     # Counted for the summary's "not known yet" (the query's ``missing: false`` leaves them out of the matches); never
     # the evidence that a readable record holds the key (``Holders.held``).
     summary.unknown += result.unknown.get(key, 0)
-    return Holders(summary, complete=result.checked_all, approximate=result.approximate, named=result.named.get(key, 0))
+    return Holders(summary, complete=result.checked_all, approximate=not result.complete, named=result.named.get(key, 0))
 
 
 async def probe(
@@ -450,16 +451,20 @@ def definition_line(d: AttributeDefinition, app_names: Mapping[str, str]) -> str
 
 def summary_text(d: AttributeDefinition, held: Holders, *, scope: str) -> str:
     s = held.summary
-    least = "at least " if held.approximate else ""
-    parts = [f"{least}{s.holders} {scope} hold a value"]
+    parts = [f"{count_text(s.holders, complete=not held.approximate)} {scope} hold a value"]
     if s.unknown:
-        parts.append(f"{s.unknown} not known yet")
+        parts.append(f"{count_text(s.unknown, complete=not held.approximate)} not known yet")
     if s.values:
-        parts.append("values: " + ", ".join(f"{v} ({n})" for v, n in s.values))
+        parts.append(f"values: {_values(held)}")
     elif s.low is not None and s.high is not None:
         show = _day if d.type is AttributeType.DATE else _number
-        parts.append(f"from {show(s.low)} to {show(s.high)}")
+        parts.append(f"from {show(s.low)} to {show(s.high)}{NOT_ALL_READ if held.approximate else ''}")
     return "; ".join(parts)
+
+
+def _values(held: Holders) -> str:
+    """The values with their numbers, and that they are a part when the look-up stopped."""
+    return ", ".join(f"{v} ({n})" for v, n in held.summary.values) + (NOT_ALL_READ if held.approximate else "")
 
 
 async def describe_lines(
@@ -630,8 +635,7 @@ async def unmatched_value_lines(
             continue
         d = catalog.definitions[cond.field]
         how = OPTIONS_MATCH if d.type is AttributeType.ENUM else VALUES_MATCH
-        lines.append(f"Values of {d.label} on records you can open ({how}): "
-                     + ", ".join(f"{v} ({n})" for v, n in held.summary.values))
+        lines.append(f"Values of {d.label} on records you can open ({how}): {_values(held)}")
     return lines
 
 

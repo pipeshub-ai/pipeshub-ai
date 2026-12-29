@@ -1,5 +1,5 @@
 {
- "_source": "median of 7 unit-test runs of 2026-12-27 (one on main, six pull requests): 52174152625, 52186564433, 52185372433, 52181036354, 52180014788, 52183085536, 52186284445; the 114 files added since: median of 4 pull request runs of 2026-12-28, each group's minutes brought to the speed of the files measured before: 52372350776, 52376700692, 52381506357, 52386349819; the 2 files of the record query on PostgreSQL: unit-test run 52398121290, brought to that speed, the larger one by its number of cases since",
+ "_source": "median of 7 unit-test runs of 2026-12-27 (one on main, six pull requests): 52174152625, 52186564433, 52185372433, 52181036354, 52180014788, 52183085536, 52186284445; the 114 files added since: median of 4 pull request runs of 2026-12-28, each group's minutes brought to the speed of the files measured before: 52372350776, 52376700692, 52381506357, 52386349819; the files of the record query on PostgreSQL: unit-test run 52398121290, brought to that speed, the largest by its number of cases since, the one on questions cut short by its time beside that one",
  "_units": "Minutes of test time per file, summed over xdist workers; a shard's wall clock is about its total / 4 plus setup and collection.",
  "files": {
   "tests/unit/agent_loop_lib/agent/test_agent_resume_and_records.py": 0.009,
@@ -315,6 +315,7 @@
   "tests/unit/agents/actions/knowledge_graph/test_find_records_enum_labels.py": 0.021,
   "tests/unit/agents/actions/knowledge_graph/test_find_records_mention_visibility.py": 0.056,
   "tests/unit/agents/actions/knowledge_graph/test_find_records_merged.py": 0.025,
+  "tests/unit/agents/actions/knowledge_graph/test_find_records_stopped.py": 0.08,
   "tests/unit/agents/actions/knowledge_graph/test_find_records_surface.py": 0.007,
   "tests/unit/agents/actions/knowledge_graph/test_find_records_text.py": 0.028,
   "tests/unit/agents/actions/knowledge_graph/test_find_records_turn_dates.py": 0.004,

@@ -73,6 +73,7 @@ from app.modules.retrieval.record_query import judge as judge_module
 from app.modules.retrieval.record_query import policy as fixed
 from app.modules.retrieval.record_query.engine import (
     SELF_ID,
+    IdsUndecided,
     QueryNotRunnable,
     is_archived,
     leaves_out_archived,
@@ -393,7 +394,6 @@ async def execute_find_records(
     if query.text is not None and not query.where and not sources:
         return await _text_only(state, query)
     _resolve_ids(query, state)
-    by_id = _names_by_id(conditions)
     qid = uuid.uuid4().hex[:12]
     try:
         context = await load_entity_access_context(state)
@@ -444,19 +444,17 @@ async def execute_find_records(
             query, names, _search(state, context, passages),
             add_names=(lambda: _add_current_names(state, context, remembered, names)) if remembered else None,
         )
+        left = max(0.0, deadline - clock.monotonic())
+        if record_words.ids_by_themselves(query):
+            # An id whose records the user cannot read must read as an id that names nothing. So when the count finds nothing its
+            # ids are looked at, before it is said that it stopped (``unknown_words``), and time is kept for that.
+            left -= min(record_words.ADVICE_SECONDS, left / 2)
         try:
             result = await run_record_query(state["graph_provider"], context, query, apps=apps or None,
                                             correlation_id=qid, user_id=knowledge_user_id_of(state),
                                             people_and_companies=policy.people_and_companies,
                                             attributes=binding, anchor=anchor,
-                                            deadline_seconds=max(0.0, deadline - clock.monotonic()))
-            if by_id and not result.total:
-                # An id whose records the user cannot read must read as an id that names nothing, here and in all that is
-                # said below: "approximate" would say the scan stopped among its unreadable candidates, and so would the
-                # stopped lines.
-                result.approximate = False
-                result.stopped_before_any = False
-                result.page_stopped = False
+                                            deadline_seconds=left)
             unknown, word_lines = await _words_said(
                 state, context, query, result, containers if asks_containers else None, people, ask, deadline)
             if unknown:
@@ -490,6 +488,8 @@ async def execute_find_records(
                   error_class=type(exc.__cause__).__name__)
         return False, await _unread_answer(state, context, catalog, query, CATALOG_UNREADABLE_MSG, apps=apps or None,
                                            anchor=anchor, qid=qid, deadline=deadline)
+    except IdsUndecided as exc:
+        return True, record_words.unknown_ids(exc.ids)
     except EntityAccessError:
         logger.warning("find_records failed", exc_info=True)
         return False, LOOKUP_FAILED_MSG
@@ -601,7 +601,7 @@ async def _attribute_lines(
     if query.attribute_lookups or any(k in catalog.definitions for k in query.describe):
         lines += await describe_lines(state, context, catalog, query, apps=apps, anchor=anchor, correlation_id=qid,
                                       deadline=deadline)
-    if binding is not None and not result.total and not result.approximate:
+    if binding is not None and not result.total and result.complete:
         lines += await unmatched_value_lines(state, context, catalog, query, apps=apps, anchor=anchor,
                                              correlation_id=qid, deadline=deadline)
         result.not_exact += await record_words.unheld_values(query, binding, ask)
@@ -696,8 +696,8 @@ async def _run_text(
     state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, qid: str,
 ) -> list[dict[str, Any]]:
     """The text step over the engine's matches; fills the result's text fields and returns the ranked rows to show. A cursor page
-    continues a query whose first page ran it."""
-    if query.text is None or query.cursor:
+    continues a query whose first page ran it. A count that stopped before the first match left nothing to look in."""
+    if query.text is None or query.cursor or _read_no_match(result):
         return []
     matches = [Match(str(r["_key"]), str(r["virtualRecordId"]) if r.get("virtualRecordId") else None,
                      has_searchable_text(r)) for r in result.matched_rows]
@@ -719,6 +719,10 @@ async def _run_text(
         remember_record_ids(state, [r["record_id"] for r in rows], names={r["record_id"]: r.get("title") or "" for r in rows})
         note_retrieved_by(state, "search", graph_record_refs([{"_key": r["record_id"]} for r in rows]))
     return rows
+
+
+def _read_no_match(result: RecordQueryResult) -> bool:
+    return not result.total and not result.complete
 
 
 def _keep_outcome(result: RecordQueryResult, outcome: TextOutcome, rows: list[dict[str, Any]]) -> None:
@@ -807,7 +811,7 @@ def _asks_for_caller(query: RecordQuery) -> bool:
 async def _caller_note(query: RecordQuery, result: RecordQueryResult, ask: Callable[..., Awaitable[RecordQueryResult]]) -> str:
     """For an empty listing by the caller, whether they hold any role on a
     readable record at all: counted by the engine, so through the same access check."""
-    if result.total or result.approximate or not _asks_for_caller(query):
+    if result.total or not result.complete or not _asks_for_caller(query):
         return ""
     anyone = RecordQuery.model_validate({"where": [{"person": {"ids": [SELF_ID]}}]})
     # With the turn's dates holding the query, an empty answer may be the dates', so the caller's roles are counted.
@@ -821,16 +825,8 @@ async def _caller_note(query: RecordQuery, result: RecordQueryResult, ask: Calla
         log_failure(logger, "record_query.caller_note_not_read", exc, level=logging.WARNING, include_error_text=False)
         return ""
     if not held.total:
-        return "" if held.approximate or held.stopped_before_any else CALLER_HOLDS_NONE_MSG
-    return (CALLER_HOLDS_AT_LEAST_MSG if held.approximate else CALLER_HOLDS_OTHER_MSG).format(n=held.total)
-
-
-def _names_by_id(conditions: list[Any]) -> bool:
-    """Whether the caller named a person, organisation, entity or linked record
-    by id; a person given by name is resolved later, and only to someone shown."""
-    by_id = (OrganizationCondition, EntityCondition, LinkCondition, ExtensionCondition)
-    return any((isinstance(c, PersonCondition) and c.person.ids) or isinstance(c, by_id) or walks_to_parent(c)
-               for c in conditions)
+        return CALLER_HOLDS_NONE_MSG if held.complete else ""
+    return (CALLER_HOLDS_OTHER_MSG if held.complete else CALLER_HOLDS_AT_LEAST_MSG).format(n=held.total)
 
 
 def _no_recall(query: RecordQuery) -> bool:
@@ -1060,7 +1056,11 @@ def render(
     """Totals first, then what was computed, then a page of rows to cite."""
     cite_refs = cite_refs or {}
     named = attributes.label if attributes is not None else (lambda key: key)
-    total = f"at least {result.total}" if result.approximate else str(result.total)
+
+    def counted(n: int) -> str:
+        return fixed.count_text(n, complete=result.complete)
+
+    total = counted(result.total)
     exact = number_label(NumberClass.INCLUDES_EXTRACTED_VALUES if result.includes_extracted else NumberClass.EXACT)
     if result.stopped_before_any:
         lines = [STOPPED_BEFORE_ANY_MSG]
@@ -1073,7 +1073,7 @@ def render(
         )]
     unsearchable = result.no_searchable_text
     if unsearchable and query.text is None:
-        lines.append(NOT_SEARCHABLE_YET.format(n=unsearchable, m=total, why=_not_searchable_why(result)))
+        lines.append(NOT_SEARCHABLE_YET.format(n=counted(unsearchable), m=total, why=_not_searchable_why(result)))
     if scope_note:
         # Every figure below counts only the sources the conversation is limited to.
         lines.append(scope_note)
@@ -1090,16 +1090,16 @@ def render(
     lines += [fixed.READ_AS.format(word=word, field=c.field, value=value) for c in walk_conditions(query.where)
               if isinstance(c, FieldCondition) for word, value in c.read_as.items()]
     lines += word_lines or []
-    none_has = fixed.WORDS_WITHOUT_MATCH_READ if result.approximate else fixed.WORDS_WITHOUT_MATCH
+    none_has = fixed.WORDS_WITHOUT_MATCH if result.complete else fixed.WORDS_WITHOUT_MATCH_READ
     lines += [none_has.format(field=name, words=", ".join(f'"{w}"' for w in words)) for name, words in result.words_without_match.items()]
     if result.finished:
-        lines.append(fixed.PAST_DUE_FINISHED.format(n=fixed.count_text(result.finished, complete=not result.approximate)))
+        lines.append(fixed.PAST_DUE_FINISHED.format(n=counted(result.finished)))
     if caller_note:
         lines.append(caller_note)
     if any(isinstance(c, MentionCondition) for c in query.where):
         lines.append(MENTIONS_NOTE)
     # A stopped scan saw only part of the matches: every figure from it is partial, not just the total.
-    kind = "approximate" if result.approximate else "not exact" if result.not_exact else "exact"
+    kind = "approximate" if not result.complete else "not exact" if result.not_exact else "exact"
     lines += result.notes
     added = registry().aggregates.get(query.aggregate.op)
     if query.aggregate.op != "count":
@@ -1107,7 +1107,7 @@ def render(
         if result.value is not None:
             lines.append(f"{op} of {name}: {_number(result.value)} ({kind})")
         if result.value_missing:
-            lines.append(f"Not in the {op}: {result.value_missing} matching records do not carry {name}.")
+            lines.append(f"Not in the {op}: {counted(result.value_missing)} matching records do not carry {name}.")
     if added is not None and result.extension_value is not None and result.total:
         lines += added.render(result.extension_value, kind, grouped=False)
     if result.groups or result.unassigned or result.other:
@@ -1117,7 +1117,7 @@ def render(
         several = f", {LIST_GROUP_NOTE}" if by.field in LIST_FIELDS else ""
         top = TOP_GROUPS_CAPPED if result.groups_capped else f"top {len(result.groups)}"
         lines.append(f"Groups by {label} ({top}, {kind} counts{several}):")
-        lines += [f"- {g.label}: {'at least ' if result.approximate else ''}{g.count}"
+        lines += [f"- {g.label}: {counted(g.count)}"
                   + (f", {query.aggregate.op} {_number(g.value)}" if g.value is not None else "") + f" ({kind})"
                   + "".join(f", {line}" for line in (added.render(g.extension_value, kind, grouped=True)
                                                      if added is not None and g.extension_value is not None else []))
@@ -1128,7 +1128,7 @@ def render(
     not_known = {name: n for name, n in result.unknown.items()
                  if name not in (NOT_CLASSIFIED, CLASSIFICATION_FAILED, NO_TEXT, STATE_CATEGORY) and name not in bound
                  and name not in roles}
-    lines += [ROLE_NOT_WRITTEN.format(n=n, role=name) for name, n in roles.items()]
+    lines += [ROLE_NOT_WRITTEN.format(n=counted(n), role=name) for name, n in roles.items()]
     # Those whose status maps to no state category are said by status below; the rest are as unknown as any other field.
     if state_unknown := result.unknown.get(STATE_CATEGORY, 0) - result.no_state_category_unjudged:
         not_known[STATE_CATEGORY] = state_unknown
@@ -1136,47 +1136,48 @@ def render(
         if result.unknown.get(key):
             why = ("read before the record last changed" if attributes.answers(key)
                    else "the source's values for it are still being read")
-            lines.append(f"Not counted: {result.unknown[key]} records whose {named(key)} is not known yet ({why}): "
+            lines.append(f"Not counted: {counted(result.unknown[key])} records whose {named(key)} is not known yet ({why}): "
                          "neither a match nor a miss.")
     if result.no_state_category:
         lines.append("No state category: " + ", ".join(
-            f"{n} records with status '{status}'" for status, n in result.no_state_category.items())
+            f"{counted(n)} records with status '{status}'" for status, n in result.no_state_category.items())
             + f": {NO_STATE_CATEGORY_NOTE}")
     if not_known:
         lines.append("Not counted, because the value is not known yet (the record's fields are not written yet, "
                      "were stored before the field existed, or are not read for this type): " + ", ".join(
-                         f"{n} with {name} unknown" for name, n in not_known.items()) + "; neither a match nor a miss.")
+                         f"{counted(n)} with {name} unknown" for name, n in not_known.items()) + "; neither a match nor a miss.")
     if result.lacking:
         lines.append("Not matched, because the record holds no value for the field: " + ", ".join(
-            f"{n} lack {name}" for name, n in result.lacking.items()))
+            f"{counted(n)} lack {name}" for name, n in result.lacking.items()))
     if result.never_carried:
         lines.append("Not matched: " + ", ".join(
-            f"{n} are of a kind whose {name} we do not keep" for name, n in result.never_carried.items())
+            f"{counted(n)} are of a kind whose {name} we do not keep" for name, n in result.never_carried.items())
             + " (whether the source has any is not known here).")
     if result.included_without_value:
         lines.append("Included because a negated condition matches a record with no value: " + ", ".join(
-            f"{n} with no {name}" for name, n in result.included_without_value.items()) + ".")
+            f"{counted(n)} with no {name}" for name, n in result.included_without_value.items()) + ".")
     if result.unknown.get(NOT_CLASSIFIED):
         lines.append(
-            f"Not counted: {result.unknown[NOT_CLASSIFIED]} records not classified yet, so whether they "
+            f"Not counted: {counted(result.unknown[NOT_CLASSIFIED])} records not classified yet, so whether they "
             "match a topic, category or organisation condition is unknown (neither a match nor a miss)."
         )
     if result.unknown.get(NO_TEXT):
-        lines.append(NO_TEXT_UNKNOWN.format(n=result.unknown[NO_TEXT]))
+        lines.append(NO_TEXT_UNKNOWN.format(n=counted(result.unknown[NO_TEXT])))
     undecided = result.unknown.get(NOT_CLASSIFIED, 0) + result.unknown.get(CLASSIFICATION_FAILED, 0)
     if undecided > _UNKNOWN_DOMINATES * (result.total + undecided):
         lines.append("Most records here are not classified, so the answer is mostly unknown; "
                      "a classification pass (reindex) would make it exact.")
     if result.unknown.get(CLASSIFICATION_FAILED):
         lines.append(
-            f"Not counted: {result.unknown[CLASSIFICATION_FAILED]} records whose classification failed, so "
+            f"Not counted: {counted(result.unknown[CLASSIFICATION_FAILED])} records whose classification failed, so "
             "whether they match a topic, category or organisation condition is unknown; a reindex retries them."
         )
     if query.asks_for_hierarchy:
         lines.append(HIERARCHY_GUIDE)
     for name, values in result.described.items():
-        lines.append(f"Values of {name} among the matches: " + (
-            ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))
+        if values or result.complete:
+            lines.append(f"Values of {name} among the matches{'' if result.complete else fixed.READ_SO_FAR}: " + (
+                ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))
     lines += attribute_lines or []
     if query.text is not None:
         lines += _text_lines(query, result, cite_refs, shortener, attributes)
@@ -1260,7 +1261,7 @@ def _text_lines(
 ) -> list[str]:
     """The text step's lines, each with its fixed label: a ranking is an order and never a count; a phrase count is a text test."""
     text = query.text
-    if text is None:
+    if text is None or _read_no_match(result):
         return []
     if query.cursor:
         return [TEXT_ON_FIRST_PAGE]

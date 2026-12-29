@@ -72,15 +72,19 @@ KNOWN_VALUES = " Known {field} values here: {values}."
 VALUES_NOT_READ = " The {field} values there are could not be read."
 OF_THE_ASKED = "of the asked source or type that "
 NOT_ALL_READ = ", among the records read in the time there was"
+# After "among the matches", for a list of what a count that stopped has read of them.
+READ_SO_FAR = " read before the count stopped"
 STATUS_BY_CATEGORY = ('For open, unfinished or finished work of every source ask state_category, not a status: open or not done is '
                       '{"not": {"field": "state_category", "in": ["done", "cancelled"]}}.')
-UNKNOWN_IDS = ("I do not know the id {words}: no record you can open has it. Take an id from knowledgegraph__search_entities, or "
-               "give a person by name or email.")
+# The same words whether the look-up ended, stopped or could not be made: that it stopped would tell that there is such an id.
+UNKNOWN_IDS = ("I do not know the id {words}: I found no record you can open that has it. Take an id from "
+               "knowledgegraph__search_entities, or give a person by name or email.")
 UNKNOWN_RECORDS = ("I do not know the record {words} among those you can open. This condition takes record ids: get the id of a "
                    "ticket key, a name or an address from knowledgegraph__lookup_record.")
 UNHELD_VALUE = "not a confirmed zero: no record you can open has the asked value of {label}"
 WORD_NOT_CHECKED = "not a confirmed zero: whether any record has {field} {words} was not checked to the end"
 WORDS_NOT_CHECKED = "not a confirmed zero: whether any record holds the asked words could not be checked"
+ROLE_NOT_CHECKED = "not a confirmed zero: whether any record names anybody as {roles} was not checked to the end"
 # The same for a number above 0: only the words under a not are looked at then, and one that none holds leaves every record in.
 EXCLUDED_WORD_NOT_CHECKED = ("not confirmed: whether any record has {field} {words} was not checked to the end; if none has, "
                              "nothing is left out for it")
@@ -122,9 +126,11 @@ CONTAINERS_INSIDE = (' Containers inside the asked one are counted too; "nested"
 UNJUDGED_ZERO = "not a confirmed zero: {n} records could not be judged, see the lines below"
 ONLY_OPEN = "only the state category open, not everything unfinished: see below"
 OPEN_IS_NOT_UNFINISHED = (
-    "state_category open is only what a source calls open without saying whether work has started. Unfinished too and not "
-    'counted: {counts}. For all unfinished work use {{"not": {{"field": "state_category", "in": ["done", "cancelled"]}}}}.'
+    "state_category open is only what a source calls open without saying whether work has started. {rest} For all unfinished "
+    'work use {{"not": {{"field": "state_category", "in": ["done", "cancelled"]}}}}.'
 )
+UNFINISHED_TOO = "Unfinished too and not counted: {counts}."
+UNFINISHED_NOT_READ = "Whether there is other unfinished work could not be looked up."
 PAST_DUE_FINISHED = (
     "Finished work is counted too: {n} of these are done or cancelled. Overdue means not done yet to most people: for that add "
     '{{"not": {{"field": "state_category", "in": ["done", "cancelled"]}}}}, or say that finished ones are among them.'
@@ -249,7 +255,9 @@ __all__ = [
     "PERSON_NOT_MEMBER_ZERO",
     "PERSON_UNDECIDED",
     "READ_AS",
+    "READ_SO_FAR",
     "ROLES_NOT_READ_YET",
+    "ROLE_NOT_CHECKED",
     "ROLE_NOT_WRITTEN",
     "SEVERAL_CONTAINERS",
     "SEVERAL_PEOPLE",
@@ -260,6 +268,8 @@ __all__ = [
     "TOP_GROUPS_CAPPED",
     "UNDECLARED_ROOT_MSG",
     "UNDECLARED_ZERO",
+    "UNFINISHED_NOT_READ",
+    "UNFINISHED_TOO",
     "UNHELD_VALUE",
     "UNJUDGED_ZERO",
     "UNKNOWN_CONTAINER",

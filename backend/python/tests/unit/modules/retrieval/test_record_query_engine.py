@@ -934,8 +934,19 @@ async def test_the_note_speaks_of_the_id_and_not_of_whose_address_it_has(readabl
         return result.notes
 
     assert await notes_with([outside]) == await notes_with([outside, member]) == [policy.PERSON_NOT_MEMBER_ZERO.format(person_id="ext-1")]
-    # Somebody asked for by name was looked up just now: no id came from an earlier answer.
-    assert await notes_with([outside], name="Outside") == []
+    # Whether a record names them is asked in what is left of the time of the question.
+    assert engine.readable_people.await_args.kwargs["deadline_seconds"] == engine._OUTSIDERS_SECONDS
+    await run_record_query(FakeProvider(rows, nodes=[outside, member]), CONTEXT, q(where=[{"person": {"ids": ["ext-1"]}}]), deadline_seconds=0.5)
+    assert engine.readable_people.await_args.kwargs["deadline_seconds"] == 0.5
+    # Somebody asked for by name was looked up just now: no id came from an earlier answer, and none is looked for on records again.
+    engine.readable_people.reset_mock()
+    assert await notes_with([outside, member], name="Outside") == []
+    engine.readable_people.assert_not_awaited()
+    # That there was too little time to find out is told with the ids, for the caller to say what it says of an id nobody has.
+    engine.readable_people.return_value = ([False], False)
+    with pytest.raises(engine.IdsUndecided) as undecided:
+        await notes_with([outside, member])
+    assert undecided.value.ids == ["ext-1"] and isinstance(undecided.value, EntityAccessError)
 
 
 def test_a_row_lists_its_roles_in_one_order_however_the_store_reads_them() -> None:

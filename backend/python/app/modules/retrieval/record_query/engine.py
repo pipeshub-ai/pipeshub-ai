@@ -2,9 +2,9 @@
 the access check every entity tool uses, then evaluated and aggregated over
 the admitted rows only. See ``docs/record-query.md``.
 
-A total is exact unless a limit stopped the count, and then it says so
-(``approximate``), but only once a record was admitted: before that, saying so
-would tell of records the user cannot read. The scan cap counts admitted
+A total is exact unless a limit stopped the count, and then it says so:
+``approximate`` once a record was admitted, a lower bound; before that
+``stopped_before_any``, which is no number at all. The scan cap counts admitted
 records, never candidates, so a user who can read few records among many
 unreadable ones still gets an exact total: while the scan is capped and
 fewer than ``scan_cap`` records are admitted it is read again with a larger
@@ -175,6 +175,15 @@ _FIRST_USE_FIELDS = ("_key", "virtualRecordId", "contentRev", "connectorId", "co
                      "indexingStatus", "extractionStatus")
 
 
+class IdsUndecided(EntityAccessError):
+    """Whether a record the user can read names the people of ``ids`` was not found out in time. That takes so long only
+    among many records they cannot read, so whoever answers has to say what they say of ids that name nothing."""
+
+    def __init__(self, ids: list[str]) -> None:
+        super().__init__("Record query failed")
+        self.ids = ids
+
+
 def _connector_ids(context: EntityAccessContext, query: RecordQuery) -> list[str]:
     """As ``connector_scope``, per condition: a record group the user cannot reach
     lists only app-level connectors' records, where app access alone grants them.
@@ -265,7 +274,8 @@ async def run_record_query(
     if not connector_ids:
         logger.debug("record query %s: no connector in scope", qid)
         return RecordQueryResult(total=0, resolved_query=query, checked_all=True)
-    query, outsiders = await resolve_people_and_outsiders(graph_provider, context, query, query_id=qid)
+    query, outsiders = await resolve_people_and_outsiders(
+        graph_provider, context, query, query_id=qid, seconds=min(_OUTSIDERS_SECONDS, deadline_seconds))
     query = await resolve_links(graph_provider, context, query)
     query = await resolve_mentions(
         graph_provider, context, query, connector_ids, scan_cap=scan_cap, query_id=qid, user_id=user_id,
@@ -410,7 +420,7 @@ async def run_record_query(
     result.stopped_before_any = not result.checked_all and not seen_any
     result.connector_ids, result.resolved_query = connector_ids, query
     _count_where(query, admitted_rows, result.matched_ids)
-    result.notes = _notes(query, walk, approximate=result.approximate)
+    result.notes = _notes(query, walk, approximate=not result.complete)
     if archived_matched := tally(query, archived).matched:
         result.archived_not_counted = len(archived_matched)
         result.notes.append(policy.archived_not_counted(
@@ -419,7 +429,7 @@ async def run_record_query(
         ))
     if parents is not None:
         await parents.name_groups(result, query, deadline=deadline)
-    if pointers and not result.total and not result.approximate:
+    if pointers and not result.total and result.complete:
         result.notes += [policy.PERSON_NOT_MEMBER_ZERO.format(person_id=i) for i in outsiders[:policy.MAX_ZERO_GUARD_ROOTS]]
         result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,
                                            window=window, walk_node_cap=walk_node_cap, deadline=deadline,
@@ -1111,6 +1121,7 @@ async def resolve_people(
 
 async def resolve_people_and_outsiders(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, *, query_id: str = "",
+    seconds: float = _OUTSIDERS_SECONDS,
 ) -> tuple[RecordQuery, list[str]]:
     """The resolved query, and the ids it was asked with that are no member's: a person
     only records name, or an id the org does not hold (out of date, or
@@ -1139,9 +1150,14 @@ async def resolve_people_and_outsiders(
         return [context.user_key if i.strip().casefold() == SELF_ID else i for i in ids]
 
     asked = list(dict.fromkeys(i for c in conditions for i in named(c.person.ids)))
+    # Whoever was asked for by name was found for this question on records the user can read: none of their ids is out of
+    # date, and none has to be looked for there again.
+    by_id = {i for c in conditions if c.person.name is None for i in named(c.person.ids)}
     try:
         people = await people_of(graph_provider, context.org_id, asked)
-        unseen = await _unseen_outsiders(graph_provider, context, people, asked)
+        unseen = await _unseen_outsiders(graph_provider, context, people, by_id, seconds)
+    except IdsUndecided:
+        raise
     except Exception as exc:
         raise EntityAccessError("Record query failed") from exc
     if sum(len(person.nodes) for person in people) >= MAX_PERSON_NODES:
@@ -1150,8 +1166,7 @@ async def resolve_people_and_outsiders(
         raise QueryNotRunnable(TOO_MANY_PEOPLE_MSG)
     mates = {i: person.ids for person in people for i in person.ids if i not in unseen}
     # An id names a member when it is one's account. That a member has the address of the outsider it names is told by no
-    # record. Whoever was asked for by name was looked up for this question: none of their ids is out of date.
-    by_id = {i for c in conditions if c.person.name is None for i in named(c.person.ids)}
+    # record.
     members = {i for person in people for collection, i in person.nodes if collection == CollectionNames.USERS.value}
     outsiders = [i for i in asked if i in by_id and i != context.user_key and i not in members]
     for cond in conditions:
@@ -1165,21 +1180,22 @@ async def resolve_people_and_outsiders(
 
 
 async def _unseen_outsiders(
-    graph_provider: IGraphDBProvider, context: EntityAccessContext, people: list[Person], asked: list[str],
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, people: list[Person], asked: set[str], seconds: float,
 ) -> set[str]:
     """Of the asked ids, those of people outside the org who share their address with others and whom only records the user
     cannot read name. Such an id stands for nobody else, or it would tell whose address those records hold: it reads as an id
-    that names nothing."""
+    that names nothing. Raises ``IdsUndecided`` when ``seconds`` were too few to find that out."""
     users, outside = CollectionNames.USERS.value, CollectionNames.PEOPLE.value
     shared = [i for person in people if len(person.nodes) > 1 for collection, i in person.nodes
               if collection == outside and i in asked and (users, i) not in person.nodes]
     if not shared:
         return set()
     seen, complete = await readable_people(graph_provider, context, [[(outside, i)] for i in shared], edge_types=PERSON_EDGES,
-                                           deadline_seconds=_OUTSIDERS_SECONDS)
+                                           deadline_seconds=seconds)
+    unseen = [i for i, readable in zip(shared, seen, strict=True) if not readable]
     if not complete:
-        raise TimeoutError("whether a record the user can read names the asked people was not decided")
-    return {i for i, readable in zip(shared, seen, strict=True) if not readable}
+        raise IdsUndecided(unseen)
+    return set(unseen)
 
 
 def _person_entity(cond: Condition) -> bool:
@@ -1431,6 +1447,6 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
 
 __all__ = [
     "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
-    "HierarchyWalk", "ParentAdmission", "QueryNotRunnable", "is_archived", "leaves_out_archived", "prune_walk", "readable_records", "split_archived", "resolve_extensions", "resolve_mentions", "resolve_people",
+    "HierarchyWalk", "IdsUndecided", "ParentAdmission", "QueryNotRunnable", "is_archived", "leaves_out_archived", "prune_walk", "readable_records", "split_archived", "resolve_extensions", "resolve_mentions", "resolve_people",
     "row_view", "run_record_query",
 ]

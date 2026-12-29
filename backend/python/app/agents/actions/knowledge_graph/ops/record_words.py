@@ -12,7 +12,7 @@ import asyncio
 import logging
 import unicodedata
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.agents.actions.knowledge_graph.ops import people as people_op
 from app.agents.actions.knowledge_graph.ops import people_named as named_op
@@ -51,7 +51,7 @@ from app.utils import clock
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 
     from app.modules.agents.qna.chat_state import ChatState
     from app.modules.retrieval.entity_permissions import EntityAccessContext
@@ -64,6 +64,7 @@ if TYPE_CHECKING:
     from app.modules.retrieval.record_query.relative_time import TimeAnchor
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 # Known words one reply lists, the most used first.
 MAX_KNOWN = 20
@@ -127,6 +128,12 @@ class Container:
         return f"{_trunc(self.name)} ({app})" if app else _trunc(self.name)
 
 
+async def _in_time(read: Awaitable[_T], deadline: float) -> _T:
+    """``read`` within the time of the question (``clock.monotonic``). Once that is over it is not even started, as it would be
+    under ``asyncio.timeout``, which ends it at its first wait. Raises ``TimeoutError``."""
+    return await asyncio.wait_for(read, deadline - clock.monotonic())
+
+
 async def readable_containers(
     state: ChatState, context: EntityAccessContext, *, deadline: float, among: Iterable[str] | None = None,
 ) -> dict[str, Container]:
@@ -135,15 +142,13 @@ async def readable_containers(
     could not all be read by ``deadline`` (``clock.monotonic``)."""
     graph, group = state["graph_provider"], CollectionNames.RECORD_GROUPS.value
     ids, rows = sorted(context.record_group_ids if among is None else set(among)), []
+    # Reaching such an app opens everything it holds; its containers are not among the ids of the grants.
+    apps = sorted(context.app_level_app_ids) if among is None else []
     try:
-        async with asyncio.timeout(max(0.0, deadline - clock.monotonic())):
-            for start in range(0, len(ids), _CONTAINERS_PER_READ):
-                rows += await graph.get_nodes_by_field_in(
-                    group, "id", ids[start:start + _CONTAINERS_PER_READ], return_fields=_CONTAINER_FIELDS, raise_on_error=True)
-            if among is None and context.app_level_app_ids:
-                # Reaching such an app opens everything it holds; its containers are not among the ids of the grants.
-                rows += await graph.get_nodes_by_field_in(
-                    group, "connectorId", sorted(context.app_level_app_ids), return_fields=_CONTAINER_FIELDS, raise_on_error=True)
+        for name, values in (*(("id", ids[start:start + _CONTAINERS_PER_READ]) for start in range(0, len(ids), _CONTAINERS_PER_READ)),
+                             *([("connectorId", apps)] if apps else [])):
+            rows += await _in_time(graph.get_nodes_by_field_in(
+                group, name, values, return_fields=_CONTAINER_FIELDS, raise_on_error=True), deadline)
     except Exception as exc:
         raise EntityAccessError("container lookup failed") from exc
     nameable, limited = nameable_source_ids(state), context.limited_group_ids
@@ -233,6 +238,8 @@ async def container_lines(
 ) -> list[str]:
     """How many matches lie in each container, for a question that names some (the asked ones and, apart, each one inside them
     that holds a match) or asks for a number per container."""
+    if result.stopped_before_any:
+        return []
     asked = [c for c in query.where if isinstance(c, FieldCondition) and c.field == "container" and c.in_]
     ids = list(dict.fromkeys(i for c in asked for i in c.in_ or ()))
     counts, at_least = result.by_container, "at least " if result.approximate else ""
@@ -294,7 +301,7 @@ async def resolve_people(
             for cond in conds:
                 cond.person.ids = [SELF_ID]
             try:
-                label = people_op._label(await asyncio.wait_for(people_op._caller(state, graph, context), until - clock.monotonic()))
+                label = people_op._label(await _in_time(people_op._caller(state, graph, context), until))
             except Exception as exc:  # the name is only said beside the count: whom "me" means is known without it
                 log_failure(logger, "record_query.caller_not_named", exc, level=logging.WARNING, include_error_text=False)
                 label = _SELF_LABEL
@@ -353,7 +360,7 @@ async def _unknown_person(
     })
     try:
         found = await known(holders, all_dates=True, seconds=ADVICE_SECONDS)
-        if not found.groups and role and (reply := await _nobody_in_role(query, known)):
+        if not found.groups and role and (reply := (await _nobody_in_role(query, known))[0]):
             return reply
         listed = _known(found, found.groups, query, "{} {}", more=found.other_groups)
     except EntityAccessError as exc:  # the list is advice: the reply stands without it
@@ -364,7 +371,7 @@ async def _unknown_person(
         lines.append(policy.NEAR_NAMES.format(names=_listed([a.label for a in near])))
     if listed:
         lines.append(policy.KNOWN_PEOPLE.format(role=_HOLDERS.get(role, f"{role}s") if role else "people", names=listed))
-    lines.append(people_op._no_match(state, asked, context))
+    lines.append(people_op.search_instead(state, context))
     return "\n".join(lines)
 
 
@@ -399,7 +406,7 @@ async def person_lines(query: RecordQuery, people: People, count: Callable[[Reco
             if beside := people.near.get(asked):
                 lines.append(policy.PEOPLE_BESIDE.format(asked=_trunc(asked), names=_listed([a.label for a in beside])))
             continue
-        counts: list[tuple[int | None, str]] = []
+        counts: list[tuple[bool, str]] = []      # whether there may be a match, and how many there are
         for account, _ in apart:
             one = query.model_copy(deep=True)
             for cond in one.where:
@@ -410,11 +417,11 @@ async def person_lines(query: RecordQuery, people: People, count: Callable[[Reco
                 result = await count(one)
             except EntityAccessError as exc:  # whom the total counts is said all the same, without their numbers
                 log_failure(logger, "record_query.person_not_counted", exc, level=logging.WARNING, include_error_text=False)
-                counts = [(None, "")] * len(apart)
+                counts = [(True, "")] * len(apart)
                 break
-            counts.append((result.total, f" {policy.count_text(result.total, complete=_read_to_the_end(result))}"))
+            counts.append((bool(result.total) or not result.complete, f" {policy.count_text(result.total, complete=result.complete)}"))
         taken = [f"{a.label}{n}" for (a, is_taken), (_, n) in zip(apart, counts, strict=True) if is_taken]
-        others = [f"{a.label}{n}" for (a, is_taken), (total, n) in zip(apart, counts, strict=True) if not is_taken and total != 0]
+        others = [f"{a.label}{n}" for (a, is_taken), (any_, n) in zip(apart, counts, strict=True) if not is_taken and any_]
         if len(taken) > 1:
             lines.append(policy.PEOPLE_COUNTED.format(asked=_trunc(asked), names="; ".join(taken)))
         if others:
@@ -472,14 +479,13 @@ async def unknown_words(
     """The reply for a question that names a source, a type, a role, a value, or the id of a person, an organisation or an
     entity that no record the asker can open has; None when each is known, and then a 0 is one. Looked at when nothing
     matched, and for what stands under a not, which would otherwise leave records in without a word. ``ask`` runs a query;
-    here it is asked whatever the dates of the turn, since a word is known whatever the dates."""
-    if result.stopped_before_any:
-        return None
+    here it is asked whatever the dates of the turn, since a word is known whatever the dates. After a count that stopped only
+    the ids are looked at: that it stopped may be told of one the asker knows, and would tell that there is such an id of another."""
     if reply := _unknown_scope(state, context, query, result):
         return reply
     if ids := await _unknown_ids(query, result, ask):
-        return "\n".join([policy.UNKNOWN_IDS.format(words=_quoted(ids)), policy.NOTHING_COUNTED])
-    if result.approximate:
+        return unknown_ids(ids)
+    if not result.complete:
         return None
     asked: dict[str, list[_Word]] = {}
     for word in _asked_words(query):
@@ -496,12 +502,11 @@ async def unknown_words(
             result.not_exact.append(said.format(field=name, words=_quoted(missing)))
     if unknown and (reply := await _unknown_values(query, unknown, ask)):
         return reply
-    return None if result.total else await _nobody_in_role(query, ask)
-
-
-def _read_to_the_end(found: RecordQueryResult) -> bool:
-    """Whether every record was looked at. Else what was not found is not known to be nowhere, and a number is "at least"."""
-    return not found.approximate and not found.stopped_before_any
+    if result.total:
+        return None
+    reply, doubt = await _nobody_in_role(query, ask)
+    result.not_exact += [doubt] if doubt else []
+    return reply
 
 
 async def _without_record(query: RecordQuery, name: str, words: list[_Word], ask: Callable[..., Any]) -> tuple[list[str], bool]:
@@ -512,7 +517,7 @@ async def _without_record(query: RecordQuery, name: str, words: list[_Word], ask
                      every_value=True, all_dates=True)
     known = {_key(name, g.key) for h in _HELD_IN.get(name, (name,)) for g in held.described.get(h) or ()}
     missing = [w.word for w in words if not known & {_key(name, v) for v in (w.word, w.stored) if v is not None}]
-    return missing, _read_to_the_end(held) and not held.unjudged
+    return missing, held.complete and not held.unjudged
 
 
 async def _unknown_values(query: RecordQuery, unknown: Mapping[str, list[str]], ask: Callable[..., Any]) -> str | None:
@@ -523,13 +528,13 @@ async def _unknown_values(query: RecordQuery, unknown: Mapping[str, list[str]], 
     except EntityAccessError as exc:  # the list is advice: the reply stands without it
         log_failure(logger, "record_query.known_values_not_read", exc, level=logging.WARNING, include_error_text=False)
         held = None
-    if held is not None and not held.total and _read_to_the_end(held):
+    if held is not None and not held.total and held.complete:
         return None
     among = policy.OF_THE_ASKED if _scope_conditions(query) else ""
     lines = []
     for name, words in unknown.items():
         values = next((groups for h in _HELD_IN.get(name, (name,)) if held and (groups := held.described.get(h))), [])
-        read = held is not None and (values or _read_to_the_end(held))
+        read = held is not None and (values or held.complete)
         listed = policy.KNOWN_VALUES.format(field=name, values=_known(held, values, query, "{} ({})") or "none") if read else policy.VALUES_NOT_READ.format(field=name)
         lines.append(policy.UNKNOWN_WORD.format(field=name, words=_quoted(words), among=among) + listed)
         if name == "status":
@@ -545,26 +550,41 @@ def _scope_query(query: RecordQuery, fields: Iterable[str], *, where: Iterable[d
     })
 
 
-async def _unknown_ids(query: RecordQuery, result: RecordQueryResult, ask: Callable[..., Any]) -> list[str]:
-    """The ids of people, organisations and entities that are on no record the asker can open: each asked alone, a person
-    in any role."""
-    out: list[str] = []
+def ids_by_themselves(query: RecordQuery, *, negated_only: bool = False) -> dict[str, dict[str, Any]]:
+    """Each id ``query`` gives for a person, an organisation or an entity, with the condition that asks for it alone, a person
+    in any role. The asker ("me") is none of them, and neither is who was asked for by name: they were found on a record."""
+    out: dict[str, dict[str, Any]] = {}
     for cond, negated in _leaves(query.where):
-        if result.total and not negated:
+        if negated_only and not negated:
             continue
-        if isinstance(cond, PersonCondition) and cond.person.ids and cond.person.name is None and SELF_ID not in cond.person.ids:
-            ids, alone = cond.person.ids, {"person": {"ids": cond.person.ids}}
+        if isinstance(cond, PersonCondition) and cond.person.name is None:
+            out |= {i: {"person": {"ids": [i]}} for i in cond.person.ids or () if i != SELF_ID}
         elif isinstance(cond, OrganizationCondition):
-            ids, alone = cond.organization.ids, cond.model_dump(exclude_none=True)
+            out |= {i: {"organization": {"ids": [i]}} for i in cond.organization.ids}
         elif isinstance(cond, EntityCondition):
-            ids, alone = [cond.entity.id], cond.model_dump(exclude_none=True)
-        else:
+            out[cond.entity.id] = cond.model_dump(exclude_none=True)
+    return out
+
+
+def unknown_ids(ids: Iterable[str]) -> str:
+    """The reply for ids no record the asker can open was found for, whatever kept one from being found."""
+    return "\n".join([policy.UNKNOWN_IDS.format(words=_quoted(ids)), policy.NOTHING_COUNTED])
+
+
+async def _unknown_ids(query: RecordQuery, result: RecordQueryResult, ask: Callable[..., Any]) -> list[str]:
+    """The ids for which no record the asker can open was found, each asked alone. A look-up that stopped, or could not be
+    made, found none either: to say why would tell that there is such an id, on records they cannot open."""
+    asked, out = ids_by_themselves(query, negated_only=bool(result.total)), []
+    for n, (i, alone) in enumerate(asked.items()):
+        try:
+            found = await ask(RecordQuery.model_validate({"where": [alone], "limit": 0}), all_dates=True, share=len(asked) - n)
+        except EntityAccessError as exc:
+            log_failure(logger, "record_query.id_not_looked_up", exc, level=logging.WARNING, include_error_text=False)
+            out.append(i)
             continue
-        found = await ask(RecordQuery.model_validate({"where": [alone], "limit": 0}), all_dates=True)
-        # A stopped count is none either: that it stopped would tell of records the asker cannot open.
         if not found.total and not found.unjudged:
-            out += ids
-    return list(dict.fromkeys(out))
+            out.append(i)
+    return out
 
 
 async def unknown_records(
@@ -582,9 +602,9 @@ async def unknown_records(
             asked += cond.in_ or ()
     if not asked:
         return None
-    left = deadline - clock.monotonic()
     try:
-        known = await asyncio.wait_for(readable_records(state["graph_provider"], context, asked, apps=apps, timeout_seconds=max(0.0, left)), left)
+        known = await _in_time(readable_records(
+            state["graph_provider"], context, asked, apps=apps, timeout_seconds=max(0.0, deadline - clock.monotonic())), deadline)
     except TimeoutError as exc:
         raise EntityAccessError("the asked records were not looked up in time") from exc
     unknown = [i for i in dict.fromkeys(asked) if i not in known]
@@ -604,7 +624,7 @@ async def unheld_values(query: RecordQuery, binding: AttributeBinding, ask: Call
             except EntityAccessError as exc:  # the count is finished: it stands, and is not called exact
                 log_failure(logger, "record_query.values_not_checked", exc, level=logging.WARNING, include_error_text=False)
                 return [*out, policy.WORDS_NOT_CHECKED]
-            if not found.total and not _read_to_the_end(found):
+            if not found.total and not found.complete:
                 return [*out, policy.WORDS_NOT_CHECKED]
             if not found.total and not found.unjudged:
                 out.append(policy.UNHELD_VALUE.format(label=binding.label(cond.field)))
@@ -645,10 +665,11 @@ def _unknown_scope(state: ChatState, context: EntityAccessContext, query: Record
 _RECORD_TYPES = frozenset(t.value for kinds in (RecordTypes, RecordType) for t in kinds)
 
 
-async def _nobody_in_role(query: RecordQuery, ask: Callable[..., Any]) -> str | None:
+async def _nobody_in_role(query: RecordQuery, ask: Callable[..., Any]) -> tuple[str | None, str | None]:
     """The reply for a person asked in a role that nobody has on the records the asker can open: it says nothing about the
-    person. Which roles people have is read from those records alone. What a connector is noted to write (``role_carriers``)
-    comes from all its records, so a reply that listed it, or was worded by it, would tell of one they cannot open."""
+    person. Or, when not every record was looked at for the role, what keeps the 0 from being one. Which roles people have is
+    read from those records alone. What a connector is noted to write (``role_carriers``) comes from all its records, so a
+    reply that listed it, or was worded by it, would tell of one they cannot open."""
     scope, missing = _same_scope(query), []
     for cond in walk_conditions(query.where):
         if not isinstance(cond, PersonCondition) or not cond.person.role or cond.asks_missing or cond.person.role in missing:
@@ -658,22 +679,26 @@ async def _nobody_in_role(query: RecordQuery, ask: Callable[..., Any]) -> str | 
         if own is None or not (await ask(own, all_dates=True, seconds=ADVICE_SECONDS)).total:
             missing.append(cond.person.role)
     if not missing:
-        return None
+        return None, None
     held = await ask(RecordQuery.model_validate({"where": scope, "group_by": {"by_person": True}, "top": 1, "limit": 0}),
                      all_dates=True, seconds=ADVICE_SECONDS)
     missing = [r for r in missing if r not in held.roles]
-    if not missing or not held.total or held.approximate:
-        return None
+    roles = ", ".join(missing)
+    if missing and not held.complete:
+        return None, policy.ROLE_NOT_CHECKED.format(roles=roles)
+    if not missing or not held.total:
+        return None, None
     among = policy.OF_THE_ASKED if scope else ""
-    return "\n".join([policy.NOBODY_IN_ROLE.format(roles=", ".join(missing), among=among, held=", ".join(held.roles) or "none"),
-                      policy.NOTHING_COUNTED])
+    return "\n".join([policy.NOBODY_IN_ROLE.format(roles=roles, among=among, held=", ".join(held.roles) or "none"),
+                      policy.NOTHING_COUNTED]), None
 
 
 async def open_line(query: RecordQuery, result: RecordQueryResult, ask: Callable[..., Any]) -> list[str]:
     """For a condition on the state category "open" alone: that is what a source calls open without saying whether work has
-    started, not everything unfinished. The unfinished records it leaves out are counted, so the answer can say so."""
+    started, not everything unfinished. The unfinished records it leaves out are counted, so the answer can say so, and it says
+    so too when they could not be."""
     conds = [c for c in query.where if isinstance(c, FieldCondition) and c.field == "state_category" and c.in_ == ["open"]]
-    if not conds or result.approximate:
+    if not conds or not result.complete:
         return []
     rest = query.model_copy(deep=True)
     for cond in rest.where:
@@ -682,13 +707,18 @@ async def open_line(query: RecordQuery, result: RecordQueryResult, ask: Callable
     rest = rest.model_copy(update={
         "group_by": RecordQuery.model_validate({"group_by": {"field": "state_category"}}).group_by,
         "describe": [], "text": None, "cursor": None, "limit": 0, "aggregate": type(rest.aggregate)()})
-    found = await ask(rest, seconds=ADVICE_SECONDS)
-    if not found.total:
+    try:
+        found = await ask(rest, seconds=ADVICE_SECONDS)
+    except EntityAccessError as exc:
+        log_failure(logger, "record_query.unfinished_not_counted", exc, level=logging.WARNING, include_error_text=False)
+        found = None
+    if found is not None and found.complete and not found.total:
         return []
-    counts = ", ".join(f"{policy.count_text(g.count, complete=not found.approximate)} {g.key}" for g in found.groups)
     if not result.total:
         result.not_exact.append(policy.ONLY_OPEN)
-    return [policy.OPEN_IS_NOT_UNFINISHED.format(counts=counts)]
+    counts = ", ".join(f"{policy.count_text(g.count, complete=found.complete)} {g.key}" for g in (found.groups if found else ()))
+    return [policy.OPEN_IS_NOT_UNFINISHED.format(
+        rest=policy.UNFINISHED_TOO.format(counts=counts) if counts else policy.UNFINISHED_NOT_READ)]
 
 
 def asks(
@@ -696,11 +726,12 @@ def asks(
     correlation_id: str, user_id: str, people_and_companies: bool, deadline: float, turn_window: Mapping[str, int] | None,
 ) -> Callable[..., Any]:
     """One more query of the engine (``run``) for the same asker, sources, dates and ``now``, within the question's own
-    deadline, or ``seconds`` of it. ``all_dates``: not held to the dates of the turn; ``every_value``: ``describe`` tells every
-    value. Raises ``EntityAccessError`` once the deadline is over: a query with no time left still reads the store."""
+    deadline, or ``seconds`` of it, or as one of ``share`` queries that have what is left of it between them. ``all_dates``: not
+    held to the dates of the turn; ``every_value``: ``describe`` tells every value. Raises ``EntityAccessError`` once the
+    deadline is over: a query with no time left still reads the store."""
     async def ask(
         query: RecordQuery, *, every_value: bool = False, all_dates: bool = False, attributes: AttributeBinding | None = None,
-        seconds: float | None = None,
+        seconds: float | None = None, share: int = 1,
     ) -> RecordQueryResult:
         left = deadline - clock.monotonic()
         if left <= 0:
@@ -709,11 +740,11 @@ def asks(
         return await run(
             state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id, user_id=user_id, anchor=anchor,
             people_and_companies=people_and_companies, pointers=False, every_described_value=every_value, attributes=attributes,
-            deadline_seconds=left if seconds is None else min(left, seconds))
+            deadline_seconds=left / share if seconds is None else min(left, seconds))
     return ask
 
 
 __all__ = [
-    "Account", "Container", "People", "asks", "container_lines", "open_line", "person_lines", "readable_containers",
-    "resolve_containers", "resolve_people", "resolve_sources", "unheld_values", "unknown_records", "unknown_words",
+    "Account", "Container", "People", "asks", "container_lines", "ids_by_themselves", "open_line", "person_lines", "readable_containers",
+    "resolve_containers", "resolve_people", "resolve_sources", "unheld_values", "unknown_ids", "unknown_records", "unknown_words",
 ]

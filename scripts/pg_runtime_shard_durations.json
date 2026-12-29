@@ -4540,6 +4540,7 @@
   "tests/integration/graph_db/postgres/test_record_query_pg.py::test_every_start_and_every_window_size_find_the_same_records[0]": 3.14,
   "tests/integration/graph_db/postgres/test_record_query_pg.py::test_every_start_and_every_window_size_find_the_same_records[1]": 3.25,
   "tests/integration/graph_db/postgres/test_record_query_pg.py::test_every_start_and_every_window_size_find_the_same_records[2]": 3.31,
+  "tests/integration/graph_db/postgres/test_record_query_pg.py::test_the_pages_of_a_container_and_the_levels_of_a_walk_end_with_the_time_and_say_so": 0.07,
   "tests/integration/graph_db/postgres/test_record_query_pg.py::test_the_pairs_of_a_graph_copied_from_another_store_are_read_and_kept": 0.15,
   "tests/integration/graph_db/postgres/test_record_query_pg.py::test_the_records_a_person_cannot_read_are_in_no_total_group_sum_or_row[False]": 1.13,
   "tests/integration/graph_db/postgres/test_record_query_pg.py::test_the_records_a_person_cannot_read_are_in_no_total_group_sum_or_row[True]": 1.52,
@@ -5300,6 +5301,5 @@
   "tests/integration/graph_db/postgres/test_zendesk_end_user_fields_pg.py::test_a_refreshed_ticket_holds_nothing_zendesk_hides_from_its_requester[member_agent]": 1.09,
   "tests/integration/graph_db/postgres/test_zendesk_end_user_fields_pg.py::test_a_refreshed_ticket_holds_nothing_zendesk_hides_from_its_requester[outside_agent_person_node]": 0.97,
   "tests/integration/graph_db/postgres/test_zendesk_end_user_fields_pg.py::test_the_requester_finds_their_ticket_at_the_app_root_and_never_the_folder_name": 1.48
- },
- "tests/integration/graph_db/postgres/test_record_query_pg.py::test_the_pages_of_a_container_and_the_levels_of_a_walk_end_with_the_time_and_say_so": 0.07
+ }
 }

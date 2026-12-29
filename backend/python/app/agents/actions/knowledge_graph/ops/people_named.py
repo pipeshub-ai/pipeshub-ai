@@ -21,6 +21,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.modules.retrieval.entity_permissions import readable_people
 from app.modules.retrieval.person_identity import Viewer
 from app.utils import clock
+from app.utils.concurrency import gather_or_cancel
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -123,7 +124,7 @@ async def _candidates(graph: Any, org_id: str, asked: str, until: float) -> list
         # An address, and a name of one or two letters, is only ever matched whole. A member's address is a match only while
         # the install shows addresses; one typed for a non-member stays one.
         async with asyncio.timeout(_left(until)):
-            members, outsiders = await asyncio.gather(
+            members, outsiders = await gather_or_cancel(
                 graph.find_users(org_id, asked, limit=_WHOLE_MATCHES, match_email=emails),
                 graph.find_people(org_id, asked, limit=_WHOLE_MATCHES))
         if max(len(members), len(outsiders)) >= _WHOLE_MATCHES:
@@ -258,8 +259,8 @@ async def _readable(
     parts = [[part for part in (people_op._members(g), *([n] for n in g if n not in people_op._members(g))) if part] for g in groups]
     nodes_of = [people_op._nodes(part) for group in parts for part in group]
     size, left = max(_PROBED_AT_LEAST, -(-len(nodes_of) // _SIDE_BY_SIDE)), _left(until)
-    probes = await asyncio.gather(*(readable_people(graph, context, nodes_of[i:i + size], edge_types=edge_types, deadline_seconds=left)
-                                    for i in range(0, len(nodes_of), size)))
+    probes = await gather_or_cancel(*(readable_people(graph, context, nodes_of[i:i + size], edge_types=edge_types, deadline_seconds=left)
+                                      for i in range(0, len(nodes_of), size)))
     if not all(decided for _, decided in probes):
         raise TimeoutError
     places = {k: place for somebody in asked_about for k, place in somebody.places.items()}

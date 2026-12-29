@@ -365,7 +365,8 @@ its words written together (annlee7@...), is told beside the count and never
 taken. Nodes sharing an email are one person: all accounts of a member, and of
 those outside the organisation each one a readable record names. What another
 record calls the same address is not told and finds nobody, and the id of such a
-node reads as an id that names nothing (`engine._unseen_outsiders`).
+node reads as an id that names nothing (`engine._unseen_outsiders`), also when
+the time was too short to find out (`engine.IdsUndecided`).
 
 Who is meant is the answer of the same world without the records the asker cannot
 read. The people a name could mean are asked about the closest first, a hundred
@@ -425,26 +426,35 @@ comes from the containers the asker reaches and from admitted records alone,
 so a word, a name or an id that only records they cannot open hold gives the
 same reply, word for word, as one found nowhere. A word is called unknown only
 when its look-up came to the end: one that stopped, also among records the asker
-cannot open, leaves the 0 not confirmed, and the number of a person "at least". An
-id is called unknown all the same, as the count itself has it: that its look-up
-stopped would tell that there is such an id. A word is looked for in the sources
-and types the question names, and the reply says so; an id is looked for in
-every source. Where those sources and types hold no record at all, as two
-sources no record can be from, the 0 is one and tells nothing of the words. A
-declared value no record has (priority LOWEST) is a real zero. Beside other words the count stands, and
-"None of the matches has status "Blockd"" names the one without a match: of the
-matches read, when the count stopped early, and only when each is known not to
-have it. The
-value of an attribute that no readable record holds is said in the total's own
-line, above the values there are.
+cannot open, leaves the 0 not confirmed, and the number of a person "at least".
+So does a role that was not looked for to the end.
+
+An id gets one reply whether its look-up came to the end, stopped or could not be
+made: "I found no record you can open that has it". Why none was found would tell
+that there is such an id. Each id is looked up by itself, before anything is said
+of a count that stopped, and the count leaves `ADVICE_SECONDS` of the question's
+time for it. Once every id is known to be on a record the asker can open, the
+stop is told as for any other question. The asker's own ("me") is no secret and
+is not looked up.
+
+A word is looked for in the sources and types the question names, and the reply
+says so; an id is looked for in every source. Where those sources and types hold
+no record at all, as two sources no record can be from, the 0 is one and tells
+nothing of the words. A declared value no record has (priority LOWEST) is a real
+zero. Beside other words the count stands, and "None of the matches has status
+"Blockd"" names the one without a match: of the matches read, when the count
+stopped early, and only when each is known not to have it. The value of an
+attribute that no readable record holds is said in the total's own line, above
+the values there are.
 
 A 0 is called exact only when it is one. It is "not a confirmed zero" when
 records could not be judged, when the words could not be checked or not to the
 end (a record whose value is not known yet may hold the word too), and when
-`state_category` was asked for `open` alone: that is only what a
-source calls open without saying whether work has started, so the unfinished
-rest is counted and named. A number above 0 is "not confirmed" when a word under
-a `not` could not be checked: one that no record has leaves nothing out.
+`state_category` was asked for `open` alone: that is only what a source calls
+open without saying whether work has started, so the unfinished rest is counted
+and named, or said not to be counted. A number above 0 is "not confirmed" when a
+word under a `not` could not be checked: one that no record has leaves nothing
+out.
 
 A question on due dates that are over counts finished work too, and most people
 call only unfinished work overdue. When the question names no state of the work,
@@ -518,9 +528,10 @@ there are.
 ## Result
 
 - `total`: exact count of admitted records matching, or a lower bound with
-  `approximate: true` when a limit stopped the count. Never silent, except
-  that a count which admitted no record reads as exact: a value, id or name
-  found only in records the user cannot read answers as one found nowhere.
+  `approximate: true` when a limit stopped the count. Never silent: `complete`
+  says whether the count came to its end. Only then is anything told as absent.
+  After a count that stopped, every number in the answer is "at least", and a
+  list of values holds those read so far.
   The scan cap counts admitted records (`SCAN_CAP`, 20,000), never
   candidates, so a total never shows how many unreadable candidates there
   were. Two stops: the cap of admitted records ("approximate"), and the
@@ -1122,30 +1133,31 @@ asker.
   `policy.MAX_GROUP_KEYS` distinct parents are held; past it the groups are
   labelled "top groups among the records counted".
 
-**Zero guards.** `linked_to` a record with no links the asker can open but
-with sub-items adds "it has N sub-items you can open: use inside"; `inside`
-a record with no sub-items but with links adds the reverse pointer. A zero
-over a person id that is not a member's adds "find the person again with
-search_entities": an id from an earlier turn stops matching when the person
-becomes a member or is merged. The line is the same whether the id names a
-person only records name or nothing at all, so it never tells the asker which
-ids exist; a member's id and `me` get no line, and neither does a person asked
-for by name, whose ids were read for this question. That a member has the address
-of an outsider the id names is not told: the id is no member's either way. N counts
-only admitted records of the apps the request reads (from the depth-1 walk,
-under its cap, else "at least N"), and no line is said when it is 0, so a
-hidden record never changes the answer. Archived records are in N only when
-the answer shows `content_state` (`describe`, the grouping or the aggregate).
-A condition on it brings none in: N is what the question the line gives answers
-with, asked without the query's other conditions. To leave them out the engine
-reads at most one window of rows, and past it the line says "at least". Past
-the deadline no other read is started, and a count not read yet is not
-said. Each read gets the time left when it starts. A failed read costs the
-pointers that need it (the one read of the records `linked_to` names is shared by
-all of theirs), never another one or the finished answer, and writes one
-`record_query.pointer_not_read` line in the log. A failed read of the main answer
-fails the query. A query run only as evidence (which attributes a readable record
-holds, whether the caller holds any role) reads no pointer (`pointers=False`).
+**Zero guards.** Said of a count that came to its end. `linked_to` a record with
+no links the asker can open but with sub-items adds "it has N sub-items you can
+open: use inside"; `inside` a record with no sub-items but with links adds the
+reverse pointer. A zero over a person id that is not a member's adds "find the
+person again with search_entities": an id from an earlier turn stops matching
+when the person becomes a member or is merged. The line is the same whether the
+id names a person only records name or nothing at all, so it never tells the
+asker which ids exist; a member's id and `me` get no line, and neither does a
+person asked for by name, whose ids were read for this question. That a member
+has the address of an outsider the id names is not told: the id is no member's
+either way. N counts only admitted records of the apps the request reads (from
+the depth-1 walk, under its cap, else "at least N"), and no line is said when it
+is 0, so a hidden record never changes the answer. Archived records are in N
+only when the answer shows `content_state` (`describe`, the grouping or the
+aggregate). A condition on it brings none in: N is what the question the line
+gives answers with, asked without the query's other conditions. To leave them
+out the engine reads at most one window of rows, and past it the line says "at
+least". Past the deadline no other read is started, and a count not read yet is
+not said. Each read gets the time left when it starts. A failed read costs the
+pointers that need it (the one read of the records `linked_to` names is shared
+by all of theirs), never another one or the finished answer, and writes one
+`record_query.pointer_not_read` line in the log. A failed read of the main
+answer fails the query. A query run only as evidence (which attributes a
+readable record holds, whether the caller holds any role) reads no pointer
+(`pointers=False`).
 
 **Depth.** A walk deeper than one level always carries one fixed sentence,
 "counts sub-items reachable through records you can open", whether or not

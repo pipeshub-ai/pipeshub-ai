@@ -360,13 +360,17 @@ def _dated(text: str, context: EntityAccessContext) -> str:
 
 
 def _no_match(state: "ChatState", asked: str, context: EntityAccessContext) -> str:
+    return f'No readable records are linked to a person matching "{_trunc(asked)}". {search_instead(state, context)}'
+
+
+def search_instead(state: "ChatState", context: EntityAccessContext) -> str:
+    """Where to look for a name no person was found for, and what the conversation is limited to."""
     text_tool = (
         "knowledgegraph__search_by_entities"
         if knowledge_graph_policy_in(state).search_by_entities
         else "knowledgegraph__search"
     )
     return " ".join(filter(None, (
-        f'No readable records are linked to a person matching "{_trunc(asked)}". '
         f"To find records whose text mentions the name, use {text_tool}.",
         limited_scope_note(context),
     )))
@@ -389,4 +393,4 @@ def _continue_call(
     return f"knowledgegraph__find_records_by_person({', '.join(args)})"
 
 
-__all__ = ["ROLE_EDGES", "SELF_NAMES", "execute_find_records_by_person", "match_people"]
+__all__ = ["ROLE_EDGES", "SELF_NAMES", "execute_find_records_by_person", "match_people", "search_instead"]

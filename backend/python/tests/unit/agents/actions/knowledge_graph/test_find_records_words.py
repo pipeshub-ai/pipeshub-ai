@@ -297,8 +297,8 @@ def is_no_count(text: str) -> bool:
     (field("source", "Asana"), 'I do not know a source "Asana". Yours: Jira, Linear.'),
     (field("container", "Webb"), 'I do not know a container "Webb" (a team, project, space, channel or folder) among those you can open'),
     (assignee("Zoe"), 'I do not know a person "Zoe" as assignee on the records you can open, so nothing was counted.'),
-    ({"person": {"role": "assignee", "ids": ["u-nobody"]}}, 'I do not know the id "u-nobody": no record you can open has it.'),
-    ({"organization": {"ids": ["o-nobody"]}}, 'I do not know the id "o-nobody": no record you can open has it.'),
+    ({"person": {"role": "assignee", "ids": ["u-nobody"]}}, 'I do not know the id "u-nobody": I found no record you can open that has it.'),
+    ({"organization": {"ids": ["o-nobody"]}}, 'I do not know the id "o-nobody": I found no record you can open that has it.'),
     ({"linked_to": {"ids": ["WEB-1"]}}, 'I do not know the record "WEB-1" among those you can open. This condition takes record ids: '),
     ({"inside": {"id": "WEB-1"}}, 'I do not know the record "WEB-1" among those you can open.'),
     (field("parent", "WEB-1"), 'I do not know the record "WEB-1" among those you can open.'),
@@ -527,7 +527,7 @@ async def test_a_list_of_known_ones_that_cannot_be_read_is_left_out_and_its_fail
 @pytest.mark.parametrize(("where", "said"), [
     (field("status", "Parked"), "Total: 0 matching records you can open (not a confirmed zero: whether any record holds the asked words could not be checked)"),
     ({"not": field("status", "Parked")}, "Total: 9 matching records you can open (not confirmed: whether any record holds the words under not could not be checked; "),
-    (field("state_category", "open"), "Total: 0 matching records you can open (exact)"),
+    (field("state_category", "open"), "Whether there is other unfinished work could not be looked up."),
 ])
 async def test_what_is_beside_the_count_starts_nothing_once_the_time_is_over(
     tracker: Tracker, monkeypatch: pytest.MonkeyPatch, where: dict[str, Any], said: str,
@@ -636,6 +636,9 @@ async def test_the_number_of_a_person_whose_count_stopped_before_any_record_is_n
     _stopping(monkeypatch, lambda query: any(getattr(c, "person", None) and c.person.ids == ["u-dana2"] for c in query.where))
     text = await tell(tracker, assignee("Dana"))
     assert "Dana (danafox7@mail.io) at least 0" in text and "Dana (dana.fox@x.io) 1" in text, text
+    # Nor is whoever only comes close left out as if they had none.
+    text = await tell(tracker, assignee("Dana Fox"))
+    assert 'Not in the total, other people with a name like "Dana Fox": Dana (danafox7@mail.io) at least 0.' in text, text
 
 
 async def test_a_word_is_not_called_unknown_while_a_record_that_may_hold_it_cannot_be_judged(tracker: Tracker) -> None:
@@ -814,6 +817,31 @@ async def test_many_of_one_name_are_asked_about_side_by_side_but_few_at_once(tra
     assert sum(tracker.asked_about) == 952 and max(most) == 4 and tracker.asked_about[:4] == [25] * 4
 
 
+@pytest.mark.parametrize(("asked", "beside"), [("Dana", 3), ("zoe@x.io", 1)], ids=["by name", "by address"])
+async def test_no_look_up_runs_on_when_another_beside_it_failed(tracker: Tracker, monkeypatch: pytest.MonkeyPatch, asked: str, beside: int) -> None:
+    """The question has its answer, that it failed. The others went on reading the store until their time was over."""
+    _many(monkeypatch, 120, "Dana", "m{}@x.io")
+    started, ended = [], []
+
+    async def first_fails(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        started.append(len(started))
+        if len(started) == 1:
+            await asyncio.sleep(0)      # the others start
+            raise EntityAccessError("bolt://graph.internal:7687 down")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.append(True)
+
+    monkeypatch.setattr(people_named, "readable_people", first_fails)
+    monkeypatch.setattr(tracker, "find_users", first_fails)
+    monkeypatch.setattr(tracker, "find_people", first_fails)
+    running = asyncio.all_tasks()
+    state = {**_state(), "graph_provider": tracker, "org_id": "org"}
+    assert await op.execute_find_records(state, where=[assignee(asked)]) == (False, op.LOOKUP_FAILED_MSG)
+    assert len(ended) == beside == len(started) - 1 and asyncio.all_tasks() == running
+
+
 def _crowd(tag: str, names: list[str], *, outside: bool = False) -> dict[str, tuple[str, str]]:
     return {f"{'p' if outside else 'u'}-{tag}{i:04}": (name, f"{tag}{i:04}@x.io") for i, name in enumerate(names)}
 
@@ -906,7 +934,7 @@ async def test_a_search_for_a_person_that_ran_out_of_time_never_says_there_is_no
         assert await tell(tracker, where) != text
 
     async def stuck(*_: Any, **__: Any) -> list[dict[str, Any]]:  # noqa: ANN401
-        await asyncio.sleep(60)
+        await asyncio.Event().wait()
         return []
 
     monkeypatch.setattr(people_named, "NAMES_SECONDS", 0.05)
@@ -1061,6 +1089,8 @@ async def test_what_comes_before_the_count_is_held_to_the_time_of_the_question(t
     assert (await tell(tracker, assignee("Ann Lee"))).startswith('It could not be decided in time whom "Ann Lee" means')
     state = {**_state(), "graph_provider": tracker, "org_id": "org"}
     assert await op.execute_find_records(state, where=[{"linked_to": {"ids": ["t1"]}}]) == (False, op.LOOKUP_FAILED_MSG) and not given      # it is not even started
+    monkeypatch.setattr(tracker, "get_nodes_by_field_in", lambda *_, **__: readable(timeout_seconds="containers"))
+    assert await op.execute_find_records(state, where=[field("container", "Web platform")]) == (False, op.LOOKUP_FAILED_MSG) and not given
     text = (await op.execute_find_records({**state, "user_email": "sam.taylor@x.io"}, where=[assignee("me")]))[1]
     assert 'Person "me" is you.' in text
 
@@ -1069,7 +1099,7 @@ async def test_what_is_stuck_before_the_count_ends_with_the_time_of_the_question
     tracker: Tracker, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def stuck(*_: Any, **__: Any) -> frozenset[str]:  # noqa: ANN401
-        await asyncio.sleep(60)
+        await asyncio.Event().wait()
         return frozenset()
 
     state = {**_state(), "graph_provider": tracker, "org_id": "org", "user_email": "sam.taylor@x.io"}
@@ -1088,9 +1118,27 @@ async def test_what_is_stuck_before_the_count_ends_with_the_time_of_the_question
         failure_line(caplog.records, "record_query.caller_not_named", classify_error(error), logging.WARNING, "graph.internal")
 
 
+async def test_no_read_of_containers_is_started_once_the_time_is_over(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """There are several, and the time ends while the first runs."""
+    read, started, late = tracker.get_nodes_by_field_in, [], [0.0]
+    real = clock.monotonic
+
+    async def slow(*args: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        started.append(args)
+        late[0] = 3_600.0
+        return await read(*args, **kw)
+
+    monkeypatch.setattr(record_words, "_CONTAINERS_PER_READ", 1)
+    monkeypatch.setattr(record_words.clock, "monotonic", lambda: real() + late[0])
+    monkeypatch.setattr(tracker, "get_nodes_by_field_in", slow)
+    state = {**_state(), "graph_provider": tracker, "org_id": "org"}
+    assert await op.execute_find_records(state, where=[field("container", "Web platform")]) == (False, op.LOOKUP_FAILED_MSG)
+    assert len(started) == 1
+
+
 async def test_the_look_up_of_containers_is_held_to_the_time_of_the_question(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
     async def stuck(*_: Any, **__: Any) -> list[dict[str, Any]]:  # noqa: ANN401
-        await asyncio.sleep(60)
+        await asyncio.Event().wait()
         return []
 
     monkeypatch.setattr(tracker, "get_nodes_by_field_in", stuck)
@@ -1206,7 +1254,9 @@ async def test_a_role_is_not_said_to_be_nobodys_when_not_every_record_was_read(t
     monkeypatch.setattr(op, "run_record_query", stopped)
     text = await tell(tracker, {"person": {"role": "reporter", "name": "Zoe"}})
     assert text.startswith('I do not know a person "Zoe" as reporter on the records you can open') and "names anybody" not in text
-    assert is_an_exact_zero(await tell(tracker, {"person": {"role": "reporter", "ids": ["u-ann"]}}))
+    # That nobody has the role was not found out, so the 0 may say nothing about her.
+    assert (await tell(tracker, {"person": {"role": "reporter", "ids": ["u-ann"]}})).startswith(
+        "Total: 0 matching records you can open (not a confirmed zero: whether any record names anybody as reporter was not checked to the end)")
 
 
 @pytest.fixture
