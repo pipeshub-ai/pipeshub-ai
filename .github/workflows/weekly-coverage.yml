@@ -74,8 +74,8 @@ jobs:
       - name: Download coverage artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          # The reports alone: the test jobs also keep a few hundred MB of raw coverage data.
-          pattern: '*-coverage-report*'
+          # Not the few hundred MB of raw coverage data. A pattern for the reports would leave one without its folder when it is the only one.
+          pattern: '!*-cov-data-*'
           path: coverage-reports/
 
       - name: Send Slack report

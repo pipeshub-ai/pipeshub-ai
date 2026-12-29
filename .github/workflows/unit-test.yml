@@ -237,8 +237,7 @@ jobs:
       # Mocha runs the tests through ts-node without type-checking them; the
       # count of type errors in the test tree may only go down.
       - name: Type-check the test tree against its baseline
-        # In the shorter half.
-        if: matrix.suite == 'unit'
+        if: matrix.suite == 'stores'
         working-directory: backend/nodejs/apps
         run: npm run typecheck:tests
 
@@ -250,7 +249,7 @@ jobs:
           MONGO_IT_URI: mongodb://localhost:27017/coverage_gate?replicaSet=rs0&directConnection=true
           REDIS_IT_URL: redis://127.0.0.1:6379
           # Node's own limit here is 4 GB a process. One of the four test workers sometimes needs more, and then the run failed.
-          NODE_OPTIONS: --max-old-space-size=6144
+          NODE_OPTIONS: --max-old-space-size=5120
         run: npm test
 
       - name: Run the store itests
