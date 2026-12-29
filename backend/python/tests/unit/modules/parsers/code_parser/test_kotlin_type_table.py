@@ -130,6 +130,13 @@ def test_a_catch_block_s_own_binding_stays_in_it() -> None:
     assert _receiver_types(source) == [(4, "Other"), (6, "Box")]
 
 
+def test_a_nested_catch_block_inherits_the_outer_catch_s_binding() -> None:
+    """The inner catch sees the outer catch's `b: Other`, never the function's `b: Box` it hides (review)."""
+    source = (b"fun f(b: Box) {\n  try { } catch (e: Exception) {\n    val b: Other = Other()\n"
+              b"    try { } catch (x: Exception) {\n      b.parseM()\n    }\n  }\n}\n")
+    assert _receiver_types(source) == [(5, "Other")]
+
+
 def test_an_import_keeps_the_imported_type_s_path() -> None:
     table = _table(b"package com.acme\n\nimport com.acme.Other as Config\nimport org.lib.Box\n\nclass A\n")
     assert table[f"{kotlin.IMPORTED}Config"] == "com.acme.Other"

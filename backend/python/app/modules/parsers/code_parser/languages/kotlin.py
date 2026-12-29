@@ -177,16 +177,17 @@ def type_table(root: Node, src: bytes, table: dict[str, str], _cfg: LanguageConf
     """Names typed in *root* (the file, or one function: the engine reads a function's own table first). A name bound
     twice to different types, or once untyped, is dropped (Go's rule): a lambda parameter `b` never takes a
     property `b`'s type. A `catch` block is a scope of its own (FUNCTION_SCOPES): its caught name hides a typed
-    one there only ("" types nothing), as do names it binds itself, and its function's other names keep their types
-    in it. A function's table leaves out its nested functions and `catch` blocks, which have their own."""
+    one there only ("" types nothing), as do names it binds itself, and its enclosing scope's (the nearest `catch`
+    block or function) other names keep their types in it. A function's table leaves out its nested functions and
+    `catch` blocks, which have their own."""
     seen: dict[str, set[str | None]] = {}
     if root.type == "catch_block":
-        function = root.parent
-        while function is not None and function.type != "function_declaration":
-            function = function.parent
-        if function is not None:
-            type_table(function, src, table, _cfg)
-        for node in _scope_walk(root):   # the caught name, then the block's own: they hide the function's
+        outer = root.parent
+        while outer is not None and outer.type not in ("function_declaration", "catch_block"):
+            outer = outer.parent
+        if outer is not None:
+            type_table(outer, src, table, _cfg)
+        for node in _scope_walk(root):   # the caught name, then the block's own: they hide the enclosing scope's
             name, typ = _binding(node, src)
             if name is not None:
                 seen.setdefault(src[name.start_byte:name.end_byte].decode("utf-8", "replace"), set()).add(typ)
