@@ -108,6 +108,8 @@ RAW_CALL_ALLOWANCES = {
     ("modules/transformers/entity_vectorstore.py", "_query_vectors"): "query-time sparse vectors (local BM25) for a search",
     ("modules/transformers/vectorstore.py", "_build_embedding_model"):
         "the local embedding server's size probe: not paid, its client retries; a remote model goes through probe_dimension",
+    ("modules/transformers/vectorstore.py", "ask_embedding_model"):
+        "the local embedding server: not paid, its client retries; a remote model goes through EmbeddingGateway.call (asserted below)",
     ("modules/transformers/entity_vectorstore.py", "_embedding_dimension"):
         "the local embedding server's size probe: not paid, its client retries; a remote model goes through probe_dimension",
     ("modules/transformers/entity_vectorstore.py", "_embed"):
@@ -202,6 +204,8 @@ def test_the_allowed_embedding_paths_still_use_the_gateway() -> None:
     assert "batch.gateway" in recovery and ".hand_back_throttle(" in recovery, "recovery must go through the gateway"
     probe = ast.get_source_segment(vectorstore, _function(vectorstore, "_build_embedding_model")) or ""
     assert "probe_dimension" in probe, "the dimension probe must go through the gateway"
+    ask = ast.get_source_segment(vectorstore, _function(vectorstore, "ask_embedding_model")) or ""
+    assert "get_embedding_gateway().call(" in ask, "a paid model must be asked through the gateway"
     for provider in ("cohere", "bedrock", "gemini", "voyage"):
         text = (APP / "services" / "embeddings" / "multimodal" / f"{provider}_provider.py").read_text()
         assert "get_embedding_gateway().call(" in text, f"{provider}: a paid image request must go through the gateway"
