@@ -9,7 +9,8 @@ import { runWithSlackRequestContext } from '../../../src/integrations/slack-bot/
 import { installSlackBotEdition, resetSlackBotEditionForTests } from '../../../src/integrations/slack-bot/src/edition'
 import { RedisConnectionProviderFactory } from '../../../src/libs/services/redis/connectionProviderFactory'
 import { ConfigService } from '../../../src/modules/tokens_manager/services/cm.service'
-import { SLACK_STREAM_MESSAGE_CHAR_LIMIT } from '../../../src/integrations/slack-bot/src/helpers'
+import { REMOVED_MESSAGE, SLACK_STREAM_MESSAGE_CHAR_LIMIT } from '../../../src/integrations/slack-bot/src/helpers'
+import * as finishedAnswers from '../../../src/integrations/slack-bot/src/utils/finished-answer'
 import { typedQuestion } from '../../../src/libs/utils/thread-text'
 
 /** What the bot asks PipesHub for a message, through the handlers it registers with Slack. */
@@ -107,8 +108,8 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
     const finished = frame('RUN_FINISHED', { result: { conversation: { _id: 'c1', messages: [saved] } } })
     const failed = frame('RUN_ERROR', { message: 'It failed.' })
 
-    /** The thread as Slack holds it, by message; the first `refusals` deletes are refused. */
-    const thread = (refusals: number) => {
+    /** The thread as Slack holds it, by message; the first `refusals` deletes are refused, and with `isFixed` every change. */
+    const thread = (refusals: number, isFixed = false) => {
       const shown = new Map<string, string>()
       let n = 0
       let deletes = 0
@@ -125,7 +126,7 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
       }
       const backend = new PassThrough()
       post.callsFake(async (url: string) => (url.endsWith(IDENTITY) ? { data: { linked: true, email: 'linked@example.com', fullName: null } } : { data: backend }))
-      const client = { users: { info: async () => ({ user: { id: 'U0PERSON', team_id: 'T0HOME', profile: {} } }) }, chat: { postMessage: put, update: put }, apiCall }
+      const client = { users: { info: async () => ({ user: { id: 'U0PERSON', team_id: 'T0HOME', profile: {} } }) }, chat: { postMessage: put, update: isFixed ? async () => { throw new Error('not changed') } : put }, apiCall }
       const message = { type: 'message', user: 'U0PERSON', channel: 'D1', ts: '2.0', text: 'And now?' }
       const done = runWithSlackRequestContext({ ...BOT, botToken: `xoxb-${++token}` } as never, () =>
         handlers.message!({ message, client, context: { teamId: 'T0HOME', botUserId: 'U0BOT' } }),
@@ -138,6 +139,8 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
       return { backend, all, until, done, deletes: () => deletes }
     }
     const count = (text: string, part: string) => text.split(part).length - 1
+    const line = `First words. ${'x'.repeat(80)}\n`
+    const long = line.repeat(Math.ceil((SLACK_STREAM_MESSAGE_CHAR_LIMIT * 1.5) / line.length))
 
     for (const [how, frames, says] of [
       ['another text follows', [words('Another try. '), finished], 'The saved answer.'],
@@ -157,8 +160,6 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
     for (const [refused, which] of [[1, 'one'], [2, 'every one']] as const)
       it(`is gone when the run ends, for an answer over several messages with ${which} refused`, async () => {
         const { backend, all, until, done, deletes } = thread(refused)
-        const line = `First words. ${'x'.repeat(80)}\n`
-        const long = line.repeat(Math.ceil((SLACK_STREAM_MESSAGE_CHAR_LIMIT * 1.5) / line.length))
         backend.write(words(long))
         await until(() => count(all(), 'First words.') === count(long, 'First words.'))
         backend.write(again)
@@ -168,5 +169,42 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
         expect(all()).to.not.include('First words.')
         expect(count(all(), 'The saved answer.'), all()).to.equal(1)
       })
+
+    for (const [how, first, frames, says, removed] of [
+      ['another text follows', 'First words. ', [words('Another try. '), finished], 'The saved answer.', 1],
+      ['the run fails', 'First words. ', [failed], 'It failed.', 1],
+      ['the answer replaces the first of two messages', long, [finished], 'The saved answer.', 1],
+      ['the answer replaces the only one', 'First words. ', [finished], 'The saved answer.', 0],
+    ] as const)
+      it(`says only that it was removed where Slack never deletes it: ${how}`, async () => {
+        const { backend, all, until, done } = thread(Infinity)
+        backend.write(words(first))
+        await until(() => count(all(), 'First words.') === count(first, 'First words.'))
+        backend.end([again, ...frames].join(''))
+        await done
+        expect(all()).to.not.include('First words.')
+        expect([count(all(), says), count(all(), REMOVED_MESSAGE)], all()).to.deep.equal([1, removed])
+      })
+
+    it('is only logged where Slack neither deletes nor changes it, and the answer still comes', async () => {
+      const { backend, all, until, done } = thread(Infinity, true)
+      backend.write(words('First words. '))
+      await until(() => all().includes('First words.'))
+      backend.end([again, finished].join(''))
+      await done
+      expect(count(all(), 'The saved answer.'), all()).to.equal(1)
+      expect(errors.args.map(([what]) => what)).to.include('Error emptying Slack stream message:')
+    })
+
+    it('takes no error message with it when the answer cannot be put together', async () => {
+      sinon.stub(finishedAnswers, 'finishedAnswer').rejects(new Error('It cannot be put together.'))
+      const { backend, all, until, done } = thread(1)
+      backend.write(words('First words. '))
+      await until(() => all().includes('First words.'))
+      backend.end([again, finished].join(''))
+      await done
+      expect(all()).to.not.include('First words.')
+      expect(count(all(), 'It cannot be put together.'), all()).to.equal(1)
+    })
   })
 })

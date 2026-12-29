@@ -70,6 +70,7 @@ import {
   type AttachmentRef,
   type SlackAttachmentUploadResult,
   type SlackFile,
+  REMOVED_MESSAGE,
   FAILED_RESPONSE_GENERATION_MESSAGE,
   STREAM_UPDATE_THROTTLE_MS,
   STREAM_UPDATE_MAX_CHARS,
@@ -363,7 +364,7 @@ async function processSlackMessage(
   let streamStopped = false;
   let streamCharCount = 0;
   let rolledOverStreamTs: string[] = [];
-  // Messages Slack refused to delete: each is asked for once more as the run ends.
+  // Messages Slack refused to delete: each is asked for once more as the run ends, and emptied if refused again.
   const undeletedStreamTs = new Set<string>();
   let queuedStreamAppend: Promise<void> = Promise.resolve();
   let waitingMessageTs: string | null = null;
@@ -1323,9 +1324,12 @@ async function processSlackMessage(
       }
     }
 
-    // The finished answer replaces a message that could not be deleted.
-    streamTs ??= [...undeletedStreamTs][0] ?? null;
-    if (!streamTs && !tableStreamingDisabled && botResponse.content) {
+    if (
+      !streamTs &&
+      undeletedStreamTs.size === 0 &&
+      !tableStreamingDisabled &&
+      botResponse.content
+    ) {
       await pushTextToSlackStream(botResponse.content);
     }
 
@@ -1337,6 +1341,8 @@ async function processSlackMessage(
 
     if (firstFinalChunk) {
       let firstChunkSent = false;
+      // The finished answer replaces a message that could not be deleted.
+      streamTs ??= [...undeletedStreamTs][0] ?? null;
 
       if (streamTs) {
         await stopSlackStream();
@@ -1470,8 +1476,19 @@ async function processSlackMessage(
         });
       } catch (deleteError) {
         const code = (deleteError as { data?: { error?: string } }).data?.error;
-        if (code !== "message_not_found") {
-          console.error("Error deleting Slack stream message:", deleteError);
+        if (code === "message_not_found") {
+          continue;
+        }
+        console.error("Error deleting Slack stream message:", deleteError);
+        try {
+          await typedClient.chat.update({
+            channel: typedMessage.channel!,
+            ts,
+            text: REMOVED_MESSAGE,
+            ...NO_UNFURL_OPTIONS,
+          });
+        } catch (updateError) {
+          console.error("Error emptying Slack stream message:", updateError);
         }
       }
     }
