@@ -14,7 +14,7 @@ the next run, never an error. It never touches ``content.git``'s packs for a liv
 live connector's ``history.git`` (the commit-date backfill removes it once it is no longer needed).
 
 ``run_once`` is part of a connector's own syncs. ``remove_gone`` is for the connectors service itself: on a host whose last
-connector with a cache was deleted, no sync runs again.
+connector with a cache was deleted, no sync runs again. ``remove_deleted`` is the delete's own clean-up, for one connector.
 """
 
 from __future__ import annotations
@@ -33,7 +33,11 @@ from typing import TYPE_CHECKING, Final, Protocol
 from urllib.parse import unquote
 
 from app.connectors.core.base.content_cache import layout
-from app.connectors.core.base.content_cache.access import STAMP_FILE, CacheAccess
+from app.connectors.core.base.content_cache.access import (
+    STAMP_FILE,
+    CacheAccess,
+    every_lock,
+)
 from app.connectors.core.base.content_cache.lifecycle import APP_STATUS_DELETING
 from app.connectors.core.base.content_cache.owner import (
     HeartbeatWatcher,
@@ -201,10 +205,22 @@ class Sweeper:
 
     def _remove_connector(self, directory: Path, report: SweepReport) -> None:
         # Every working dir of the connector, one level of repos down: a live owner means its watchdog is about to stop it.
-        if any(self._in_use(d, report) for d in _working_dirs(directory)):
-            report.retry_later += 1
-            return
-        self._rmtree(directory, report)
+        with every_lock(directory) as free:
+            if not free or any(self._in_use(d, report) for d in _working_dirs(directory)):
+                report.retry_later += 1
+                return
+            self._rmtree(directory, report)
+
+    def remove_deleted(self, org_id: str, connector_id: str) -> bool:
+        """The dir of one connector whose rows its delete has just removed. True when nothing of it is left. One that is in use,
+        or that is not this cache's own folder, stays for ``remove_gone``."""
+        directory = layout.connector_dir(self.cache, org_id, connector_id)
+        if not directory.exists():
+            return True
+        if directory.resolve() != self.cache.resolve() / org_id / connector_id or not _is_cache(directory):
+            return False
+        self._remove_connector(directory, SweepReport())
+        return not directory.exists()
 
     def _in_use(self, directory: Path, report: SweepReport) -> bool:
         """True when a live owner uses ``directory``; kills the groups of dead local owners on the way."""

@@ -168,6 +168,25 @@ def _check_lock(directory: Path) -> Iterator[bool]:
         os.close(fd)
 
 
+@contextlib.contextmanager
+def every_lock(directory: Path) -> Iterator[bool]:
+    """Every lock file of a connector's directory, for the removal of all of it. Yields False when somebody holds one (or one cannot
+    be asked): never waits, never creates one."""
+    held: list[int] = []
+    try:
+        free = True
+        try:
+            for path in directory.glob(".*.lock"):
+                held.append(os.open(path, os.O_RDWR | os.O_NOFOLLOW))
+                fcntl.flock(held[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            free = False
+        yield free
+    finally:
+        for fd in held:
+            os.close(fd)  # gives the lock back
+
+
 def _write_claim(path: Path) -> None:
     """The owner file, atomically, without an fsync: a claim only has to be seen by processes of this host while this one lives."""
     path.parent.mkdir(parents=True, exist_ok=True)

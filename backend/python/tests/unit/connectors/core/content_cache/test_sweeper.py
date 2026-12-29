@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import fcntl
 import os
 import shutil
 import signal
@@ -186,6 +187,64 @@ async def test_the_marks_the_cache_writes_do_not_keep_a_gone_connectors_director
     marks = [".access", ".access.lock", f".claim-{repo.name}.lock", ".idle-age", ".trash.1234"]
     assert sorted(e.name for e in directory.iterdir()) == [*marks, repo.name]
     assert (await Sweeper(tmp_path).remove_gone(NOW, _status({}))).removed == ["o1/c1"] and not directory.exists()
+
+
+def _left_by_a_sync(cache: Path) -> Path:
+    """What a GitLab sync leaves of a connector: the state, its lock, a claim lock, a mark that git was refused, and the delete's mark."""
+    directory = layout.connector_dir(cache, "o1", "c1")
+    assert CacheAccess(cache).check("o1", "c1", "a" * 32)
+    with repo_lock(layout.repo_dir(cache, KEY)):
+        pass
+    (directory / ".refused.r1").touch()
+    assert (directory / ".access").stat().st_size == 40 and Tombstones(cache).write("o1", "c1")
+    return directory
+
+
+async def test_a_deletes_own_cleanup_leaves_no_file_of_the_connector_and_touches_no_other(tmp_path: Path) -> None:
+    directory, tomb = _left_by_a_sync(tmp_path), Tombstones(tmp_path)
+    others = [layout.connector_dir(tmp_path, "o1", "c2"), layout.connector_dir(tmp_path, "o2", "c1")]
+    for other in others:
+        (other / "r1" / "content.git").mkdir(parents=True)
+    assert tomb.write("o1", "c2")
+
+    await tomb.remove_deleted("o1", "c1")
+    await tomb.remove_deleted("o1", "c1")  # again after a crash: nothing raised
+    assert not directory.exists() and tomb.listed() == [("o1", "c2")] and all((o / "r1" / "content.git").is_dir() for o in others)
+
+
+@pytest.mark.parametrize("held", [".access.lock", ".claim-r1.lock", "owner"])
+async def test_files_somebody_holds_stay_with_the_mark_until_they_are_free(tmp_path: Path, held: str) -> None:
+    directory, tomb = _left_by_a_sync(tmp_path), Tombstones(tmp_path)
+    before = sorted(e.name for e in directory.iterdir())
+    with contextlib.ExitStack() as holding:
+        if held == "owner":
+            holding.callback(CacheAccess(tmp_path).claim(KEY).release)
+            before = sorted({*before, "r1"})
+        else:
+            fd = os.open(directory / held, os.O_RDWR)
+            holding.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        await tomb.remove_deleted("o1", "c1")
+        report = await Sweeper(tmp_path).remove_gone(NOW, _status({}))  # the janitor's pass asks the same
+        assert sorted(e.name for e in directory.iterdir()) == before and tomb.exists("o1", "c1") and report.retry_later == 1
+    await tomb.remove_deleted("o1", "c1")
+    assert not directory.exists() and not tomb.exists("o1", "c1")
+
+
+async def test_a_deletes_cleanup_leaves_the_cache_root_and_foreign_folders_alone(tmp_path: Path) -> None:
+    cache, outside = tmp_path / "cache", tmp_path / "outside"
+    tomb = Tombstones(cache)
+    (outside / "c1").mkdir(parents=True)
+    (outside / "c1" / ".access").write_text("theirs")
+    cache.mkdir()
+    (cache / "o1").symlink_to(outside)
+    (cache / "o2" / "c1").mkdir(parents=True)
+    (cache / "o2" / "c1" / "notes.txt").write_text("not a cache's")
+    await tomb.remove_deleted("o1", "c1")
+    await tomb.remove_deleted("o2", "c1")
+    with pytest.raises(ValueError, match="unsafe"):
+        await tomb.remove_deleted("..", "outside")
+    assert (outside / "c1" / ".access").exists() and (cache / "o2" / "c1" / "notes.txt").exists()
 
 
 async def test_one_directory_that_cannot_be_removed_does_not_keep_the_others(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

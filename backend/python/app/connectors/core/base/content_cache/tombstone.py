@@ -101,3 +101,10 @@ class Tombstones:
 
     async def clear_delete_marks(self, org_id: str, connector_id: str) -> None:
         await asyncio.to_thread(self.remove, org_id, connector_id)
+
+    async def remove_deleted(self, org_id: str, connector_id: str) -> None:
+        # Deferred: the sweeper imports this module.
+        from app.connectors.core.base.content_cache.sweeper import Sweeper
+
+        if await asyncio.to_thread(Sweeper(self.cache).remove_deleted, org_id, connector_id):
+            await self.clear_delete_marks(org_id, connector_id)  # last: until the files are gone it tells a fetch to stop
