@@ -228,7 +228,6 @@ jobs:
       # The admin-route suite reads integration-tests/helper/node_routes.json to find
       # admin-gated routes and to tell whether a route is served; it must list what
       # the routers serve.
-      # In the shorter half, like the type check.
       - name: Check the route inventory is current
         if: matrix.suite == 'stores'
         working-directory: backend/nodejs/apps
@@ -237,7 +236,8 @@ jobs:
       # Mocha runs the tests through ts-node without type-checking them; the
       # count of type errors in the test tree may only go down.
       - name: Type-check the test tree against its baseline
-        if: matrix.suite == 'stores'
+        # In the half that ends first.
+        if: matrix.suite == 'unit'
         working-directory: backend/nodejs/apps
         run: npm run typecheck:tests
 
