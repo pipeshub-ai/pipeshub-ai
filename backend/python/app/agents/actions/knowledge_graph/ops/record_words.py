@@ -48,6 +48,7 @@ from app.modules.retrieval.record_query.model import (
 )
 from app.modules.retrieval.record_query.role_carriers import known_role_carriers
 from app.utils import clock
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -89,9 +90,9 @@ def _kind(context: EntityAccessContext, app: str) -> str:
     return context.app_types.get(app) or context.app_names.get(app) or ""
 
 
-def resolve_sources(context: EntityAccessContext, query: RecordQuery, apps: list[str]) -> tuple[list[str], list[str]]:
-    """``apps`` (empty: all in scope) narrowed to the connectors a top-level source condition names as the asker's list of
-    sources does ("Jira EU"), and the lines that say so. A record carries only the kind of its connector (JIRA), so asked by
+def resolve_sources(context: EntityAccessContext, query: RecordQuery) -> list[str]:
+    """Each top-level source condition that names a connector as the asker's list of sources does ("Jira EU") is held to the
+    connectors it means; returns the lines that say so. A record carries only the kind of its connector (JIRA), so asked by
     its own name a connector would hold nothing. A word that is a kind keeps meaning every connector of it."""
     lines = []
     for cond in _scope_conditions(query):
@@ -103,11 +104,11 @@ def resolve_sources(context: EntityAccessContext, query: RecordQuery, apps: list
         by_kind = {_source_key(v) for v in cond.in_ or ()}
         wanted = {a for found in named.values() for a in found}
         wanted |= {a for a in context.app_ids if _source_key(_kind(context, a)) in by_kind}
-        apps = sorted(wanted & set(apps or context.app_ids))
+        cond.mean_connectors(wanted)
         cond.in_ = list(dict.fromkeys([*(v for v in cond.in_ or () if not named.get(v)),
                                        *(_kind(context, a) for v in named for a in named[v])]))
         lines += [policy.SOURCE_NAMED.format(name=_trunc(v)) for v, found in named.items() if found]
-    return apps, lines
+    return lines
 
 
 # ---- containers -----------------------------------------------------------------------------------------------------------
@@ -189,7 +190,9 @@ async def resolve_containers(
     known = await readable_containers(state, context)
     sources = {canonical_keyword(v, Case.UPPER) for c in query.where
                if isinstance(c, FieldCondition) and c.field == "source" for v in c.in_ or ()}
-    of_source = [c for c in known.values() if not sources or canonical_keyword(c.source, Case.UPPER) in sources]
+    named = [c.connectors for c in _scope_conditions(query) if c.connectors is not None]
+    of_source = [c for c in known.values() if (not sources or canonical_keyword(c.source, Case.UPPER) in sources)
+                 and all(c.app_id in connectors for connectors in named)]
     for cond in conditions:
         ids: list[str] = []
         for asked in cond.in_ or ():
@@ -332,7 +335,7 @@ async def _unknown_person(
 ) -> str:
     role = roles[0] if len(set(roles)) == 1 else None
     holders = RecordQuery.model_validate({
-        "where": [c.model_dump(by_alias=True, exclude_none=True) for c in _scope_conditions(query)],
+        "where": _same_scope(query),
         "group_by": {"person_role": role} if role else {"by_person": True}, "top": MAX_KNOWN, "limit": 0,
     })
     try:
@@ -340,8 +343,8 @@ async def _unknown_person(
         if not found.groups and role and (reply := await _role_not_kept(state, context, query, found.connector_ids)):
             return reply
         listed = _known(found, found.groups, query, "{} {}", more=found.other_groups)
-    except EntityAccessError:  # the list is advice: the reply stands without it
-        logger.warning("find_records: the people known here could not be read", exc_info=True)
+    except EntityAccessError as exc:  # the list is advice: the reply stands without it
+        log_failure(logger, "record_query.known_people_not_read", exc, level=logging.WARNING, include_error_text=False)
         listed = ""
     lines = [policy.UNKNOWN_PERSON.format(asked=_trunc(asked), role=f" as {role}" if role else "")]
     if near:
@@ -352,9 +355,14 @@ async def _unknown_person(
     return "\n".join(lines)
 
 
-def _scope_conditions(query: RecordQuery) -> list[Condition]:
+def _scope_conditions(query: RecordQuery) -> list[FieldCondition]:
     """The top-level conditions that say where to look, not what for."""
     return [c for c in query.where if isinstance(c, FieldCondition) and c.field in ("source", "record_type") and c.in_]
+
+
+def _same_scope(query: RecordQuery) -> list[Condition]:
+    """The scope conditions for another query: copies, which keep the connectors they mean."""
+    return [c.model_copy(deep=True) for c in _scope_conditions(query)]
 
 
 def _known(found: RecordQueryResult, groups: Iterable[Group], query: RecordQuery, form: str, *, more: int = 0) -> str:
@@ -465,34 +473,41 @@ async def unknown_words(
         if missing and checked:
             unknown[name] = missing
         elif missing:
-            # Not every record was read, so the word may be on one of the others.
-            result.not_exact.append(policy.WORD_NOT_CHECKED.format(field=name, words=_quoted(missing)))
-    if unknown:
-        return await _unknown_values(query, unknown, ask)
+            # Not every record was read, or one could not be judged, so the word may be on one of those.
+            said = policy.EXCLUDED_WORD_NOT_CHECKED if result.total else policy.WORD_NOT_CHECKED
+            result.not_exact.append(said.format(field=name, words=_quoted(missing)))
+    if unknown and (reply := await _unknown_values(query, unknown, ask)):
+        return reply
     return None if result.total else await _role_not_kept(state, context, query, result.connector_ids)
 
 
 async def _without_record(query: RecordQuery, name: str, words: list[_Word], ask: Callable[..., Any]) -> tuple[list[str], bool]:
-    """Those of ``words`` that no record the asker can open has in the field ``name``, and whether every record was looked at.
-    The stores narrow the read to the words where they can, so this holds for more records than the list of all values."""
+    """Those of ``words`` that no record the asker can open has in the field ``name``, and whether every record was looked at
+    and holds the field: one whose value is not known yet may hold the word. The stores narrow the read to the words where
+    they can, so this holds for more records than the list of all values."""
     held = await ask(_scope_query(query, [name], where=[{"field": name, "in": [w.word for w in words]}]),
                      every_value=True, all_dates=True)
     known = {_key(name, g.key) for h in _HELD_IN.get(name, (name,)) for g in held.described.get(h) or ()}
-    return [w.word for w in words if not known & {_key(name, v) for v in (w.word, w.stored) if v is not None}], not held.approximate
+    missing = [w.word for w in words if not known & {_key(name, v) for v in (w.word, w.stored) if v is not None}]
+    return missing, not held.approximate and not held.unjudged
 
 
-async def _unknown_values(query: RecordQuery, unknown: Mapping[str, list[str]], ask: Callable[..., Any]) -> str:
-    """The reply for ``unknown`` words of fields, with the values there are, the most used first."""
+async def _unknown_values(query: RecordQuery, unknown: Mapping[str, list[str]], ask: Callable[..., Any]) -> str | None:
+    """The reply for ``unknown`` words of fields, with the values there are, the most used first. None where the sources and
+    types asked hold no record at all: that tells nothing of the words, and the 0 is one."""
     try:
         held = await ask(_scope_query(query, unknown), every_value=True, all_dates=True, seconds=ADVICE_SECONDS)
-    except EntityAccessError:  # the list is advice: the reply stands without it
-        logger.warning("find_records: the known values could not be read", exc_info=True)
+    except EntityAccessError as exc:  # the list is advice: the reply stands without it
+        log_failure(logger, "record_query.known_values_not_read", exc, level=logging.WARNING, include_error_text=False)
         held = None
+    if held is not None and not held.total and not held.approximate:
+        return None
+    among = policy.OF_THE_ASKED if _scope_conditions(query) else ""
     lines = []
     for name, words in unknown.items():
         values = next((groups for h in _HELD_IN.get(name, (name,)) if held and (groups := held.described.get(h))), [])
         listed = _known(held, values, query, "{} ({})") if held else ""
-        lines.append(policy.UNKNOWN_WORD.format(field=name, words=_quoted(words), values=listed or "none"))
+        lines.append(policy.UNKNOWN_WORD.format(field=name, words=_quoted(words), among=among, values=listed or "none"))
         if name == "status":
             lines.append(policy.STATUS_BY_CATEGORY)
     return "\n".join([*lines, policy.NOTHING_COUNTED])
@@ -501,7 +516,7 @@ async def _unknown_values(query: RecordQuery, unknown: Mapping[str, list[str]], 
 def _scope_query(query: RecordQuery, fields: Iterable[str], *, where: Iterable[dict[str, Any]] = ()) -> RecordQuery:
     """The values of ``fields`` on the records of the sources and types a question looks at."""
     return RecordQuery.model_validate({
-        "where": [*(c.model_dump(by_alias=True, exclude_none=True) for c in _scope_conditions(query)), *where],
+        "where": [*_same_scope(query), *where],
         "describe": [h for name in fields for h in _HELD_IN.get(name, (name,))], "limit": 0,
     })
 

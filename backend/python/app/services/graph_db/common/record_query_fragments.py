@@ -174,6 +174,13 @@ _CYPHER_ROLE_MISSING = ("NOT EXISTS { MATCH (<alias>)-[rm:ENTITYRELATIONS]-(rp:U
                         "WHERE rm.edgeType IN $<param> AND rp.orgId = $<org_param> }")
 
 
+def cypher_link_hop(root: str, member: str, edge: str, direction: str) -> str:
+    """``walk_link_hop`` in Cypher. A function of its own: the check that Neo4j's statement texts are a closed set
+    (tests/support/query_vocabulary.py) follows a call by its name, and that one is also the other dialects'."""
+    left, right = {"out": ("-", "->"), "in": ("<-", "-"), "any": ("-", "-")}[_direction(direction)]
+    return f"({root}){left}[{edge}:RECORD_LINK]{right}({member}:Record)"
+
+
 class CypherFragments:
     dialect = Dialect.CYPHER
     KINDS = _HIERARCHY_KINDS
@@ -201,8 +208,7 @@ class CypherFragments:
                 .replace("<org_param>", _checked(org_param)))
 
     def walk_link_hop(self, root: str, member: str, edge: str, direction: str) -> str:
-        left, right = {"out": ("-", "->"), "in": ("<-", "-"), "any": ("-", "-")}[_direction(direction)]
-        return f"({root}){left}[{edge}:RECORD_LINK]{right}({member}:Record)"
+        return cypher_link_hop(root, member, edge, direction)
 
     def parent_ids(self, alias: str, param: str, relations: str, content: str, *, admitted: AdmittedIds) -> str:
         _ids(admitted)

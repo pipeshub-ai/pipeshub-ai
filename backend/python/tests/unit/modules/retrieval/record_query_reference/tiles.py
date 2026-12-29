@@ -146,13 +146,13 @@ def _with_sign(where: Iterable[dict[str, Any]], negated: bool = False) -> Iterab
 
 def not_known(records: list[w.Record], tile: Tile, request: Request, *, total: int) -> bool:
     """Whether find_records answers that it does not know something the question names, in place of a number. That is so of
-    every container and record above this request does not show the asker. A person, a status or a label is not known when no
-    record they can open has it; that is said when nothing matched, for then the zero would be told as a fact, and of what
-    stands under a not, which leaves every record in."""
+    every container and record above this request does not show the asker. A person is not known when no record they can open
+    has them; a status or a label when there are records of the types asked about that they can open and each of them says
+    that it has another: one that does not say may have this one. That is said when nothing matched, for then the zero would
+    be told as a fact, and of what stands under a not, which leaves every record in."""
     openable = [r for r in in_scope(records, request) if w.readable(r, request.asker)]
     ids = {r.id for r in openable}
-    held = {"status": {str(r.status).upper() for r in openable if r.kind == "TICKET"},
-            "labels": {label.upper() for r in openable if r.kind == "TICKET" for label in r.labels}}
+    among = [r for r in openable if all(w.holds(c, r) is True for c in tile.where if c.get("field") == "record_type")]
     for cond, negated in _with_sign(tile.where):
         name, asked = cond.get("field"), cond.get("in", ())
         if "inside" in cond and cond["inside"]["id"] not in ids or name == "parent" and any(i not in ids for i in asked):
@@ -161,7 +161,8 @@ def not_known(records: list[w.Record], tile: Tile, request: Request, *, total: i
             return True
         if total and not negated:
             continue
-        if name in held and any(word.upper() not in held[name] for word in asked):
+        if name in ("status", "labels") and among and any(
+                {w.holds({"field": name, "in": [word]}, r) for r in among} <= {False, w.OUTSIDE} for word in asked):
             return True
         if (named := cond.get("person", {}).get("ids")) and "me" not in named:
             people = frozenset().union(*(w.same_person(i) for i in named))

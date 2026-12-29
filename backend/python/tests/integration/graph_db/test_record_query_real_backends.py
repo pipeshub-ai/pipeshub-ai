@@ -42,6 +42,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app import edition_config
+from app.agents.actions.knowledge_graph.ops.record_query import (
+    PAGE_STOPPED_NO_CURSOR_MSG,
+    PARTIAL_ORDER_NOTE,
+    render,
+)
 from app.config.constants.arangodb import (
     RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
@@ -1109,6 +1114,32 @@ async def test_a_continuation_stopped_by_its_deadline_keeps_a_cursor_to_every_re
                 assert not getattr(page, "page_stopped", False)
             cursor = page.next_cursor
     assert seen == [r["record_id"] for r in whole.rows]
+
+
+@every_start
+@pytest.mark.parametrize("sort", ["newest", "oldest"])
+async def test_a_list_over_a_scan_that_stopped_at_its_cap_is_never_told_as_the_whole(seeded: Graph, sort: str) -> None:
+    """The cap stops the scan where it is, on every store: it holds the matches read first, not the newest ones
+    (``docs/record-query.md``, "Provider contract"). So every page says that its order is that of the records the scan read
+    and that its number is a lower bound, and the end of them is told as a stop, never as the end of the list."""
+    g = seeded
+    cap = 5
+    assert cap < len(LIVE)
+    seen: list[tuple[int, str]] = []
+    cursor, more = None, True
+    while more:
+        query = RecordQuery.model_validate({"limit": 1, "sort": sort, **({"cursor": cursor} if cursor else {})})
+        page = await run_record_query(g.graph, _context(g), query, scan_cap=cap, candidate_ceiling=cap)
+        said = render(query, page)
+        assert page.approximate and said.startswith("Total: at least ") and "(exact)" not in said
+        assert (PARTIAL_ORDER_NOTE in said) is bool(page.rows)
+        seen += [(SPECS[name].updated, name) for name in (r["record_id"].removeprefix(f"{g.org}-") for r in page.rows)]
+        cursor, more = page.next_cursor, page.next_cursor is not None
+        assert len(seen) <= cap
+    assert page.page_stopped and PAGE_STOPPED_NO_CURSOR_MSG in said
+    # What the scan read is paged through once, in its order.
+    assert len(seen) > 1 and len(set(seen)) == len(seen)
+    assert [updated for updated, _ in seen] == sorted((updated for updated, _ in seen), reverse=sort == "newest")
 
 
 def _reference_names(g: Graph) -> list[str]:

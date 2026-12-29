@@ -66,7 +66,8 @@ ROLES_NOT_READ_YET = ("not exact yet: who holds the asked role is still being re
 # A count over a word nobody uses is no fact about the records: said, never counted as 0. What is listed as known is
 # from readable containers and admitted records only, so a word that only hidden records hold reads as one found nowhere.
 NOTHING_COUNTED = "Nothing was counted, so this is not a zero. Ask again with one that is known."
-UNKNOWN_WORD = "I do not know {field} {words}: no record you can open has it. Known {field} values here: {values}."
+UNKNOWN_WORD = "I do not know {field} {words}: no record {among}you can open has it. Known {field} values here: {values}."
+OF_THE_ASKED = "of the asked source or type that "
 NOT_ALL_READ = ", among the records read in the time there was"
 STATUS_BY_CATEGORY = ('For open, unfinished or finished work of every source ask state_category, not a status: open or not done is '
                       '{"not": {"field": "state_category", "in": ["done", "cancelled"]}}.')
@@ -77,6 +78,11 @@ UNKNOWN_RECORDS = ("I do not know the record {words} among those you can open. T
 UNHELD_VALUE = "not a confirmed zero: no record you can open has the asked value of {label}"
 WORD_NOT_CHECKED = "not a confirmed zero: whether any record has {field} {words} was not checked to the end"
 WORDS_NOT_CHECKED = "not a confirmed zero: whether any record holds the asked words could not be checked"
+# The same for a number above 0: only the words under a not are looked at then, and one that none holds leaves every record in.
+EXCLUDED_WORD_NOT_CHECKED = ("not confirmed: whether any record has {field} {words} was not checked to the end; if none has, "
+                             "nothing is left out for it")
+EXCLUDED_WORDS_NOT_CHECKED = ("not confirmed: whether any record holds the words under not could not be checked; a word none "
+                              "holds leaves nothing out")
 UNKNOWN_SOURCE = "I do not know a source {words}. Yours: {names}."
 UNKNOWN_RECORD_TYPE = ("I do not know a record_type {words}. An issue, bug, story or task is record_type TICKET, told apart "
                        "by item_type.")
@@ -204,6 +210,8 @@ __all__ = [
     "CONTAINERS_INSIDE",
     "DEPTH_SENTENCE",
     "EITHER_DIRECTION",
+    "EXCLUDED_WORDS_NOT_CHECKED",
+    "EXCLUDED_WORD_NOT_CHECKED",
     "HIERARCHY_GUIDE",
     "INSIDE_NOT_OFFERED_MSG",
     "INSIDE_ZERO_GUARD",
@@ -215,6 +223,7 @@ __all__ = [
     "NEAR_NAMES",
     "NOTHING_COUNTED",
     "NOT_ALL_READ",
+    "OF_THE_ASKED",
     "NOT_A_CARRIER_MSG",
     "NO_READABLE_PARENT",
     "ONLY_OPEN",

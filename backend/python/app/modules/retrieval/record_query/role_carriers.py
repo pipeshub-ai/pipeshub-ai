@@ -79,15 +79,20 @@ async def known_role_carriers(
         return {}
     try:
         stored = await graph.get_role_carriers(org_id, wanted)
-        pending = [app_id for app_id, pairs in stored.items() if pairs is None]
-        if pending and wait_seconds > 0 and await _page_now(graph, org_id, pending, wait_seconds):
-            stored = {**stored, **await graph.get_role_carriers(org_id, pending)}
     except Exception as exc:  # every hit stays possible
         logger.info("role carriers: not read (%s) apps=%d", type(exc).__name__, len(wanted))
         return {}
-    for app_id, pairs in stored.items():
-        if pairs is None:
-            _queue_backfill(graph, org_id, app_id)
+    pending = [app_id for app_id, pairs in stored.items() if pairs is None]
+    try:
+        if pending and wait_seconds > 0 and await _page_now(graph, org_id, pending, wait_seconds):
+            stored.update(await graph.get_role_carriers(org_id, pending))
+    except Exception as exc:  # those paged just now stay pending for this question
+        logger.info("role carriers: not read again (%s) apps=%d", type(exc).__name__, len(pending))
+    finally:
+        # However the wait ended, what it left is the worker's.
+        for app_id, pairs in stored.items():
+            if pairs is None:
+                _queue_backfill(graph, org_id, app_id)
     return {app_id: pairs for app_id, pairs in stored.items() if pairs is not None}
 
 

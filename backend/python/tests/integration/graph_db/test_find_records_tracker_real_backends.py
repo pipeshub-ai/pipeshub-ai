@@ -374,6 +374,37 @@ async def test_what_only_an_unread_ticket_holds_reads_as_found_nowhere(world: Wo
     assert total == 1 and [t.assignee for t in TICKETS if t.n in listed] == ["omar"]
 
 
+async def test_who_has_the_very_name_and_is_not_shown_changes_no_answer(world: World) -> None:
+    """The one ticket Sam does not read is handed to three more members, each nearer to a name he asks for than the person he does read tickets of. Whom a name means is
+    chosen among the people he may be told of: chosen before that, "I do not know" about one of them told that another has that very name."""
+    asked = [w(assigned(name)) for name in ("Keller Dan", "Dan Kelle", "Ode") for w in (lambda c: c, lambda c: {"not": c})]
+    await world.call("sam", where=[asked[0]])        # the first question of a store that was just started can run out of the time for finding a person
+    before = [await world.call("sam", where=[c], limit=50) for c in asked]
+    assert re.search(r"Total: \d+ .*\(exact\)", before[0][1]) and "Dan Keller" in before[0][1]
+    nearer = {"n1": "Keller Dan", "n2": "Dan Kelle", "n3": "Ode"}
+    await world.graph.batch_upsert_nodes([{"id": world.key(i), "userId": world.key(i), "orgId": world.org, "email": f"{i}@{world.org}.test", "fullName": name, "isActive": True}
+                                          for i, name in nearer.items()], C.USERS.value)
+    unread = next(t for t in TICKETS if t.assignee == "omar")
+    await world.graph.batch_create_entity_relations([{"_from": f"{C.RECORDS.value}/{world.key(f't{unread.n}')}", "_to": f"{C.USERS.value}/{world.key(i)}", "edgeType": "ASSIGNED_TO",
+                                                      "createdAtTimestamp": 1} for i in nearer])
+    assert [await world.call("sam", where=[c], limit=50) for c in asked] == before
+    for name in nearer.values():        # Mira reads that ticket: to her it is theirs
+        total, listed, _ = await world.ask(where=[assigned(name)])
+        assert (total, listed) == (1, [unread.n]), name
+
+
+async def test_a_word_is_not_called_unknown_while_a_ticket_that_may_hold_it_cannot_be_judged(world: World) -> None:
+    """The labels of one ticket are not stored, as in a record synced before they were kept."""
+    word = {"field": "labels", "in": ["embargx"]}
+    assert (await world.call(where=[word]))[1].startswith('I do not know labels "embargx"')
+    await world.graph.update_node(world.key("t9"), C.TICKETS.value, {"labels": None})
+    _, text = await world.call(where=[word])
+    assert text.startswith('Total: 0 matching records you can open (not a confirmed zero: whether any record has labels "embargx" was not checked to the end; '), text
+    assert "1 with labels unknown" in text
+    _, text = await world.call(where=[{"not": word}], limit=0)
+    assert text.startswith('Total: 249 matching records you can open (not confirmed: whether any record has labels "embargx" was not checked to the end; '), text
+
+
 async def test_a_project_is_counted_by_its_name_and_named_only_to_who_reaches_it(world: World) -> None:
     total, _, text = await world.ask(where=[{"field": "container", "in": ["project"]}, NOT_DONE], limit=0)
     assert total == 140 and "Counted by container: Project (Tracker) 140." in text

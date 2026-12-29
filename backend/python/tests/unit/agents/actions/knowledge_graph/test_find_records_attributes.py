@@ -622,6 +622,22 @@ async def test_narrowing_the_question_finds_a_key_the_whole_scope_check_ran_out_
     assert narrowed[0] and "Total: 0 matching records you can open (exact)" in narrowed[1].splitlines(), narrowed
 
 
+async def test_a_key_of_another_source_is_known_when_the_question_names_one_connector(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The connector asked by its own name holds the matches, never the check that somebody holds the key."""
+    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=dataclasses.replace(
+        CONTEXT, app_names={JIRA: "Jira EU", "zd": "Help desk"}, app_types={JIRA: "JIRA", "zd": "ZENDESK"})))
+    here, there = {"field": "source", "in": ["Jira EU"]}, {"field": "source", "in": ["Help desk"]}
+    points, five_or_more = {"field": POINTS, "missing": True}, {"field": POINTS, "from": 5}
+    ok, text = await _find(world, where=[there, points], limit=0)
+    assert ok and "Total: 0 matching records you can open (exact)" in text.splitlines(), text
+    ok, text = await _find(world, where=[here, five_or_more], limit=0)
+    assert ok and text.splitlines()[0] == "Total: 2 matching records you can open (exact)"
+    unheld = {"field": UNHELD.key, "missing": True}
+    assert await _find(world, where=[there, unheld]) == (False, str(attr.UnknownAttribute(UNHELD.key)))
+
+
 async def test_a_probe_that_fails_to_read_is_a_failed_query_never_a_missing_key(world: dict[str, Any]) -> None:
     scans = world["provider"].get_record_query_candidates
 

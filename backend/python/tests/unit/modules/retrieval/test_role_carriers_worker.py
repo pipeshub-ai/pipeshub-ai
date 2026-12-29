@@ -190,3 +190,29 @@ async def test_a_connector_another_process_pages_is_not_asked_about_by_every_que
     await known_role_carriers(graph, "org", ["gm"])
     await _drained(work)
     assert graph.calls == 2 and not work.queue
+
+
+@pytest.mark.parametrize("ends", [ConnectionError("store down"), asyncio.CancelledError()], ids=["the read fails", "the question is cancelled"])
+async def test_what_a_waiting_question_leaves_unread_is_queued_however_its_wait_ends(_fresh_worker: _Work, ends: BaseException) -> None:
+    """One connector was paged to its end while the question waited, so what is stored is read again. That read ended, and the
+    connector the wait did not finish was left to nobody."""
+    ready = frozenset({"TICKET:ASSIGNED_TO"})
+
+    class _Several(_Graph):
+        async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
+            if self.calls:
+                raise ends
+            return {"gm": None, "jira": None, "linear": ready}
+
+        async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+            self.calls += 1
+            await asyncio.sleep(0.001)
+            return app_id == "jira"
+
+    asked = known_role_carriers(_Several(), "org", ["gm", "jira", "linear"], wait_seconds=0.03)
+    if isinstance(ends, asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await asked
+    else:
+        assert await asked == {"linear": ready}
+    assert set(_fresh_worker.queue) == {("org", "gm"), ("org", "jira")}

@@ -19,6 +19,7 @@ import pytest
 from app.agents.actions.knowledge_graph.ops import people as people_op
 from app.agents.actions.knowledge_graph.ops import record_query as op
 from app.agents.actions.knowledge_graph.ops import record_words
+from app.config.constants.arangodb import CollectionNames
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
     from app.modules.retrieval.record_query.model import RecordQuery
 
 JIRA, LINEAR = "app-jira", "app-linear"
+OUTSIDERS = CollectionNames.PEOPLE.value
 TODAY = dt.date(2026, 12, 20)
 WEB, STORAGE, SUPPORT, SHOP, HIDDEN_TEAM = "g-web", "g-storage", "g-support", "g-shop", "g-hidden"
 # id: (name, key, connector, container above)
@@ -55,6 +57,11 @@ PEOPLE = {
     "u-dana2": ("Dana", "danafox7@mail.io"), "u-benedict": ("Benedict", "benedict.rao@x.io"),
     "u-omar": ("Omar Reyes", "omar@x.io"), "u-idle": ("Ida Idle", "ida@x.io"),
 }
+
+
+def _kind(app: str) -> str:
+    """What records and containers of a connector carry: "app-jira-eu" is a Jira."""
+    return app.split("-")[1].upper()
 
 
 def _ms(day: dt.date | None) -> int | None:
@@ -70,7 +77,7 @@ def _ticket(
     connector = CONTAINERS[group][2]
     made = _ms(TODAY - dt.timedelta(days=created))
     return {
-        "_key": f"t{n}", "recordName": f"Ticket {n}", "recordType": "TICKET", "connectorName": connector.removeprefix("app-").upper(),
+        "_key": f"t{n}", "recordName": f"Ticket {n}", "recordType": "TICKET", "connectorName": _kind(connector),
         "connectorId": connector, "recordGroupId": group, "createdAt": made, "updatedAt": made + n, "sourceCreatedAtTimestamp": made,
         "sourceLastModifiedTimestamp": made, "parentIds": [parent] if parent else [],
         "extractionStatus": "COMPLETED", "indexingStatus": "COMPLETED",
@@ -145,22 +152,37 @@ class Tracker:
 
     async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
         self._failing("containers")
-        rows = [{"id": i, "groupName": name, "shortName": key, "connectorId": app, "connectorName": app.removeprefix("app-").upper()}
+        rows = [{"id": i, "groupName": name, "shortName": key, "connectorId": app, "connectorName": _kind(app)}
                 for i, (name, key, app, _) in CONTAINERS.items()]
         return [r for r in rows if r.get(field) in values]
 
     async def find_users(self, org_id: str, name: str, *, limit: int = 20, match_email: bool = True) -> list[dict[str, Any]]:
-        asked = name.strip().casefold()
-        return [_person(i) for i, (full, email) in PEOPLE.items() if asked in (full.casefold(), email.casefold())]
+        """As the stores do: whoever has the name or the address, and only when nobody does, those whose name, a word of it or the
+        part of the address before the @ starts with it; each with every member of their address."""
+        asked, members = name.strip().lower(), [i for i in PEOPLE if not i.startswith("p-")]
+        if "@" in asked:
+            return [_person(i) for i in members if match_email and PEOPLE[i][1] == asked]
+        exact = [i for i in members if PEOPLE[i][0].lower() == asked]
+        starts = [i for i in members if len(asked) >= 3 and any(w.startswith(asked) for w in (
+            PEOPLE[i][0].lower(), *PEOPLE[i][0].lower().split(), *([PEOPLE[i][1].partition("@")[0]] if match_email else [])))]
+        addresses = {PEOPLE[i][1].lower() for i in (exact or starts)[:limit]}
+        return [_person(i) for i in members if PEOPLE[i][1].lower() in addresses]
 
     async def find_people(self, org_id: str, name: str, *, limit: int = 20) -> list[dict[str, Any]]:
-        return []
+        asked, outside = name.strip().lower(), [i for i in PEOPLE if i.startswith("p-")]
+        exact = [i for i in outside if asked in (PEOPLE[i][0].lower(), PEOPLE[i][1])]
+        starts = [i for i in outside if len(asked) >= 3 and any(w.startswith(asked) for w in (PEOPLE[i][0].lower(), *PEOPLE[i][0].lower().split()))]
+        return [_person(i) for i in (exact or starts)[:limit]]
 
     async def find_named_nodes(self, org_id: str, text: str, *, limit: int, after: Any = None) -> list[dict[str, Any]]:  # noqa: ANN401
-        return [{**_person(i), "collection": "users"} for i, (full, email) in PEOPLE.items() if text in f"{full} {email}".lower()]
+        return [{**_person(i), "collection": OUTSIDERS if i.startswith("p-") else "users"} for i, (full, email) in PEOPLE.items()
+                if text in f"{full} {email}".lower()]
 
     async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
-        return [{"id": i, "collection": "users", "name": PEOPLE[i][0], "email": PEOPLE[i][1]} for i in ids if i in PEOPLE]
+        """Every account with an address of those asked, too."""
+        addresses = {PEOPLE[i][1].lower() for i in ids if i in PEOPLE}
+        return [{"id": i, "collection": OUTSIDERS if i.startswith("p-") else "users", "name": name, "email": email}
+                for i, (name, email) in PEOPLE.items() if email.lower() in addresses][:limit]
 
     async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
         self._failing("roles")
@@ -435,6 +457,61 @@ async def test_a_word_check_that_failed_leaves_no_exact_zero_and_no_store_text(
     assert_text_free(caplog.records, "graph.internal")
 
 
+@pytest.mark.parametrize("where", [field("status", "Parked"), assignee("Zoe")], ids=["a word", "a person"])
+async def test_a_list_of_known_ones_that_cannot_be_read_is_left_out_and_its_failure_logged_without_text(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, where: dict[str, Any],
+) -> None:
+    run = op.run_record_query
+
+    async def failing(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        if kw["deadline_seconds"] <= record_words.ADVICE_SECONDS:
+            raise EntityAccessError("bolt://graph.internal:7687 down")
+        return await run(graph, context, query, **kw)
+
+    monkeypatch.setattr(op, "run_record_query", failing)
+    text = await tell(tracker, where)
+    assert text.startswith("I do not know ") and "Total:" not in text and "Known assignees" not in text and "Todo" not in text
+    assert [r.getMessage().split(" | ")[0] for r in caplog.records if "not_read" in r.getMessage()] in (
+        ["record_query.known_values_not_read"], ["record_query.known_people_not_read"])
+    assert_text_free(caplog.records, "graph.internal")
+
+
+async def test_a_word_under_a_not_that_could_not_be_checked_leaves_no_exact_number(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A misspelt word under a not leaves every record in. The number is then right for the word as it was written, and wrong
+    for the one that was meant: it is told as exact only once the word is known."""
+    run, broken = op.run_record_query, True
+
+    async def not_finished(graph: Any, context: Any, query: RecordQuery, **kw: Any) -> Any:  # noqa: ANN401
+        if query.describe and broken:
+            raise EntityAccessError("bolt://graph.internal:7687 down")
+        result = await run(graph, context, query, **kw)
+        result.approximate = bool(query.describe)
+        return result
+
+    monkeypatch.setattr(op, "run_record_query", not_finished)
+    for said in ("whether any record holds the words under not could not be checked; a word none holds leaves nothing out",
+                 'whether any record has labels "apis" was not checked to the end; if none has, nothing is left out for it'):
+        text = await tell(tracker, {"not": field("labels", "apis")}, group_by={"field": "priority"})
+        assert text.startswith(f"Total: 9 matching records you can open (not confirmed: {said})"), text
+        assert "(exact)" not in text and "zero" not in text.splitlines()[0]
+        broken = False
+
+
+async def test_a_word_is_not_called_unknown_while_a_record_that_may_hold_it_cannot_be_judged(tracker: Tracker) -> None:
+    """The labels of one ticket are not read yet, so whether anybody uses the word is not known either."""
+    tracker.rows[4]["ticket"]["labels"] = None
+    text = await tell(tracker, field("labels", "apis"))
+    assert text.startswith('Total: 0 matching records you can open (not a confirmed zero: whether any record has labels "apis" was '
+                           "not checked to the end; not a confirmed zero: 1 records could not be judged, see the lines below)"), text
+    assert "1 with labels unknown" in text
+    text = await tell(tracker, {"not": field("labels", "apis")})
+    assert text.startswith('Total: 8 matching records you can open (not confirmed: whether any record has labels "apis" was not checked'), text
+    # A word that another ticket holds is known all the same.
+    assert (await tell(tracker, field("labels", "api"))).startswith("Total: 2 matching records you can open (exact)")
+
+
 async def test_records_that_cannot_be_judged_make_the_zero_none(tracker: Tracker) -> None:
     for row in tracker.rows:
         row["ticket"].update(stateCategory=None, status="Parked")
@@ -528,6 +605,85 @@ async def test_a_full_name_that_fits_one_account_names_the_other_beside_the_coun
     assert 'Not in the total, other people with a name like "Dana Fox": Dana (danafox7@mail.io) 1.' in text
 
 
+@pytest.mark.parametrize(("asked", "unseen"), [
+    ("Lee Ann", [("Lee Ann", "l.ann@x.io")]),                      # the very name, where Ann Lee has only its words
+    ("Ben", [("Ben", "b@x.io")]), ("Ben", [("Otto Ben", "o@x.io")]),  # nearer than Benedict, whose name starts with it
+    ("Dana Fox", [("Dana Fox", "d.f@x.io")]),
+    ("Dana Fox", [("Dana Foxworth", f"foxworth{n}@x.io") for n in range(6)]),  # nearer than danafox7@, and enough to fill the list
+    ("Dana Fox", [("Dana", f"danafox{n}@x.io") for n in range(10, 20)]),
+    # The stores give the start of a name only when nobody has the name itself, whoever that is.
+    ("Dan", [("Dan", "d@x.io")]), ("Ann Le", [("Ann Le", "a.le@x.io")]), ("sam.t", [("sam.t", "s.t@x.io")]), ("Sam", [("Sam Sam", "sam@x.io")]),
+])
+async def test_a_person_the_asker_cannot_see_moves_nobody_they_can(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch, asked: str, unseen: list[tuple[str, str]],
+) -> None:
+    """Who is counted and who is told as near is chosen among the people the asker may be shown. Chosen before that, an answer
+    about one person told that another of that very name is there."""
+    # One of those they can see is no member: the stores look the two up apart, each by its own nearest.
+    monkeypatch.setitem(PEOPLE, "p-danilo", ("Danilo Leeds", "danilo@y.io"))
+    tracker.rows[4]["people"] = [{"role": "ASSIGNED_TO", "id": "p-danilo", "collection": OUTSIDERS, "name": "Danilo Leeds", "email": "danilo@y.io"}]
+    questions = [assignee(asked), {"not": assignee(asked)}]
+    without = [await tell(tracker, where) for where in questions]
+    known = dict(PEOPLE)
+    for i in known:
+        monkeypatch.delitem(PEOPLE, i)
+    # They stand first in the directory, and hold the ticket the asker cannot open.
+    for n, person in enumerate(unseen):
+        monkeypatch.setitem(PEOPLE, f"u-unseen{n}", person)
+    for i, person in known.items():
+        monkeypatch.setitem(PEOPLE, i, person)
+    tracker.rows[8]["people"] = [{"role": "ASSIGNED_TO", "id": i, "collection": "users", "name": PEOPLE[i][0], "email": PEOPLE[i][1]}
+                                 for i in PEOPLE if "unseen" in i]
+    assert [await tell(tracker, where) for where in questions] == without
+    tracker.readable.add(HIDDEN)  # and to someone who can open that ticket they are there
+    assert [await tell(tracker, where) for where in questions] != without
+
+
+async def test_the_name_of_an_unseen_member_does_not_speak_for_the_outsider_with_their_address(
+    tracker: Tracker, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A member and a person outside with one address are looked at as one person. Only the outsider holds a ticket the asker
+    can open, so the outsider alone is shown, by what their own name is."""
+    monkeypatch.setitem(PEOPLE, "p-kim", ("Kim Stone", "kim@x.io"))
+    tracker.rows[4]["people"] = [{"role": "ASSIGNED_TO", "id": "p-kim", "collection": OUTSIDERS, "name": "Kim Stone", "email": "kim@x.io"}]
+    monkeypatch.setitem(PEOPLE, "u-stone", ("Stone Kim", "stone.kim@x.io"))
+    tracker.rows[5]["people"] = [{"role": "ASSIGNED_TO", "id": "u-stone", "collection": "users", "name": "Stone Kim", "email": "stone.kim@x.io"}]
+    without = await tell(tracker, assignee("Kim Ston"))
+    monkeypatch.setitem(PEOPLE, "u-kim", ("Kim Ston", "kim@x.io"))
+    assert await tell(tracker, assignee("Kim Ston")) == without
+
+
+async def test_a_person_is_found_when_the_tickets_name_another_account_of_theirs(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The account the name finds holds nothing the asker can open; the one that does has the same address and no name."""
+    monkeypatch.setitem(PEOPLE, "u-benedict", ("Benedict Rao", "br@x.io"))
+    monkeypatch.setitem(PEOPLE, "u-benedict2", ("", "BR@x.io"))
+    tracker.rows[9]["people"][0].update(id="u-benedict2", name="")
+    for name in ("Benedict Rao", "bened", "Rao, Benedict"):
+        text = await tell(tracker, assignee(name))
+        assert listed(text) == {10} and f'Person "{name}" is Benedict Rao (' in text, text
+
+
+async def test_a_name_of_two_letters_is_matched_whole(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(PEOPLE, "u-benedict", ("Bo", "b.rao@x.io"))
+    assert listed(await tell(tracker, assignee("bo"))) == {10}
+    assert (await tell(tracker, assignee("An"))).startswith('I do not know a person "An"')  # not the start of Ann
+    # Of a longer name of short words the start is enough, whoever has just that for a name.
+    monkeypatch.setitem(PEOPLE, "u-benedict", ("Bo Li", "b.rao@x.io"))
+    monkeypatch.setitem(PEOPLE, "u-idle", ("Bo L", "ida@x.io"))
+    for name in ("bo li", "Bo L"):
+        assert listed(await tell(tracker, assignee(name))) == {10}
+
+
+async def test_a_name_written_together_in_an_address_only_comes_close(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> None:
+    """danabell@ is Dana Bell's as much as Dan Abell's: the person is named to be asked for, never taken for the one meant."""
+    monkeypatch.setitem(PEOPLE, "u-dana2", ("Dana", "danabell@x.io"))
+    for where in ways(assignee("Dan Abell")):
+        text = await tell(tracker, where)
+        assert text.startswith('I do not know a person "Dan Abell"') and "Total:" not in text, text
+        assert "Dana (danabell@x.io)" in text.splitlines()[1], text
+    assert listed(await tell(tracker, assignee("danabell@x.io"))) == {8}
+
+
 async def test_under_a_not_every_person_of_the_name_is_left_out(tracker: Tracker) -> None:
     text = await tell(tracker, {"not": assignee("Dana")})
     assert listed(text) == {1, 2, 3, 4, 5, 6, 10}
@@ -575,25 +731,84 @@ async def test_a_role_the_source_does_not_keep_is_said_and_not_blamed_on_the_per
         assert is_no_count(text)
 
 
-async def test_a_source_is_found_by_its_kind_and_by_the_name_its_connector_has(
-    tracker: Tracker, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Two connectors of one kind: records carry the kind alone, so asked by its own name a connector held nothing."""
-    second = "app-jira-2"
-    monkeypatch.setitem(CONTAINERS, "g-eu", ("Shop EU", "SEU", second, None))
-    eu = _ticket(11, "g-eu", TODO, "HIGH", "u-ann")
-    eu["connectorName"] = "JIRA"
-    tracker.rows.append(eu)
-    tracker.readable.add("t11")
+@pytest.fixture
+def two_more(tracker: Tracker, monkeypatch: pytest.MonkeyPatch) -> Tracker:
+    """Two more connectors of the kind Jira, by the names "Jira EU" and "Jira US", each with a ticket of its own."""
+    apps = {"app-jira-eu": ("Jira EU", "g-eu", 11, "u-ann"), "app-jira-us": ("Jira US", "g-us", 12, "u-benedict")}
+    for app, (name, group, n, who) in apps.items():
+        monkeypatch.setitem(CONTAINERS, group, (f"Shop {name[-2:]}", f"S{name[-2:]}", app, None))
+        ticket = _ticket(n, group, TODO, "HIGH", who, labels=("regional",))
+        tracker.rows.append(ticket)
+        tracker.readable.add(f"t{n}")
     monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=replace(
-        CONTEXT, record_level_app_ids=CONTEXT.record_level_app_ids | {second}, record_group_ids=CONTEXT.record_group_ids | {"g-eu"},
-        app_names={**CONTEXT.app_names, second: "Jira EU"}, app_types={**CONTEXT.app_types, second: "JIRA"})))
-    assert listed(await tell(tracker, field("source", "jira"))) == {6, 7, 8, 10, 11}  # a kind: every connector of it
-    text = await tell(tracker, field("source", "Jira EU"))
+        CONTEXT, record_level_app_ids=CONTEXT.record_level_app_ids | set(apps), record_group_ids=CONTEXT.record_group_ids | {"g-eu", "g-us"},
+        app_names={**CONTEXT.app_names, **{app: name for app, (name, *_) in apps.items()}},
+        app_types={**CONTEXT.app_types, **dict.fromkeys(apps, "JIRA")})))
+    return tracker
+
+
+EU, US = field("source", "Jira EU"), field("source", "Jira US")
+
+
+def is_an_exact_zero(text: str) -> bool:
+    return "Total: 0 matching records you can open (exact)" in text.splitlines() and "I do not know" not in text
+
+
+async def test_a_source_is_found_by_its_kind_and_by_the_name_its_connector_has(two_more: Tracker) -> None:
+    """Records carry the kind of their connector alone, so asked by its own name one of three held nothing."""
+    assert listed(await tell(two_more, field("source", "jira"))) == {6, 7, 8, 10, 11, 12}  # a kind: every connector of it
+    text = await tell(two_more, EU)
     assert listed(text) == {11} and '"Jira EU" is one of your connectors: only its records are counted' in text
-    assert listed(await tell(tracker, field("source", "Jira EU", "Linear"), field("priority", "HIGH"))) == {2, 3, 11}
-    text = await tell(tracker, {"not": field("source", "Jira EU")})
-    assert text.startswith('I do not know a source "Jira EU". Yours: Jira, Jira EU (JIRA), Linear.') and is_no_count(text)
+    assert listed(await tell(two_more, field("source", "Jira EU", "Linear"), field("priority", "HIGH"))) == {2, 3, 11}
+    assert listed(await tell(two_more, field("source", "Jira EU", "Jira US"), US)) == {12}
+    text = await tell(two_more, {"not": EU})
+    assert text.startswith('I do not know a source "Jira EU". Yours: Jira, Jira EU (JIRA), Jira US (JIRA), Linear.') and is_no_count(text)
+
+
+async def test_a_container_is_looked_for_in_the_connector_that_is_asked(two_more: Tracker) -> None:
+    """SHOP is the key of a project of another connector of the kind, and the start of the name of this one's."""
+    assert listed(await tell(two_more, field("source", "Jira"), field("container", "shop"))) == {6, 7, 8, 10}
+    assert listed(await tell(two_more, EU, field("container", "shop"))) == {11}
+    text = await tell(two_more, EU, field("container", "Depot"))
+    assert 'I do not know a container "Depot"' in text and "Containers here: Shop EU (Jira EU)." in text
+
+
+@pytest.mark.parametrize("beside", [
+    [], [field("priority", "HIGH")], [field("labels", "regional")], [assignee("Ann Lee")], [field("record_type", "TICKET")],
+    [{"person": {"role": "assignee", "ids": ["u-ann"]}}], [{"not": field("labels", "regional")}],
+])
+@pytest.mark.parametrize("sources", [[EU, US], [field("source", "Jira"), field("source", "Linear")], [EU, field("source", "Linear")]])
+async def test_two_sources_no_record_can_be_from_hold_none_and_say_nothing_of_the_words(
+    two_more: Tracker, sources: list[dict[str, Any]], beside: list[dict[str, Any]],
+) -> None:
+    """No connector is left to look at. That once read as every connector of the kind, and once as "no record you can open
+    has it" about words, people and ids that are on records of either source."""
+    text = await tell(two_more, *sources, *beside)
+    assert is_an_exact_zero(text), text
+
+
+@pytest.mark.parametrize("elsewhere", [
+    {"person": {"role": "assignee", "ids": ["u-sam"]}}, assignee("Sam"), field("parent", "t7"), {"inside": {"id": "t7"}},
+    {"linked_to": {"ids": ["t3"]}},
+])
+async def test_what_lies_in_another_source_is_not_called_unknown(two_more: Tracker, elsewhere: dict[str, Any]) -> None:
+    """Held to one connector the count is 0, and the id is still one the asker knows from another."""
+    assert "I do not know" not in await tell(two_more, elsewhere)
+    text = await tell(two_more, EU, elsewhere)
+    assert "Total: 0 matching records you can open" in text and "I do not know" not in text, text
+
+
+async def test_the_askers_own_roles_are_looked_up_in_every_source(two_more: Tracker) -> None:
+    text = await tell(two_more, US, assignee("me"))
+    assert is_an_exact_zero(text) and "You hold a role on 3 records you can open; none of them meets these conditions." in text
+
+
+async def test_a_word_only_another_source_has_is_said_to_be_unknown_in_the_asked_one_alone(two_more: Tracker) -> None:
+    said = 'I do not know labels "api": no record of the asked source or type that you can open has it. Known labels values here: '
+    assert (await tell(two_more, EU, field("labels", "api"))).startswith(said + "regional (1).")
+    assert (await tell(two_more, field("source", "Jira"), field("labels", "api"))).startswith(said + "regional (2).")
+    # A type the asked source holds nothing of: no record was there to have the word or not.
+    assert is_an_exact_zero(await tell(two_more, EU, field("record_type", "FILE"), field("labels", "api")))
 
 
 async def test_a_part_that_fits_several_containers_is_asked_about(tracker: Tracker) -> None:
@@ -648,8 +863,8 @@ async def test_the_ways_to_ask_that_the_description_names_give_what_they_promise
     assert [json.loads(line[2:])["record_id"] for line in most.splitlines() if line.startswith("- {")] == ["t1", "t3"]
     assert most.startswith("Total: 3 ")
     each = await tell(tracker, unfinished, group_by={"person_role": "assignee"}, limit=0)
-    groups = [line for line in each.splitlines() if line.startswith("- ")]
-    assert [g.split(":")[0] for g in groups] == ["- Sam", "- Ann Lee", "- Dana (dana.fox@x.io)", "- (no assignee)"] or len(groups) == 4
+    assert {line for line in each.splitlines() if line.startswith("- ")} == {
+        "- Sam (sam.taylor@x.io): 2 (exact)", "- Ann Lee (ann.lee@x.io): 1 (exact)", "- Dana (dana.fox@x.io): 1 (exact)", "- (no assignee): 2 (exact)"}
     assert listed(await tell(tracker, {"not": assignee("Sam")}, unfinished)) == {1, 5, 6, 7}
 
 

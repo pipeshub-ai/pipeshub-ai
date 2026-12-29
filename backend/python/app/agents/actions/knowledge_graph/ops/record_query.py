@@ -399,9 +399,8 @@ async def execute_find_records(
         context = await load_entity_access_context(state)
         # Every answer from here on may tell of records it does not list: totals, groups, values, who a name is.
         note_unnamed(state)
-        apps, source_lines = [s for s in sources or () if s in context.app_ids], []
-        if apps or not sources:
-            apps, source_lines = record_words.resolve_sources(context, query, apps)
+        apps = [s for s in sources or () if s in context.app_ids]
+        source_lines = record_words.resolve_sources(context, query)
         # The question, its holder checks included, answers within one deadline.
         deadline = question_deadline()
         ask = record_words.asks(
@@ -548,15 +547,15 @@ async def _words_said(
 ) -> tuple[str | None, list[str]]:
     """What the answer says of the question's words: the reply to give in place of a count over a word no record holds, else
     the lines beside the count (which people and containers it counted, what "open" left out). The count is finished: a line
-    whose read fails is left out, but a 0 whose words could not be checked is not called exact. ``containers`` is None for a
+    whose read fails is left out, but a number whose words could not be checked is not called exact. ``containers`` is None for a
     question that asks for none: the sources of an agent stand in the query as containers too."""
     try:
         if unknown := await record_words.unknown_words(state, context, query, result, ask=ask):
             return unknown, []
     except EntityAccessError as exc:
         log_failure(logger, "record_query.words_not_checked", exc, level=logging.WARNING, include_error_text=False)
-        if not result.total:
-            result.not_exact.append(fixed.WORDS_NOT_CHECKED)
+        # A number above 0 is looked at for the words under a not alone: unread, one of them may be a word no record has.
+        result.not_exact.append(fixed.EXCLUDED_WORDS_NOT_CHECKED if result.total else fixed.WORDS_NOT_CHECKED)
     lines: list[str] = []
     for read in (
         lambda: record_words.person_lines(query, people, ask),

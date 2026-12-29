@@ -363,7 +363,9 @@ Such a match names the person when no one has the whole name; else, and when it
 is only close (the words written together, as in annlee7@...), it is told
 beside the count and never taken. Every person found is probed for a readable
 record in the condition's role; one without is not named, counted or hinted
-at. One person: the condition takes all their nodes and the result says who
+at. How close the name comes is compared after that, among the people the
+asker may be told of: that somebody else has the very name changes no answer.
+One person: the condition takes all their nodes and the result says who
 they are. Several, up to five (`record_words.MAX_COUNTED_PEOPLE`): the
 condition takes them all, and the result gives each one's number, or, where
 the name stands under `any_of` or `not`, says who was taken. More: the reply
@@ -401,17 +403,22 @@ known whatever the dates the turn is limited to. What is said to be known
 comes from the containers the asker reaches and from admitted records alone,
 so a word, a name or an id that only records they cannot open hold gives the
 same reply, word for word, as one found nowhere; that a scan stopped among
-unreadable records changes nothing either. A declared value no record has
-(priority LOWEST) is a real zero. Beside other words the count stands, and
+unreadable records changes nothing either. A word is looked for in the sources
+and types the question names, and the reply says so; an id is looked for in
+every source. Where those sources and types hold no record at all, as two
+sources no record can be from, the 0 is one and tells nothing of the words. A
+declared value no record has (priority LOWEST) is a real zero. Beside other words the count stands, and
 "None of the matches has status "Blockd"" names the one without a match. The
 value of an attribute that no readable record holds is said in the total's own
 line, above the values there are.
 
 A 0 is called exact only when it is one. It is "not a confirmed zero" when
 records could not be judged, when the words could not be checked or not to the
-end, and when `state_category` was asked for `open` alone: that is only what a
+end (a record whose value is not known yet may hold the word too), and when
+`state_category` was asked for `open` alone: that is only what a
 source calls open without saying whether work has started, so the unfinished
-rest is counted and named.
+rest is counted and named. A number above 0 is "not confirmed" when a word under
+a `not` could not be checked: one that no record has leaves nothing out.
 
 A question on due dates that are over counts finished work too, and most people
 call only unfinished work overdue. When the question names no state of the work,
@@ -429,7 +436,8 @@ type is matched as asked and as stored ("Sub-task", SUBTASK).
 
 **A source** is asked by its kind (`JIRA`), which is what a record carries, or
 by the name its connector has in the asker's list ("Jira EU"): then only that
-connector is read, and the result says so.
+connector is read, and the result says so. Two conditions that name different
+connectors leave none.
 
 **Containers** are told apart whenever a question names one: the asked one, each
 container inside it that holds a match, and "others" for those the asker cannot

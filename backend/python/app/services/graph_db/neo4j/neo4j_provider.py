@@ -253,6 +253,7 @@ from app.services.graph_db.common.org_scope import (
 from app.services.graph_db.common.project_files_limit import HeldGrant, limit_grants
 from app.services.graph_db.common.record_query_fragments import (
     Dialect,
+    cypher_link_hop,
     fragments_for,
     hierarchy_fragments_for,
     stamp_prefix,
@@ -31636,7 +31637,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
           MATCH (p)-[r:NODE_RELATION]->(c:Record) WHERE r.relationshipType IN $containment
           RETURN c
           UNION""" if root_children else "")
-        hop = hierarchy_fragments_for(Dialect.CYPHER).walk_link_hop("p", "c", "lk", direction)
+        hop = cypher_link_hop("p", "c", "lk", direction)
         return f"""
         UNWIND $frontier AS pid
         MATCH (p:Record {{id: pid}}) WHERE p.orgId = $org_id

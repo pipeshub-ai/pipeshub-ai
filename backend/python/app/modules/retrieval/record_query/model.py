@@ -47,7 +47,7 @@ from app.modules.retrieval.record_query.relative_time import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
 MAX_ROWS = 50
 MAX_GROUPS = 20
@@ -152,6 +152,9 @@ class FieldCondition(_Strict):
     _anchor: TimeAnchor | None = PrivateAttr(default=None)
     # The asked words that were read as a value they are stored under, for the answer to say.
     _read_as: dict[str, str] = PrivateAttr(default_factory=dict)
+    # Of a top-level source condition that names connectors by their own names ("Jira EU"): the ones it means, set by the
+    # tool. A record carries the kind of its connector alone, so ``in`` holds the kinds.
+    _connectors: frozenset[str] | None = PrivateAttr(default=None)
 
     @field_validator("field", mode="before")
     @classmethod
@@ -166,6 +169,13 @@ class FieldCondition(_Strict):
     @property
     def read_as(self) -> dict[str, str]:
         return self._read_as
+
+    @property
+    def connectors(self) -> frozenset[str] | None:
+        return self._connectors
+
+    def mean_connectors(self, ids: Iterable[str]) -> None:
+        self._connectors = frozenset(ids)
 
     @property
     def own_words(self) -> list[str]:

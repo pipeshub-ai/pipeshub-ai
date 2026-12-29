@@ -623,6 +623,7 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("modules/indexing/duplicate_reconcile.py", "DuplicateReconciler.reconcile"): (1, "a match condition"),
             ("modules/indexing/embed_resume.py", "<module>"): (1, "a point field name"),
             ("modules/retrieval/record_query/engine.py", "<module>"): (1, "a field list the record query reads"),
+            ("services/graph_db/postgres/record_query.py", "<module>"): (1, "a field list the record query reads"),
             ("modules/indexing/page_limit.py", "apply_keep"): (1, "a match condition"),
             ("modules/indexing/page_limit.py", "apply_refuse"): (1, "a tombstone revision, written through the record handler's revision rule with the count cleared"),
             ("modules/indexing/pdf_page_limit_audit.py", "_note"): (1, "a match condition"),

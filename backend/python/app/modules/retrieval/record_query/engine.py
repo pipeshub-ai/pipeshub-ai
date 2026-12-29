@@ -159,13 +159,17 @@ def _connector_ids(context: EntityAccessContext, query: RecordQuery) -> list[str
     """As ``connector_scope``, per condition: a record group the user cannot reach
     lists only app-level connectors' records, where app access alone grants them.
     The groups of one container condition are alternatives (their connectors add
-    up); every condition must hold (theirs intersect)."""
+    up); every condition must hold (theirs intersect), so two sources named
+    apart leave no connector."""
     pushed = pushdown(query)
     clauses = [[e["id"]] for e in pushed.get("entities", []) if e["type"] == RECORD_GROUP_ENTITY_TYPE]
     clauses += [list(named) for named in pushed.get("containers", [])]
     connectors = set(context.app_ids)
     for clause in clauses:
         connectors &= {c for g in clause for c in context.connector_scope(RECORD_GROUP_ENTITY_TYPE, g)}
+    for cond in query.where:
+        if isinstance(cond, FieldCondition) and cond.connectors is not None:
+            connectors &= cond.connectors
     return sorted(connectors)
 
 

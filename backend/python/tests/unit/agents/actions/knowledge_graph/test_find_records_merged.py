@@ -53,6 +53,7 @@ def _state(users: list[dict] = (), *, named: bool = True, **extra: Any) -> dict[
     graph.find_users = AsyncMock(return_value=list(users))
     graph.find_people = AsyncMock(return_value=[])
     graph.find_named_nodes = AsyncMock(return_value=[])
+    graph.get_person_nodes = AsyncMock(return_value=[])
     policy = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.FULL, named_entities=named, record_query=True)
     return {"graph_provider": graph, "org_id": "org", "user_email": "me@x.io",
             KNOWLEDGE_GRAPH_POLICY_STATE_KEY: policy, **extra}
@@ -109,10 +110,10 @@ async def test_a_name_that_fits_several_people_counts_them_all_and_tells_each_ap
         total=sum(each[i] for i in query.where[0].person.ids))
     ok, text = await op.execute_find_records(_state([PRIYA, NAMESAKE]), where=[{"person": {"name": "Priya Nair"}}])
     assert ok and text.startswith("Total: 3 matching records you can open (exact)")
-    assert ('The name "Priya Nair" fits several people and the total counts all of them: Priya Nair (priya@x.io) 2; '
-            "Priya Nair (pnair@y.io) 1.") in text
+    assert ('The name "Priya Nair" fits several people and the total counts all of them: Priya Nair (pnair@y.io) 1; '
+            "Priya Nair (priya@x.io) 2.") in text  # by name, then id, whatever order they were found in
     asked = [c.args[2] for c in engine.await_args_list]
-    assert [q.where[0].person.ids for q in asked] == [["u-p", "u-n"], ["u-p"], ["u-n"]]
+    assert [q.where[0].person.ids for q in asked] == [["u-n", "u-p"], ["u-n"], ["u-p"]]
     assert [q.limit for q in asked[1:]] == [0, 0]
 
 
