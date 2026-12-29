@@ -1,0 +1,46 @@
+name: Rerun only failing workflows
+
+# On a new commit to a pull request, only the workflows that have not passed on it yet run: this cancels the runs of
+# those whose last result on the pull request was a pass (scripts/rerun_only_failing.py). Re-running a cancelled run
+# from its page, or adding a ci: label, still runs it: only what the push itself started is cancelled.
+# A fork's token cannot cancel runs, so every workflow runs on a fork's pull request.
+
+on:
+  pull_request:
+    types: [synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rerun-only-failing-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  stop-passed:
+    name: Stop the workflows that already passed
+    # A re-run of this job must not cancel what someone has started again since.
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github/workflows
+      - name: Cancel the runs of workflows that already passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: python3 scripts/rerun_only_failing.py

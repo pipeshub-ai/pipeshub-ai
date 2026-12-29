@@ -417,6 +417,13 @@ change that crosses areas, before asking for a merge. A maintainer adds labels o
 On a pull request from a fork a label does not start the full integration suite, which needs repository
 secrets: it still runs only the helper tests, and a maintainer runs the suite on the reviewed commit with
 *Run workflow* on `integration-tests.yml`, as described above.
+
+**A new commit runs only what has not passed yet.** On a push to an open pull request, "Rerun only failing workflows"
+cancels the workflows whose last result on that pull request was a pass, so only the failing ones, and those with no
+result yet, run again. A cancelled check there means "passed on an earlier commit", not that this commit was tested:
+a push can break something that passed before. To run it on the latest commit, re-run the cancelled workflow from the
+Actions tab. Pull requests from forks still run everything (`scripts/rerun_only_failing.py`).
+
 **Which checks gate a merge.** The checks listed in `.github/required-checks.txt` (job check names, as branch
 protection matches them) gate a merge: they run on every pull request with no label and no path filter. The heavy `ci:` suites are advisory on a pull request, so
 don't make a heavy job a required check; a check that runs only when someone adds a label can't gate every
