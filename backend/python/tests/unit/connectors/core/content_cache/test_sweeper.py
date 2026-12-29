@@ -6,6 +6,7 @@ import contextlib
 import errno
 import fcntl
 import os
+import resource
 import shutil
 import signal
 import subprocess
@@ -36,6 +37,7 @@ from app.connectors.core.base.content_cache.sweeper import (
     OWED_ROOT,
     STALE_TOMBSTONE_GRACE_S,
     Sweeper,
+    SweepReport,
 )
 from app.connectors.core.base.content_cache.tombstone import Tombstones
 from app.connectors.core.base.content_cache.types import RepoKey
@@ -229,6 +231,35 @@ async def test_files_somebody_holds_stay_with_the_mark_until_they_are_free(tmp_p
         assert sorted(e.name for e in directory.iterdir()) == before and tomb.exists("o1", "c1") and report.retry_later == 1
     await tomb.remove_deleted("o1", "c1")
     assert not directory.exists() and not tomb.exists("o1", "c1")
+
+
+async def test_a_connector_with_more_repositories_than_open_files_goes(tmp_path: Path) -> None:
+    directory = layout.connector_dir(tmp_path, "o1", "c1")
+    for i in range(80):
+        with repo_lock(directory / f"r{i}"):
+            (directory / f"r{i}" / "listing").mkdir(parents=True)
+    was = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (len(os.listdir("/dev/fd")) + 40, was[1]))
+    try:
+        assert Sweeper(tmp_path).remove_deleted("o1", "c1")
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, was)
+
+
+async def test_a_claim_that_comes_while_the_connector_goes_keeps_its_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    directory, sweeper = _left_by_a_sync(tmp_path), Sweeper(tmp_path)
+    real, new = sweeper._set_aside, layout.repo_dir(tmp_path, RepoKey("o1", "c1", "r2"))
+
+    def then_a_claim(repo: Path, report: SweepReport) -> bool:
+        done = real(repo, report)
+        with repo_lock(new):
+            new.mkdir()
+        return done
+
+    monkeypatch.setattr(sweeper, "_set_aside", then_a_claim)
+    assert not sweeper.remove_deleted("o1", "c1") and new.is_dir()
+    monkeypatch.undo()
+    assert sweeper.remove_deleted("o1", "c1") and not directory.exists()
 
 
 async def test_a_deletes_cleanup_leaves_the_cache_root_and_foreign_folders_alone(tmp_path: Path) -> None:

@@ -18,6 +18,7 @@ from app.services.graph_db.arango.connector_delete import DELETE_NOTES, EDGES_PE
 from app.services.graph_db.common import connector_delete
 from app.services.graph_db.common.cascade_retry import CASCADE_ATTEMPTS
 from app.services.graph_db.common.connector_delete import (
+    PEOPLE_LINKS,
     RECORD_GROUP_IDS,
     VIRTUAL_RECORD_IDS,
     Emptied,
@@ -110,8 +111,9 @@ class Memory(EmptiesConnectors):
             return len(page)
         return await self._step(f"remove {collection}", take)
 
-    async def _people_of(self, _collection, ids) -> list:
-        return await self._step("people", lambda: [p for p, linked in self.people.items() if linked & set(ids)])
+    async def _people_of(self, _collection, ids, link, after) -> list:
+        named = lambda: sorted(p for p, linked in self.people.items() if p > after and linked & set(ids))      # noqa: E731
+        return await self._step("people", lambda: named()[:1] if link == PEOPLE_LINKS[0] else [])
 
     async def keys_with_edges(self, collection, keys, *, match) -> set:
         return await self._step("linked", lambda: {k for k in keys if (self.topics if collection == "topics" else self.people).get(k)})

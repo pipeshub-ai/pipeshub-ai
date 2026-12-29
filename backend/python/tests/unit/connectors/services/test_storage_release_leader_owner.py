@@ -18,6 +18,7 @@ from app.connectors.services import storage_release
 from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
 )
+from tests.support.eventually import until
 
 fakeredis = pytest.importorskip("fakeredis.aioredis")
 
@@ -105,7 +106,7 @@ async def test_a_wait_for_the_lease_is_logged_once_not_every_tick() -> None:
 class _Loop:
     """The loop on a real lock in a fake Redis, with a round of the caller's choice."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, tick: object, *, ttl: float = 1, renew: float = 0.2) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tick: object, *, ttl: float = 60, renew: float = 0.05) -> None:
         self.redis = fakeredis.FakeRedis(decode_responses=True)
         monkeypatch.delenv("REDIS_MODE", raising=False)
         monkeypatch.setattr(storage_release, "LEASE_TTL_SECONDS", ttl)
@@ -148,16 +149,21 @@ async def test_a_round_longer_than_the_lease_keeps_it_and_the_loops_end_gives_it
     task = loop.start()
     await asyncio.wait_for(leads.wait(), 5)
     owner = await loop.redis.get(storage_release.LEADER_KEY)
-    await asyncio.sleep(1.6)      # past the lease's 1 s
+    for _ in range(2):      # nearly over, and again: renewed each time
+        await loop.redis.pexpire(storage_release.LEADER_KEY, 20_000)
+
+        async def renewed() -> bool:
+            return await loop.redis.pttl(storage_release.LEADER_KEY) > 30_000
+        assert await until(renewed, timeout=10)
     assert await loop.redis.get(storage_release.LEADER_KEY) == owner
-    other = VectorMembershipBackfillLeaderLock(logging.getLogger("test"), MagicMock(), "other", ttl_seconds=1, key=storage_release.LEADER_KEY)
+    other = VectorMembershipBackfillLeaderLock(logging.getLogger("test"), MagicMock(), "other", ttl_seconds=60, key=storage_release.LEADER_KEY)
     assert not await other.try_acquire()
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert await other.try_acquire()
-    await asyncio.sleep(0.5)      # nothing renews for the loop that ended
+    await asyncio.sleep(0.2)      # nothing renews for the loop that ended
     assert await loop.redis.get(storage_release.LEADER_KEY) == "other"
 
 
@@ -165,13 +171,12 @@ async def test_a_round_longer_than_the_lease_keeps_it_and_the_loops_end_gives_it
 async def test_a_process_that_does_not_lead_never_touches_the_leaders_lease(monkeypatch) -> None:
     async def tick(lock: VectorMembershipBackfillLeaderLock) -> str:
         return "idle" if await lock.try_acquire() else "not_leader"
-    loop = _Loop(monkeypatch, tick, renew=0.05)
-    await loop.redis.set(storage_release.LEADER_KEY, "leader", px=600)
+    loop = _Loop(monkeypatch, tick)
+    await loop.redis.set(storage_release.LEADER_KEY, "leader", px=600_000)
     task = loop.start()
-    await asyncio.sleep(0.3)
+    await asyncio.sleep(0.3)      # several renewals
     assert await loop.redis.get(storage_release.LEADER_KEY) == "leader"
-    await asyncio.sleep(0.5)
-    assert await loop.redis.get(storage_release.LEADER_KEY) is None      # ran out: the other loop did not renew it
+    assert await loop.redis.pttl(storage_release.LEADER_KEY) > 300_000      # a renewal would set the loop's own 60 s
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

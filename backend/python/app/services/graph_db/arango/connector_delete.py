@@ -18,7 +18,6 @@ from app.services.graph_db.common.cascade_retry import (
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.connector_delete import (
     LABEL,
-    PEOPLE_LINKS,
     RECORDS,
     EmptiesConnectors,
     label_links,
@@ -30,6 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
 
     from app.services.graph_db.common.connector_delete import Emptied
+    from app.services.graph_db.conditions import EdgeSpec
 
     _T = TypeVar("_T")
 
@@ -151,16 +151,14 @@ class ArangoEmptiesConnectors(EmptiesConnectors):
                     found.setdefault(collection, []).append(key)
         return {collection: list(dict.fromkeys(keys)) for collection, keys in found.items()}
 
-    async def _people_of(self, collection: str, ids: list[str]) -> list[str]:
-        """The people the nodes name (``PEOPLE_LINKS``), each once."""
-        found: list[str] = []
-        for spec in PEOPLE_LINKS:
-            node, person = ("_from", "_to") if spec.direction == "out" else ("_to", "_from")
-            found += await self.http_client.execute_aql(
-                f"FOR e IN @@edges FILTER e.{node} IN @ids AND STARTS_WITH(e.{person}, @people) RETURN DISTINCT PARSE_IDENTIFIER(e.{person}).key",
-                {"@edges": spec.collection, "ids": [f"{collection}/{i}" for i in ids], "people": f"{PEOPLE}/"},
-            ) or []
-        return list(dict.fromkeys(found))
+    async def _people_of(self, collection: str, ids: list[str], link: EdgeSpec, after: str) -> list[str]:
+        """The next people after id ``after`` that the nodes name by ``link``, in order of id; one can be there more than once."""
+        node, person = ("_from", "_to") if link.direction == "out" else ("_to", "_from")
+        return await self.http_client.execute_aql(
+            f"FOR e IN @@edges FILTER e.{node} IN @ids AND STARTS_WITH(e.{person}, @people) LET person = PARSE_IDENTIFIER(e.{person}).key "
+            "FILTER person > @after SORT person LIMIT @limit RETURN person",
+            {"@edges": link.collection, "ids": [f"{collection}/{i}" for i in ids], "people": f"{PEOPLE}/", "after": after, "limit": self._delete_page_size},
+        ) or []
 
     async def _remove_page(self, collection: str, connector_id: str, page: list[dict[str, Any]], emptied: Emptied) -> int:
         keys = [row["id"] for row in page]

@@ -57,8 +57,8 @@ PEOPLE_LINKS = (
     EdgeSpec(CollectionNames.PERMISSION.value, "in", PEOPLE),
     EdgeSpec(CollectionNames.USER_APP_RELATION.value, "in", PEOPLE),
 )
-#: The collections whose nodes can have such a link.
-_NAME_PEOPLE = frozenset({RECORDS, RECORD_GROUPS, CollectionNames.GROUPS.value, CollectionNames.ROLES.value, CollectionNames.APPS.value})
+#: The collections of ``_NAMED`` whose nodes can have such a link.
+_NAME_PEOPLE = frozenset({RECORD_GROUPS, CollectionNames.GROUPS.value, CollectionNames.ROLES.value})
 #: Any link keeps a person: another connector's, an upload's, a CRM's.
 KEEPS_A_PERSON = (EdgeSpec(),)
 #: Ids in one note, and so labels looked at in one statement.
@@ -160,7 +160,7 @@ class EmptiesConnectors:
         for collection in _NAMED:
             await self._until_none(lambda: self._empty_named(collection, connector_id, org_id, emptied))      # noqa: B023
         await self._empty_loose(connector_id, org_id)
-        await self._write_notes(connector_id, org_id, await self._people_notes(CollectionNames.APPS.value, [connector_id]))
+        await self._note_people(connector_id, org_id, CollectionNames.APPS.value, [connector_id])
         await self._loosen_app(connector_id, emptied)
         # After the app's links: one of them would keep an outsider who had access.
         await self._settle_labels(connector_id, org_id, await self._read_notes(connector_id), emptied, last=True)
@@ -178,9 +178,9 @@ class EmptiesConnectors:
         if not page:
             return 0
         labels = notes_of({LABEL + collection: ids for collection, ids in (await self._labels_of(page)).items()})
-        labels += await self._people_notes(RECORDS, [row["id"] for row in page])
         vrids = sorted({row["virtualRecordId"] for row in page if row.get("virtualRecordId")}) if keep_virtual_record_ids else []
         await self._write_notes(connector_id, org_id, [*labels, *(notes_of({VIRTUAL_RECORD_IDS: vrids}) if vrids else [])])
+        labels += await self._note_people(connector_id, org_id, RECORDS, [row["id"] for row in page])
         await self._remove(RECORDS, connector_id, page, emptied)
         await self._settle_labels(connector_id, org_id, labels, emptied)
         return len(page)
@@ -191,15 +191,22 @@ class EmptiesConnectors:
             return 0
         if collection == RECORD_GROUPS:
             await self._write_notes(connector_id, org_id, notes_of({RECORD_GROUP_IDS: [row["id"] for row in page if row["id"]]}))
-        people = await self._people_notes(collection, [row["id"] for row in page]) if collection in _NAME_PEOPLE else []
-        await self._write_notes(connector_id, org_id, people)
+        people = await self._note_people(connector_id, org_id, collection, [row["id"] for row in page]) if collection in _NAME_PEOPLE else []
         await self._remove(collection, connector_id, page, emptied)
         await self._settle_labels(connector_id, org_id, people, emptied)
         return len(page)
 
-    async def _people_notes(self, collection: str, ids: list[str]) -> list[dict[str, Any]]:
-        people = await self._people_of(collection, ids)
-        return notes_of({LABEL + PEOPLE: people}) if people else []
+    async def _note_people(self, connector_id: str, org_id: str, collection: str, ids: list[str]) -> list[dict[str, Any]]:
+        """Note the people these nodes name, a page at a time: a group or an app can name as many as the source has."""
+        notes: list[dict[str, Any]] = []
+        for link in PEOPLE_LINKS:
+            after = ""
+            while people := await self._people_of(collection, ids, link, after):
+                page = notes_of({LABEL + PEOPLE: list(dict.fromkeys(people))})
+                await self._write_notes(connector_id, org_id, page)
+                notes += page
+                after = people[-1]
+        return notes
 
     async def _remove(self, collection: str, connector_id: str, page: list[dict[str, Any]], emptied: Emptied) -> None:
         removed = await self._remove_page(collection, connector_id, page, emptied)
@@ -242,8 +249,8 @@ class EmptiesConnectors:
                 if collection in TAXONOMY_COLLECTIONS:
                     emptied.removed["deleted_orphan_taxonomy_count"] += await self.delete_unlinked_taxonomy_nodes(org_id, {collection: lone})
                 elif collection == PEOPLE:
-                    # shortcut: another connector's record that has just looked the person up and not linked them yet loses that link until
-                    # its next change; to close it, every writer of such a link has to lock the person first.
+                    # shortcut: a record of another connector that looked the person up before this and links them after it is saved without
+                    # that link until its next change; to close it, the writers of such links have to read the person again, as for topics.
                     await self.delete_nodes_if(PEOPLE, lone, conditions=removable_person(org_id), unless_edges=keeping)
                 else:
                     _, count = extra_record_describing_nodes()[collection]

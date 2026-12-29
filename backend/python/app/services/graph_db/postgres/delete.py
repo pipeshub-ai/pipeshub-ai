@@ -138,24 +138,25 @@ async def _hand_over_shared_states(tx: Tx, org: str, connector_id: str, ids: lis
     return [i for i in ids if i not in shared]
 
 
-async def _cut_edges(tx: Tx, org: str, coll: str, keys: list[str]) -> bool:
-    """Whether the nodes have more than ``_EDGES`` edges, too many for the transaction that removes the nodes: a part of them is then gone, and the caller ends its
-    transaction and comes back to the same nodes. The link to a record's type document is not among them: the document is found by it."""
+async def _cut_edges(tx: Tx, org: str, coll: str, keys: list[str]) -> set[tuple[str, str]] | None:
+    """None when the nodes have no more than ``_EDGES`` edges. Else that is too many for the transaction that removes the nodes: a part of them is then gone, and the
+    caller stashes the people they named (the answer, as (collection, id)), ends its transaction and comes back to the same nodes. The link to a record's type document is not among them: the document is found by it."""
     colls = [c for c in _EDGE_COLLS if c != CollectionNames.IS_OF_TYPE.value]
     held = await tx.fetchval("""/* pipeshub:graph.connector_delete_edge_count */ SELECT
           (SELECT count(*) FROM (SELECT 1 FROM graph.edges WHERE org_id = $1 AND coll = ANY($2::text[]) AND from_coll = $3 AND from_id = ANY($4::text[]) LIMIT $5) f)
         + (SELECT count(*) FROM (SELECT 1 FROM graph.edges WHERE org_id = $1 AND coll = ANY($2::text[]) AND to_coll = $3 AND to_id = ANY($4::text[]) LIMIT $5) t)""",
                              org, colls, coll, keys, _EDGES + 1)
     if held <= _EDGES:
-        return False
-    cut = await tx.fetchval("""/* pipeshub:graph.connector_delete_cut_edges_from */ WITH d AS (DELETE FROM graph.edges WHERE (org_id, coll, from_id, from_coll, to_id, to_coll, ekey) IN (
+        return None
+    cut = await tx.fetchrow("""/* pipeshub:graph.connector_delete_cut_edges_from */ WITH d AS (DELETE FROM graph.edges WHERE (org_id, coll, from_id, from_coll, to_id, to_coll, ekey) IN (
           SELECT org_id, coll, from_id, from_coll, to_id, to_coll, ekey FROM graph.edges WHERE org_id = $1 AND coll = ANY($2::text[]) AND from_coll = $3 AND from_id = ANY($4::text[]) LIMIT $5)
-        RETURNING 1) SELECT count(*) FROM d""", org, colls, coll, keys, _EDGES)
-    if cut < _EDGES:
-        await tx.execute("""/* pipeshub:graph.connector_delete_cut_edges_to */ DELETE FROM graph.edges WHERE (org_id, coll, from_id, from_coll, to_id, to_coll, ekey) IN (
-              SELECT org_id, coll, from_id, from_coll, to_id, to_coll, ekey FROM graph.edges WHERE org_id = $1 AND coll = ANY($2::text[]) AND to_coll = $3 AND to_id = ANY($4::text[]) LIMIT $5)""",
-                         org, colls, coll, keys, _EDGES - cut)
-    return True
+        RETURNING to_coll, to_id) SELECT count(*) AS n, array_agg(DISTINCT to_id) FILTER (WHERE to_coll = $6) AS people FROM d""", org, colls, coll, keys, _EDGES, PEOPLE)
+    people = set(cut["people"] or ())
+    if cut["n"] < _EDGES:
+        people |= {r["id"] for r in await tx.fetch("""/* pipeshub:graph.connector_delete_cut_edges_to */ WITH d AS (DELETE FROM graph.edges WHERE (org_id, coll, from_id, from_coll, to_id, to_coll, ekey) IN (
+              SELECT org_id, coll, from_id, from_coll, to_id, to_coll, ekey FROM graph.edges WHERE org_id = $1 AND coll = ANY($2::text[]) AND to_coll = $3 AND to_id = ANY($4::text[]) LIMIT $5)
+            RETURNING from_coll, from_id) SELECT DISTINCT from_id AS id FROM d WHERE from_coll = $6""", org, colls, coll, keys, _EDGES - cut["n"], PEOPLE)}
+    return {(PEOPLE, i) for i in people}
 
 
 async def _remove_group_links_batch(tx: Tx, org: str, groups: list[str]) -> int:
@@ -343,8 +344,10 @@ async def _close_connector(tx: Tx, org: str, connector_id: str) -> dict[str, Any
     row = await tx.fetchrow("/* pipeshub:graph.connector_delete_app */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = $2 FOR UPDATE", org, connector_id)
     if not row:
         return None
-    await _stash(tx, org, connector_id, f"label:{PEOPLE}", sorted(i for _, i in await _people_of(tx, org, "apps", [connector_id])))      # outsiders with access: their link to the app goes here
-    await tx.execute("/* pipeshub:graph.connector_delete_gate */ DELETE FROM graph.edges WHERE org_id = $1 AND coll IN ('permission', 'userAppRelation') AND to_coll = 'apps' AND to_id = $2", org, connector_id)
+    people = await tx.fetch("""/* pipeshub:graph.connector_delete_gate */ WITH d AS (DELETE FROM graph.edges
+          WHERE org_id = $1 AND coll IN ('permission', 'userAppRelation') AND to_coll = 'apps' AND to_id = $2 RETURNING from_coll, from_id)
+        SELECT DISTINCT from_id AS id FROM d WHERE from_coll = $3""", org, connector_id, PEOPLE)
+    await _stash_labels(tx, org, connector_id, {(PEOPLE, r["id"]) for r in people})      # outsiders with access
     await tx.execute("/* pipeshub:graph.connector_delete_links */ DELETE FROM graph.edges WHERE org_id = $1 AND coll = 'authenticatedAs' AND doc->>'connectorId' = $2", org, connector_id)
     return _doc(row["doc"])
 
@@ -374,6 +377,11 @@ async def _labels_of(tx: Tx, org: str, ids: list[str]) -> set[tuple[str, str]]:
             WHERE e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.to_coll = 'records' AND e.to_id = ANY($3::text[]) AND e.from_coll = ANY($4::text[])""",
                                org, sorted({edge for edges, _ in extra.values() for edge in edges}), ids, sorted(extra))
     return {(r["coll"], r["id"]) for r in rows}
+
+
+async def _stash_labels(tx: Tx, org: str, connector_id: str, labels: set[tuple[str, str]]) -> None:
+    for coll in sorted({c for c, _ in labels}):
+        await _stash(tx, org, connector_id, f"label:{coll}", sorted(i for c, i in labels if c == coll))
 
 
 async def _people_of(tx: Tx, org: str, coll: str, ids: list[str]) -> set[tuple[str, str]]:
@@ -417,10 +425,15 @@ async def _record_batch(tx: Tx, org: str, connector_id: str, after: str, *, need
     ids = await _next_records(tx, org, connector_id, after)
     if not ids:
         return None
-    labels = (await _labels_of(tx, org, ids) | await _people_of(tx, org, "records", ids)) - stashed
-    for coll in sorted({c for c, _ in labels}):
-        await _stash(tx, org, connector_id, f"label:{coll}", sorted(i for c, i in labels if c == coll))
-    if await _remove_values(tx, org, ids) >= MENTIONS_BOUND or await _cut_edges(tx, org, "records", ids):
+    labels = await _labels_of(tx, org, ids) - stashed
+    await _stash_labels(tx, org, connector_id, labels)
+    if await _remove_values(tx, org, ids) >= MENTIONS_BOUND:
+        return _RecordBatch(after, 0, 0, labels)
+    cut = await _cut_edges(tx, org, "records", ids)
+    people = (await _people_of(tx, org, "records", ids) if cut is None else cut) - stashed
+    await _stash_labels(tx, org, connector_id, people)
+    labels |= people
+    if cut is not None:
         return _RecordBatch(after, 0, 0, labels)
     if needs_vrids:
         vrids = [r["vrid"] for r in await tx.fetch("""/* pipeshub:graph.connector_delete_batch_vrids */ SELECT DISTINCT doc->>'virtualRecordId' AS vrid FROM graph.nodes
@@ -440,10 +453,12 @@ async def _node_batch(tx: Tx, org: str, connector_id: str, coll: str, after: str
         ids = await _hand_over_shared_states(tx, org, connector_id, ids)
     if not ids:
         return last, 0
-    if stash and coll in ("recordGroups", "roles", "groups"):      # before a cut takes the grants that name them
-        await _stash(tx, org, connector_id, f"label:{PEOPLE}", sorted(i for _, i in await _people_of(tx, org, coll, ids)))
-    if coll not in _EDGELESS_COLLS and await _cut_edges(tx, org, coll, ids):
-        return after, 0
+    if coll not in _EDGELESS_COLLS:
+        cut = await _cut_edges(tx, org, coll, ids)
+        if stash and coll in ("recordGroups", "roles", "groups"):
+            await _stash_labels(tx, org, connector_id, await _people_of(tx, org, coll, ids) if cut is None else cut)
+        if cut is not None:
+            return after, 0
     if stash and coll == "recordGroups":
         await _stash(tx, org, connector_id, "recordGroup", ids)
     removed = await _remove_nodes(tx, org, coll, ids)

@@ -16,7 +16,6 @@ from app.config.constants.neo4j import (
 from app.services.graph_db.common.cascade_retry import CONNECTOR_DELETE_BASE_SECONDS
 from app.services.graph_db.common.connector_delete import (
     LABEL,
-    PEOPLE_LINKS,
     RECORDS,
     EmptiesConnectors,
     cut_by_links,
@@ -27,6 +26,7 @@ from app.services.graph_db.neo4j.link_keys import hard_delete_marks
 
 if TYPE_CHECKING:
     from app.services.graph_db.common.connector_delete import Emptied
+    from app.services.graph_db.conditions import EdgeSpec
 
 # DETACH DELETE holds every touched node and link in the transaction's memory: a record takes its permission, hierarchy and entity links with it.
 NODE_DELETE_BATCH_SIZE = 500
@@ -104,13 +104,13 @@ class Neo4jEmptiesConnectors(EmptiesConnectors):
         )
         return {collections[row["label"]]: row["ids"] for row in rows or []}
 
-    async def _people_of(self, collection: str, ids: list[str]) -> list[str]:
-        """The people the nodes name (``PEOPLE_LINKS``), each once."""
-        types = "|".join(edge_collection_to_relationship(spec.collection) for spec in PEOPLE_LINKS)
+    async def _people_of(self, collection: str, ids: list[str], link: EdgeSpec, after: str) -> list[str]:
+        """The next people after id ``after`` that the nodes name by ``link``, in order of id; one can be there more than once."""
         rows = await self.client.execute_query(
             # nosemgrep: pipeshub-cypher-fstring
-            f"UNWIND $ids AS id MATCH (n:{collection_to_label(collection)} {{id: id}})-[:{types}]-(p:{collection_to_label(PEOPLE)}) RETURN DISTINCT p.id AS id",
-            parameters={"ids": ids},
+            f"UNWIND $ids AS id MATCH (n:{collection_to_label(collection)} {{id: id}})-[:{edge_collection_to_relationship(link.collection)}]-(p:{collection_to_label(PEOPLE)}) "
+            "WHERE p.id > $after RETURN p.id AS id ORDER BY id LIMIT $limit",
+            parameters={"ids": ids, "after": after, "limit": self._delete_page_size},
         )
         return [row["id"] for row in rows or []]
 

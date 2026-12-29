@@ -316,15 +316,31 @@ async def test_people_a_stopped_delete_left_go_with_the_next_call(w: World, monk
     assert await _people_left(w) == KEPT_PEOPLE
 
 
-async def test_a_person_a_grant_is_being_given_to_stays(w: World) -> None:
-    """The writer of a grant holds the person by the email until it commits: the delete waits and then sees the grant."""
+@pytest.mark.parametrize("link", ["grant", "relation"])
+async def test_a_person_who_is_being_linked_stays(w: World, link: str) -> None:
+    """The writer of a grant holds the person by the email until it commits, the writer of a relation by the row: the delete waits and then sees the link."""
     await _with_people(w)
     writer = await w.p.begin_transaction([], [])
-    person = Person(email="author@example.test", org_id=w.org)
-    assert await w.p.upsert_person_by_email(person, transaction=writer) == "author"
-    await w.p.batch_create_edges([{"from_collection": "person", "from_id": "author", "to_collection": "records", "to_id": "new", "type": "USER", "role": "READER"}], "permission", transaction=writer)
+    if link == "relation":
+        relation = {"from_collection": "records", "from_id": "new", "to_collection": "person", "to_id": "author", "edgeType": "AUTHORED_BY"}
+        await w.p.replace_record_entity_relations("new", ["person"], "SOURCE", [relation], transaction=writer)
+    else:
+        assert await w.p.upsert_person_by_email(Person(email="author@example.test", org_id=w.org), transaction=writer) == "author"
+        await w.p.batch_create_edges([{"from_collection": "person", "from_id": "author", "to_collection": "records", "to_id": "new", "type": "USER", "role": "READER"}], "permission", transaction=writer)
+    pid = await w.p._q(lambda tx: tx.fetchval("SELECT pg_backend_pid()"), writer)
     deleting = asyncio.create_task(w.p.delete_connector_instance("c1", w.org))
-    assert await until(lambda: w.p._q(lambda tx: tx.fetchval("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'advisory')"), None), timeout=4)
+    assert await until(lambda: w.p._q(lambda tx: tx.fetchval("SELECT EXISTS (SELECT 1 FROM pg_locks l WHERE NOT l.granted AND $1 = ANY(pg_blocking_pids(l.pid)))", pid), None), timeout=4)
     await w.p.commit_transaction(writer)
     assert (await deleting)["success"] is True
     assert await _people_left(w) == KEPT_PEOPLE | {"author"}
+
+
+async def test_people_of_nodes_with_more_links_than_one_transaction_takes_go_too(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(delete_module, "_EDGES", 2)
+    await _with_people(w)
+    for i in range(7):
+        await w.nodes("person", {"_key": f"many{i}", "email": f"many{i}@example.test"})
+        for node in (("groups", "g1"), ("recordGroups", "rg1"), ("records", "old1")):
+            await w.edge("permission", ("person", f"many{i}"), node, type="USER", role="READER")
+    assert (await w.p.delete_connector_instance("c1", w.org))["success"] is True
+    assert await _people_left(w) == KEPT_PEOPLE

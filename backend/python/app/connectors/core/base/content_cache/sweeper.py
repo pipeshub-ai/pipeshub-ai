@@ -25,6 +25,7 @@ import errno
 import logging
 import os
 import re
+import secrets
 import shutil
 import socket
 from dataclasses import dataclass, field
@@ -34,9 +35,12 @@ from urllib.parse import unquote
 
 from app.connectors.core.base.content_cache import layout
 from app.connectors.core.base.content_cache.access import (
+    CLAIM_LOCK,
+    LOCK_FILE,
     STAMP_FILE,
     CacheAccess,
-    every_lock,
+    claim_lock_file,
+    try_lock,
 )
 from app.connectors.core.base.content_cache.lifecycle import APP_STATUS_DELETING
 from app.connectors.core.base.content_cache.owner import (
@@ -205,11 +209,30 @@ class Sweeper:
 
     def _remove_connector(self, directory: Path, report: SweepReport) -> None:
         # Every working dir of the connector, one level of repos down: a live owner means its watchdog is about to stop it.
-        with every_lock(directory) as free:
-            if not free or any(self._in_use(d, report) for d in _working_dirs(directory)):
+        if any(self._in_use(d, report) for d in _working_dirs(directory)):
+            report.retry_later += 1
+            return
+        with try_lock(directory / LOCK_FILE) as free:
+            # The second look finds a claim that came meanwhile: its repository is a new one.
+            if not free or not all(self._set_aside(r, report) for r in _repos(directory)) or _repos(directory):
                 report.retry_later += 1
                 return
             self._rmtree(directory, report)
+
+    def _set_aside(self, repo: Path, report: SweepReport) -> bool:
+        """Under the repository's claim lock, which is held for a rename only: a claim waits for it on an event loop. One lock at a time: a
+        connector can have more repositories than a process may have open files."""
+        with try_lock(claim_lock_file(repo)) as free:
+            if not free or any(self._in_use(d, report) for d in _working_dirs_of(repo)):
+                return False
+            try:
+                if repo.exists():
+                    os.rename(repo, repo.with_name(f"{layout.TRASH_DIR}.{secrets.token_hex(8)}"))
+                claim_lock_file(repo).unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("sweeper.repo_not_set_aside error_class=%s", type(exc).__name__)
+                return False
+        return True
 
     def remove_deleted(self, org_id: str, connector_id: str) -> bool:
         """The dir of one connector whose rows its delete has just removed. True when nothing of it is left. One that is in use,
@@ -425,7 +448,7 @@ def _children(directory: Path) -> list[Path]:
 def _is_cache(connector_dir: Path) -> bool:
     """Whether each repository dir has a part only this cache writes (or is empty), and each hidden entry is the cache's own:
     the operator chooses the cache root, and a folder of something else looks like a connector the graph does not know."""
-    hidden = (layout.IDLE_AGE_FILE, f"{layout.TRASH_DIR}.", STAMP_FILE, ".claim-", ".refused.")  # the last three: ``access``, GitLab's sync
+    hidden = (layout.IDLE_AGE_FILE, f"{layout.TRASH_DIR}.", STAMP_FILE, CLAIM_LOCK[0], ".refused.")  # the last three: ``access``, GitLab's sync
     return all(
         repo.name.startswith(hidden) if repo.name.startswith(".")
         else repo.is_dir() and (not (parts := {e.name for e in _children(repo) if not e.name.startswith("owner.")}) or bool(parts & _REPO_PARTS))
@@ -434,15 +457,19 @@ def _is_cache(connector_dir: Path) -> bool:
 
 
 def _working_dirs(connector_dir: Path) -> list[Path]:
-    dirs: list[Path] = []
-    for repo in _children(connector_dir):
-        if not repo.is_dir():
-            continue
-        dirs += [d for d in _children(repo / "staging") if d.is_dir()]
-        dirs += [d for d in _children(repo / "listing") if d.is_dir()]
-        dirs.append(repo / "history.git")
-        dirs.append(repo)
-    return dirs
+    return [d for repo in _children(connector_dir) if repo.is_dir() for d in _working_dirs_of(repo)]
+
+
+def _working_dirs_of(repo: Path) -> list[Path]:
+    return [*(d for sub in ("staging", "listing") for d in _children(repo / sub) if d.is_dir()), repo / "history.git", repo]
+
+
+def _repos(connector_dir: Path) -> list[Path]:
+    """Every repository of the connector that is there or has a claim lock."""
+    before, after = CLAIM_LOCK
+    names = {n.removeprefix(before).removesuffix(after) if n.startswith(before) else n
+             for e in _children(connector_dir) if not (n := e.name).startswith(".") or n.startswith(before)}
+    return [connector_dir / name for name in sorted(names)]
 
 
 def _pointer_target(listing: Path) -> str | None:
