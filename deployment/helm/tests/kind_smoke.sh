@@ -400,10 +400,14 @@ if os.path.exists("/var/run/dind/docker.sock"):
 if not os.environ.get("SANDBOX_HOST_MEMORY_BYTES", "").isdigit():
     raise SystemExit("SANDBOX_HOST_MEMORY_BYTES is not the dind memory limit")
 PY
-  # The live limit reads the sidecar's own cgroup through docker-proxy.
-  kubectl exec -i -n "$NAMESPACE" "$APP_POD" -c pipeshub-ai -- env SMOKE_REQUIRE_USAGE="${SMOKE_REQUIRE_USAGE:-0}" sh -c "$APP_PYTHON" <<'PY' \
-    || die "docker-proxy /_pipeshub/usage did not report the dind sidecar"
-import json, os, time, urllib.error, urllib.request
+  # The live limit reads the sidecar's own cgroup through docker-proxy. containerd gives a privileged container the node's
+  # cgroup view, where /sys/fs/cgroup is not the sidecar's; the app then counts its sandbox containers instead.
+  sidecar_cgroup="$(kubectl exec -n "$NAMESPACE" "$APP_POD" -c dind -- cat /proc/1/cgroup)" || die "cannot read the dind sidecar's cgroup"
+  kubectl exec -i -n "$NAMESPACE" "$APP_POD" -c pipeshub-ai -- env SMOKE_REQUIRE_USAGE="${SMOKE_REQUIRE_USAGE:-0}" \
+    SIDECAR_CGROUP="$sidecar_cgroup" sh -c "$APP_PYTHON" <<'PY' \
+    || die "the app has no live reading of the dind sidecar"
+import asyncio, json, os, sys, time, urllib.error, urllib.request
+from types import SimpleNamespace
 host = os.environ.get("DOCKER_HOST", "tcp://127.0.0.1:2375").replace("tcp://", "http://")
 token = os.environ.get("DOCKER_PROXY_TOKEN", "")
 def get(path):
@@ -422,17 +426,45 @@ if status == 403 and os.environ["SMOKE_REQUIRE_USAGE"] != "1":
 sidecar = (body or {}).get("sidecar")
 if status != 200 or not sidecar:
     raise SystemExit(f"/_pipeshub/usage: HTTP {status} {body}")
-if sidecar["memLimitBytes"] != int(os.environ["SANDBOX_HOST_MEMORY_BYTES"]):
-    raise SystemExit(f"memLimitBytes {sidecar['memLimitBytes']} is not the dind limit")
 if sidecar["ageS"] >= 15:
     raise SystemExit(f"the sidecar stats are {sidecar['ageS']} s old")
-time.sleep(6)
-status, body = get("/_pipeshub/usage")
-if (body or {}).get("sidecar", {}).get("cpuUtil") is None:
-    raise SystemExit(f"no CPU rate on the second read: {body}")
 if get("/containers/x/stats")[0] != 403:
     raise SystemExit("docker-proxy forwarded a per-container stats call")
-print("sidecar", json.dumps(body["sidecar"]))
+size = int(os.environ["SANDBOX_HOST_MEMORY_BYTES"])
+if sidecar["memLimitBytes"] == size:
+    time.sleep(6)
+    status, body = get("/_pipeshub/usage")
+    if (body or {}).get("sidecar", {}).get("cpuUtil") is None:
+        raise SystemExit(f"no CPU rate on the second read: {body}")
+    print("sidecar", json.dumps(body["sidecar"]))
+    raise SystemExit(0)
+if os.environ["SIDECAR_CGROUP"].strip() == "0::/":
+    raise SystemExit(f"memLimitBytes {sidecar['memLimitBytes']} is not the dind limit, though the sidecar sees its own cgroup")
+# The app's own choice and reader, while the app's own runner holds 64 MiB.
+sys.path.insert(0, "/app/python")
+from app.agent_loop_lib.sandbox.host_reading import resolve_sidecar_mode
+from app.agent_loop_lib.sandbox.live_settings import LiveSettings
+from app.sandbox.manager import get_executor
+settings = SimpleNamespace(host_memory_bytes=size, host_cpu_millis=int(os.environ["SANDBOX_HOST_CPU_MILLIS"]))
+mode = resolve_sidecar_mode(SimpleNamespace(settings=settings), LiveSettings.from_env())
+if mode.mode != "on:sidecar-containers":
+    raise SystemExit(f"the live limit is {mode.mode}: {mode.reason}")
+async def most_counted():
+    code = "import time; held = b'x' * (64 * 2**20); time.sleep(15)"
+    run = asyncio.create_task(get_executor().execute(code, "python", timeout_seconds=120))
+    most = 0
+    while not run.done():
+        sample = await asyncio.to_thread(mode.reader.read)
+        if sample.mem_available is not None:
+            most = max(most, sample.mem_total - sample.mem_available)
+        await asyncio.sleep(1)
+    if not run.result().success:
+        raise SystemExit(f"run_code: {run.result().error or run.result().stderr}")
+    return most
+most = asyncio.run(most_counted())
+if most < 64 * 2**20:
+    raise SystemExit(f"a sandbox holding 64 MiB was counted as {most} bytes")
+print("sidecar sees the node's cgroups; sandbox containers are counted instead:", most, "bytes")
 PY
   fi
 fi
