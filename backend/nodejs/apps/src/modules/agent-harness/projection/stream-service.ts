@@ -824,7 +824,7 @@ class RunStream implements StreamHandle {
     if (!isFirst) this.waitForUnread(live);
     // The check of a read from the start, and the one of the end, are of everything already.
     const asks = !reread && !ended;
-    if (batch.saysBefore && asks)
+    if (batch.saysBefore !== undefined && asks)
       await live.ready(batch.saysBefore === 'words');
     if (batch.brings) live.brought(asks);
     if (asks) await live.answered();
@@ -842,7 +842,8 @@ class RunStream implements StreamHandle {
       });
       await checked;
     }
-    if (batch.saysAfter) await live.ready(batch.saysAfter === 'words');
+    if (batch.saysAfter !== undefined)
+      await live.ready(batch.saysAfter === 'words');
     if (events.some((e) => e.runId === runId && TERMINAL_EVENTS.has(e.type)))
       live.end();
     else await this.passes();
@@ -1537,11 +1538,11 @@ class RunStream implements StreamHandle {
         const batch = new Batch();
         await this.watchChildren(this.live, batch);
         this.waitForUnread(this.live);
-        if (batch.saysBefore)
+        if (batch.saysBefore !== undefined)
           await this.live.ready(batch.saysBefore === 'words');
         if (batch.brings) this.live.brought();
         await this.live.answered();
-        if (batch.saysAfter)
+        if (batch.saysAfter !== undefined)
           await this.live.ready(batch.saysAfter === 'words');
         await this.passes();
       }

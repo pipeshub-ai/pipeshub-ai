@@ -566,7 +566,7 @@ describe("a run still going, in its asker's views, once a source it rests on is 
     });
     await shownOnlyWhileOpen(() =>
       reader.file(at, { path: 'facts.txt' }).then(() => true, async (error: unknown) => {
-        expect(await workspaceCode(Promise.reject(error))).to.equal('WORKSPACE_PATH_NOT_FOUND');
+        expect(await workspaceCode(Promise.reject(error as Error))).to.equal('WORKSPACE_PATH_NOT_FOUND');
         return false;
       }),
     );

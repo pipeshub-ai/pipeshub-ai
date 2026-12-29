@@ -153,9 +153,11 @@ export class RunningSources {
     if (this.agentRead.size === 0) return false;
     const { orgId, sessionId } = this.root;
     const brought = await this.journals.reading('brought', async () => {
-      const said = await this.running
-        .brought?.()
-        ?.({ orgId, userId: this.userId, sessionId });
+      const said = await this.running.brought?.()?.({
+        orgId,
+        userId: this.userId,
+        sessionId,
+      });
       if (said === undefined)
         throw new Error('Nothing can say what the asker brought');
       return said;
