@@ -392,13 +392,15 @@ def _owned_by(w: World, person: str) -> list[dict[str, Any]]:
     return [{"_from": f"{RECORDS}/{w.b}-r0", "_to": f"{PEOPLE}/{person}", "edgeType": "OWNED_BY", "origin": "INFERRED", "createdAtTimestamp": now, "updatedAtTimestamp": now}]
 
 
-def _at_the_removal_of(graph: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch, person: str) -> asyncio.Event:
-    """Set when a delete begins to remove ``person``: found without a link, and about to be deleted."""
+def _at_the_removal_of(graph: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch, person: str, go_on: asyncio.Event | None = None) -> asyncio.Event:
+    """Set when a delete begins to remove ``person``: found without a link, and about to be deleted. It waits there for ``go_on``."""
     real, reached = graph._remove_people, asyncio.Event()
 
     async def remove(org_id: str, ids: list[str]) -> None:
         if person in ids:
             reached.set()
+            if go_on:
+                await go_on.wait()
         await real(org_id, ids)
 
     monkeypatch.setattr(graph, "_remove_people", remove)
@@ -440,12 +442,15 @@ async def test_a_link_an_open_transaction_wrote_to_a_person_of_many_links_stays(
     many = {"id": author, "org": w.org}
     await graph.client.execute_query(f"MATCH (p:{label(PEOPLE)} {{id: $id}}) UNWIND range(1, 200) AS i CREATE (p)-[:MANY_IT]->(:ManyIt {{org: $org}})", parameters=many)
     await graph.client.execute_query("MATCH (n:ManyIt {org: $org}) DETACH DELETE n", parameters={"org": w.org})
-    removing = _at_the_removal_of(graph, monkeypatch, author)
-    writer = await graph.begin_transaction(read=[], write=[], explicit=True)
-    await graph.replace_record_entity_relations(f"{w.b}-r0", [USERS, PEOPLE], "INFERRED", _owned_by(w, author), writer)
+    go_on = asyncio.Event()
+    removing = _at_the_removal_of(graph, monkeypatch, author, go_on)
     deleting = asyncio.create_task(graph.delete_connector_instance(w.a, w.org))
     async with asyncio.timeout(60):
         await removing.wait()
+        # Only now: a link written earlier holds up the step that removes the records, long before this one.
+        writer = await graph.begin_transaction(read=[], write=[], explicit=True)
+        await graph.replace_record_entity_relations(f"{w.b}-r0", [USERS, PEOPLE], "INFERRED", _owned_by(w, author), writer)
+        go_on.set()
         # The removal has met the open link: it waits for the writer, or gave up on the person and the delete went on.
         while not deleting.done() and not await graph.client.execute_query("SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' RETURN status"):
             await asyncio.wait({deleting}, timeout=0.05)
