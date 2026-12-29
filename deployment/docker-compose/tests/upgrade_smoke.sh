@@ -141,9 +141,12 @@ trap cleanup EXIT
 
 # The previous release, with the installer and Compose files it shipped, as its users have it. Today's installer is no stand-in:
 # it gives the app store logins of its own, and 1.3.0 cannot start on ArangoDB with one.
-curl -fsSL --max-time 300 "https://github.com/pipeshub-ai/pipeshub-ai/archive/refs/tags/v${BASE_VERSION}.tar.gz" \
-  | tar -xz --strip-components=3 -C "$WORK" "pipeshub-ai-${BASE_VERSION}/deployment/docker-compose" \
-  || die "could not download v${BASE_VERSION}, whose own installer installs it"
+# A clone of its own: a shallow fetch into this checkout would cut its history short.
+git -c advice.detachedHead=false clone -q --depth 1 --branch "v${BASE_VERSION}" \
+  https://github.com/pipeshub-ai/pipeshub-ai.git "$WORK/previous-release" \
+  || die "could not fetch v${BASE_VERSION}, whose own installer installs it"
+cp -a "$WORK/previous-release/deployment/docker-compose/." "$WORK/"
+rm -rf "$WORK/previous-release"
 
 log "deploy=${DEPLOY_TYPE} graph=${PIPESHUB_GRAPH_DB:-default} project=${PROJECT} port=${PORT}"
 log "upgrade path: ${BASE_VERSION}${SUFFIX} -> ${TARGET_VERSION}"
