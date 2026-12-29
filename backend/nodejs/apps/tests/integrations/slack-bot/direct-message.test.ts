@@ -212,15 +212,17 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
         expect(count(all(), 'The saved answer.'), all()).to.equal(1)
       })
 
-    it('the text before a tool goes where only the saved answer says that it is hidden', async () => {
-      const { backend, all, until, done } = thread(0)
-      backend.write(step)
-      await until(() => all().includes('5 million'))
-      const hidden = { ...saved, content: 'You can no longer open a source of it.', answerHidden: lost }
-      backend.end(frame('RUN_FINISHED', { result: { conversation: { _id: 'c1', messages: [hidden] } } }))
-      await done
-      expect(all()).to.include('You can no longer open').and.to.not.include('5 million')
-    })
+    for (const refusals of [0, Infinity])
+      it(`the text before a tool goes where only the saved answer says that it is hidden${refusals > 0 ? ', and Slack never deletes it' : ''}`, async () => {
+        const { backend, all, until, done } = thread(refusals)
+        backend.write(step)
+        await until(() => all().includes('5 million'))
+        const hidden = { ...saved, content: 'You can no longer open a source of it.', answerHidden: lost }
+        backend.end(frame('RUN_FINISHED', { result: { conversation: { _id: 'c1', messages: [hidden] } } }))
+        await done
+        expect(all()).to.not.include('5 million')
+        expect([count(all(), hidden.content), count(all(), REMOVED_MESSAGE)], all()).to.deep.equal([1, 0])
+      })
 
     for (const [refused, which] of [[1, 'one'], [2, 'every one']] as const)
       it(`is gone when the run ends, for an answer over several messages with ${which} refused`, async () => {
@@ -235,11 +237,12 @@ describe('slack-bot: what a message asks, with earlier messages in its thread', 
         expect(count(all(), 'The saved answer.'), all()).to.equal(1)
       })
 
+    // The activity message is one of those that stay, unless the run fails: then it says so.
     for (const [how, first, frames, says, removed] of [
-      ['another text follows', 'First words. ', [words('Another try. '), finished], 'The saved answer.', 1],
+      ['another text follows', 'First words. ', [words('Another try. '), finished], 'The saved answer.', 2],
       ['the run fails', 'First words. ', [failed], 'It failed.', 1],
-      ['the answer replaces the first of two messages', long, [finished], 'The saved answer.', 1],
-      ['the answer replaces the only one', 'First words. ', [finished], 'The saved answer.', 0],
+      ['the answer replaces the first of two messages', long, [finished], 'The saved answer.', 2],
+      ['the answer replaces the only one', 'First words. ', [finished], 'The saved answer.', 1],
     ] as const)
       it(`says only that it was removed where Slack never deletes it: ${how}`, async () => {
         const { backend, all, until, done } = thread(Infinity)

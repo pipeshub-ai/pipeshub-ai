@@ -1329,6 +1329,7 @@ async function processSlackMessage(
         const code = (error as { data?: { error?: string } }).data?.error;
         if (code !== "message_not_found") {
           console.error("Error deleting Slack activity placeholder:", error);
+          undeletedStreamTs.add(waitingMessageTs);
         }
       } finally {
         waitingMessageTs = null;
@@ -1400,7 +1401,10 @@ async function processSlackMessage(
             } catch (deleteError) {
               // If the message is already gone, we can still post a fresh one
               const code = (deleteError as { data?: { error?: string } }).data?.error;
-              if (code !== "message_not_found" && !undeletedStreamTs.has(streamTs)) {
+              if (
+                code !== 'message_not_found' &&
+                !undeletedStreamTs.has(streamTs)
+              ) {
                 throw deleteError;
               }
             }
@@ -1482,37 +1486,37 @@ async function processSlackMessage(
     for (const ts of undeletedStreamTs) {
       // Slack changes no message whose stream is still open.
       try {
-        await typedClient.apiCall("chat.stopStream", {
+        await typedClient.apiCall('chat.stopStream', {
           channel: typedMessage.channel,
           ts,
         });
       } catch (stopError) {
         const code = (stopError as { data?: { error?: string } }).data?.error;
-        if (code !== "message_not_in_streaming_state") {
-          console.error("Error stopping Slack stream:", stopError);
+        if (code !== 'message_not_in_streaming_state') {
+          console.error('Error stopping Slack stream:', stopError);
         }
       }
       try {
-        await typedClient.apiCall("chat.delete", {
+        await typedClient.apiCall('chat.delete', {
           channel: typedMessage.channel,
           ts,
         });
       } catch (deleteError) {
         const code = (deleteError as { data?: { error?: string } }).data?.error;
-        if (code === "message_not_found") {
+        if (code === 'message_not_found') {
           continue;
         }
-        console.error("Error deleting Slack stream message:", deleteError);
+        console.error('Error deleting Slack stream message:', deleteError);
         try {
           await typedClient.chat.update({
-            channel: typedMessage.channel!,
+            channel: typedMessage.channel,
             ts,
             text: REMOVED_MESSAGE,
             blocks: [],
             ...NO_UNFURL_OPTIONS,
           });
         } catch (updateError) {
-          console.error("Error emptying Slack stream message:", updateError);
+          console.error('Error emptying Slack stream message:', updateError);
         }
       }
     }
