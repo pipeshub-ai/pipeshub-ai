@@ -14,7 +14,7 @@ from app.connectors.services.connector_intents import IntentWriteUnanswered
 from app.connectors.services.delete_notices import intent_fields
 from app.connectors.services.storage_release import (
     ASKED,
-    PUT_BACK,
+    note_unconfirmed_delete,
     record_pending_storage_release,
 )
 from app.core.org_context import spawn_in_request
@@ -63,13 +63,13 @@ async def request_connector_delete(
     Raises when the connector could not be marked or its delete not recorded, once the DELETING mark is gone:
     ``ConnectorBusyError`` when another write held the connector, or the graph did not answer, for as long as a request
     may wait. Once it is recorded it is under way, whatever becomes of the events: the storage-release loop starts one whose event never
-    arrives. It is accepted too when nobody can say whether it is recorded or marked, as either is enough for that loop;
+    arrives. It is accepted too when nobody can say whether it is recorded or, without a ``recheck``, marked, as either is enough for that loop;
     if it turns out to be neither, the connector's status shows that it was not deleted. Returns None while not even the
     mark is certain: nobody may be told yet that the connector is being removed. The run that finds the mark tells them.
 
     ``recheck`` runs once the connector is marked, from when nobody can be given access to it, and before its delete is
-    recorded: what it raises ends the request, with the mark cleared and no delete recorded or sent; a mark that cannot be
-    cleared now is recorded as one to put back. A request cancelled
+    recorded: what it raises ends the request, with the mark cleared and nothing recorded or sent. With a ``recheck`` a mark
+    is a delete only once that delete is recorded: the storage-release loop clears one that could not be cleared here. A request cancelled
     before that has passed clears its mark too; one cancelled later is confirmed, and the loop ends it. Clearing leaves the
     connector without a status, whatever it was: a sync that was queued has to be started again.
     """
@@ -81,25 +81,16 @@ async def request_connector_delete(
     deleting_at, step, marked = get_epoch_timestamp_in_ms(), "mark", True
 
     async def roll_back(*, may_be_unmarked: bool) -> bool | None:
-        """``_unmark``, with what a refused delete needs when the mark cannot be cleared now. One coroutine, so that a cancel
-        cannot come between what it reads and what it does. ``may_be_unmarked``: the store ended the mark and rolled it back, so
-        there is none to clear, which would wait for the same lock again. Unless it was a second try, after one that was written
-        and whose answer was lost: the read tells."""
+        """``_unmark``, in one coroutine with the read before it, so that a cancel cannot come between them. ``may_be_unmarked``:
+        the store ended the mark and rolled it back, so there is none to clear, which would wait for the same lock again. Unless it
+        was a second try, after one that was written and whose answer was lost: the read tells."""
         if may_be_unmarked and await _is_unmarked(graph_provider, connector_id):
             return True
-        unmarked = await _unmark(graph_provider, connector_id, deleting_at, logger)
-        if unmarked is None and step == "recheck":
-            # The storage-release loop deletes what is marked, unless this says that it is to be put back: then it does that.
-            try:
-                await record_pending_storage_release(
-                    config_service, org_id=org_id, connector_id=connector_id, state=PUT_BACK,
-                    previousIsActive=bool(instance.get("isActive", False)), **intent_fields(instance, actor),
-                )
-            except Exception as e:
-                # Neither store answers. The loop asks again whether an agent uses the connector before it takes the mark for a delete.
-                log_failure(logger, "connector_delete.put_back_not_recorded", e, include_error_text=False, org_id=org_id, connector_id=connector_id)
-        return unmarked
+        return await _unmark(graph_provider, connector_id, deleting_at, logger)
 
+    if recheck is not None:
+        # Before the mark: one that stays behind, whatever ended this request, is then cleared and not taken for a delete.
+        await note_unconfirmed_delete(config_service, org_id, connector_id)
     try:
         async with asyncio.timeout(_NO_ANSWER_SECONDS):
             with store_deadline(time.monotonic() + REQUEST_WAIT_SECONDS):
@@ -129,18 +120,16 @@ async def request_connector_delete(
         if not marked:
             # A ``TimeoutError`` is this side giving up: the store may write the mark yet.
             unmarked = await _to_its_end(roll_back(may_be_unmarked=held and not chain_has(e, TimeoutError)))
-            if unmarked and held:
-                raise ConnectorBusyError(f"connector {connector_id} could not be marked in time; its delete was not started") from e
-            # A caller told of a failure must keep the connector; one refused by the recheck may lose it to a newer request.
-            if unmarked or step == "recheck":
+            # A caller told of a failure must keep the connector. Noted as unconfirmed it does, also while the mark is still there.
+            if unmarked or recheck is not None:
+                if held:
+                    raise ConnectorBusyError(f"connector {connector_id} could not be marked in time; its delete was not started") from e
                 raise
         log_failure(
             logger, "connector_delete.request_unanswered", e, level=logging.WARNING, include_error_text=False,
             org_id=org_id, connector_id=connector_id,
         )
 
-    if step == "mark" and recheck is not None:
-        return None  # never rechecked: the storage-release loop looks who uses the connector before it takes a mark for a delete
     if step == "recorded":  # else, if it is not deleted, nobody would turn it on again
         await _turn_off(graph_provider, producer, org_id, connector_id, instance, logger)
 

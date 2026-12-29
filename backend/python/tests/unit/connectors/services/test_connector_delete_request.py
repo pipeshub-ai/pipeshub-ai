@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
+from unittest.mock import AsyncMock
 
 import anyio
 import pytest
@@ -14,7 +15,8 @@ from app.connectors.services.connector_delete_request import (
     request_connector_delete,
 )
 from app.connectors.services.storage_release import (
-    PUT_BACK,
+    StorageReleaseIntentError,
+    delete_was_unconfirmed,
     list_pending_storage_releases,
 )
 from app.services.graph_db.conditions import Cond, holds
@@ -241,12 +243,9 @@ async def test_a_request_that_is_cancelled_once_the_recheck_passed_stays_confirm
     assert len(await list_pending_storage_releases(settings)) == 1
 
 
-@pytest.mark.parametrize("settings_away", [False, True])
 @pytest.mark.parametrize("ended_by", ["a refusal", "a cancel"])
-async def test_a_refused_delete_whose_mark_stays_is_put_back_and_never_sent(
-    ended_by: str, settings_away: bool, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The storage-release loop deletes what is marked, unless what is recorded says that it is to be put back."""
+async def test_a_refused_delete_whose_mark_stays_records_and_sends_nothing(ended_by: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The storage-release loop clears a mark whose request said that it was not confirmed yet."""
     monkeypatch.setattr(connector_delete_request, "_CLEAR_RETRY_SECONDS", (0, 0))
     graph, producer, settings, tries = _Graph("IDLE"), _Producer(), InMemoryConfigService(), []
 
@@ -258,15 +257,21 @@ async def test_a_refused_delete_whose_mark_stays_is_put_back_and_never_sent(
         raise asyncio.CancelledError
 
     monkeypatch.setattr(graph, "update_node_fields_if_match", away)
-    if settings_away:
-        monkeypatch.setattr(settings, "create_config_if_absent", away)
     refused = ended_by == "a refusal"
     with pytest.raises(ValueError if refused else asyncio.CancelledError, match="somebody" if refused else ""):
         await _request(graph, producer, "IDLE", settings, _refuse if refused else cancelled)
     assert graph.node is not None and graph.node["status"] == "DELETING"
-    assert len(tries) >= 3 and producer.sent == []
-    kept = [(i["state"], i["previousIsActive"], i["initiatedBy"]) for i in await list_pending_storage_releases(settings)]
-    assert kept == ([] if settings_away else [(PUT_BACK, True, "u1")])
+    assert len(tries) == 3 and producer.sent == []
+    assert await list_pending_storage_releases(settings) == []
+    assert await delete_was_unconfirmed(settings, "o1", "c1")
+
+
+async def test_a_delete_that_cannot_be_noted_as_unconfirmed_marks_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph, settings = _Graph("IDLE"), InMemoryConfigService()
+    monkeypatch.setattr(settings, "set_config", AsyncMock(return_value=False))
+    with pytest.raises(StorageReleaseIntentError):
+        await _request(graph, _Producer(), "IDLE", settings, _refuse)
+    assert graph.marks == 0
 
 
 async def test_a_request_that_is_cancelled_while_the_delete_event_goes_out_keeps_the_mark(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -432,5 +437,10 @@ async def test_a_mark_nobody_can_tell_of_is_not_a_delete_before_the_recheck(rech
         raise ConnectionError("the store is away")
 
     graph.update_nodes_if = graph.update_node_fields_if_match = away  # type: ignore[method-assign]
-    assert await _request(graph, producer, "IDLE", settings, _refuse if rechecks else None) is None
-    assert producer.sent == ([] if rechecks else ["rss.delete"])
+    if rechecks:
+        with pytest.raises(ConnectionError):
+            await _request(graph, producer, "IDLE", settings, _refuse)
+        assert producer.sent == []
+    else:
+        assert await _request(graph, producer, "IDLE", settings) is None
+        assert producer.sent == ["rss.delete"]

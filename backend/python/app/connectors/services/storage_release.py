@@ -60,6 +60,7 @@ from app.services.graph_db.common.utils import held_by_another_org
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.utils import MessagingUtils
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.store_deadline import statement_limit
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -72,6 +73,13 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 PENDING_DIRECTORY = "/services/storageRelease/pending/"
+# Says that a request marked, or was about to mark, a connector whose delete was not confirmed yet: a last check could still refuse
+# it. Only a recorded intent confirms it.
+UNCONFIRMED_DIRECTORY = "/services/storageRelease/unconfirmed/"
+# Far longer than any outage a leftover mark has to wait out.
+_UNCONFIRMED_TTL_SECONDS = 30 * 24 * 60 * 60
+# Another write may hold the connector: the loop does not wait for it, the next search tries again.
+_CLEAR_MARK_SECONDS = 60.0
 LEADER_KEY = "storage_release:leader"
 # An intent no attempt has touched yet is left this long to the delete that
 # recorded it, which may still be running.
@@ -128,6 +136,22 @@ async def record_pending_storage_release(
 ) -> None:
     """Raises ``StorageReleaseIntentError`` when the KV store refuses the write."""
     await _STORE.record(config_service, org_id=org_id, connector_id=connector_id, now_ms=now_ms, **fields)
+
+
+async def note_unconfirmed_delete(config_service: ConfigurationService, org_id: str, connector_id: str) -> None:
+    """Raises ``StorageReleaseIntentError`` when it is not certainly stored. It is never taken back: beside an intent it says nothing."""
+    if not await config_service.set_config(
+        f"{UNCONFIRMED_DIRECTORY}{org_id}/{connector_id}/noted", {"orgId": org_id, "connectorId": connector_id},
+        ttl_seconds=_UNCONFIRMED_TTL_SECONDS, keep_in_cache=False,
+    ):
+        raise StorageReleaseIntentError(f"could not note the delete of connector {connector_id} as unconfirmed")
+
+
+async def delete_was_unconfirmed(config_service: ConfigurationService, org_id: str, connector_id: str) -> bool:
+    """Raises when the store cannot answer: an unread note must not pass for a confirmed delete."""
+    return await config_service.get_config(
+        f"{UNCONFIRMED_DIRECTORY}{org_id}/{connector_id}/noted", use_cache=False, keep_in_cache=False, raise_on_error=True,
+    ) is not None
 
 
 async def clear_pending_storage_release(config_service: ConfigurationService, intent: dict[str, Any]) -> bool:
@@ -450,8 +474,8 @@ class StorageReleaseReconciler:
     async def _record_marks_without_an_intent(self, now: int) -> None:
         """Record an intent for every connector and KB that has been DELETING for ``GRACE_MS`` without one: the request
         died right after the mark, or an earlier version lost the delete event. ``state`` without ``previousIsActive``: what
-        an earlier version already deleted is not known, so it is never put back once it is resumed. A connector that an agent
-        uses is not resumed but put back. Never raises; the next search looks again."""
+        an earlier version already deleted is not known, so it is never put back. A mark whose request noted it as unconfirmed is
+        cleared instead: it changed nothing else. Never raises; the next search looks again."""
         async def one_org(org_id: str) -> None:
             marked = await self.graph.get_nodes_by_field_in(
                 CollectionNames.APPS.value, "status", [APP_STATUS_DELETING], raise_on_error=True,
@@ -465,22 +489,27 @@ class StorageReleaseReconciler:
                 mine = owner_of(app) == org_id or (not owner_of(app) and connector_id in linked)
                 if not mine or (org_id, connector_id) in known or since > now - GRACE_MS:
                     continue
+                if await delete_was_unconfirmed(self.config_service, org_id, connector_id):
+                    # Only the mark as it was read: a newer request has one of its own.
+                    with statement_limit(_CLEAR_MARK_SECONDS):
+                        await self.graph.update_node_fields_if_match(
+                            connector_id, CollectionNames.APPS.value,
+                            {"status": None, "updatedAtTimestamp": now},
+                            {"status": APP_STATUS_DELETING, "updatedAtTimestamp": app.get("updatedAtTimestamp")},
+                        )
+                    self.logger.warning("Unconfirmed delete undone | org=%s connector=%s", org_id, connector_id)
+                    continue
                 fields = {} if app.get("type") == Connectors.KNOWLEDGE_BASE.value else {
                     # Its request died before it told anybody, or could not say that it had marked it. An older mark was
                     # left by an earlier version: its people need no notice now.
                     "untold": since > now - STALE_MS,
                     "state": ASKED, **intent_fields(app, None), "deleteStartedAt": since,
                 }
-                # Its request may have ended before it looked again at who uses the connector, or after it refused. Every agent that
-                # names it counts: who could use it cannot be told while it is marked. A read that fails leaves it to the next search.
-                if fields and await self.graph.check_connector_in_use(connector_id):
-                    fields |= {"state": PUT_BACK, "previousIsActive": bool(app.get("isActive")), "untold": False}
                 await record_pending_storage_release(
                     self.config_service, org_id=org_id, connector_id=connector_id, now_ms=since, **fields,
                 )
                 self.logger.warning(
-                    "Interrupted delete found without an intent; it is %s | org=%s connector=%s",
-                    "put back, as an agent uses the connector" if fields.get("state") == PUT_BACK else "resumed", org_id, connector_id,
+                    "Interrupted delete found without an intent; it is resumed | org=%s connector=%s", org_id, connector_id,
                 )
 
         try:

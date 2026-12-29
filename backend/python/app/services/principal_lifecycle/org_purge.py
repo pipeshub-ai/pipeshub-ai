@@ -45,6 +45,7 @@ GRAPH_BUDGET = 50_000
 # graph sweep). Entity cleanups stay: the indexing service settles them, and it may hold the only entity index.
 _INTENT_DIRECTORIES = (
     storage_release.PENDING_DIRECTORY,
+    storage_release.UNCONFIRMED_DIRECTORY,
     late_write_sweep.PENDING_DIRECTORY,
 )
 # How long a pass waits for the org's records to leave the indexing queue before it erases them anyway: a record stuck
