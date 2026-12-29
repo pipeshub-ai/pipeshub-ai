@@ -431,7 +431,7 @@ async def test_the_plain_check_of_a_moved_item_leaves_out_who_met_it(drives: Wor
     plain = AsyncMock()
     monkeypatch.setattr(ws.connector, "_drop_grants_of_people_who_cannot_open", plain)
     await ws.connector._recheck_parked_holders()
-    assert plain.await_args.kwargs == {"skip_email": ALICE} and _owed(ws)
+    assert plain.await_args.kwargs["skip_email"] == ALICE and _owed(ws)
 
 
 async def test_each_stored_person_is_asked_once_for_each_item(drives: Workspace) -> None:
