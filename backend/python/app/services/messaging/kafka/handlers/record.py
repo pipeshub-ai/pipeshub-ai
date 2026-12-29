@@ -2648,6 +2648,13 @@ class RecordEventHandler(BaseEventService):
         if record.get("reason") == GENERATED_SYMBOLS_ONLY:
             # Generated code indexed for navigation only has no vectors to rebuild: its stored blocks must not be embedded now.
             note(outcome="skipped", reason="symbols_only")
+            status = record.get("indexingStatus")
+            if status != ProgressStatus.COMPLETED.value:
+                # The rebuild reset it to NOT_STARTED (the reason kept): settle it again, unless a newer run has changed it since.
+                await self.event_processor.graph_provider.update_node_fields_if_match(
+                    record_id, CollectionNames.RECORDS.value, {"indexingStatus": ProgressStatus.COMPLETED.value},
+                    {"indexingStatus": status},
+                )
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
             return

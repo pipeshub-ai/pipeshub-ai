@@ -231,13 +231,14 @@ async def clear_vectors_and_metadata(
     """On a 1:1 update or reindex of a record that now has nothing to embed (an empty document, a symbols-only file): remove
     the old vectors and save empty reconciliation metadata, so a later diff does not skip re-embedding against stale hashes.
     Raises what must retry the event (the content's path unknown, the copy busy); logs anything else, unless ``strict``: a
-    symbols-only file is marked "not embedded" next, which must not stand beside its old vectors."""
+    symbols-only file is marked "not embedded" next, which must not stand beside its old vectors, so it is cleaned whatever the
+    event: a connector save of a changed file is ``newRecord`` and keeps its copy in place (purging a fresh copy finds nothing)."""
     from app.modules.reconciliation.service import ReconciliationMetadata
     from app.modules.transformers.blob_storage import StorageLookupUnavailableError
     from app.modules.transformers.vectorstore import VirtualRecordBusy
 
     record = ctx.record
-    if not (
+    if not strict and not (
         ctx.event_type in (EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value)
         and ctx.prev_virtual_record_id
         and ctx.prev_virtual_record_id == record.virtual_record_id

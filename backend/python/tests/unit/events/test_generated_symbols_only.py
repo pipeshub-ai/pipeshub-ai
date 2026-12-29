@@ -476,6 +476,20 @@ async def test_a_failed_purge_of_the_old_vectors_is_retried_never_marked_symbols
     sink.graph_provider.update_node_fields_if.assert_not_awaited()
 
 
+async def test_a_connector_save_that_keeps_the_copy_in_place_still_purges_its_old_vectors() -> None:
+    """A changed file saved by the connector arrives as newRecord, with no previous copy named, and keeps its vrid."""
+    sink, ctx = _sink(), _ctx(EventTypes.NEW_RECORD.value)
+    ctx.prev_virtual_record_id = None
+    with patch("app.modules.transformers.sink_orchestrator.artifact_settings", AsyncMock()), \
+         patch("app.modules.transformers.sink_orchestrator.mint_stored_write", MagicMock()), \
+         patch("app.modules.transformers.sink_orchestrator.notify_record_indexed", AsyncMock()), \
+         patch("app.modules.transformers.sink_orchestrator.keep_old_copy.current_swap", MagicMock(return_value=None)):
+        await sink.index(ctx)
+    sink.vector_store.purge_record_vectors.assert_awaited_once_with("o1", "v1", ctx.record)
+    sink.blob_storage.save_reconciliation_metadata.assert_awaited_once()
+    assert sink.graph_provider.update_node_fields_if.call_args.args[2]["reason"] == GENERATED_SYMBOLS_ONLY
+
+
 async def test_a_vector_rebuild_leaves_a_symbols_only_record_unembedded() -> None:
     from app.services.messaging.kafka.handlers.record import RecordEventHandler
 
@@ -526,3 +540,18 @@ def test_a_settings_outage_under_the_processor_s_wrapper_is_retried() -> None:
             raise DocumentProcessingError("Failed to process code document", doc_id="r1") from e
     except DocumentProcessingError as wrapped:
         assert MessageErrorClassifier.classify_by_exception(wrapped) == MessageErrorType.TRANSIENT
+
+
+async def test_a_vector_rebuild_settles_a_reset_symbols_only_record_back_to_completed() -> None:
+    from app.services.messaging.kafka.handlers.record import RecordEventHandler
+
+    handler = MagicMock()
+    graph = handler.event_processor.graph_provider
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
+    record = {"_key": "r1", "orgId": "o1", "reason": GENERATED_SYMBOLS_ONLY, "indexingStatus": ProgressStatus.NOT_STARTED.value}
+    events = [e async for e in RecordEventHandler._index_from_blob(handler, "r1", record, {"orgId": "o1"}, "v1", "reindexRecord")]
+    assert [e.event for e in events] == [IndexingEvent.PARSING_COMPLETE, IndexingEvent.INDEXING_COMPLETE]
+    graph.update_node_fields_if_match.assert_awaited_once_with(
+        "r1", "records", {"indexingStatus": ProgressStatus.COMPLETED.value},
+        {"indexingStatus": ProgressStatus.NOT_STARTED.value},
+    )
