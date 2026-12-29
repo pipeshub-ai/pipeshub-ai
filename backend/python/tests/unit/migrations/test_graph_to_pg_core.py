@@ -120,10 +120,13 @@ async def test_a_refused_row_counts_and_one_the_access_check_reads_is_never_acce
         assert (code, [("cannot be accepted" in p["detail"], p["accepted"]) for p in report["problems"]]) == (0 if accepted else 3, [(not accepted, accepted)])
 
 
-async def test_a_grant_refused_beside_a_kept_one_of_its_pair_stays_red_in_verify(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("other", "acceptable"), [
+    ({"type": "GROUP"}, False), ({"role": "WRITER"}, False), ({"someField": 1}, False), ({"updatedAtTimestamp": 5}, True)])
+async def test_a_kept_grant_stands_for_a_lost_one_of_its_pair_only_when_it_gives_the_same_access(
+        other: dict, acceptable: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     stage, jobs = _stage(1, 0, monkeypatch)
-    pair = {"_from": "users/u", "_to": "records/r"}
-    kept, lost = edge_row("permission", {**pair, "type": "USER"}), edge_row("permission", {**pair, "type": "GROUP", "v": "\x00"})
+    grant = {"_from": "users/u", "_to": "records/r", "type": "USER", "role": "READER"}
+    kept, lost = edge_row("permission", grant), edge_row("permission", {**grant, **other})
     assert kept.ident == lost.ident
     stream = Stream(EDGE, "permission")
     jobs._written.add(stream.name)
@@ -134,12 +137,13 @@ async def test_a_grant_refused_beside_a_kept_one_of_its_pair_stays_red_in_verify
     assert (code, report["unaccepted"]) == (3, 1)
     monkeypatch.setattr(stage_mod.PgGraphReader, "census", AsyncMock(return_value={(EDGE, "permission"): 1}))
     monkeypatch.setattr(stage_mod.PgGraphReader, "page", AsyncMock(return_value=([kept], None)))
-    _, report = await stage.verify()
-    [diff] = report["diffs"]
-    assert diff["diff"] == "collapsed"
-    everything = frozenset(tuple(e[k] for k in ("row", "diff", "digest")) for e in diff["entries"]) | {(lost.ident, "missing", f"{digest(lost):064x}")}
+    everything = frozenset(entry(kept.ident, d, digest(r)) for d in ("missing", "collapsed") for r in (kept, lost))
     code, report = await stage.verify(accept=everything)
-    assert (code, report["ok"], report["unexplained"], report["refused_unaccepted"]) == (3, False, 0, 1)
+    assert (code, report["refused_unaccepted"]) == (3, 1)      # bulk refused it: red while the copy runs, whatever the compare says
+    jobs.progress = None      # as after ``reset --yes``: only the rows can tell now
+    code, report = await stage.verify(accept=everything)
+    assert (code, [(d["diff"], d["accepted"], "instead" in d) for d in report["diffs"]]) == (
+        (0, [("collapsed", True, False)]) if acceptable else (3, [("missing", False, True)]))
 
 
 def test_an_edge_takes_the_key_the_postgres_writer_gives_it() -> None:
@@ -395,7 +399,10 @@ def test_two_grants_on_one_pair_are_one_row_and_a_preflight_problem_verify_names
     b = edge_row("permission", {"_from": "users/u1", "_to": "records/r1", "type": "GROUP", "role": "WRITER"})
     assert (a.ident, bucket(a)) == (b.ident, bucket(b)) and a.key != b.key      # PostgreSQL keeps one grant per pair
     [problem] = collapsed([a, b, a])
-    assert sorted(problem.keys) == sorted({entry(a.ident, "collapsed", digest(a)), entry(b.ident, "collapsed", digest(b))})
+    assert sorted(problem.keys) == sorted({entry(a.ident, "missing", digest(a)), entry(b.ident, "missing", digest(b))})      # another access
+    later = edge_row("permission", {"_from": "users/u1", "_to": "records/r1", "type": "USER", "role": "READER", "updatedAtTimestamp": 5})
+    [problem] = collapsed([a, later])
+    assert sorted(problem.keys) == sorted({entry(a.ident, "collapsed", digest(a)), entry(a.ident, "collapsed", digest(later))})
     assert collapsed([a, a]) == []                                                # the same row twice loses nothing
     link = edge_row("recordLinks", {"_from": "records/a", "_to": "records/b", "relationshipType": "LINKED_TO", "x": 1})
     legacy = edge_row("nodeRelations", {"_from": "records/a", "_to": "records/b", "relationshipType": "LINKED_TO", "x": 2})

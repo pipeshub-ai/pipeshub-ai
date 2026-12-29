@@ -414,6 +414,11 @@ async def test_a_source_with_derived_fields_left_unfilled_is_refused_until_fill_
 _PLANTED = ["two-labels", "kh-only", "alias-x", "h1", 42, "t1", "r-other", "second-org"]
 
 
+# the pair's own grant once more, written later
+SAME_ACCESS = (f"MATCH (a {{id: $f}})-[e:{GRANT} {{type: 'USER'}}]->(b {{id: $t}}) WITH a, b, e LIMIT 1 CREATE (a)-[n:{GRANT}]->(b) "
+               "SET n = properties(e), n.updatedAtTimestamp = 9999999999999")
+
+
 async def test_preflight_refuses_what_it_cannot_copy_exactly(rig: Neo4jRig, capsys, tmp_path) -> None:
     assert (await rig.run(capsys, "preflight"))[0] == 0
     g = (await rig.cypher(f"MATCH (a)-[e:{GRANT} {{type: 'USER'}}]->(b) RETURN a.id AS f, b.id AS t ORDER BY f, t LIMIT 1"))[0]
@@ -422,6 +427,12 @@ async def test_preflight_refuses_what_it_cannot_copy_exactly(rig: Neo4jRig, caps
     assert code == 3
     [collapsed] = [p for p in report["problems"] if p["code"] == "collapsed"]           # PostgreSQL keeps one grant per pair
     assert len(collapsed["keys"]) == 2 and not collapsed["accepted"]
+    accept = accept_file(tmp_path / "accept.json", collapsed["keys"])
+    code, report = await rig.run(capsys, "preflight", "--accept", accept)               # the kept one would give another access
+    assert code == 3 and "cannot be accepted" in report["problems"][0]["detail"], report
+    await rig.cypher(f"MATCH (a {{id: $f}})-[e:{GRANT} {{type: 'GROUP', role: 'WRITER'}}]->(b {{id: $t}}) DELETE e", **g)
+    await rig.cypher(SAME_ACCESS, **g)
+    [collapsed] = [p for p in (await rig.run(capsys, "preflight"))[1]["problems"] if p["code"] == "collapsed"]
     accept = accept_file(tmp_path / "accept.json", collapsed["keys"])
     assert (await rig.run(capsys, "preflight", "--accept", accept))[0] == 0
 
@@ -478,7 +489,7 @@ async def test_a_link_kept_as_both_link_types_is_one_row_when_equal_and_refused_
 
 async def test_a_duplicate_grant_split_across_pages_is_copied_as_one_row_when_accepted(rig: Neo4jRig, capsys, monkeypatch, tmp_path) -> None:
     g = (await rig.cypher(f"MATCH (a:User)-[e:{GRANT} {{type: 'USER'}}]->(b) RETURN a.id AS f, b.id AS t ORDER BY f, t LIMIT 1"))[0]
-    await rig.cypher(f"MATCH (a:User {{id: $f}})-[:{GRANT}]->(b {{id: $t}}) WITH a, b LIMIT 1 CREATE (a)-[:{GRANT} {{type: 'GROUP', role: 'WRITER'}}]->(b)", **g)
+    await rig.cypher(SAME_ACCESS, **g)
     [collapsed] = [p for p in (await rig.run(capsys, "preflight"))[1]["problems"] if p["code"] == "collapsed"]
     accept = accept_file(tmp_path / "accept.json", collapsed["keys"])
     monkeypatch.setattr(stage, "PAGE", {NODE: 5000, EDGE: 1})            # one relationship a page: the two grants are on two pages

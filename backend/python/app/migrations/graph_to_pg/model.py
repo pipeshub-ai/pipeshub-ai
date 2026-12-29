@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +28,10 @@ LINK_REF_TYPES = ("REFERS_TO", "LIVES_AT", "LIVED_AT")
 # The PostgreSQL writer keeps a link in nodeRelations, keyed by its type (postgres/core.py batch_create_edges).
 PG_EDGE_COLL = {"recordLinks": "nodeRelations", **dict.fromkeys(LINK_REF_TYPES, "linkRefs")}
 _MOD = 1 << 256
+# The access check reads these, and not only to admit: a record's group can also keep what is below a granted record out. So the copy is never exact without one.
+ACCESS_ROWS = frozenset({(NODE, c) for c in ("groups", "recordGroups", "roles", "sourceAccounts", "teams")}
+                        | {(EDGE, c) for c in ("authenticatedAs", "belongsTo", "inheritPermissions", "nodeRelations", "permission")})
+_TIMES = frozenset({"createdAtTimestamp", "updatedAtTimestamp", "lastUpdatedTimestampAtSource"})
 _APPS = CollectionNames.APPS.value
 # Which person roles a connector's records carry, and how far that was worked out: derived from the person edges, which are copied. PostgreSQL's
 # writers do not keep the set up to date, so a copied one that says it is complete would become wrong; without one it counts as not known.
@@ -105,6 +109,14 @@ def digest(row: Row) -> int:
     return int.from_bytes(hashlib.sha256(_encoded([row.kind, row.coll, row.key, canonical(row.doc)])).digest(), "big")
 
 
+def access_digest(row: Row) -> int:
+    """Equal for rows of one ident that give the same access: all but the times counts, so an unknown field is a difference. 0 for a row no
+    access is read from."""
+    if (row.kind, row.coll) not in ACCESS_ROWS:
+        return 0
+    return digest(replace(row, doc={k: v for k, v in row.doc.items() if k not in _TIMES}))
+
+
 def entry(ident: str, diff: str, *digests: int) -> tuple[str, str, str]:
     """An accept-list entry: a row, the difference a person reviewed, and the digest(s) it had then. A later different difference is not
     accepted by it."""
@@ -117,11 +129,13 @@ def bucket(row: Row) -> int:
 
 def collapsed(rows: Iterable[Row]) -> list[Problem]:
     """Source rows that become one PostgreSQL row, as preflight problems: a group of different rows loses all but one (the same row twice
-    loses nothing). Each problem's keys are the entries verify will name for it."""
+    loses nothing). Each problem's keys are the entries verify will name for it: ``missing`` when the rows give different access, as the one
+    PostgreSQL keeps then does not stand for the others."""
     groups: dict[str, list[Row]] = defaultdict(list)
     for r in rows:
         groups[r.ident].append(r)
-    return [Problem("collapsed", f"{len(g)} source rows become one row of {g[0].coll}", tuple(sorted({entry(r.ident, "collapsed", digest(r)) for r in g})))
+    return [Problem("collapsed", f"{len(g)} source rows become one row of {g[0].coll}",
+                    tuple(sorted({entry(r.ident, "collapsed" if len({access_digest(x) for x in g}) == 1 else "missing", digest(r)) for r in g})))
             for g in groups.values() if len({digest(r) for r in g}) > 1]
 
 

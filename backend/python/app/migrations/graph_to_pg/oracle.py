@@ -12,10 +12,10 @@ from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import for_org
 from app.migrations.graph_to_pg.model import (
-    EDGE,
-    NODE,
+    ACCESS_ROWS,
     Fold,
     Row,
+    access_digest,
     bucket,
     digest,
     entry,
@@ -67,21 +67,26 @@ async def _fold(rows: AsyncIterator[Row]) -> dict[tuple[str, str], list[Fold]]:
     return out
 
 
-async def _digests(rows: AsyncIterator[Row], wanted: Callable[[Row], bool]) -> dict[str, tuple[int, list[int]]]:
-    out: dict[str, tuple[int, list[int]]] = {}
+async def _digests(rows: AsyncIterator[Row], wanted: Callable[[Row], bool]) -> dict[str, tuple[int, list[int], set[int]]]:
+    """Per row: its bucket, its digests, and what its access is read from (two values: rows that give different access)."""
+    out: dict[str, tuple[int, list[int], set[int]]] = {}
     async for r in rows:
         if wanted(r):
-            out.setdefault(r.ident, (bucket(r), []))[1].append(digest(r))
+            _, digests, access = out.setdefault(r.ident, (bucket(r), [], set()))
+            digests.append(digest(r))
+            access.add(access_digest(r))
     return out
 
 
-def _classify(ident: str, want: list[int], got: list[int]) -> tuple[str, list[tuple[str, str, str]]] | None:
+def _classify(ident: str, want: list[int], got: list[int], *, same_access: bool = True) -> tuple[str, list[tuple[str, str, str]]] | None:
     """The difference of one row and the accept-list entries that cover it (all of them must be in the list); None when equal."""
     if sorted(want) == sorted(got):
         return None          # the same rows, read in another order (two grants of a pair written in one call both stand)
     if len(want) > 1 and len(set(want)) == 1 and got == want[:1]:
         return "collapsed_equal", []      # the same row twice: nothing is lost
     if len(want) > 1 and got and set(got) <= set(want):
+        if not same_access:      # the kept row does not stand for the lost one: told from the rows, so it holds without the copy's job too
+            return "missing", [entry(ident, "missing", w) for w in sorted(set(want) - set(got))]
         # PostgreSQL kept some of the source's own rows. The entries are those rows, the kept ones among them, so a reviewed collapse
         # covers no other content: another document, an extra row or no row at all is changed or missing below.
         return "collapsed", [entry(ident, "collapsed", w) for w in sorted(set(want))]
@@ -92,15 +97,12 @@ def _classify(ident: str, want: list[int], got: list[int]) -> tuple[str, list[tu
     return "changed", [entry(ident, "changed", *sorted(want), *sorted(got))]
 
 
-# The access check reads these, and not only to admit: a record's group can also keep what is below a granted record out. So the copy is never exact without one.
-_ACCESS_ROWS = frozenset({(NODE, c) for c in ("groups", "recordGroups", "roles", "sourceAccounts", "teams")}
-                         | {(EDGE, c) for c in ("authenticatedAs", "belongsTo", "inheritPermissions", "nodeRelations", "permission")})
 INSTEAD = "cannot be accepted: correct the row in the source, then copy again (after reset --wipe-target, if a copy had begun)"
 
 
 def acceptable(e: tuple[str, str, str]) -> bool:
     """Whether an accept list may cover this entry at all."""
-    return e[1] != "missing" or ident_coll(e[0]) not in _ACCESS_ROWS
+    return e[1] != "missing" or ident_coll(e[0]) not in ACCESS_ROWS
 
 
 def covered(e: tuple[str, str, str], accept: Collection[tuple[str, str, str]]) -> bool:
@@ -134,9 +136,9 @@ async def verify(reader: SourceGraphReader, pg: PgGraphReader, *, accept: frozen
         per_coll: dict[tuple[str, str], int] = defaultdict(int)
         explained: set[tuple[tuple[str, str], int]] = set()
         for ident in sorted(set(s) | set(d)):
-            b, want = s.get(ident, (None, []))
-            b2, got = d.get(ident, (None, []))
-            found = _classify(ident, want, got)
+            b, want, access = s.get(ident, (None, [], set()))
+            b2, got, _ = d.get(ident, (None, [], set()))
+            found = _classify(ident, want, got, same_access=len(access) < 2)
             if found is None:
                 continue
             what, entries = found
