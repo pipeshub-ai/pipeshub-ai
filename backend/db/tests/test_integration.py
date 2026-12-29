@@ -1787,6 +1787,11 @@ KV_MATRIX = [
     ("connectors", "/services/vectordb/embedding_pin/records", True, False),               # pins are written by indexing and query
     ("connectors", "/services/vectordb/embedding_epochx", True, False), ("connectors", "/services/vectordb/collection_manifest", True, False),
     ("connectors", "/services/vectordb/precision_verdict", True, False),
+    # the memory collection's own manifest entry, which the harness worker records on the connectors login (platform_0033): that key alone
+    *[(r, "/services/vectordb/collection_manifest/memory", True, True) for r in ("connectors", "indexing", "query")],
+    ("kv", "/services/vectordb/collection_manifest/memory", False, False),
+    *[("connectors", f"/services/vectordb/collection_manifest/{other}", True, False)
+      for other in ("records", "entities", "memoryx", "memory/x", "memory_records", "Memory", "")],
     ("indexing", "/services/vectordb/embedding_pin/records", True, True), ("query", "/services/vectordb/embedding_pin/records", True, True),
     ("connectors", "/services/agents/parked-turns/c1", True, False), ("connectors", "/services/smtp", False, False),
     ("connectors", "/services/slackBot", False, False), ("connectors", "/services/auth/google", False, False),
@@ -2101,7 +2106,8 @@ def test_in_enforce_connectors_writes_the_epoch_keys_of_a_cleanup_and_no_pin_or_
         # The refusal itself is the proof: other roles write these keys elsewhere in this database, so their
         # presence afterwards says nothing about this role.
         for key in ("/services/vectordb/embedding_pin/records", "/services/vectordb/embedding_pin/records/o1",
-                    "/services/vectordb/collection_manifest", "/services/vectordb/embedding_epochs/records"):
+                    "/services/vectordb/collection_manifest", "/services/vectordb/collection_manifest/records",
+                    "/services/vectordb/embedding_epochs/records"):
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 c.execute(UPSERT, (key,))
             c.rollback()
@@ -2482,6 +2488,35 @@ def test_platform_0032_downgrades_to_the_matrix_of_platform_0031_and_upgrades_ag
                          (generation,)).fetchone() is not None
         assert c.execute("DELETE FROM platform.kv_entries WHERE key = %s RETURNING true",
                          ("/services/memory_index/watermark/o1/memory/person/u1",)).fetchone() is not None
+        c.rollback()
+
+
+def test_platform_0033_downgrades_to_the_matrix_of_platform_0032_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    entry = "/services/vectordb/collection_manifest/memory"
+    kept = {"query": "/services/memory_index/watermark/o1/memory/generation",      # platform_0032's reset
+            "connectors": "/services/vectordb/embedding_epoch/memory/current"}     # platform_0010's epochs
+
+    def keeps_the_earlier_grants():
+        for role, key in kept.items():
+            with _as(cluster, name, role) as c:
+                c.execute(UPSERT, (key,))
+                c.rollback()
+
+    assert run_migrate(url, "downgrade", "platform_0032", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (entry,))
+    keeps_the_earlier_grants()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    keeps_the_earlier_grants()
+    with _as(cluster, name, "connectors") as c:                                 # the entry's first write and its later change
+        assert c.execute(UPSERT, (entry,)).fetchone() is not None
+        assert c.execute("UPDATE platform.kv_entries SET value = 'w2' WHERE key = %s AND value = 'w' RETURNING true", (entry,)).fetchone() is not None
         c.rollback()
 
 
