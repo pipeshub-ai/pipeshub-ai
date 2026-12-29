@@ -21,6 +21,12 @@ import {
   useCallerKeys,
 } from '../../../src/libs/middlewares/rate-limit.middleware'
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
+import {
+  LOCAL_UPLOAD_PATH,
+  signUploadLink,
+  UPLOAD_TOKEN_HEADER,
+  uploadLinkKey,
+} from '../../../src/modules/storage/services/ingest-uploads.service'
 import { useRateLimitCache, SharedRateLimitStore, RATE_LIMIT_STORE_RETRY_MS } from '../../../src/libs/middlewares/shared-rate-limit-store'
 import { ICacheService } from '../../../src/libs/services/cache/cacheService.interface'
 import { realIoredis } from '../../helpers/mock-ioredis-global'
@@ -1256,6 +1262,58 @@ describe('Rate Limit Middleware', () => {
     it('should not let accepted deliveries use up the allowance for failures', async () => {
       const results = await deliver(1, [200, 200, 200, 401, 401])
       expect(results).to.deep.equal([200, 200, 200, 401, 429])
+    })
+  })
+
+  describe('createGlobalRateLimiter: sends to a signed upload link', () => {
+    const secret = 'upload-limiter-secret'
+    const token = (expires: number, key = uploadLinkKey(secret), uploadId = 'u'): string =>
+      signUploadLink(key, {
+        orgId: 'o', connectorId: 'c', uploadId, size: 1, sha256: 'a'.repeat(64), expires,
+      })
+    const later = (): number => Math.floor(Date.now() / 1000) + 60
+    const send = (value: string, overrides: Record<string, unknown> = {}) => ({
+      method: 'PUT',
+      path: LOCAL_UPLOAD_PATH,
+      headers: { [UPLOAD_TOKEN_HEADER]: value },
+      ...overrides,
+    })
+    /** The statuses of three in a row against a limit of one. */
+    const three = async (request: Record<string, unknown>): Promise<number[]> => {
+      const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 1, secret)
+      const statuses: number[] = []
+      for (let i = 0; i < 3; i++) statuses.push(await attempt(limiter, request))
+      return statuses
+    }
+
+    it('counts a send whose token verifies for its upload, not for the address', async () => {
+      const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 2, secret)
+      const statuses = async (request: Record<string, unknown>, times: number): Promise<number[]> => {
+        const seen: number[] = []
+        for (let i = 0; i < times; i++) seen.push(await attempt(limiter, request))
+        return seen
+      }
+
+      // Many uploads from one address each have their own allowance, and leave the address its own.
+      for (let i = 0; i < 5; i++) {
+        expect(await statuses(send(token(later(), undefined, `u${i}`)), 2)).to.deep.equal([200, 200])
+      }
+      expect(await statuses(send(token(later())), 3)).to.deep.equal([200, 200, 429])
+      expect(await statuses({ method: 'PUT', path: '/api/v1/other' }, 2)).to.deep.equal([200, 200])
+    })
+
+    it('counts a send with a bad or expired token, or anywhere but that route', async () => {
+      const good = token(later())
+      for (const [name, request] of Object.entries({
+        forged: send(token(later(), Buffer.alloc(32, 1))),
+        expired: send(token(1)),
+        missing: send(good, { headers: {} }),
+        post: send(good, { method: 'POST' }),
+        elsewhere: send(good, { path: '/api/v1/document/upload' }),
+        longer: send(good, { path: `${LOCAL_UPLOAD_PATH}/x` }),
+      })) {
+        expect(await three(request), name).to.deep.equal([200, 429, 429])
+      }
     })
   })
 })

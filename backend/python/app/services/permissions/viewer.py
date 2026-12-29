@@ -18,6 +18,7 @@ from collections import OrderedDict
 from typing import TYPE_CHECKING, cast
 
 from app.core.org_context import spawn_in_request
+from app.services.graph_db.common.push_door import is_custom_source
 
 from .errors import ViewerScopesUnavailable
 from .ports import AppFacts, ScopeNode
@@ -94,6 +95,9 @@ class ViewerScopeResolver:
             if held is not None and held[2] is read:
                 del self._memo[key]
 
+    async def door(self, org_id: str, user_key: str) -> str:
+        return await self._principals.door(org_id, user_key)
+
     async def resolve(self, org_id: str, user_key: str, *, version: int = UNVERSIONED) -> ViewerScopes:
         if not org_id or not user_key:
             raise ViewerScopesUnavailable("no_viewer")
@@ -104,6 +108,16 @@ class ViewerScopeResolver:
             apps = sorted(who.gated_app_ids)
             parts = await asyncio.gather(*(self._structure(org_id, a, version) for a in apps))
             facts = dict(zip(apps, (f for _, _, f in parts), strict=True))
+            door = ""
+            pushed = {a for a, f in facts.items() if is_custom_source(f.connector_type)}
+            if pushed:
+                # The door first, then the gate again: an answer filed under this door was gated while it was already open,
+                # so a close or a change of account after it shows as a different door.
+                door = await self._principals.door(org_id, user_key)
+                # The grants of the answer are this second read's: the first one's may be of an earlier opening.
+                who = await self._principals.principal(org_id, user_key)
+                if not door or sorted(who.gated_app_ids) != apps:
+                    raise ViewerScopesUnavailable("door_moved")
             # The path filter is not exact for an Intersection app that has record-group-level groups, and it
             # over-admits there: the app is left out of the answer (and not asked about) and named in `legacy_apps`.
             legacy = frozenset(a for a, f in facts.items() if f.record_group_level and uses_exclusion(f.connector_type))
@@ -141,6 +155,7 @@ class ViewerScopeResolver:
             blocked=frozenset(pending_by_app),
             legacy_apps=legacy,
             version=version,
+            door=door,
         )
         if self._max_terms is not None:
             terms = len(out.readable_containers) + len(out.readable_scopes) + len(out.unreadable_restricted)

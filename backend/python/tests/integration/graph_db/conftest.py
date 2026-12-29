@@ -1,5 +1,4 @@
-"""A test marked ``arango_only`` is not collected on the Neo4j leg, and one marked ``neo4j_only`` is not
-collected on the ArangoDB leg.
+"""A test marked ``arango_only`` or ``neo4j_only`` is not collected on the other stores' legs.
 
 The backend-matrix job fails on any skip, because a skip is a test that did not run against the
 backend. A test that cannot apply to Neo4j is left out of its collection instead.
@@ -11,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.config import custom_source_stores
 from app.modules.retrieval import people_lookup
 
 from ._backends import ArangoEnv, Neo4jEnv, arango_env, neo4j_env
@@ -20,12 +20,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     left_out = [
         item for item in items
         if item.get_closest_marker("arango_only") and getattr(item, "callspec", None) is not None
-        and ("neo4j" in item.callspec.params.values())
+        and any(v in item.callspec.params.values() for v in ("neo4j", "postgres"))
     ]
     left_out += [
         item for item in items
         if item.get_closest_marker("neo4j_only") and getattr(item, "callspec", None) is not None
-        and "arango" in item.callspec.params.values()
+        and any(v in item.callspec.params.values() for v in ("arango", "postgres"))
     ]
     if left_out:
         config.hook.pytest_deselected(items=left_out)
@@ -54,6 +54,17 @@ def _people_lookup_deadline_for_real_stores(monkeypatch: pytest.MonkeyPatch) -> 
     store can pass the lookup's 3 s deadline, which answers 503 (PeopleLookupUndecided) and fails a test about
     something else. The deadline itself is checked in tests/unit/api/routes/test_search_people.py and test_search_people_recent.py."""
     monkeypatch.setattr(people_lookup, "DEADLINE_SECONDS", 30.0)
+
+
+#: The graph stores custom sources are offered on, as released.
+RELEASED_STORES = custom_source_stores.STORES
+
+
+@pytest.fixture(autouse=True)
+def _custom_sources_on_every_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests of custom sources run on ArangoDB too, where a release refuses them. No installation can do this: see
+    tests/unit/connectors/sources/custom_source/test_not_offered.py; the refusal is in test_custom_source_not_offered.py."""
+    monkeypatch.setattr(custom_source_stores, "STORES", RELEASED_STORES | {"arangodb"})
 
 
 @pytest.fixture(scope="session", name="neo4j_env")

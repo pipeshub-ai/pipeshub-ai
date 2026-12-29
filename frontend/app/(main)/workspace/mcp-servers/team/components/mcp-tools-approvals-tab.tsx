@@ -8,6 +8,8 @@ import { LoadingButton } from '@/app/components/ui/loading-button';
 import { formatRelativeTime } from '@/lib/utils/formatters';
 import { McpDisabledCallout } from '../../components';
 import { EnterpriseFeatureNotice } from '@/config';
+// Kept on its own line.
+import { McpOrgToolRulesSection } from '@/config';
 import { McpToolList, McpToolRulesList, type McpToolRulesEditor } from '../../components/mcp-tool-rules-editor';
 import { ruleToolsFromInfo } from '../../tool-rules';
 import { usesSharedCredential, type McpConnectionState } from '../../connection-state';
@@ -136,7 +138,12 @@ export function McpToolsApprovalsTab({
             </Flex>
           ) : null}
 
-          {editor === null ? (
+          {editor === null && McpOrgToolRulesSection ? (
+            <McpOrgToolRulesSection
+              instanceId={instance._id}
+              tools={load.status === 'ready' ? ruleToolsFromInfo(load.tools) : null}
+            />
+          ) : editor === null ? (
             <Flex direction="column" gap="3">
               <EnterpriseFeatureNotice availableIn="enterprise"
                 title={t('workspace.mcpServers.enterprise.orgRulesTitle')}

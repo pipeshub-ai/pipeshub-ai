@@ -128,6 +128,8 @@ export interface CollectionMapping {
   invariants?: Array<{ name: string; sql: string }>;
   /** MongoDB documents a rollback never removes (they have no row of this table: pre-organisation attempts live in another one). */
   keepOnReverse?: Record<string, unknown>;
+  /** Fields every document gets on the way back, for what the table does not hold because it is true of each of its rows. */
+  setOnReverse?: Record<string, unknown>;
   /** The table keeps no document id: rows are keyed through the key map. */
   keyed?: KeyedRows;
   /** Read the whole collection in one batch (a mapping whose importer must see every document at once). */

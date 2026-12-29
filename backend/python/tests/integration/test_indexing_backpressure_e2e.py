@@ -99,6 +99,8 @@ def _make_graph_provider(doc: dict[str, Any]) -> MagicMock:
     graph_provider = MagicMock()
     graph_provider.get_document = AsyncMock(side_effect=lambda *_a, **_k: dict(doc))
     graph_provider.get_departments = AsyncMock(return_value=[])
+    # Only this record holds its stored copy.
+    graph_provider.get_records_by_virtual_record_id = AsyncMock(return_value=[doc["_key"]])
     graph_provider.find_duplicate_records = AsyncMock(return_value=[])
     graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
     graph_provider.batch_update_nodes = AsyncMock(return_value=True)

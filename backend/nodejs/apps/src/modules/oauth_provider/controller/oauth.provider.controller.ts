@@ -1,3 +1,5 @@
+import { CONNECTOR_INGEST_SCOPE } from '../../../libs/utils/ingest-scope';
+import { INGEST_APP_CLIENT_ID_PREFIX } from '../constants/constants';
 import { injectable, inject } from 'inversify';
 import { Request, Response, NextFunction } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
@@ -989,13 +991,21 @@ export class OAuthProviderController {
     // Parse requested scopes
     let scopes = app.allowedScopes;
     if (request.scope) {
-      const requestedScopes = this.scopeValidatorService.parseScopes(
-        request.scope,
-      );
-      this.scopeValidatorService.validateScopesForApp(
-        requestedScopes,
-        app.allowedScopes,
-      );
+      // A scope named twice is granted once.
+      const requestedScopes = [
+        ...new Set(this.scopeValidatorService.parseScopes(request.scope)),
+      ];
+      // A push client holds one scope that no other path may validate: it can name that one and nothing else.
+      if (app.clientId.startsWith(INGEST_APP_CLIENT_ID_PREFIX)) {
+        if (requestedScopes.some((s) => s !== CONNECTOR_INGEST_SCOPE)) {
+          throw new InvalidScopeError('Scopes not allowed for this app');
+        }
+      } else {
+        this.scopeValidatorService.validateScopesForApp(
+          requestedScopes,
+          app.allowedScopes,
+        );
+      }
       scopes = requestedScopes;
     }
 

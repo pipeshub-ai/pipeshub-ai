@@ -82,6 +82,15 @@ class WorkflowTest(unittest.TestCase):
         for name in sg.ELSEWHERE:
             self.assertRegex(runs, rf"tests/integration/graph_db/{re.escape(name)}[^\n]*{re.escape(SELECT)}")
 
+    def test_the_custom_source_suites_run_in_one_step_of_their_own(self) -> None:
+        glob = f"tests/integration/graph_db/{sg.OWN_STEP}*.py"
+        runs = [s["run"] for s in self.steps if glob in s.get("run", "")]
+        self.assertEqual(len(runs), 1, f"exactly one step runs {glob}")
+        self.assertIn(SELECT, runs[0])
+        self.assertIn("--collected", runs[0])
+        self.assertEqual([f for f in self.files if sg.OWN_STEP in f], [])
+        self.assertIn(f"backend/python/{glob}", self.workflow[True]["pull_request"]["paths"])
+
     def test_a_change_to_any_of_them_starts_the_workflow(self) -> None:
         paths = self.workflow[True]["pull_request"]["paths"]       # yaml reads the `on` key as True
         wanted = [f"backend/python/{f}" for f in self.files] + [

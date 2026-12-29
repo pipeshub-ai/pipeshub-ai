@@ -4,6 +4,16 @@ from typing import Optional
 from pydantic import JsonValue
 
 
+class _Unconfirmed(int):
+    """A send whose outcome is not known: the broker may or may not have the message.
+
+    It is falsy, so a caller that only asks "was it accepted?" treats it as unsent.
+    """
+
+
+SEND_UNCONFIRMED = _Unconfirmed(0)
+
+
 class IMessagingProducer(ABC):
     """Interface for messaging producers"""
 
@@ -46,7 +56,8 @@ class IMessagingProducer(ABC):
 
         Reports results rather than raising, because a batch can succeed partially and
         the caller usually needs to know exactly which messages were accepted before
-        recording them as sent.
+        recording them as sent. A broker reports ``SEND_UNCONFIRMED`` instead of
+        ``False`` for a message it may have accepted (the reply was lost or timed out).
 
         This default sends one at a time; brokers that can pipeline should override it.
 

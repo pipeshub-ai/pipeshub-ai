@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-import pytest
+import random
 
-from app.modules.parsers.html_parser.image_sources import iter_img_sources
+import pytest
+from bs4 import BeautifulSoup
+
+from app.modules.parsers.html_parser.image_sources import img_source, iter_img_sources
 from app.modules.parsers.html_parser.selectolax_html_parser import SelectolaxHtmlParser
 
 PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="
@@ -25,6 +28,25 @@ PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAD
 )
 def test_the_source_of_every_img_in_order(html: str, sources: list[str]) -> None:
     assert list(iter_img_sources(html)) == sources
+
+
+_PIECES = (
+    "<img", "<IMG ", " src=", " SRC ='", " srcset=", "a.png", " b.png 2x,", "'", '"', ">", "/>", "</", "<", "!--",
+    "-->", "<![CDATA[", "]]>", "<!DOCTYPE", "<?", "?>", "<script>", "</script>", "<style>", "</style>", "<textarea>",
+    "<title>", "</title>", "<p>", "<template>", "<svg>", "&amp;", "&quot;", "&#x73;", "&lt", " ", "\n", "=", "x", "\x00",
+)
+
+
+def test_the_tokenizer_finds_what_a_tree_finds() -> None:
+    """The check reads with the tokenizer alone; what indexing reads with builds a tree from the same tokens."""
+    seen = 0
+    for seed in range(20_000):
+        rng = random.Random(seed)
+        html = "".join(rng.choice(_PIECES) for _ in range(rng.randrange(2, 30)))
+        tree = [img_source(tag) for tag in BeautifulSoup(html, "html.parser").find_all("img")]
+        assert list(iter_img_sources(html)) == tree, (seed, html)
+        seen += len(tree)
+    assert seen > 2_000
 
 
 def test_the_extractor_reports_exactly_the_sources_that_are_not_inline_raster_images() -> None:

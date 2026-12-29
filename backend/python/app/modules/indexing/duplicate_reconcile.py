@@ -15,6 +15,9 @@ from typing import TYPE_CHECKING, Any
 from app import platform_events
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.core.org_context import for_org, system
+from app.modules.indexing.replaced_content import follows_its_content
+from app.services.graph_db.common.record_visibility import holds_replaced_text
+from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.services.graph_db.interface.graph_db_provider import (
     CLASSIFY_OWED_FIELD,
     DUPLICATE_RECONCILE_ATTEMPTS_FIELD,
@@ -57,6 +60,14 @@ class DuplicateReconciler:
         self.sync_vector_membership = sync_vector_membership
         self.logger = logger
 
+    async def _copy_relationships(self, record_id: str, sibling_key: str, fence: CopyFence | None) -> bool:
+        if fence is None:
+            return bool(await self.graph.copy_document_relationships(record_id, sibling_key))
+        try:
+            return bool(await self.graph.copy_document_relationships(record_id, sibling_key, fence=fence))
+        except CopyFenceError:
+            return False
+
     async def reconcile(self, record_id: str, virtual_record_id: str | None) -> bool:
         """Copy taxonomy edges and entity points from ``record_id`` to every
         same-org sibling of its virtual record. Idempotent: edge copy is an
@@ -96,8 +107,13 @@ class DuplicateReconciler:
                             sibling_key, record_id, virtual_record_id,
                         )
                     continue
+                fence = None
+                if follows_its_content(sibling_doc.get("connectorName")) or follows_its_content(source_doc.get("connectorName")):
+                    if not (source_doc.get("contentRev") and sibling_doc.get("contentRev")) or holds_replaced_text(sibling_doc):
+                        continue  # its text was replaced: what its own run reads is its own
+                    fence = CopyFence(target_rev=sibling_doc["contentRev"], source_rev=source_doc["contentRev"])
                 # The copy reports failure as False rather than raising.
-                if not await self.graph.copy_document_relationships(record_id, sibling_key):
+                if not await self._copy_relationships(record_id, sibling_key, fence):
                     self.logger.warning(
                         "Taxonomy copy to duplicate %s of record %s failed", sibling_key, record_id,
                     )
@@ -133,7 +149,7 @@ class DuplicateReconciler:
                 # failure still lets the entity sync run, and keeps the reconcile
                 # pending so a retry copies the mentions; the copy is an upsert.
                 try:
-                    await self.graph.copy_named_entity_mentions(record_id, sibling_key)
+                    await self.graph.copy_named_entity_mentions(record_id, sibling_key, **({"fence": fence} if fence else {}))
                 except Exception as exc:
                     self.logger.warning(
                         "Named-entity mention copy to duplicate %s of record %s failed: %s",

@@ -433,6 +433,7 @@ class StorageDocuments:
         info: StorageDocumentInfo,
         *,
         byte_range: ByteRange | None = None,
+        verified: bool = True,
     ) -> BoundRead:
         """Open a streamed read of the object ``info`` verified: the whole body, or one range of it.
 
@@ -440,9 +441,10 @@ class StorageDocuments:
         through a signed GET with ``If-Match``, a local file through the download route's ``ifMatch``. Raises
         ``BoundReadChanged`` when the object is another one now, ``BoundReadOutOfRange`` for a range past the
         end, and ``StorageUploadError`` for any other answer or a transport failure.
+        ``verified=False`` reads a document that is never overwritten, with nothing to bind to.
         """
         etag = info.object_etag
-        if etag is None or not info.trusted:
+        if verified and (etag is None or not info.trusted):
             raise StorageUploadError("the object was not verified, so it cannot be read bound to its version")
         range_header = {"Range": f"bytes={byte_range.start}-{byte_range.end}"} if byte_range else {}
         token = await generate_jwt(self.config_service, {"orgId": org_id, "scopes": ["storage:token"]})
@@ -451,7 +453,7 @@ class StorageDocuments:
         session = aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=60))
         try:
             if info.storage_vendor == "local":
-                resp = await session.get(route, params={"ifMatch": etag}, headers=inject_request_headers({"Authorization": f"Bearer {token}", **range_header}))
+                resp = await session.get(route, params={"ifMatch": etag} if verified else None, headers=inject_request_headers({"Authorization": f"Bearer {token}", **range_header}))
             else:
                 hop = await session.get(route, headers=inject_request_headers({"Authorization": f"Bearer {token}"}))
                 try:
@@ -460,9 +462,9 @@ class StorageDocuments:
                     signed = (await hop.json(content_type=None)).get("signedUrl")
                 finally:
                     hop.release()
-                if not isinstance(signed, str) or not signed or info.if_match_header is None:
+                if not isinstance(signed, str) or not signed or (verified and info.if_match_header is None):
                     raise StorageUploadError("the storage service gave no signed link for the object")
-                resp = await session.get(URL(signed, encoded=True), headers={"If-Match": info.if_match_header, **range_header})
+                resp = await session.get(URL(signed, encoded=True), headers={**({"If-Match": info.if_match_header} if verified else {}), **range_header})
             if resp.status == 412:
                 resp.release()
                 raise BoundReadChanged

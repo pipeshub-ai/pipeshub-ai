@@ -272,12 +272,18 @@ class PgTx:
     async def execute(self, sql: str, *args: object) -> None:
         self.sql.append(sql)
 
-    async def fetchval(self, sql: str, *args: object) -> int:
+    async def fetchval(self, sql: str, *args: object) -> int | str:
         self.sql.append(sql)
         if "org_erase_edges" in sql:
             n = min(self.edges, args[1])
             self.edges -= n
             return n
+        if "record_status_erase" in sql:  # the status rows that outlived their record: this org holds none
+            return 0
+        if "pipeshub:kernel.settings" in sql:  # a page reads the planner setting it puts back
+            return "on"
+        if "pipeshub:ingest." in sql:  # the custom sources' rows: this org holds none
+            return 0
         assert "org_nodes_left" in sql
         return len(self.nodes)
 

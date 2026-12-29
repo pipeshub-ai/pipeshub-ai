@@ -105,6 +105,7 @@ from app.connectors.core.registry.types import (
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.run_context import (
     log_sync_finished,
+    note_failed_records,
     note_unread_parts,
     unread_parts,
     withhold_from_reindex,
@@ -1379,7 +1380,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                         # The content write below stores the hash: stored here, a page read again because that write failed
                         # would see the new hash and leave the old text in search.
                         record = record.model_copy(update={"quick_xor_hash": None})
-                    await self.data_entities_processor.on_record_metadata_update(record)
+                    await self.data_entities_processor.on_record_metadata_update(
+                        record, content_follows=record_update.content_changed
+                    )
 
                 if record_update.permissions_changed:
                     self.logger.debug(f"Permissions changed for record: {record_update.record.record_name}")
@@ -1406,18 +1409,19 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         that does not answer, or times out on every one of several files, holds the page however often it was tried: that
         is no fault of a file."""
         try:
-            await self._save_and_count_refused(records)
+            await self._save_and_count_refused(records, sent_again_if_failed=not hold_page_on_failure)
             return
         except Exception as e:
             if hold_page_on_failure:
                 raise DrivePageIncompleteError("new items could not be saved just now") from e
             self.logger.warning("OneDrive items could not be saved together; saving them one by one: %s", failure_reason(e))
         failed: list[tuple[Record, Exception]] = []
-        for record, permissions in records:
+        for tried, (record, permissions) in enumerate(records, start=1):
             try:
                 await self._save_and_count_refused([(record, permissions)])
             except Exception as e:
                 if classify_error(e) == "unavailable":
+                    note_failed_records(len(records) - tried)
                     raise DrivePageIncompleteError("new items could not be saved: the store does not answer") from e
                 failed.append((record, e))
         # One file that always times out must not hold its drive for good; the store is at fault when none gets through.
@@ -1428,9 +1432,13 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             log_skipped_part(self.logger, e, f"❌ Item {record.external_record_id} could not be saved; the sync goes on without it")
             self._pass_over_record(record)
 
-    async def _save_and_count_refused(self, records: list[tuple[FileRecord, list[Permission]]]) -> None:
+    async def _save_and_count_refused(
+        self, records: list[tuple[FileRecord, list[Permission]]], *, sent_again_if_failed: bool = False,
+    ) -> None:
         """Save new files. One the schema refuses is left out without an error, so it is passed over here."""
-        refused = set((await self.data_entities_processor.on_new_records(records, report=True)).quarantined)
+        refused = set((await self.data_entities_processor.on_new_records(
+            records, report=True, sent_again_if_failed=sent_again_if_failed,
+        )).quarantined)
         for record, _ in records:
             if record.id in refused:
                 self._pass_over_record(record)

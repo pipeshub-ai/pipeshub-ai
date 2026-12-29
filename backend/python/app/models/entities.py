@@ -152,11 +152,14 @@ SOURCE_PATH_AS_STORED = _sources(
 #: - ZOOM ``zoom/connector.py:1127``: a fixed listing URL with the meeting's own topic.
 #: - SALESFORCE ``salesforce/connector.py:2122``: ``<instance>/<record id>``.
 #: - DRUPAL WIKI ``drupal_wiki/connector.py:1383``: ``/node/<id>``.
+#: - CUSTOM SOURCE: the link is the one sent with the item itself, never built from its containers. Its sender may
+#:   still spell folder names into it, and every reader of the item sees it whole.
 ITEM_ONLY_LINKS = _sources(
     "BOX", "GOOGLE_DRIVE", "GOOGLE_DRIVE_WORKSPACE", "CONFLUENCE", "CONFLUENCE_DATA_CENTER",
     "CONFLUENCE_DATA_CENTER_PERSONAL", "JIRA", "JIRA_CLOUD_PERSONAL", "JIRA_DATA_CENTER", "JIRA_DATA_CENTER_PERSONAL",
     "SLACK", "SLACK_WORKSPACE", "GOOGLE_MAIL", "GOOGLE_MAIL_WORKSPACE", "OUTLOOK", "OUTLOOK_INDIVIDUAL", "NOTION",
     "NOTION_PERSONAL", "ZENDESK", "SERVICENOW", "ZAMMAD", "LINEAR", "ZOOM", "SALESFORCE", "DRUPAL_WIKI",
+    "CUSTOM_SOURCE",
 )
 
 
@@ -354,6 +357,7 @@ class RecordGroupType(str, Enum):
     SQL_DATABASE = "SQL_DATABASE"
     SQL_NAMESPACE = "SQL_NAMESPACE"
     STAGE = "STAGE"
+    CONTAINER = "CONTAINER"     # of a custom source, whose own word for it is not a PipesHub type
 
 class RecordType(str, Enum):
     FILE = "FILE"
@@ -417,6 +421,29 @@ ATTACHMENT_CARRIER_TYPES: tuple[RecordType, ...] = (
     RecordType.TASK,
     RecordType.MESSAGE,
 )
+
+
+def is_fields_only(record_doc: Mapping[str, Any]) -> bool:
+    """Whether a stored record has nothing but its fields to index. A custom source's release or iteration that
+    came with content has that too: whoever pushed it expects to find it."""
+    return record_doc.get("recordType") in FIELDS_ONLY_RECORD_TYPES and not (
+        record_doc.get("connectorName") == Connectors.CUSTOM_SOURCE.value and record_doc.get("storageDocumentId")
+    )
+
+
+def is_judged_by_name(record_doc: Mapping[str, Any]) -> bool:
+    """Whether indexing takes a code file by the ending of its name alone, as for a repository, whose walker labels
+    anything text/plain. A custom source states the type of the content it stored and gives the item a title, which
+    need not be a file name."""
+    return record_doc.get("recordType") == RecordType.CODE_FILE.value and (
+        record_doc.get("connectorName") != Connectors.CUSTOM_SOURCE.value
+    )
+
+
+def labels_that_type(connector_name: object, record_name: str, file_path: str | None = None) -> tuple[str, str | None]:
+    """The name and path that may say how a file is read: neither for a custom source, whose items have a title and
+    are read by the type of what was stored."""
+    return ("", None) if connector_name == Connectors.CUSTOM_SOURCE.value else (record_name, file_path)
 
 
 class LinkPublicStatus(str, Enum):
@@ -593,13 +620,18 @@ def parse_source_attributes(raw: object) -> dict[str, Any] | None:
         return None
     return parsed if isinstance(parsed, dict) else None
 
-# What a replace or an indexing run changes on a stored record, by the key it is stored under.
+# What a rename or a move changes on a stored record, by the key it is stored under.
+_PLACE_FIELDS = {"record_name": "recordName", "parent_external_record_id": "externalParentId"}
+# What a replace or an indexing run changes.
 _CONTENT_FIELDS = {
     "storage_document_id": "storageDocumentId", "size_in_bytes": "sizeInBytes", "md5_hash": "md5Checksum",
-    "external_revision_id": "externalRevisionId",
+    "external_revision_id": "externalRevisionId", "version": "version", "mime_type": "mimeType",
+    "source_created_at": "sourceCreatedAtTimestamp", "source_updated_at": "sourceLastModifiedTimestamp",
+    "source_timestamp_origin": SOURCE_TIMESTAMP_ORIGIN_FIELD,
 }
+_KEPT_FIELDS = {**_PLACE_FIELDS, **_CONTENT_FIELDS}
 # What to read of a stored row for ``Record.keep_content_stored_since``.
-STORED_CONTENT_FIELDS = ("_key", "orgId", *_CONTENT_FIELDS.values())
+STORED_CONTENT_FIELDS = ("_key", "orgId", *_KEPT_FIELDS.values())
 
 
 def _field_line(line: str) -> str:
@@ -683,8 +715,9 @@ class Record(StampedOnce):
     stated_document_date_via: Literal["user", "app"] | None = Field(default=None, description="How stated_document_at was stated: a person's session or token (user), or an app or service token (app)")
     processing_started_at: int | None = Field(default=None, description="Epoch ms when parse/index processing began for the current attempt; null when idle")
     queued_at: int | None = Field(default=None, description="Epoch ms the platform last put this record in line for indexing. Platform-owned, unlike updated_at, which connectors may fill with source-system time; the stranded-record sweep ages on it")
-    strand_republish: bool | None = Field(default=None, description="True on an upload the stranded-record sweep may re-send (a pushed record). Internal: never returned by the API; the sweep seeks uploads by it")
+    strand_republish: bool | None = Field(default=None, description="True on an upload the stranded-record sweep may re-send (a pushed record, a replaced file). Internal: never returned by the API; the sweep seeks uploads by it")
     first_queued_at: int | None = Field(default=None, description="Epoch ms the record first went in line for its current processing run. Internal: never returned by the API; set by the writer, not read back from the stored doc, so an entity round-trip does not write it")
+    clear_rebuild_claim: bool = Field(default=False, exclude=True, description="This save queues a record that carries a vector-store reindex claim, so it removes the claim")
     indexing_attempts: int | None = Field(default=None, description="How many times processing has been attempted for the record. Internal: never returned by the API; set by the writer, not read back from the stored doc, so an entity round-trip does not write it")
     # What the stored document said about the record's current run when it was read. Never serialised: it only lets the
     # save path decide, from the stored values, whether a write continues the run or starts a new one.
@@ -692,6 +725,13 @@ class Record(StampedOnce):
     # Write hints from the processor, never stored. ``_known_new``: the vertex is known not to exist, so the ArangoDB
     # store inserts first. ``_promotes_stub``: the stored row is a placeholder this record replaces, so its date is the earlier.
     _known_new: bool = PrivateAttr(default=False)
+    # ``contentRev`` of the bytes an upload's file was just replaced with ("" when not known), for the save to compare with
+    # the stored row. None on every other save.
+    _replacing_content_rev: str | None = PrivateAttr(default=None)
+    # The stored fields this write leaves out, because what is stored still holds. Set by the processor on every attempt.
+    _left_as_stored: tuple[str, ...] = PrivateAttr(default=())
+    # The caller's own values of the fields a save filled from the stored row (``take_from_stored``).
+    _own_values: dict = PrivateAttr(default_factory=dict)
     # Set by the processor when this write decides the version time: its three keys are then written even as null, so a
     # stale stored pair or marker is removed (the upserts merge). Otherwise they are written only once set.
     _version_time_written: bool = PrivateAttr(default=False)
@@ -966,8 +1006,12 @@ class Record(StampedOnce):
             base["strandRepublish"] = self.strand_republish
         if self.first_queued_at is not None:
             base["firstQueuedAt"] = self.first_queued_at
+        if self.clear_rebuild_claim:
+            base["rebuildClaimToken"] = None
         if self.indexing_attempts is not None:
             base["indexingAttempts"] = self.indexing_attempts
+        for name in self._left_as_stored:
+            base.pop(name, None)
         # Only written once set: a pod still on the old strict Arango schema
         # rejects these keys, even as null, during a rolling upgrade.
         delete_state = {
@@ -1006,7 +1050,9 @@ class Record(StampedOnce):
             if self.link_refs_digest is not None:
                 base["linkRefsDigest"] = self.link_refs_digest
         # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
-        if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
+        # A custom source writes them already: its records name a connector the previous release's schema refuses
+        # anyway, so the field adds no new way for a rolled-back release to fail on them.
+        if (SOURCE_ATTRIBUTES_WRITE or self.connector_name == Connectors.CUSTOM_SOURCE) and self.source_attributes is not None:
             if writes_claims(self.connector_name):
                 # The claim writer owns the map: it merges the values after this upsert commits, so a write here would
                 # replace the keys of every other chunk. The upsert records the version its fields were read at.
@@ -1047,13 +1093,25 @@ class Record(StampedOnce):
             "trashed_external_record_id": record_doc.get("trashedExternalRecordId"),
         }
 
+    def take_from_stored(self, name: str, value: object) -> None:
+        """Fill a field from the stored row for this attempt of a save only. The next save puts the caller's own value
+        back, also over one the caller has set in between: a caller sets what it wants before the first save."""
+        self._own_values = {name: getattr(self, name), **self._own_values}
+        setattr(self, name, value)
+
+    def forget_what_was_taken(self) -> None:
+        """Run when a save starts: what an earlier attempt took from the row may have been replaced since."""
+        for name, own in self._own_values.items():
+            setattr(self, name, own)
+        self._own_values = {}
+
     def keep_content_stored_since(self, stored: Mapping[str, Any]) -> None:
         """Run before a record that was read back is saved: what nobody changed since the read is taken from the
         stored row, so that a save does not undo a replace or an indexing run that happened in between."""
         if self.read_content is None:
             return
         read = dict(self.read_content)
-        for name, key in _CONTENT_FIELDS.items():
+        for name, key in _KEPT_FIELDS.items():
             if name not in read or getattr(self, name) != read[name]:
                 continue
             value = stored.get(key)
@@ -1068,7 +1126,9 @@ class Record(StampedOnce):
         """New content was put on this record: its save writes exactly what the caller sets. No checksum known so
         far describes it, and a new size equal to the one that was read must not be taken for an unchanged one."""
         self.md5_hash = None
-        self.read_content = None
+        # The name and the parent are not content: a rename or move made since the read is still kept.
+        if self.read_content is not None:
+            self.read_content = {name: value for name, value in self.read_content.items() if name in _PLACE_FIELDS}
 
     @staticmethod
     def stored_content_from_arango(record_doc: dict, *, file_size: int | None = None) -> dict[str, Any]:
@@ -1085,8 +1145,8 @@ class Record(StampedOnce):
             "md5_hash": checksum,
             "push_origin": record_doc.get(PUSH_ORIGIN_FIELD) is True,
             "read_content": {
-                "storage_document_id": document_id, "size_in_bytes": size, "md5_hash": checksum,
-                "external_revision_id": record_doc.get("externalRevisionId"),
+                **{name: record_doc.get(key) for name, key in _KEPT_FIELDS.items()},
+                "size_in_bytes": size,
             },
         }
 
@@ -4443,7 +4503,7 @@ class AppMetadata(BaseModel):
     status: str | None = Field(default=None, description="Current sync status")
     is_locked: bool | None = Field(default=None, description="Whether the app is locked")
     permission_model: str | None = Field(default=None, description="How the connector's records derive per-user visibility (PermissionModel: APP_LEVEL or RECORD_LEVEL)")
-    access_limit: str | None = Field(default=None, description="Who reaches the connector while it is limited (AccessLimit: CREATOR or ORG); None when it is not limited")
+    access_limit: str | None = Field(default=None, description="Who reaches the connector while it is limited (AccessLimit: CREATOR, ORG or NONE); None when it is not limited")
     vector_membership_backfilled: bool = Field(
         default=False,
         description="Whether indexed vectors for this connector have connectorIds/recordGroupIds",

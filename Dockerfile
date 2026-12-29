@@ -81,10 +81,12 @@ FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
 # Hindi model, which reads the Devanagari lines of scans (checked by hash at the end of the build). OCRmyPDF never uses
 # Ghostscript (AGPL); the check keeps it out.
 # Node.js comes from the digest-pinned official image, not a remote setup script piped to a shell (SEC-D-11).
+# A newer published base has npm already: it is removed first, so that files of two versions never mix.
+RUN rm -rf /usr/local/lib/node_modules/npm
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
-    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
     node --version
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \

@@ -1399,6 +1399,7 @@ class TestUpdateQueuedDuplicatesStatus:
         ]
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED",
+            run_md5="abc",
         )
         assert result == 0
 
@@ -1406,6 +1407,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.http_client.execute_aql.return_value = []
         result = await connected_provider.update_queued_duplicates_status(
             record_id="nope", new_indexing_status="COMPLETED",
+            run_md5="abc",
         )
         assert result == 0
 
@@ -1414,6 +1416,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.http_client.execute_aql.return_value = [ref_record]
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED",
+            run_md5="abc",
         )
         assert result == 0
 
@@ -1428,6 +1431,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED",
+            run_md5="abc",
         )
         assert result == 1
 
@@ -1441,6 +1445,7 @@ class TestUpdateQueuedDuplicatesStatus:
 
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1", promoted_ids=promoted,
+            run_md5="abc",
         )
 
         assert result == 1 and promoted == ["earlier", "r2"]
@@ -1457,6 +1462,7 @@ class TestUpdateQueuedDuplicatesStatus:
 
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1", entities_owed=True,
+            run_md5="abc",
         )
 
         assert result == 1
@@ -1473,6 +1479,7 @@ class TestUpdateQueuedDuplicatesStatus:
 
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1",
+            run_md5="abc",
         )
 
         assert result == 1
@@ -1487,6 +1494,7 @@ class TestUpdateQueuedDuplicatesStatus:
 
         await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1",
+            run_md5="abc",
         )
 
         written = connected_provider._promote_queued_copies.await_args.args[0][0]
@@ -1503,6 +1511,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="EMPTY",
+            run_md5="abc",
         )
         assert result == 1
 
@@ -1516,6 +1525,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.batch_update_nodes = AsyncMock(return_value=False)
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED",
+            run_md5="abc",
         )
         assert result == -1
 
@@ -1523,6 +1533,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.http_client.execute_aql.side_effect = Exception("err")
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED",
+            run_md5="abc",
         )
         assert result == -1
 

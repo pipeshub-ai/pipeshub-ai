@@ -6,6 +6,7 @@ import json
 from dataclasses import replace
 from typing import Any
 
+from app.config.constants.arangodb import Connectors
 from app.modules.attributes.definition import (
     AttributeDefinition,
     AttributeType,
@@ -200,6 +201,15 @@ def test_a_chunk_with_only_row_only_or_text_keys_adds_no_token() -> None:
     p = _project(_node(sourceAttributes={}, valuesAsOf={"1": 100, "2": 100, "3": 50}),
                  definitions=DEFS | {hidden.key: hidden, notes.key: notes})
     assert _unknown(p) == []
+
+
+def test_a_stored_only_key_is_in_no_document_whether_it_has_a_value_or_not() -> None:
+    region = replace(_def("region", values_chunk=3), connector_name=Connectors.CUSTOM_SOURCE.value)
+    assert region.stored_only and not region.askable
+    for claims in ({region.key: "emea-word"}, {}):
+        p = _project(_node(sourceAttributes=claims, valuesAsOf={"1": 100, "2": 100, "3": 50}), definitions=DEFS | {region.key: region})
+        written = json.dumps([p.document.attributes, p.rv.values])
+        assert _unknown(p) == [] and region.key not in written and "emea-word" not in written
 
 
 def test_a_record_with_no_source_version_adds_no_token() -> None:

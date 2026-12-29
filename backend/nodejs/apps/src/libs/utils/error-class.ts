@@ -5,7 +5,7 @@
  */
 import { BaseError } from '../errors/base.error';
 import { unansweredKind } from '../errors/backend-error';
-import { WrongCredentialError } from '../errors/http.errors';
+import { UnauthorizedError, WrongCredentialError } from '../errors/http.errors';
 
 export const ERROR_CLASSES = [
   'auth_expired',
@@ -83,6 +83,13 @@ function statusOf(link: Indexed): number | undefined {
   return undefined;
 }
 
+/** jsonwebtoken's names for a token that does not verify (wrong signature, not a token). Its TokenExpiredError is about age. */
+const NEVER_VERIFIED = new Set([
+  'JsonWebTokenError',
+  'NotBeforeError',
+  'SyntaxError',
+]);
+
 /** The class one link of a cause chain decides, or undefined to look at its cause. */
 function linkClass(link: Indexed): ErrorClass | undefined {
   if (
@@ -97,7 +104,14 @@ function linkClass(link: Indexed): ErrorClass | undefined {
   if (BUG_TYPES.some((type) => link instanceof type)) {
     return link.cause === undefined ? 'internal' : undefined;
   }
-  if (link instanceof WrongCredentialError) return 'bad_request';
+  if (
+    link instanceof WrongCredentialError ||
+    (link instanceof UnauthorizedError &&
+      link.cause instanceof Error &&
+      NEVER_VERIFIED.has(link.cause.name))
+  ) {
+    return 'bad_request';
+  }
   const status = statusOf(link);
   // Our own 500 says nothing about why; its cause may.
   if (status === undefined || (link instanceof BaseError && status === 500)) {
@@ -141,8 +155,8 @@ function classifyChain(error: unknown): ErrorClass {
 }
 
 /**
- * The class of a status (401 auth_expired (a WrongCredentialError:
- * bad_request), 403 forbidden, 404/410 not_found,
+ * The class of a status (401 auth_expired (a WrongCredentialError, or a token
+ * that does not verify: bad_request), 403 forbidden, 404/410 not_found,
  * 408/504 timeout, 409 conflict, 429 rate_limited, other 4xx bad_request, 503
  * unavailable, other 5xx upstream_5xx (our 502 for a refused credential Node
  * minted: misconfigured; our 4xx for an upstream's 5xx: that 5xx's class);

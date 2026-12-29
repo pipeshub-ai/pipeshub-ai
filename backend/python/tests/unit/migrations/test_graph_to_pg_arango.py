@@ -24,7 +24,7 @@ def _created() -> set[str]:
 
 
 def test_every_collection_the_provider_creates_has_a_mapping() -> None:
-    assert sorted(_created() - arango._NODES - arango._EDGES) == []
+    assert sorted(_created() - arango._NODES - arango._EDGES - arango.NOT_GRAPH) == []
     assert not arango._NODES & arango._EDGES
     assert MEMORY_ITEMS in arango._NODES        # memory's chat-record nodes are copied, not refused as unknown
 
