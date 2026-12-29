@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -35,7 +36,7 @@ from app.exceptions.graph_db_exceptions import GraphLockUnavailableError
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from app.services.graph_db.common.utils import trash_purge_row
 from tests.support.config_double import bridge_cas_class
-from tests.support.log_capture import assert_not_logged_mock
+from tests.support.log_capture import assert_not_logged, logged_line
 from tests.support.platform_event_capture import event_calls, replace_event_listener
 
 DAY_MS = 24 * 60 * 60 * 1000
@@ -815,16 +816,18 @@ class TestPageFailures:
         # The purge's own block delete may not have run: the recovered id gets the guarded one (CG24 Q5 interim).
         assert graph.block_deletes == [(["a"], {"only_if_record_gone": True, "raise_edge_errors": True})]
 
-    async def test_a_failed_block_delete_of_a_recovered_id_still_sends_its_cleanup(self, clean_env) -> None:
+    async def test_a_failed_block_delete_of_a_recovered_id_still_sends_its_cleanup(self, clean_env, caplog) -> None:
         graph, kv, broker = _Graph(), _KV(), _Broker()
         graph.trash("a", days_ago=20)
         graph.lose_answer = True
         graph.block_delete_error = RuntimeError("blocks query text")
         purger = _purger(graph, kv, broker)
-        purger.logger = MagicMock()
-        assert await purger.tick() == Outcome.FINISHED
+        purger.logger = logging.getLogger("test.trash_purge.blocks")
+        with caplog.at_level(logging.INFO, logger=purger.logger.name):
+            assert await purger.tick() == Outcome.FINISHED
         assert broker.deleted() == ["a"]
-        assert_not_logged_mock(purger.logger, "blocks query text")
+        logged_line(caplog.records, logging.WARNING, "trash_purge.recovered_blocks_not_removed")
+        assert_not_logged(caplog.records, "blocks query text")
 
     async def test_a_page_answered_in_full_deletes_no_blocks_here(self, clean_env) -> None:
         graph, kv, broker = _Graph(), _KV(), _Broker()

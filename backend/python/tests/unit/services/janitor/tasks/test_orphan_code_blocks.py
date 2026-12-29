@@ -4,6 +4,7 @@ code-graph switch. The rule itself (which blocks qualify) is tested on the real 
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,6 +15,7 @@ from app.services.janitor.settings import RetentionSettings, TaskSettings
 from app.services.janitor.state import AttemptLedger, TaskState
 from app.services.janitor.task import JanitorContext, JanitorTask
 from app.services.janitor.tasks.orphan_code_blocks import OrphanCodeBlocksTask
+from tests.support.log_capture import logged_line
 
 NOW = 1_800_000_000_000
 EMPTY = {"examined": 0, "deleted": 0, "records": [], "next": None}
@@ -79,13 +81,14 @@ async def test_the_cursor_walks_each_page_of_each_org_bound_to_it() -> None:
     assert results[-1].cursor == {} and not results[-1].more
 
 
-async def test_dry_run_is_passed_down_and_logged_as_would_delete() -> None:
+async def test_dry_run_is_passed_down_and_logged_as_would_delete(caplog) -> None:
     graph = _Graph(["o1"], {"o1": [{"examined": 5, "deleted": 4, "records": ["gone"], "next": None}]})
     ctx = _ctx(graph)
-    result = await OrphanCodeBlocksTask().run_batch(ctx)
+    ctx.logger = logging.getLogger("test.orphan_code_blocks")
+    with caplog.at_level(logging.INFO, logger=ctx.logger.name):
+        result = await OrphanCodeBlocksTask().run_batch(ctx)
     assert graph.calls[0]["dry_run"] is True and result.deleted == 4
-    (line,) = ctx.logger.info.call_args_list
-    assert "would delete" in line.args and " (dry-run)" in line.args
+    logged_line(caplog.records, logging.INFO, "Orphan code blocks (dry-run): would delete 4 block(s) of 1 record(s) in org o1")
 
 
 async def test_a_cursor_for_an_org_that_is_gone_moves_to_the_next() -> None:
