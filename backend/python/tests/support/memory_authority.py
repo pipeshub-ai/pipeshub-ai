@@ -66,6 +66,8 @@ class InMemoryMemoryAuthority:
         return {i: live[i] for i in item_ids if i in live}
 
     async def changes_since(self, org_id: str, partition: PartitionKey, after_seq: int) -> ChangeFeed | None:
+        if org_id in self.deleted:
+            return ChangeFeed(0, ())  # as Node answers for an org that is not active
         key = (org_id, partition)
         if after_seq < self.feed_from.get(key, 0):
             return None

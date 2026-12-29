@@ -199,23 +199,21 @@ class MemoryIndexHost:
 
     async def _clear_deleted(self, org_id: str) -> None:
         """Delete every entry of a deleted org, by its exact id. The org's chats may still be stored and an operator may restore
-        it, so its watermarks are outdated too: the first round after a restore indexes it whole."""
+        it, so its watermarks are outdated too: the first round after a restore indexes it whole. They are outdated before the
+        delete, so one cut short leaves none that vouches for points that are gone, and again after it, for a pass of an org
+        restored meanwhile. The generation is never left in progress, which no round of a restored org would finish."""
         retrieval = await self._retrieval()
         registry, vector_db, index = retrieval.collection_registry, retrieval.vector_db_service, self._index(retrieval)
         with for_org(org_id, job="memory_projection"):
-            # A reset still in progress is one whose worker died: until it is finished, a restored org is not indexed.
-            _, resetting = await ProjectionWatermarks(self._config).generation_state(index.collection, org_id)
-            if not resetting and not await count_fixed_name_points(org_id, registry, vector_db):
+            if not await count_fixed_name_points(org_id, registry, vector_db):
                 return
         with system("memory_projection"):
             if org_id not in await self._authority.deleted_orgs():
                 return  # restored since the round listed it
         with for_org(org_id, job="memory_projection"):
-            await index.begin_reset(org_id)
-            try:
-                await delete_filtered(self._logger, org_id, registry, vector_db, types=FIXED_NAME_TYPES)
-            finally:
-                await index.finish_reset(org_id)
+            await index.finish_reset(org_id)
+            await delete_filtered(self._logger, org_id, registry, vector_db, types=FIXED_NAME_TYPES)
+            await index.finish_reset(org_id)
             if left := await count_fixed_name_points(org_id, registry, vector_db):
                 raise RuntimeError(f"{left} memory entries of a deleted org are left")
 

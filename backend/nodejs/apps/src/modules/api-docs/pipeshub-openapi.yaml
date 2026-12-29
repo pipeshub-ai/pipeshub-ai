@@ -104439,6 +104439,32 @@ paths:
         '401': { description: Missing or invalid worker credential (an attempt token or a user token is refused) }
         '503': { description: "Memory's parts cannot be read; the projector leaves the index as it is and tries again" }
 
+  /agent-harness/internal/memory-index/deleted-orgs:
+    get:
+      tags: [Agent Harness Internal]
+      summary: List the orgs whose own record says deleted
+      operationId: internalMemoryIndexDeletedOrgs
+      x-internal: true
+      description: |
+        For the memory projector's reconcile round, which deletes every point of these orgs.
+        All of them or an error, never a part: an org that is only absent elsewhere is not
+        deleted. Ids only.
+      security:
+        - harnessWorkerCredential: []
+      responses:
+        '200':
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [orgIds]
+                properties:
+                  orgIds: { type: array, items: { type: string } }
+        '401': { description: Missing or invalid worker credential (an attempt token or a user token is refused) }
+        '503': { description: "The deleted orgs cannot all be listed; the projector deletes nothing and tries again" }
+
   /agent-harness/internal/memory-index/orgs/{orgId}/partitions:
     get:
       tags: [Agent Harness Internal]

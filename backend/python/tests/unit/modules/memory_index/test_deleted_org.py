@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.core.org_context import for_org
 from app.modules.memory_index.node_authority import MemoryAuthorityUnavailable
+from app.modules.memory_index.watermarks import ProjectionWatermarks
 from tests.support.log_capture import failure_line
 from tests.support.memory_index_contract import OTHER, PERSON
 from tests.unit.modules.memory_index.test_removal_without_harness import (
@@ -127,22 +129,35 @@ async def test_an_org_restored_after_its_entries_went_is_indexed_again_by_the_ne
     assert await _held(two, GONE) == BOTH
 
 
-async def test_a_worker_that_died_after_the_delete_does_not_keep_a_restored_org_out_of_the_index(
-    two: Install, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("written", [0, 1])
+async def test_a_clean_up_cut_short_does_not_keep_an_org_restored_right_after_out_of_the_index(
+    two: Install, monkeypatch: pytest.MonkeyPatch, written: int,
 ) -> None:
-    class Killed(BaseException):
-        pass
+    """The settings store refuses the first or the second write of the generation, and the org is restored before the next round."""
+    move, moves = ProjectionWatermarks._move_generation, []
 
-    async def killed(*args: object) -> int:
-        raise Killed
+    async def refused(self: ProjectionWatermarks, *args: str, **kw: bool) -> int:
+        if len(moves) >= written:
+            raise ConnectionError("settings store down")
+        moves.append(1)
+        return await move(self, *args, **kw)
 
     two.node.deleted = {GONE}
-    with monkeypatch.context() as dying:
-        dying.setattr("app.modules.memory_index.index.MemoryIndex.finish_reset", killed)
-        with pytest.raises(Killed):
-            await two.host.round()
-    assert await _held(two, GONE) == set()
-    await two.host.round()
+    with monkeypatch.context() as down:
+        down.setattr(ProjectionWatermarks, "_move_generation", refused)
+        await two.host.round()
+    assert await _held(two, GONE) == (BOTH if written == 0 else set())
     two.node.deleted = set()
     await two.host.round()
     assert await _held(two, GONE) == BOTH
+
+
+async def test_a_wake_up_that_arrives_after_the_clean_up_indexes_nothing_until_the_org_is_restored(two: Install) -> None:
+    two.node.deleted = {GONE}
+    await two.host.round()
+    with for_org(GONE, job="t"):
+        assert (await two.host.catch_up(GONE, PERSON)).projected == 0
+    assert await _held(two, GONE) == set()
+    two.node.deleted = set()
+    with for_org(GONE, job="t"):
+        assert (await two.host.catch_up(GONE, PERSON)).projected == 1

@@ -29,6 +29,8 @@ export interface MemoryIndexAuthorityDeps {
     orgId: string,
     authorIds: readonly string[],
   ) => Promise<ReadonlySet<string>>;
+  /** Whether the org is no longer active (deleted, or without a record); throws when it cannot tell. */
+  orgDeleted: (orgId: string) => Promise<boolean>;
   /** The orgs whose own record says deleted; throws when it cannot list them all. */
   deletedOrgs: () => Promise<string[]>;
 }
@@ -99,11 +101,16 @@ export class MemoryIndexAuthority {
     return out;
   }
 
-  changes(
+  /**
+   * For a deleted org nothing ever changed, although its chats are still stored: the projector then does nothing for a
+   * wake-up that arrives late, and does not index again what its round deleted.
+   */
+  async changes(
     orgId: string,
     partitionKey: string,
     after: number,
   ): Promise<FeedPage | null> {
+    if (await this.deps.orgDeleted(orgId)) return { seq: 0, contentKeys: [] };
     return this.deps.feed.since(orgId, partitionKey, after, MEMORY_FEED_PAGE);
   }
 

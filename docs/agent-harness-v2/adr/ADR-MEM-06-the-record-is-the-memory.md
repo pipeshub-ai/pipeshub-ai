@@ -1017,7 +1017,7 @@ E3 and E8's change feed (the memory index's marks, which tell the projector what
   reads the orgs whose own record says deleted (`GET /memory-index/deleted-orgs`, `OrgEraseRepository.listDeleted`), indexes
   none of them, and for each one that still has entries reads that list again, deletes by the exact org id and counts what is
   left. What fails or is left is tried again by the next round; a list that cannot be read whole deletes nothing, and an org
-  that is only absent is never taken for deleted. The org's watermarks are outdated with the delete, so the round after a
+  that is only absent is never taken for deleted. A late wake-up of a deleted org is told nothing changed. The org's watermarks are outdated with the delete, so the round after a
   restore indexes it whole. The org's erasure job does not end while entries are left. An org whose record was removed
   completely has no deleted record, so this does not find it.
 - **Every registry that writes parts takes the marks** (`createPartRegistry(marks)` in the parts binder, the

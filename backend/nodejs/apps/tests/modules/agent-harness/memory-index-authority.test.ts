@@ -141,12 +141,14 @@ describe('memory index wiring (MEM-V2 V1.3)', () => {
   let ingestion: PartIngestion;
   let authority: MemoryIndexAuthority;
   const erased = new Set<string>();
+  let orgDeleted: boolean;
 
   beforeEach(() => {
     store = new FakeConversations();
     feed = new InMemoryMemoryIndexFeed();
     outbox = [];
     erased.clear();
+    orgDeleted = false;
     const marks = new MemoryIndexMarks(feed, {
       append: (event) => {
         outbox.push(event);
@@ -160,7 +162,8 @@ describe('memory index wiring (MEM-V2 V1.3)', () => {
       conversations: store,
       feed,
       erasedAuthors: (_org, ids) => Promise.resolve(new Set(ids.filter((id) => erased.has(id)))),
-      deletedOrgs: () => Promise.resolve(['deleted-org']),
+      orgDeleted: () => Promise.resolve(orgDeleted),
+      deletedOrgs: () => Promise.resolve([]),
     });
   });
 
@@ -285,6 +288,17 @@ describe('memory index wiring (MEM-V2 V1.3)', () => {
       await ingestion.syncSession(ORG, 's1');
       expect(await registry.orgs()).to.deep.equal([]);
       expect(await authority.orgs()).to.deep.equal([ORG]);
+    });
+
+    it('a deleted org has no change to index, although its chats are still stored, and has them again once restored', async () => {
+      store.sessions.set('s1', { messages: turn('t1', 1_000, 'q', 'a') });
+      await ingestion.syncSession(ORG, 's1');
+      const changes = await authority.changes(ORG, PERSON, 0);
+      expect(changes?.contentKeys).to.have.length(2);
+      orgDeleted = true;
+      expect(await authority.changes(ORG, PERSON, 0)).to.deep.equal({ seq: 0, contentKeys: [] });
+      orgDeleted = false;
+      expect(await authority.changes(ORG, PERSON, 0)).to.deep.equal(changes);
     });
 
     it('an unreadable store throws, never "nothing"', async () => {
