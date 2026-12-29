@@ -10,7 +10,8 @@ A matrix runs in part only if it says so: `exclude: ${{ fromJSON(needs.rerun-gat
 Any other matrix runs again whole when one of its jobs has not passed.
 
 A job that passed still runs when a job that runs now cannot do without it: it reads that job's outputs or downloads
-files the workflow uploads, or GitHub would skip it together with that job.
+files the workflow uploads, or GitHub would skip it together with that job. It also runs after one it needs that has not
+passed, so that a summary covers a job added since.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import sys
 from collections.abc import Callable, Iterable
 
 GATE = "rerun-gate"
-PASSED_STEP = "Already passed:"
+PASSED_STEP = "Already passed on #{}:"
 _EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
 _MATRIX_VALUE = re.compile(r"\$\{\{ *matrix\.([\w-]+) *\}\}")
 _STATUS_CHECK = re.compile(r"\b(always|cancelled|failure)\(\)")
@@ -63,10 +64,11 @@ def matrix_legs(job_id: str, job: dict) -> dict[str, dict]:
     return {_fill(str(job.get("name") or default), leg): leg for leg in legs}
 
 
-def last_results(jobs: dict[str, dict], runs: Iterable[dict],
-                 jobs_of: Callable[[int], list[dict]]) -> tuple[dict[str, bool | None], set[str]]:
+def last_results(jobs: dict[str, dict], runs: Iterable[dict], jobs_of: Callable[[int], list[dict]],
+                 pull_request: str) -> tuple[dict[str, bool | None], set[str]]:
     """Whether each job passed on the newest commit whose runs (newest first) say anything: None for one that was skipped
-    and had not passed before. A job the commit did not have yet is left out. Also the names of the matrix jobs that passed."""
+    and had not passed before. A job the commit did not have yet is left out. Also the names of the matrix jobs that passed.
+    A run counts only if its gate names this pull request: another one can have the same branch and a different base."""
     legs = {job_id: matrix_legs(job_id, job) for job_id, job in jobs.items()}
     results: dict[str, list[bool]] = {}
     listed: set[str] = set()
@@ -76,14 +78,12 @@ def last_results(jobs: dict[str, dict], runs: Iterable[dict],
         if commit not in (None, run["head_sha"]):
             break
         ran = [(_job_id(job["name"], jobs), job) for job in jobs_of(run["id"])]
-        gates = [job for job_id, job in ran if job_id == GATE]
-        if any(gate["conclusion"] != "success" for gate in gates):
-            continue  # stopped before its other jobs began
+        answers = [step["name"] for job_id, job in ran if job_id == GATE and job["conclusion"] == "success"
+                   for step in job.get("steps") or [] if step["name"].startswith(PASSED_STEP.format(pull_request))]
+        if not answers:
+            continue  # another pull request's, or stopped before its other jobs began
         commit = run["head_sha"]
-        for gate in gates:
-            for step in gate.get("steps") or []:
-                if step["name"].startswith(PASSED_STEP):
-                    said.update(re.findall(r'"([^"]+)"', step["name"]))
+        said.update(name for answer in answers for name in re.findall(r'"([^"]+)"', answer))
         for job_id, job in ran:
             if job_id not in (None, GATE):
                 listed.add(job_id)
@@ -123,8 +123,16 @@ def _cannot_do_without(job: dict, needed: dict, held_back: bool) -> bool:
     return not held_back and not _STATUS_CHECK.search(str(job.get("if", "")))
 
 
+def _after_one_that_runs(jobs: dict[str, dict], results: dict[str, bool | None]) -> set[str]:
+    """The jobs that have not passed, and all that need one of them. One held back by its own condition does not count."""
+    found = {job_id for job_id in jobs if job_id != GATE and results.get(job_id, False) is False}
+    while more := {job_id for job_id, job in jobs.items() if job_id not in found and found & set(_needs(job))}:
+        found |= more
+    return found
+
+
 def to_skip(jobs: dict[str, dict], results: dict[str, bool | None]) -> list[str]:
-    skip = {job_id for job_id, passed in results.items() if passed}
+    skip = {job_id for job_id, passed in results.items() if passed} - _after_one_that_runs(jobs, results)
     todo = [job_id for job_id in jobs if job_id not in skip]
     while todo:
         job_id = todo.pop()
@@ -181,7 +189,7 @@ def main() -> None:
     earlier = [run for run in runs if str(run["id"]) != os.environ["GITHUB_RUN_ID"]
                and run["repo"] == os.environ["HEAD_REPO"] and run["conclusion"] != "skipped"]
     results, passed = last_results(jobs, earlier, lambda run_id: _api(
-        f"runs/{run_id}/jobs", ".jobs[] | {name, conclusion, steps: [.steps[]? | {name}]}", "--paginate"))
+        f"runs/{run_id}/jobs", ".jobs[] | {name, conclusion, steps: [.steps[]? | {name}]}", "--paginate"), os.environ["PULL_REQUEST"])
     skip = to_skip(jobs, results)
     left_out, files = to_leave_out(jobs, results, passed, skip, lambda names: _find_artifacts(earlier, names))
     # The next commit's gate reads these names: a matrix is remembered by its jobs, so that one added to it still runs.

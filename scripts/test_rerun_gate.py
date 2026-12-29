@@ -34,9 +34,9 @@ def skipped(*commits: dict[str, str | None], said: str = "", gate: str | None = 
 
     def jobs_of(i: int) -> list[dict]:
         first = {"name": "rerun-gate / last-result", "conclusion": "success" if i else gate,
-                 "steps": [{"name": f"Already passed: {'' if i else said}"}]}
+                 "steps": [{"name": f"Already passed on #7: {'' if i else said}"}]}
         return [first, *({"name": name, "conclusion": conclusion} for name, conclusion in commits[i].items())]
-    return rerun_gate.to_skip(JOBS, rerun_gate.last_results(JOBS, runs, jobs_of)[0])
+    return rerun_gate.to_skip(JOBS, rerun_gate.last_results(JOBS, runs, jobs_of, "7")[0])
 
 
 class Decision(unittest.TestCase):
@@ -49,10 +49,23 @@ class Decision(unittest.TestCase):
                 self.assertEqual(skipped(PASSED | {"Lint the code": conclusion, "summary": "failure"}), ["coverage", "unit"])
 
     def test_a_job_runs_again_for_one_that_needs_its_files(self) -> None:
-        self.assertEqual(skipped(PASSED | {"coverage": "failure"}), ["lint", "summary"])
+        self.assertEqual(skipped(PASSED | {"coverage": "failure"}), ["lint"])
 
     def test_one_failed_shard_runs_the_job(self) -> None:
-        self.assertEqual(skipped(PASSED | {"unit (2/2)": "failure"}), ["coverage", "lint", "summary"])
+        self.assertEqual(skipped(PASSED | {"unit (2/2)": "failure"}), ["lint"])
+
+    def test_a_summary_runs_after_a_job_added_since(self) -> None:
+        jobs = JOBS | {"new": {"needs": "rerun-gate"}, "summary": {"needs": ["rerun-gate", "lint", "new"], "if": "always()"}}
+        self.assertEqual(rerun_gate.to_skip(jobs, dict.fromkeys(JOBS, True)), sorted(JOBS.keys() - {"rerun-gate", "summary"}))
+
+    def test_only_the_runs_of_this_pull_request_count(self) -> None:
+        for name in ("Already passed on #70: ", "Already passed: ", "Set up job"):
+            listing = [{"name": "rerun-gate / last-result", "conclusion": "success", "steps": [{"name": name}]},
+                       {"name": "Lint the code", "conclusion": "success"}]
+            with self.subTest(step=name):
+                self.assertEqual(rerun_gate.last_results(JOBS, [{"id": 1, "head_sha": "a"}], lambda _, jobs=listing: jobs, "7")[0], {})
+        ungated = [{"name": "Lint the code", "conclusion": "success"}]
+        self.assertEqual(rerun_gate.last_results(JOBS, [{"id": 1, "head_sha": "a"}], lambda _: ungated, "7")[0], {})
 
     def test_a_job_skipped_earlier_is_remembered_and_its_own_result_wins(self) -> None:
         fixed = {"Lint the code": "success", "summary": "success", "changes": "success"}
@@ -80,7 +93,8 @@ class Decision(unittest.TestCase):
 
     def test_a_job_the_new_commit_adds_runs_with_the_one_it_needs(self) -> None:
         results, _ = rerun_gate.last_results(JOBS, [{"id": 1, "head_sha": "a"}], lambda _: [
-            {"name": "Lint the code", "conclusion": "success"}, {"name": "coverage", "conclusion": "skipped"}])
+            {"name": "rerun-gate / last-result", "conclusion": "success", "steps": [{"name": "Already passed on #7: "}]},
+            {"name": "Lint the code", "conclusion": "success"}, {"name": "coverage", "conclusion": "skipped"}], "7")
         self.assertEqual(results, {"lint": True, "coverage": None})
         self.assertEqual(rerun_gate.to_skip(JOBS | {"new": {"needs": ["rerun-gate", "lint"]}}, results), [])
 
@@ -105,9 +119,9 @@ class MatrixInPart(unittest.TestCase):
 
     def decide(self, ran: dict[str, str], said: str = "", jobs: dict | None = None, held: dict | None = None) -> tuple:
         jobs = jobs or self.JOBS
-        listing = [{"name": "rerun-gate / last-result", "conclusion": "success", "steps": [{"name": f"Already passed: {said}"}]},
+        listing = [{"name": "rerun-gate / last-result", "conclusion": "success", "steps": [{"name": f"Already passed on #7: {said}"}]},
                    *({"name": name, "conclusion": conclusion} for name, conclusion in ran.items())]
-        results, passed = rerun_gate.last_results(jobs, [{"id": 1, "head_sha": "a"}], lambda _: listing)
+        results, passed = rerun_gate.last_results(jobs, [{"id": 1, "head_sha": "a"}], lambda _: listing, "7")
         skip = rerun_gate.to_skip(jobs, results)
         held = {"cov-a": 7, "cov-b": 7, "cov-c": 7} if held is None else held
         left_out, files = rerun_gate.to_leave_out(jobs, results, passed, skip, lambda names: {n: r for n, r in held.items() if n in names})
@@ -128,7 +142,8 @@ class MatrixInPart(unittest.TestCase):
     def test_a_job_added_to_the_matrix_runs(self) -> None:
         jobs = self.JOBS | {"unit": self.JOBS["unit"] | _matrix({"shard": ["a", "b", "c", "d"]})}
         ran = {"unit (a)": "success", "unit (b)": "success", "unit (c)": "success", "coverage": "success"}
-        self.assertEqual(self.decide(ran, jobs=jobs), (["coverage"], {"unit": [{"shard": "a"}, {"shard": "b"}, {"shard": "c"}]}, []))
+        self.assertEqual(self.decide(ran, jobs=jobs), ([], {"unit": [{"shard": "a"}, {"shard": "b"}, {"shard": "c"}]},
+                                                       [{"run": 7, "name": f"cov-{shard}"} for shard in "abc"]))
 
     def test_all_run_when_the_job_after_them_needs_new_files_or_lost_ones(self) -> None:
         ran = {"unit (a)": "success", "unit (b)": "success", "unit (c)": "success", "coverage": "failure"}
@@ -198,7 +213,7 @@ class EveryWorkflow(unittest.TestCase):
         *decide, passed = gate["steps"]
         self.assertTrue(all(step["continue-on-error"] for step in decide))
         self.assertLess(sum(step["timeout-minutes"] for step in decide), gate["timeout-minutes"])
-        self.assertTrue(passed["name"].startswith(rerun_gate.PASSED_STEP), "the next gate reads this name")
+        self.assertTrue(passed["name"].startswith(rerun_gate.PASSED_STEP.format("${{ github.event.pull_request.number }}")), "the next gate reads this name")
 
     def test_the_python_summary_accepts_only_jobs_that_passed_earlier(self) -> None:
         jobs = yaml.safe_load((WORKFLOWS / "unit-test.yml").read_text(encoding="utf-8"))["jobs"]

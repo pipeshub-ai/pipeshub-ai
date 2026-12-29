@@ -58,9 +58,11 @@ jobs:
           BRANCH: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           CREATED_AT: ${{ github.event.pull_request.created_at }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: |
           file="${GITHUB_WORKFLOW_REF%%@*}"
           yq -o=json . ".github/workflows/${file##*/}" | python3 scripts/rerun_gate.py "${file##*/}" >> "$GITHUB_OUTPUT"
-      # The next commit's gate reads this step's name: a job skipped here has no result of its own on this commit.
-      - name: 'Already passed: ${{ steps.decide.outputs.passed }}'
+      # The next commit's gate reads this step's name: a job skipped here has no result of its own on this commit, and
+      # only the runs of this pull request count.
+      - name: 'Already passed on #${{ github.event.pull_request.number }}: ${{ steps.decide.outputs.passed }}'
         run: 'true'
