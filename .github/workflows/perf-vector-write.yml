@@ -2,7 +2,7 @@ name: Vector Write Performance
 
 # The gates of the vector write path that a developer machine cannot decide: timing, memory, the 4-CPU baselines
 # (backend/python/tests/perf/indexing_throughput/). A shared host's load moves the same arm 2.6x between runs, so the
-# comparisons against a baseline (a 5% bound on points/s) are decided here, on the runner of perf-indexing.yml.
+# comparisons against a baseline (a 5% bound on points/s) are decided here, on the runner of speed.yml (indexing).
 #
 # Three jobs:
 #   harness-selftest  the pure rules of the harness (the W1 A/B decision, pair validity, the disk guard) and this workflow's own
@@ -103,7 +103,7 @@ jobs:
     name: Gate tests (${{ github.event.inputs.gate }})
     needs: rerun-gate
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.gate != 'w1-ab' && !contains(needs.rerun-gate.outputs.passed, '"gates"')
-    # The 4-CPU runner of perf-indexing.yml: budgets are only comparable on it.
+    # The 4-CPU runner of speed.yml (indexing): budgets are only comparable on it.
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
     timeout-minutes: 180
     env:

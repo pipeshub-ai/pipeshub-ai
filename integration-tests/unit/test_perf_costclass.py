@@ -800,7 +800,7 @@ def _services_over(stack: dict[str, dict], overlay: Path) -> dict[str, dict]:
 
 
 def test_bench_compose_layers_into_a_stack_compose_accepts() -> None:
-    """The overlay alone looks fine; Compose judges it merged. perf-costclass.yml never runs on a pull request, so the
+    """The overlay alone looks fine; Compose judges it merged. The indexing-cost run never runs on a pull request, so the
     nightly found the refused stack (Redis and MongoDB set cpus beside the base file's deploy limits) a month late."""
     assert bench_stack_problems(_ROOT / "deployment/docker-compose/integration/docker-compose.bench.yml") == []
 
@@ -1291,7 +1291,7 @@ def test_smoke_budgets_are_enforced() -> None:
 
 
 def test_workflow_smoke_enforces_budgets_and_weekly_runs_the_fake_embedding_control() -> None:
-    wf = yaml.safe_load((_ROOT / ".github/workflows/perf-costclass.yml").read_text())
+    wf = yaml.safe_load((_ROOT / ".github/workflows/speed.yml").read_text())
     steps = {s.get("name", ""): s.get("run", "") for s in wf["jobs"]["costclass"]["steps"]}
     smoke = steps["Smoke"]
     assert "--max-p95-s 600" in smoke and "--max-wall-s 1800" in smoke and "--fail-on-log-errors" in smoke
@@ -1304,11 +1304,9 @@ def test_workflow_smoke_enforces_budgets_and_weekly_runs_the_fake_embedding_cont
 def test_workflow_makes_its_own_stack_secrets_and_needs_no_repository_secret_for_them() -> None:
     """The stack's key and the admin login were repository secrets that were never set, so every night failed at the
     stack start (SECRET_KEY empty). They are made fresh in the job and masked, as the e2e smoke does."""
-    text = (_ROOT / ".github/workflows/perf-costclass.yml").read_text()
+    job = _perf_workflow()["jobs"]["costclass"]
     for name in ("SECRET_KEY", "PIPESHUB_TEST_USER_EMAIL", "PIPESHUB_TEST_USER_PASSWORD"):
-        assert f"secrets.{name}" not in text, name
-    wf = yaml.safe_load(text)
-    job = wf["jobs"]["costclass"]
+        assert f"secrets.{name}" not in str(job), name
     assert not {"SECRET_KEY", "PIPESHUB_TEST_USER_EMAIL", "PIPESHUB_TEST_USER_PASSWORD"} & set(job["env"])
     steps = job["steps"]
     make = next(i for i, st in enumerate(steps) if st.get("name") == "Make the stack's secrets")
@@ -1582,9 +1580,11 @@ def test_run_verdict_edges() -> None:
 def test_workflow_is_valid_scheduled_and_wires_the_unit_tests() -> None:
     import re
 
-    wf = yaml.safe_load((_ROOT / ".github/workflows/perf-costclass.yml").read_text())
+    wf = yaml.safe_load((_ROOT / ".github/workflows/speed.yml").read_text())
     on = wf.get("on") or wf.get(True)
-    assert {c["cron"] for c in on["schedule"]} == {"30 19 * * *", "0 22 * * 6"}
+    for cron in ("30 19 * * *", "0 22 * * 6"):
+        assert cron in {c["cron"] for c in on["schedule"]}
+        assert f"github.event.schedule == '{cron}'" in wf["jobs"]["costclass-plan"]["if"]
     assert "workflow_dispatch" in on and "pull_request" not in on
     assert all("uses" in s or "run" in s for s in wf["jobs"]["costclass"]["steps"])
     guards = yaml.safe_load((_ROOT / ".github/workflows/integration-suite-guards.yml").read_text())
@@ -1596,7 +1596,7 @@ def test_workflow_is_valid_scheduled_and_wires_the_unit_tests() -> None:
               "integration-tests/perf/run_tiers_e2e.sh", "backend/python/tests/perf/parse_bench/corpus.py",
               "deployment/docker-compose/integration/docker-compose.bench.yml", "integration-tests/unit/test_perf_costclass.py",
               "integration-tests/helper/local_auth.py", "integration-tests/perf/stack.py", "integration-tests/perf/compare.py",
-              ".github/workflows/perf-costclass.yml"):  # this test reads it, so a change to it must run it
+              ".github/workflows/speed.yml"):  # this test reads it, so a change to it must run it
         assert watched.search(f), f
 
 
@@ -1840,7 +1840,7 @@ _CORPUS_BUILD_S = 300  # generating the corpus before the first upload
 
 
 def _perf_workflow() -> dict:
-    return yaml.safe_load((_ROOT / ".github/workflows/perf-costclass.yml").read_text())
+    return yaml.safe_load((_ROOT / ".github/workflows/speed.yml").read_text())
 
 
 def _weekly_legs() -> list[dict]:
@@ -1931,7 +1931,7 @@ def test_the_guards_watch_every_workflow_file_the_guard_tests_read() -> None:
                               if s.get("id") == "scope")["env"]["WATCHED_PATHS"])
     src = Path(__file__).read_text()
     read = sorted(set(re.findall(r'"(\.github/workflows/[\w.-]+\.yml)"', src)))
-    assert ".github/workflows/perf-costclass.yml" in read
+    assert ".github/workflows/speed.yml" in read
     assert [p for p in read if not watched.search(p)] == []
 
 

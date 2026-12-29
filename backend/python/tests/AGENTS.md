@@ -78,8 +78,8 @@ flowchart LR
 | none | Unit shards on every pull request, under `--timeout=60` |
 | `integration` | Needs services, skips without them; `backend-matrix.yml` runs `-m integration` on real servers and fails on a skip |
 | `docker` | The `sandbox-live` job in `unit-test.yml` (`pytest -m docker`); skips elsewhere |
-| `stress` | Skipped unless `-m stress` or `RUN_STRESS_TESTS=1` (`conftest.py`); `stress-nightly.yml` |
-| `live_smoke` | Deselected in `python-spend-redis`; runs in `spend-nightly.yml` |
+| `stress` | Skipped unless `-m stress` or `RUN_STRESS_TESTS=1` (`conftest.py`); `speed.yml` (`stress`) |
+| `live_smoke` | Deselected in `python-spend-redis`; runs in `speed.yml` (`spend`) |
 | `latency` | An absolute wall-clock budget of a real model: the advisory `latency` job of `local-cpu-models.yml` reports it and never fails; the blocking job runs `-m "not latency"`. Check behaviour under a time budget on a fake clock in a unit test instead |
 | `arango_only`, `neo4j_only` | Collected for one graph backend only |
 | `graph_free` | A GitLab simulator test with no `world` (set by `integration/gitlab_simulated/conftest.py`); the Neo4j `gitlab` jobs of `backend-matrix.yml` select it, the ArangoDB jobs do not (the jobs are sharded by file, `scripts/gitlab_shards.py`, so it runs once) |
@@ -124,7 +124,7 @@ From `backend/python` with the venv active:
 pytest tests/unit -n logical --dist loadfile --timeout=60          # the unit suite as CI runs it
 pytest tests/unit/core tests/unit/schema                           # repo-wide checks
 pytest tests/unit/test_sys_modules_guard.py tests/unit/test_log_capture_support.py tests/unit/test_fresh_module.py
-pytest tests/unit -m stress                                       # what stress-nightly.yml runs
+pytest tests/unit -m stress                                       # what speed.yml (stress) runs
 ```
 
 Service-backed folders and their environment variables are listed in the workflow that runs them (`backend-matrix.yml`, `pg-runtime.yml`, `permission-conformance.yml`).

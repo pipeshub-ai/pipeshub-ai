@@ -435,7 +435,7 @@ def test_query_comparisons_are_unchanged_by_the_load_rows() -> None:
 def _validate_step() -> str:
     import yaml
 
-    workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "perf-load.yml"
+    workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "speed.yml"
     steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["load-test"]["steps"]
     return next(s["run"] for s in steps if s.get("name") == "Validate inputs")
 

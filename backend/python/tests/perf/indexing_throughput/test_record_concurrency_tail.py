@@ -213,7 +213,7 @@ def test_the_nightly_run_keeps_the_seeds_it_draws_in_the_uploaded_results() -> N
     import yaml
 
     root = Path(__file__).resolve().parents[5]
-    workflow = yaml.safe_load((root / ".github" / "workflows" / "perf-embedding.yml").read_text())
+    workflow = yaml.safe_load((root / ".github" / "workflows" / "speed.yml").read_text())
     steps = [st for job in workflow["jobs"].values() for st in job["steps"] if st.get("name") == "Embedding throughput cases"]
     assert len(steps) == 1
     assert steps[0]["env"]["RECORD_CONCURRENCY_TAIL_OUT"].startswith("${{ runner.temp }}/embed-perf/")

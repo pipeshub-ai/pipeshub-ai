@@ -1,6 +1,6 @@
 {
   "runner": {
-    "label": "runs-on 4cpu-linux-x64 (the runner of perf-indexing.yml)",
+    "label": "runs-on 4cpu-linux-x64 (the runner of speed.yml (indexing))",
     "measured": false,
     "note": "the query p95 and small-record baselines (``baselines`` below) are measured by the first scheduled run on this runner; null means not yet measured, and the gates that use them record the number without judging it"
   },

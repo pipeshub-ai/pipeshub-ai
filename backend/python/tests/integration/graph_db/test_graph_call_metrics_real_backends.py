@@ -180,7 +180,7 @@ async def test_off_leaves_calls_unmeasured(backend, monkeypatch) -> None:  # T7
 
 async def test_overhead_on_the_real_path_is_not_grossly_over_budget(backend) -> None:
     """A guard against a gross regression (one attempt, median of six block pairs, 150 us of CPU per call). The precise budget, over
-    more blocks and with a history, is tests/perf/bench_graph_call_metrics_overhead.py (perf-graph-call-metrics.yml)."""
+    more blocks and with a history, is tests/perf/bench_graph_call_metrics_overhead.py (speed.yml, graph-call-metrics)."""
     name, provider = backend
     people = _people(1)
     key = people[0]["_key"]

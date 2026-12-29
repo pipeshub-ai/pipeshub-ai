@@ -35,7 +35,7 @@ def _workflow() -> dict:
 def test_workflow_shape() -> None:
     wf = _workflow()
     assert wf["permissions"] == {"contents": "read"}
-    # the gates run on the 4-CPU runner of perf-indexing.yml and only by hand (a scheduled trigger comes with the first gate test)
+    # the gates run on the 4-CPU runner of speed.yml (indexing) and only by hand (a scheduled trigger comes with the first gate test)
     gates = wf["jobs"]["gates"]
     assert "runner=4cpu-linux-x64" in gates["runs-on"]
     assert gates["if"] == f"github.event_name == 'workflow_dispatch' && github.event.inputs.gate != 'w1-ab' && {RERUN_GATE.format('gates')}"

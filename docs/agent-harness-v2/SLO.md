@@ -40,7 +40,7 @@ Baselines behind the relative thresholds:
 | 16 | Idle harness worker (warmed, after C-17's start-up warm-up) / sandbox broker RSS | ≤ 650 MB / ≤ 100 MB (owner 2026-11-11: restated from 350 MB for a warmed worker; the warm-up keeps the first turn fast) | `footprint.sh` (harness on) | release (laptop checks, §8.1) |
 | 17 | Sandbox start | tier 1 warm < 1 s, cold < 5 s; tier 2 warm pool < 500 ms | `bench_harness.py --profile sandbox` | P5 exit |
 | 18 | Code-mode 5k-issue aggregation context | < 10k tokens | not measured: the code-mode test that would hold it (the 5k-issue aggregation case TEST-STRATEGY §10.3 names for P5) is not written yet | P5 exit |
-| 19 | 24 h soak | 0 orphan containers, 0 ownerless leases, 0 stuck outbox rows, RSS growth < 10% | `perf-harness.yml` soak | GA (P9) |
+| 19 | 24 h soak | 0 orphan containers, 0 ownerless leases, 0 stuck outbox rows, RSS growth < 10% | `speed.yml` (`harness`) soak | GA (P9) |
 | 20 | Interactive session ready under saturation (GA-24) | p95 ≤ 5 s (the warm-pool session-ready target, design-plan §8, PF-01) while every scheduled run still completes | `tests/unit/harness/test_g45_preemption.py` (virtual time, fake model; measured p95 1.1 s, 16.2 s without preemption; mixed loop and engine load over a provider limit of 4: 2.1 s, limit held); real stack: `bench_harness.py --profile saturate` (built, not run) | P1 exit (**new**, WP-44; WP-48) |
 
 `compare.py --fail-on-regression` gates only the harness benchmarks (TEST-STRATEGY §8.2); the
@@ -49,7 +49,7 @@ existing indexing, query and scale benches stay report-only.
 **Gates in CI (QA-22).** Every row has either a measured gate or a written reason with its owner in
 `integration-tests/perf/slo_gates.py`. The latency rows run on the fault-stack rig (the production Node harness
 composition and worker, a scripted model at a fixed token rate, `harness_profiles.py`) through
-`bench_harness.py --profile rig --fail-on-gate`, weekly and on a published release (`perf-harness.yml`,
+`bench_harness.py --profile rig --fail-on-gate`, weekly and on a published release (`speed.yml`, `harness`,
 `harness-latency`). Thresholds have headroom over the measured value and are never looser than the target; a run
 measured above the host's core count is `rerun`, not a result; a missed SLO carries its finding as a waiver and a
 regression bound. Since PERF-B, SLO #1 is met and unwaived on one long session
@@ -121,7 +121,7 @@ existing `baselines/<label>.json` files already follow).
   apart) and every call is timed, so TTFT subtracts the model's time until it wrote its first
   answer chunk and turn done subtracts all of it. The profile is one question, one read tool
   (`list_toolsets`) and a streamed answer: two model calls on both routes. `--container` adds the
-  durable breakdown from the lifecycle logs' timing fields. Weekly in `perf-harness.yml` (eval
+  durable breakdown from the lifecycle logs' timing fields. Weekly in `speed.yml` (`harness`) (eval
   stack plus the harness overlay, which has the replica set); results per label in
   `integration-tests/perf/baselines/<label>-harness-short-turn.json`, judged for drift by
   `compare.py`. Command and flags: `integration-tests/perf/README.md`.
@@ -332,7 +332,7 @@ token vs the P0 legacy run with the same servers.
 
 As TEST-STRATEGY §8.3 and §10.3 (P5, P9 rows); no change from P0.9.
 
-Row 19 (WP-88): `perf-harness.yml`'s `harness-soak` job runs `bench_harness.py --profile soak` for 1,440 minutes on
+Row 19 (WP-88): `speed.yml` (`harness`)'s `harness-soak` job runs `bench_harness.py --profile soak` for 1,440 minutes on
 the fault-stack rig: ten users (60% of the capacity model's N = 16) paced at its turn period, mixing the corpus's
 read, write, answer turn, a streamed answer and, every tenth turn, a slow read the user stops. Node's and the
 worker's resident set (and Node's open files; the worker is non-dumpable, so no other process may list its) are read

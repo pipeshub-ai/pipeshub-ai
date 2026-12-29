@@ -8,8 +8,8 @@ hand. Nothing under `backend/` is modified — the probes are copied into the
 running container and removed again by `./instrument.sh off`.
 
 For numbers a schedule can watch rather than a person, see
-`integration-tests/perf/`: **Query Performance** runs searches and chat turns
-against the CI stack every week. Its baseline is a placeholder until a trusted
+`integration-tests/perf/`: `query` in `.github/workflows/speed.yml` runs searches
+and chat turns against the CI stack every week. Its baseline is a placeholder until a trusted
 run is committed, so for now it reports each week's numbers and says there is
 nothing to compare them with yet.
 Reach for this toolkit when that job flags something and you need to know why —

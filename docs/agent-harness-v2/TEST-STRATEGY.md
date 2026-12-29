@@ -32,7 +32,7 @@ new directory, fixture and workflow below is named so that implementation plans 
 | Fault switches (`/etc/hosts` provider blackhole, unwritable blob) | `integration-tests/helper/fault_switches.py`, `integration-tests/resilience/*` | Extended with failpoints, toxiproxy and process kills (§6) |
 | `@pipeshub-ai/mcp` against a real server | `integration-tests/mcp_package/integration_test_mcp_package.py` | Run with the harness flag on and off (§3.3) |
 | Perf harness (`bench_*.py`, `compare.py`, committed baselines) | `integration-tests/perf/`, `perf-{query,indexing,scale}.yml` | `bench_harness.py` plus baselines (§8.4) |
-| Answer-quality evals (structural on PR, `test_cases_can_fail.py`) | `backend/python/tests/evals/`, `answer-quality-evals.yml` | Trajectory checks over the journal (§9) |
+| Answer-quality evals (structural on PR, `test_cases_can_fail.py`) | `backend/python/tests/evals/`, `speed.yml` (`answer-quality`) | Trajectory checks over the journal (§9) |
 | Laptop / arm64 / Helm smokes | `published-hub-smoke.yml` (`eval` = 8 GB laptop install), `arm64-smoke.yml`, `helm-chart.yml` + `deployment/helm/tests/kind_smoke.sh` | Per-profile harness smoke (§8) |
 | Upgrade smoke | `deployment/docker-compose/tests/{upgrade_smoke.sh,upgrade_seed.py}` | Upgrade with in-flight runs (§7.5) |
 | OpenAPI lint | `openapi-validator.yml` (Spectral) | New `{base}/runs|events|interactions` routes, plus a route-vs-spec test |
@@ -951,7 +951,7 @@ recorded and scripted runs (`tests/harness_replay/`), with zero tolerance:
 | **PR backend** | existing path filters | `backend-matrix.yml` (extended with `suite: harness-*`) | real-adapter port contracts per backend | < 12 min/job |
 | **Merge to `main`** | push to `main` | `harness-integration.yml` | + Kafka, full L3, full Playwright `harness` | < 45 min |
 | **Nightly** | 18:30 UTC (with `integration-tests.yml`) | `harness-fault.yml`, `integration-tests.yml` harness shard, `backend-matrix.yml` schedule | pairwise matrix, full fault catalog × brokers, partitions/outages/skew, security E2E, IDOR matrix, schemathesis, Hypothesis/fast-check `nightly` profile + differential on Mongo, knowledge-mount 2×3, gVisor kind job, Electron smoke | < 3 h wall (parallel) |
-| **Weekly** | Sun | `mutation-weekly` job in `harness-fault.yml`; `perf-harness.yml` | mutmut/Stryker, 6 h soak, perf baselines compare | scheduled |
+| **Weekly** | Sun | `mutation-weekly` job in `harness-fault.yml`; `speed.yml` (`harness`) | mutmut/Stryker, 6 h soak, perf baselines compare | scheduled |
 | **Release candidate** | release branch / tag | `release-publish.yml` gate job → reusable workflows | full cartesian matrix, fault ×100, upgrade/rolling/rollback, backup/restore, 24 h soak, Helm managed-like, per-profile smokes incl. arm64 and laptop limits, macOS checklist | blocking |
 
 ### 10.2 Flake policy and ownership

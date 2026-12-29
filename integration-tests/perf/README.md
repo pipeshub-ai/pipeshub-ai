@@ -25,13 +25,13 @@ anything when pushed past its limits (the stress run).
 | `fake_ai/server.py` | The fake OpenAI-compatible chat and vision provider, with an optional quota that answers 429. |
 | `tiers.py`, `run_tiers_e2e.sh` | Pick idle cores, check a tier fits, refuse a busy host, run the bench over app tiers. |
 | `../../deployment/docker-compose/integration/docker-compose.bench.yml` | The resource-pinned stack override (cpus, disjoint cpusets, memory) the cost-class bench runs on. |
-| `../../.github/workflows/perf-costclass.yml` | Nightly smoke, weekly 4-CPU run, and dispatchable tiers. |
+| `../../.github/workflows/speed.yml` (`indexing-cost`) | Nightly smoke, weekly 4-CPU run, and dispatchable tiers. |
 | `baselines/<label>.json` | Committed results, one per environment and benchmark. |
-| `../../.github/workflows/perf-indexing.yml` | Runs the indexing benchmark every week on the CI stack. |
-| `../../.github/workflows/perf-query.yml` | Runs the query benchmark every week on the CI stack. |
-| `../../.github/workflows/perf-load.yml` | Runs the sustained-load test every week on the CI stack. |
-| `../../.github/workflows/perf-scale.yml` | Runs the scale run monthly; stress and soak on request. |
-| `../../.github/workflows/perf-harness.yml` | Runs the harness overhead benchmark every week on the `eval` stack. |
+| `../../.github/workflows/speed.yml` (`indexing`) | Runs the indexing benchmark every week on the CI stack. |
+| `../../.github/workflows/speed.yml` (`query`) | Runs the query benchmark every week on the CI stack. |
+| `../../.github/workflows/speed.yml` (`load`) | Runs the sustained-load test every week on the CI stack. |
+| `../../.github/workflows/speed.yml` (`scale`) | Runs the scale run monthly; stress and soak on request. |
+| `../../.github/workflows/speed.yml` (`harness`) | Runs the harness overhead benchmark every week on the `eval` stack. |
 
 It lives in `integration-tests/` rather than `loadtest/` because it drives the
 same API the integration tests do. It reuses their knowledge-base client
@@ -87,7 +87,7 @@ docker compose -p pipeshub-perf --env-file perf.env up -d
 ```
 
 Create an org and skip onboarding as in the "Create organization" and "Skip
-onboarding" steps of `.github/workflows/perf-indexing.yml`. Then, from
+onboarding" steps of `.github/workflows/speed.yml` (`indexing`). Then, from
 `integration-tests/` with its virtualenv active:
 
 ```bash
@@ -180,7 +180,7 @@ The query benchmark above asks four users for five minutes and reports. It
 cannot say whether search and chat keep working, and keep their speed, when
 more people use them at once for longer, which is what a busy morning at a
 customer looks like. `bench_load.py` asks that, every Wednesday
-(`.github/workflows/perf-load.yml`), and unlike the benchmarks it can fail the
+(`.github/workflows/speed.yml`, `load`), and unlike the benchmarks it can fail the
 job.
 
 It seeds 80 files, without spreadsheets (they index slowest, and this measures
@@ -365,9 +365,9 @@ recorded finding reports `waived`. `baselines/<label>-harness-latency.json` hold
 ## Scale, stress and soak runs
 
 These answer different questions from the weekly benchmark, and they cost more,
-so they run monthly or on request: **Scale and Stress**
-(`.github/workflows/perf-scale.yml`), with a `mode` of `scale`, `stress` or
-`soak`.
+so they run monthly or on request: `scale` in
+`.github/workflows/speed.yml`, with a `mode` of `scale`, `stress` or `soak`
+(by hand: `run` = `scale`, `settings` = `{"mode": "soak"}`).
 
 ### Scale — does it hold up as the corpus grows?
 
@@ -488,7 +488,7 @@ For the indexing, query and scale benchmarks the check does not fail the
 workflow. It writes its verdict into the job summary and exits 0. The
 thresholds above are reasoned, not yet measured. Once four or five weekly runs
 exist, look at how much they actually vary, adjust the numbers, and consider
-passing `--fail-on-regression`. **Sustained Load** is the exception: it passes
+passing `--fail-on-regression`. `load` is the exception: it passes
 `--fail-on-regression` already, so a gating row that regresses fails that
 workflow (see "When the run fails" above), while its placeholder baseline
 keeps the comparison reporting only until a real run replaces it. If the baseline and the
@@ -501,7 +501,7 @@ A baseline changes only when the change is understood. Refreshing one to make
 a warning go away hides the very thing this exists to catch.
 
 1. Pick a run on `main` whose numbers you trust: a scheduled run, or a
-   `workflow_dispatch` of **Indexing Performance**. Two runs that agree are
+   manual run of `indexing` in `speed.yml`. Two runs that agree are
    better than one.
 2. Download its `perf-indexing-<run id>` artifact and copy `indexing.json` to
    `integration-tests/perf/baselines/ci-neo4j-4cpu.json`. The file name is the
@@ -516,9 +516,9 @@ the query benchmark the same is true of `--users`, `--duration`,
 the next run will say it is not comparable until its baseline is refreshed.
 
 The query baseline works the same way: take `query.json` from a trusted
-scheduled run of **Query Performance** and copy it to
+scheduled run of `query` in `speed.yml` and copy it to
 `integration-tests/perf/baselines/ci-query-neo4j-4cpu.json`. The load test's is
-`load.json` from **Sustained Load**, copied to
+`load.json` from `load`, copied to
 `integration-tests/perf/baselines/ci-load-neo4j-4cpu.json`; changing
 `--stages`, `--think-time` or its operation mix needs a new one, as above.
 
@@ -583,7 +583,7 @@ corpus (`backend/python/tests/perf/parse_bench/corpus.py`, profiles `cost-smoke`
   seconds per page. Parse, inspect and raster run inside the indexing process's pools and are reported **not
   measurable** until the pools report per-unit CPU; their design weights stay. Container CPU over a record's wall
   time is never used.
-* **CI** (`.github/workflows/perf-costclass.yml`): the nightly `smoke`, and a Saturday `weekly` with one job per
+* **CI** (`.github/workflows/speed.yml`, `indexing-cost`): the nightly `smoke`, and a Saturday `weekly` with one job per
   run, listed in `costclass_weekly_legs.json` (the control with the embedding model faked runs first, then B-05,
   B-03 and a scaled B-01, 4 CPUs each). Each job has its own build, start and bench limits, and
   `integration-tests/unit/test_perf_costclass.py` computes every leg's planned duration from its schedule and

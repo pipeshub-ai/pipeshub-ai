@@ -1,5 +1,5 @@
 /**
- * MEM-V2 V1.1 PR 3, perf tier (perf-memory-parts.yml, nightly and by hand): the same run as the correctness itest with
+ * MEM-V2 V1.1 PR 3, perf tier (speed.yml, memory-parts, nightly and by hand): the same run as the correctness itest with
  * the coordinator's budget, conversation write → registered p95 ≤ 2 s at 100 writes/s on a real Redis broker (also
  * outbox → broker p95 and a run dispatch behind a bulk delete). `PARTS_LAG_BUDGET_MS` overrides the budget.
  *

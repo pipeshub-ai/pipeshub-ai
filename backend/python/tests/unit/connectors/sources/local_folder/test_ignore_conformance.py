@@ -61,7 +61,7 @@ def test_the_fast_path_equals_the_matcher_for_the_shipped_rules(seed):
     _shipped_rules_agree(seed, 300)  # the per-PR depth: a few seconds, also under coverage
 
 
-@pytest.mark.stress  # the deep sweep: nightly (stress-nightly.yml), skipped in the per-PR job
+@pytest.mark.stress  # the deep sweep: nightly (speed.yml, stress), skipped in the per-PR job
 @pytest.mark.parametrize("seed", SEEDS)
 def test_the_fast_path_equals_the_matcher_for_the_shipped_rules_deep(seed):
     _shipped_rules_agree(seed, 2500)

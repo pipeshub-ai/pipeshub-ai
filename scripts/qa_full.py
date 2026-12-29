@@ -1081,7 +1081,7 @@ def lane_fault(ctx: Ctx, lane: Lane) -> None:
                                      else ["--broker=all"])], cwd=FAULT_DIR, timeout=3 * 3600))
 
 
-# The CI rig's gated profiles that run on one host (perf-harness.yml runs `--profile rig`, every one): the MCP fan-out
+# The CI rig's gated profiles that run on one host (speed.yml, harness runs `--profile rig`, every one): the MCP fan-out
 # (SLO #12), the model gateway, sandbox start (SLO #17, the sandbox image) and the engines' turn latency.
 RIG_PROFILES = ("tool-gateway", "modes", "approval", "cancel", "reconnect", "mcp-5-servers", "model-gateway", "sandbox",
                 "engine-latency")

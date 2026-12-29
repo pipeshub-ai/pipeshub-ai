@@ -3,7 +3,7 @@
  * production outbox lanes (`startOutboxDispatchers`), the real Redis producer, `PartChangeConsumer` with the production
  * consumer count in group `memory-part-registry`, a second unrelated group on the same stream, and injected outages
  * (each fails once and is retried). Shared by the correctness itest (`memory-parts-e2e.redis.itest.ts`, test:itest)
- * and the latency budget (`memory-parts-lag.perf.itest.ts`, perf-memory-parts.yml).
+ * and the latency budget (`memory-parts-lag.perf.itest.ts`, speed.yml (memory-parts)).
  *
  *   MONGO_IT_URI (replica set), REDIS_IT_URL (db 15 of it is flushed); PostgreSQL by hand: PARTS_E2E_STORE=pg
  *   DOC_STORE=postgres PG_TEST_*. PARTS_E2E_RATE (100) PARTS_E2E_SECONDS (20) PARTS_E2E_CONVS (50) PARTS_E2E_BACKLOG

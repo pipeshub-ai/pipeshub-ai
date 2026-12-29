@@ -16,7 +16,7 @@ pytestmark = pytest.mark.unit
 
 def test_wp88_mcp1_the_fault_suite_s_mcp_server_runs_on_the_backend_s_own_sdk() -> None:
     """The degraded scenarios and the rig's mcp-5-servers profile start ``mcp_server.py`` with the backend's
-    virtualenv (harness-fault.yml and perf-harness.yml install only it), which has the MCP SDK 2 and not
+    virtualenv (harness-fault.yml and speed.yml install only it), which has the MCP SDK 2 and not
     ``fastmcp``: every degraded scenario errored at set-up (``No module named 'fastmcp'``)."""
     spec = importlib.util.spec_from_file_location("fault_mcp_server", FAULT / "mcp_server.py")
     assert spec is not None and spec.loader is not None

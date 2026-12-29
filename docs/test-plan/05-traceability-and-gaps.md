@@ -130,7 +130,7 @@ no case cites is filled by hand with its component and the planned suite.
 | SLO | Metric | Component | Measured by today | Gate today | Gap / WP |
 |---|---|---|---|---|---|
 | #1 | Journal commit latency p99 | JRN | not measured (no commit histogram, no `code-mode-5k` profile) | none | JRN-G6 / QA-22 |
-| #2 | Non-model overhead, short turn | WRK, ADM, PRJ | `integration-tests/perf/bench_harness.py --profile short-turn` | weekly `perf-harness.yml` (`--fail-on-gate`) | — |
+| #2 | Non-model overhead, short turn | WRK, ADM, PRJ | `integration-tests/perf/bench_harness.py --profile short-turn` | weekly `speed.yml` (`harness`) (`--fail-on-gate`) | — |
 | #3 | First frame p95 < 300 ms | RTE, PRJ | readable from the short-turn breakdown | none | RTE-G5 / QA-22 |
 | #4 | Admission p95 < 150 ms | ADM | readable from the short-turn breakdown; `claim-admission.mongo.bench.ts` | none | ADM-G5 / QA-22 |
 | #5 | LiveBus delta p95 < 100 ms | PRJ | not measured | none | PRJ-G4 / QA-22 |

@@ -200,10 +200,11 @@ def test_qa22_16_only_pass_passes_and_profiles_not_run_are_not_judged() -> None:
 def test_qa22_17_the_weekly_and_release_jobs_run_every_gated_rig_profile() -> None:
     assert set(PROFILES) == set(RIG_PROFILES)
     assert profiles_gated() <= set(RIG_PROFILES)
-    workflow = yaml.safe_load((REPO / ".github/workflows/perf-harness.yml").read_text())
+    workflow = yaml.safe_load((REPO / ".github/workflows/speed.yml").read_text())
     triggers = workflow.get("on") or workflow.get(True)
     assert "schedule" in triggers and "release" in triggers
     job = workflow["jobs"]["harness-latency"]
+    assert "github.event.schedule == " in job["if"] and "github.event_name == 'release'" in job["if"]
     script = "\n".join(step.get("run", "") for step in job["steps"])
     assert "--profile rig" in script and "--fail-on-gate" in script
 
@@ -336,12 +337,12 @@ def test_wp88_s2_slo19_is_gated_on_the_soak_with_none_left_and_growth_under_ten_
 
 
 def test_wp88_s3_the_soak_job_runs_the_soak_profile_for_24_hours_and_fails_on_its_gate() -> None:
-    workflow = yaml.safe_load((REPO / ".github/workflows/perf-harness.yml").read_text())
+    workflow = yaml.safe_load((REPO / ".github/workflows/speed.yml").read_text())
     job = workflow["jobs"]["harness-soak"]
     script = "\n".join(step.get("run", "") for step in job["steps"])
     assert "--profile soak" in script and "--fail-on-gate" in script
     assert "SOAK_MINUTES" in script
-    assert workflow["env"]["SOAK_MINUTES_INPUT"].endswith("|| '1440' }}")
+    assert job["env"]["SOAK_MINUTES_INPUT"].endswith("|| '1440' }}")
     assert job["timeout-minutes"] >= 1440 + 60
     assert "soak" in RIG_PROFILES
 

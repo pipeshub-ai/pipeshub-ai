@@ -1,7 +1,7 @@
 """The ``stress`` tests: skipped by default, selected by ``RUN_STRESS_TESTS=1`` or ``-m stress``, never lost.
 
 A load test or a wall-clock bound that needs a quiet host must not run in the per-PR unit job, and must still run
-somewhere (``.github/workflows/stress-nightly.yml``). The marker is defined once, in ``pytest.ini``.
+somewhere (``.github/workflows/speed.yml``, stress). The marker is defined once, in ``pytest.ini``.
 """
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+
+import yaml
 
 from tests.support.stress_marker import skip_stress_tests
 
@@ -59,6 +61,7 @@ def test_the_stress_files_collect_under_the_marker_and_a_nightly_job_runs_them()
         "tests/unit/modules/parse_engine/test_class_gate_bench.py": 1,
         "tests/unit/telemetry/test_ops_exporter_d159_load.py": 3,
     }, out
-    workflow = (ROOT.parent.parent / ".github" / "workflows" / "stress-nightly.yml").read_text()
-    assert "schedule:" in workflow and "RUN_STRESS_TESTS" in workflow and "-m stress" in workflow
-    assert "LITELLM_LOCAL_MODEL_COST_MAP" in workflow  # no external price-map fetch at collection
+    job = yaml.safe_load((ROOT.parent.parent / ".github" / "workflows" / "speed.yml").read_text())["jobs"]["stress"]
+    assert "github.event.schedule == " in job["if"]
+    assert "RUN_STRESS_TESTS" in str(job) and "-m stress" in str(job)
+    assert "LITELLM_LOCAL_MODEL_COST_MAP" in str(job)  # no external price-map fetch at collection

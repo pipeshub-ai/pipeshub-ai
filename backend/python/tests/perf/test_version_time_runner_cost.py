@@ -10,7 +10,7 @@ Measured per store, on a connector of ``VERSION_TIME_BENCH_RECORDS`` records (de
   (budget: at most twice that).
 
 Each run appends one JSON line per store to ``VERSION_TIME_BENCH_HISTORY`` when set. Runs only with ``VERSION_TIME_BENCH=1``
-(the weekly perf-version-time workflow sets it, with the stores); a configured store that cannot be reached fails.
+(the weekly version-time run in speed.yml sets it, with the stores); a configured store that cannot be reached fails.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from tests.integration.graph_db.postgres.conftest import pg_db, pg_provider, pg_
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.timeout(7200),
-    pytest.mark.skipif(os.environ.get("VERSION_TIME_BENCH") != "1", reason="set VERSION_TIME_BENCH=1 (weekly perf-version-time job)"),
+    pytest.mark.skipif(os.environ.get("VERSION_TIME_BENCH") != "1", reason="set VERSION_TIME_BENCH=1 (weekly, in speed.yml)"),
 ]
 logger = logging.getLogger("version-time-bench")
 

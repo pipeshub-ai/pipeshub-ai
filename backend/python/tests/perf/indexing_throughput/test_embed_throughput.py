@@ -1,6 +1,6 @@
 """Embedding-throughput scenarios against the production embedding loop and a rate-limited fake provider.
 
-Runs only with ``EMBED_PERF=1`` (``perf-embedding.yml`` sets it and then fails the job on any skip), because one case takes
+Runs only with ``EMBED_PERF=1`` (``speed.yml``, embedding sets it and then fails the job on any skip), because one case takes
 ``EMBED_PERF_DURATION`` seconds (default 90) plus the start-up of its processes. Locally::
 
     cd backend/python
@@ -33,7 +33,7 @@ from tests.perf.indexing_throughput.scenarios import (
 
 pytestmark = [
     pytest.mark.slow,
-    pytest.mark.skipif(os.environ.get("EMBED_PERF") != "1", reason="set EMBED_PERF=1 (perf-embedding.yml does)"),
+    pytest.mark.skipif(os.environ.get("EMBED_PERF") != "1", reason="set EMBED_PERF=1 (speed.yml, embedding does)"),
 ]
 
 DURATION = float(os.environ.get("EMBED_PERF_DURATION", "90"))

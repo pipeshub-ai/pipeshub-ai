@@ -6,7 +6,7 @@ Two kinds of check live here.
 `test_live_harness_reporting.py` run in CI (`unit-test.yml`) with no model, no
 key and no network. They check the harness itself and the shape of each case.
 
-**Live, scheduled, costs money.** `answer-quality-evals.yml` runs the golden
+**Live, scheduled, costs money.** `speed.yml` (`answer-quality`) runs the golden
 cases against a real model: the **nightly** set every night at 02:00 UTC, the
 **full** set on Sunday at 03:00 UTC, and either on demand. This is what notices
 that a prompt or model change made the agent behave worse.
@@ -331,7 +331,7 @@ pricing for good is.
 `run_judge_calibration.py` asks the judge about every case and compares its
 pass or fail on each claim with the label. It fails below 95% agreement and
 lists every disagreement with the judge's reasoning. It runs as its own step in
-`answer-quality-evals.yml`, every night:
+`speed.yml` (`answer-quality`), every night:
 
 ```bash
 cd backend/python

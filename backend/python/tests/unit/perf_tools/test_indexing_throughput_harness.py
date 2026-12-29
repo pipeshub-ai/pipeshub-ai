@@ -538,8 +538,16 @@ def _fresh_tokenizer() -> Iterator[None]:
     fp._encoder.cache_clear()
 
 
+def _speed_job(name: str) -> str:
+    """One job of speed.yml as written, with the comment above it: the file holds every other benchmark too."""
+    text = (WORKFLOWS / "speed.yml").read_text()
+    section = next(s for s in re.split(r"^  # -{20,}\n", text, flags=re.M) if re.search(rf"^  {name}:$", s, re.M))
+    assert len(re.findall(r"^  [\w-]+:$", section, re.M)) == 1, f"the section of {name} holds one job"
+    return section
+
+
 def test_workflow_is_wired() -> None:
-    text = (WORKFLOWS / "perf-embedding.yml").read_text()
+    text = _speed_job("embedding-throughput")
     assert "EMBED_PERF: '1'" in text or 'EMBED_PERF: "1"' in text
     assert "tests/perf/indexing_throughput" in text and "assert_no_skips.py" in text and "--collected" in text
     assert "pull_request" not in text, "a 90 s-per-case benchmark does not run on pull requests"
@@ -554,19 +562,20 @@ def test_workflow_is_wired() -> None:
     job_minutes = int(re.search(r"timeout-minutes:\s*(\d+)", text).group(1))
     timed_runs = len(T1_IDS) + len(CONTROL_IDS) + 2 * (len(CONTROL_IDS) - 1) + 1  # rows, controls, the paired rows, search
     assert timed_runs * (longest + 60) <= job_minutes * 60, "the full set at the longest accepted duration must fit the job's timeout"
-    indexing = (WORKFLOWS / "perf-indexing.yml").read_text()
+    indexing = _speed_job("indexing-benchmark")
     runner = re.search(r"^\s*runs-on: runs-on=.*?/(runner=[\w-]+)/", indexing, re.M)
-    assert runner and re.search(rf"^\s*runs-on: runs-on=.*?/{runner.group(1)}/", text, re.M), "the 4-CPU runner of perf-indexing.yml"
+    assert runner and re.search(rf"^\s*runs-on: runs-on=.*?/{runner.group(1)}/", text, re.M), "the 4-CPU runner of the indexing benchmark"
 
 
 def test_public_text_of_the_harness_has_no_plan_labels_or_private_words() -> None:
-    files = [*(driver.PYTHON_ROOT / "tests" / "perf" / "indexing_throughput").glob("*.*"), WORKFLOWS / "perf-embedding.yml"]
-    assert len(files) >= 8
+    files = [*(driver.PYTHON_ROOT / "tests" / "perf" / "indexing_throughput").glob("*.*")]
+    assert len(files) >= 7
     # Built from pieces so that this test does not contain the words it forbids.
     labels = re.compile(r"\b(T16?|B-QP95|B-SMALL|S1|" + "E" + "E|D-\\d+|R-\\d+|TC-\\d+|QA-\\S+|Run 4)\\b")  # plan labels, internal ids
     words = re.compile("|".join(["auto" + "scal", "enter" + "prise", "ten" + "ant", "bil" + "ling", "cust" + "omer",
                                  "the pl" + r"an\b", "production evi" + "dence"]), re.I)
-    hits = [f"{f.name}:{n}: {line.strip()[:80]}" for f in files if f.suffix != ".pyc" for n, line in enumerate(f.read_text().splitlines(), 1)
+    texts = {f.name: f.read_text() for f in files if f.suffix != ".pyc"} | {"speed.yml, embedding": _speed_job("embedding-throughput")}
+    hits = [f"{name}:{n}: {line.strip()[:80]}" for name, text in texts.items() for n, line in enumerate(text.splitlines(), 1)
             if labels.search(line) or words.search(line)]
     assert not hits, hits
 

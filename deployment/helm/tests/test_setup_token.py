@@ -165,9 +165,9 @@ class OtherCallers(unittest.TestCase):
         self.assertIn('PIPESHUB_SETUP_TOKEN="$setup_token"', script)
 
     def test_the_harness_benchmark_workflow_sets_the_token(self) -> None:
-        workflow = yaml.safe_load(self.read(".github/workflows/perf-harness.yml"))
-        envs = [workflow.get("env") or {}] + [job.get("env") or {} for job in workflow["jobs"].values()]
-        self.assertTrue(any(len(env.get("PIPESHUB_SETUP_TOKEN", "")) >= 16 for env in envs))
+        workflow = yaml.safe_load(self.read(".github/workflows/speed.yml"))
+        for name in ("harness-overhead", "harness-latency", "harness-soak"):
+            self.assertGreaterEqual(len(workflow["jobs"][name]["env"].get("PIPESHUB_SETUP_TOKEN", "")), 16, name)
 
     def test_the_air_gap_smoke_test_keeps_a_whole_token(self) -> None:
         line = next(l for l in self.read("deployment/docker-compose/tests/airgap_install_smoke.sh").splitlines()

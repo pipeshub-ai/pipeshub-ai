@@ -9,7 +9,7 @@ How much of a provider's requests-per-minute and tokens-per-minute limit the ind
 | `driver.py` | The multi-process driver. P processes build their model and warm up, wait for a go signal, then run `records[k]` records at once for the duration. Also the query process of `rpm_search`. `python -m tests.perf.indexing_throughput.driver --scenario t1e --duration 90` from `backend/python` |
 | `gates.py` | Evaluators returning `PASS`/`FAIL` with a reason code: `under_target`, `throttled`, `failed_records`, `over_limit_60s`, `query_throttled` |
 | `budgets.json` | Gate numbers, the burst capacity, the parity bands and golden values, the expected-failure table, and `baselines` (null until measured on the CI runner) |
-| `test_embed_throughput.py` | The cases, run only with `EMBED_PERF=1` (`perf-embedding.yml`). Self-tests of this harness are in `tests/unit/perf_tools/test_indexing_throughput_harness.py` |
+| `test_embed_throughput.py` | The cases, run only with `EMBED_PERF=1` (`speed.yml`, `embedding`). Self-tests of this harness are in `tests/unit/perf_tools/test_indexing_throughput_harness.py` |
 
 ## What a case measures
 

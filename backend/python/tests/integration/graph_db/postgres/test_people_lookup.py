@@ -204,7 +204,7 @@ async def test_generated_worlds(store: Store) -> None:
 @pytest.mark.stress
 @pytest.mark.timeout(1800)  # the nightly's own limit; a larger PEOPLE_SCALE_SIZES run by hand raises it
 async def test_broad_prefix_at_scale(store: Store) -> None:
-    """Bench (stress-nightly; PEOPLE_SCALE_SIZES sets the sizes, default 2,000 and 20,000 records)."""
+    """Bench (speed.yml, nightly; PEOPLE_SCALE_SIZES sets the sizes, default 2,000 and 20,000 records)."""
     sizes = [int(n) for n in (os.environ.get("PEOPLE_SCALE_SIZES") or "2000 20000").split()]
     await cases.check_broad_prefix_at_scale(store, sizes, hidden_decides=True)
 
