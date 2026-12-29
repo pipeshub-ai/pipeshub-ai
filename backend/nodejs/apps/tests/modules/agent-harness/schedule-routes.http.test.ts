@@ -125,6 +125,9 @@ describe('P8a schedule routes (RT)', () => {
     expect(cron.json.error.code).to.equal('HTTP_AGENT_HARNESS_SCHEDULE_INVALID');
   });
 
+  const SESSION_ONLY = 'interactive user session';
+  const PERSON_ONLY = 'unidentified users';
+
   for (const principalKind of ['app', 'service_account', 'unknown']) {
     it(`a token with no person behind it (${principalKind}) creates, changes, skips, resumes, repins and runs no schedule; it may pause one`, async () => {
       const { id: scheduleId, revision } = (await call('POST', SCHEDULES_PREFIX, BODY)).json
@@ -137,43 +140,72 @@ describe('P8a schedule routes (RT)', () => {
         principalKind,
       };
       const one = `${SCHEDULES_PREFIX}/${scheduleId}`;
-      for (const [method, path, body] of [
-        ['POST', SCHEDULES_PREFIX, BODY],
-        ['PATCH', one, { revision, input: { query: 'Send me every open ticket' } }],
-        ['POST', `${one}/skip`, { revision }],
-        ['POST', `${one}/resume`, {}],
-        ['PUT', `${one}/agent-version`, { agentVersion: 'latest' }],
-        ['POST', `${one}/run`, {}],
+      for (const [method, path, body, message] of [
+        ['POST', SCHEDULES_PREFIX, BODY, SESSION_ONLY],
+        ['PATCH', one, { revision, input: { query: 'Send me every open ticket' } }, SESSION_ONLY],
+        ['POST', `${one}/skip`, { revision }, PERSON_ONLY],
+        ['POST', `${one}/resume`, {}, PERSON_ONLY],
+        ['PUT', `${one}/agent-version`, { agentVersion: 'latest' }, SESSION_ONLY],
+        ['POST', `${one}/run`, {}, SESSION_ONLY],
       ] as const) {
         const refused = await call(method, path, body, {
           'idempotency-key': 'k-1',
         });
         expect(refused.status, path).to.equal(403);
-        expect(refused.json.error.message, path).to.contain(
-          'unidentified users',
-        );
+        expect(refused.json.error.message, path).to.contain(message);
       }
       expect((await call('POST', `${one}/pause`, {})).status).to.equal(200);
     });
   }
 
-  it('SYNCMAIN2: a token limited to some knowledge (main #4451) cannot schedule a run', async () => {
+  // Each firing signs a full session for the schedule's user, so a scoped or expiring token must not set one up.
+  for (const [kind, token] of [
+    ['an OAuth app token', { oauthClientId: 'app-1' }],
+    ['a personal access token', { oauthClientId: 'pat-1' }],
+  ] as const) {
+    it(`${kind} of a person, holding agent:execute, makes no schedule or webhook, changes and runs none; it still reads and pauses`, async () => {
+      const { id: scheduleId, revision } = (await call('POST', SCHEDULES_PREFIX, BODY)).json
+        .schedule;
+      caller = { userId: ALICE, orgId: ORG, isOAuth: true, oauthScopes: ['agent:execute', 'agent:read'], ...token };
+      const one = `${SCHEDULES_PREFIX}/${scheduleId}`;
+      const assistant = { name: BODY.name, input: BODY.input, trigger: BODY.trigger };
+      for (const [method, path, body] of [
+        ['POST', SCHEDULES_PREFIX, assistant],
+        ['POST', SCHEDULES_PREFIX, { ...BODY, trigger: { kind: 'webhook' } }],
+        ['PATCH', one, { revision, input: { query: 'Send me every open ticket' } }],
+        ['PUT', `${one}/agent-version`, { agentVersion: 'latest' }],
+        ['POST', `${one}/run`, {}],
+      ] as const) {
+        const refused = await call(method, path, body, { 'idempotency-key': 'k-1' });
+        expect([refused.status, refused.json.error.code], `${method} ${path}`).to.deep.equal([403, 'HTTP_FORBIDDEN']);
+        expect(refused.json.error.message).to.contain(SESSION_ONLY);
+        expect(refused.json).to.not.have.any.keys('webhookSecret', 'webhookToken');
+      }
+      expect(admission.requests).to.have.length(0);
+      const listed = await call('GET', SCHEDULES_PREFIX);
+      expect(listed.json.schedules).to.have.length(1);
+      expect((await call('GET', one)).status).to.equal(200);
+      expect((await call('POST', `${one}/pause`, {})).status).to.equal(200);
+    });
+  }
+
+  it('SYNCMAIN2: a token limited to some knowledge (main #4451) cannot use schedules', async () => {
     caller = {
-      userId: ALICE, orgId: ORG, isOAuth: true, oauthScopes: ['agent:execute'],
+      userId: ALICE, orgId: ORG, isOAuth: true, oauthScopes: ['agent:read'],
       knowledgeLimit: { apps: [], recordGroups: [], records: ['r-1'] },
     };
-    const refused = await call('POST', SCHEDULES_PREFIX, BODY);
+    const refused = await call('GET', SCHEDULES_PREFIX);
     expect([refused.status, refused.json.error.code]).to.deep.equal([403, 'HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN']);
     // An OAuth app token's signed limit reaches req.user under its own name (main #6074 keeps knowledgeLimit for PATs).
     caller = {
-      userId: ALICE, orgId: ORG, isOAuth: true, oauthScopes: ['agent:execute'],
+      userId: ALICE, orgId: ORG, isOAuth: true, oauthScopes: ['agent:read'],
       oauthAppKnowledgeLimit: { apps: [], recordGroups: ['kb-1'], records: [] },
     };
-    const app = await call('POST', SCHEDULES_PREFIX, BODY);
+    const app = await call('GET', SCHEDULES_PREFIX);
     expect([app.status, app.json.error.code]).to.deep.equal([403, 'HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN']);
     // A PAT with no limit carries null: it sees everything, so it is not limited.
-    caller = { userId: ALICE, orgId: ORG, isOAuth: true, oauthScopes: ['agent:execute'], knowledgeLimit: null };
-    expect((await call('POST', SCHEDULES_PREFIX, BODY)).status).to.not.equal(403);
+    caller = { userId: ALICE, orgId: ORG, isOAuth: true, oauthScopes: ['agent:read'], knowledgeLimit: null };
+    expect((await call('GET', SCHEDULES_PREFIX)).status).to.equal(200);
     caller = { userId: ALICE, orgId: ORG };
   });
 
