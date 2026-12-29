@@ -216,3 +216,14 @@ def test_without_nested_files_the_root_rules_are_unchanged() -> None:
 ])
 def test_the_schema_a_stub_was_written_from(path: str, head: bytes | None, expected: tuple[str, bool] | None) -> None:
     assert generated_source(path, head) == expected
+
+
+@pytest.mark.parametrize(("folder", "inside", "outside"), [
+    ("src/[id]", "src/[id]/client.ts", "src/i/client.ts"),
+    ("a*b", "a*b/x.ts", "axxb/x.ts"),
+    ("q?", "q?/deep/x.ts", "qa/deep/x.ts"),
+])
+def test_a_nested_file_s_folder_is_matched_as_written_not_as_a_glob(folder: str, inside: str, outside: str) -> None:
+    rules = parse_linguist_exclusions("*.ts linguist-generated\n", folder)
+    assert rules.generated(inside)
+    assert not rules.generated(outside)

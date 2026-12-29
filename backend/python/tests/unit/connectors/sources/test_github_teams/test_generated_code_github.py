@@ -19,6 +19,7 @@ from app.modules.parsers.code_parser.path_policy import (
     BUILTIN_RULES_VERSION,
     PathPolicy,
 )
+from tests.support.log_capture import assert_not_logged_mock, warnings_of
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_git_tree,
@@ -131,7 +132,7 @@ async def test_more_nested_files_than_the_cap_still_sync_with_a_warning() -> Non
     c, sync = _walk(nested, ["d000/a.ts"])
     assert await sync._full_sync(make_repo(repo_id=1), "head")
     assert sync._linguist_complete
-    assert any("nested .gitattributes" in str(call.args[0]) for call in sync.logger.warning.call_args_list)
+    assert any("nested .gitattributes" in str(call.args[0]) for call in warnings_of(sync.logger))
     assert _persisted(c)["d000/a.ts"].file_role == "generated"
 
 
@@ -222,6 +223,44 @@ async def test_an_incremental_sync_that_edits_a_nested_file_judges_the_delta_wit
     await sync._incremental_sync(make_repo(repo_id=1), "from", "to")
     assert seen == [True]
     assert sync._nested["web/.gitattributes"] == {"sha": "new", "text": "*.ts linguist-generated\n"}
+    # Files the commit did not touch may now be kept, dropped or re-roled: the checkpoint is not stamped, so the next run walks.
+    assert not sync._rules_settled
+
+
+async def test_an_incremental_sync_whose_nested_file_reads_the_same_keeps_the_stamp() -> None:
+    c = make_mock_connector()
+    c.indexing_filters = _filters(generated=True)
+    c.runtime.ds_call = AsyncMock(return_value=_text("*.ts linguist-generated\n"))
+    sync = ReposSync(c)
+    sync._root_linguist = parse_linguist_exclusions("")
+    sync._policy = PathPolicy(generated_ok=True)
+    sync._nested = {"web/.gitattributes": {"sha": "old", "text": "*.ts linguist-generated\n"}}
+    sync.git.delta = AsyncMock(return_value=({}, {}, {"web/.gitattributes": "new"}))
+    sync._drop_excluded_changes = lambda *changes: ({}, {}, {}, [])
+    await sync._incremental_sync(make_repo(repo_id=1), "from", "to")
+    assert sync._rules_settled
+
+
+async def test_an_incremental_refresh_keeps_the_count_cap_on_the_whole_set() -> None:
+    c = make_mock_connector()
+    c.runtime.ds_call = AsyncMock(return_value=_text("*.ts linguist-generated\n"))
+    sync = ReposSync(c)
+    sync._root_linguist = parse_linguist_exclusions("")
+    sync._policy = PathPolicy(generated_ok=True)
+    sync._nested = {f"d{i:03d}/.gitattributes": {"sha": f"s{i}", "text": "*.ts linguist-generated\n"}
+                    for i in range(MAX_NESTED_GITATTRIBUTES)}
+    assert await sync._refresh_nested(make_repo(repo_id=1), "to", {"zz/.gitattributes": "new"}, whole=False)
+    assert len(sync._nested) == MAX_NESTED_GITATTRIBUTES
+    assert "zz/.gitattributes" not in sync._nested  # past the cap, as a full walk would leave it
+
+
+async def test_a_refusal_judged_before_newer_nested_rules_apply_is_not_remembered() -> None:
+    c = make_mock_connector()
+    sync = ReposSync(c)
+    sync._policy = PathPolicy()
+    sync._rules_settled = False  # the listing learnt nested rules it did not judge by
+    await sync._refuse(make_repo(repo_id=1), "sha", "an Include entry matches nothing")
+    c.record_sync_point.update_sync_point.assert_not_awaited()
 
 
 async def test_a_git_walk_reads_a_nested_file_whose_blob_changed_and_only_that_one() -> None:
@@ -261,7 +300,8 @@ async def test_a_nested_file_that_fails_every_read_is_judged_without_its_rules_a
     results = [await sync._refresh_nested(repo, "head", {"web/.gitattributes": "s1"}, whole=True) for _ in range(3)]
     assert results == [False, False, True]
     assert sync._nested["web/.gitattributes"]["failures"] == 3
-    assert any("could not be read" in str(call.args[0]) and 3 in call.args for call in sync.logger.warning.call_args_list)
+    assert any("could not be read" in str(call.args[0]) and 3 in call.args for call in warnings_of(sync.logger))
+    assert_not_logged_mock(sync.logger, "boom secret-ish")  # the read's error text is not logged
     # Settled on that sha: the next run does not read it again until it changes.
     assert await sync._refresh_nested(repo, "head", {"web/.gitattributes": "s1"}, whole=True)
     assert c.runtime.ds_call.await_count == 3
@@ -304,6 +344,22 @@ async def test_with_the_switch_on_a_nested_generated_file_is_kept_as_generated()
     assert await sync._process_records([_rec(sync, "proto/user.go")])
     assert "proto/user.go" in _persisted(c)
     c.data_entities_processor.get_records_by_external_ids.assert_not_awaited()
+
+
+async def test_with_the_switch_off_a_rename_of_a_file_never_stored_into_a_held_back_path_adds_nothing() -> None:
+    """A move whose source has no record is an add: one only a nested mark refuses is dropped; a stored record still moves."""
+    c = make_mock_connector()
+    sync = ReposSync(c)
+    sync._policy = PathPolicy()
+    sync._nested = {"ext/.gitattributes": {"sha": "s", "text": "* linguist-vendored\n"}}
+    sync._apply_nested(make_repo(repo_id=1))
+    sync._ensure_folder_records_for_paths = AsyncMock(return_value=True)
+    stored = {_rec(sync, "src/kept.go").external_record_id}
+    c.data_entities_processor.get_record_by_external_id = AsyncMock(side_effect=lambda _c, ext: MagicMock() if ext in stored else None)
+    renames = [("src/old.go", "ext/new.go", "s1"), ("src/kept.go", "ext/kept.go", "s2"), ("src/a.go", "src/b.go", "s3")]
+    assert await sync._apply_code_renames(make_repo(repo_id=1), renames)
+    [moves] = c.data_entities_processor.on_records_moved.call_args.args
+    assert [r.file_path for _old, r, _ in moves] == ["ext/kept.go", "src/b.go"]
 
 
 async def test_a_failed_lookup_writes_nothing_of_the_batch() -> None:

@@ -150,3 +150,51 @@ async def test_with_the_switch_off_a_nested_mark_holds_back_only_code_files_not_
     assert await sync._process_records(updates)
     [batch] = c.data_entities_processor.on_new_records.call_args.args
     assert {r.file_path for r, _ in batch} == {"ext/old.go", "src/a.go"}
+
+
+# --- a changed nested .gitattributes walks the project once ---------------------------------------------------------------
+
+def test_the_nested_digest_is_empty_without_nested_rules_and_follows_their_text() -> None:
+    from app.connectors.sources.gitlab.repos import _nested_digest
+    from app.modules.parsers.code_parser.gitattributes import parse_linguist_exclusions
+
+    assert _nested_digest(None) == ""
+    one = _nested_digest(parse_linguist_exclusions("*.ts linguist-generated\n", "web"))
+    assert one and one == _nested_digest(parse_linguist_exclusions("*.ts linguist-generated\n", "web"))
+    assert one != _nested_digest(parse_linguist_exclusions("*.ts linguist-vendored\n", "web"))
+
+
+@pytest.mark.parametrize(("stored", "digest", "current"), [
+    (None, "", True),                                  # never stamped, no nested files: no walk for a project without them
+    ({"walkedNested": "abc"}, "abc", True),
+    ({"walkedNested": "abc"}, "def", False),           # a nested file changed
+    ({"walkedNested": "abc"}, "", False),              # the last one was removed
+    (RuntimeError("store down"), "", False),           # unknown is walked, never trusted
+])
+async def test_the_nested_stamp_is_current_only_for_the_rules_the_last_walk_read(stored: object, digest: str, current: bool) -> None:
+    _c, sync = _sync(stored)
+    assert await sync._walked_nested_current(_PROJECT_ID, digest) is current
+
+
+async def test_a_stale_run_stamps_the_nested_rules_its_listing_read() -> None:
+    c, sync = _sync(None)
+    sync._rules_stale.add(_PROJECT_ID)
+    sync._nested_now[_PROJECT_ID] = "abc"
+    await sync._update_code_repo_checkpoint(_PROJECT_ID, "a" * 40, "ns/project", "main")
+    assert any(w.get("walkedNested") == "abc" and FIELD_WALKED_RULES in w for w in _scheme_writes(c))
+
+
+async def test_with_the_switch_off_a_rename_of_a_file_never_stored_into_a_held_back_path_adds_nothing() -> None:
+    from app.modules.parsers.code_parser.gitattributes import parse_linguist_exclusions
+
+    c, sync = _sync(None)
+    sync._policy = PathPolicy()
+    sync._new_only = PathPolicy(linguist=parse_linguist_exclusions("ext/** linguist-vendored\n"))
+    sync._ensure_folder_records_for_paths = AsyncMock(return_value=True)
+    old_kept = "/ns/project/-/blob/HEAD/src/kept.go"
+    c.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={old_kept: MagicMock()})
+    renames = [("src/old.go", "ext/new.go"), ("src/kept.go", "ext/kept.go"), ("src/a.go", "src/b.go")]
+    known = {new: "s1" for _old, new in renames}
+    assert await sync._apply_code_renames(_PROJECT_ID, "ns/project", renames, known=known)
+    [moves] = c.data_entities_processor.on_records_moved.call_args.args
+    assert [r.file_path for _old, r, _ in moves] == ["ext/kept.go", "src/b.go"]

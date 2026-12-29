@@ -8,13 +8,13 @@ Pure functions -- the caller fetches the file.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from app.utils.path_glob import glob_regex
 
 if TYPE_CHECKING:
-    import re
     from collections.abc import Iterable, Mapping
 
 __all__ = [
@@ -152,6 +152,17 @@ def _under(base: str, pattern: str) -> str:
     return f"{base}/**/{pattern}"
 
 
+# Stands for the folder while a nested pattern is compiled: the folder's name is then put in as literal text, since it is a
+# path, not a glob (``src/[id]/`` must not match ``src/i/``).
+_BASE = "\x01"
+
+
+def _compile_under(base: str, pattern: str) -> re.Pattern[str]:
+    if not base:
+        return glob_regex(pattern)
+    return re.compile(glob_regex(_under(_BASE, pattern)).pattern.replace(_BASE, re.escape(base)))
+
+
 def parse_linguist_exclusions(text: str, base: str = "") -> LinguistExclusions:
     """The linguist rules of one `.gitattributes`; ``base`` is its folder (empty for the root file)."""
     base = base.strip("/")
@@ -167,7 +178,7 @@ def parse_linguist_exclusions(text: str, base: str = "") -> LinguistExclusions:
         attrs = tuple(a for a in (_attr_state(t) for t in tokens) if a is not None)
         if attrs:
             try:
-                rules.append((glob_regex(_under(base, pattern)), attrs))
+                rules.append((_compile_under(base, pattern), attrs))
             except Exception:
                 if not base:
                     raise

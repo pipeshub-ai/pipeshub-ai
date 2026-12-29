@@ -632,8 +632,9 @@ class ReposSync:
 
     async def _refuse(self, repo: GhObject, sha: str, why: str) -> None:
         self.logger.error("Code of %s not synced, existing records kept: %s", repo.full_name, why)
-        if not self._linguist_complete:
-            # The rules the refusal was judged on are incomplete: the same commit under the same filters may pass once they are read, so the next run lists again.
+        if not self._linguist_complete or not self._rules_settled:
+            # The rules the refusal was judged on are incomplete, or the listing learnt newer nested ones: the same commit under the same filters may
+            # pass once they apply, so the next run lists again.
             return
         await self.c.record_sync_point.update_sync_point(
             self._sync_point_key(repo.id, "code-refusal"), {"sha": sha, "filters": self._filters_hash(), "why": why},
@@ -708,6 +709,9 @@ class ReposSync:
                 files[path] = {"sha": sha, "text": kept, "failures": failures}
                 continue
             files[path] = {"sha": sha, "text": text}
+        if not whole:
+            # The cap is on the whole set: files kept from earlier runs and this delta's together.
+            files = {p: files[p] for p in nested_gitattributes_paths(files)[0]}
         if not files and not self._nested:
             return True  # none before, none now: the policy is the run's as it stands
         if files != self._nested and not await self._save_nested(repo, files):
@@ -1249,11 +1253,17 @@ class ReposSync:
         changed = {p: (sha or None) for p, sha in {**adds, **modifies}.items()}
         changed.update((new, sha or None) for _old, new, sha in renames)
         removed = set(deletes) | {old for old, _new, _sha in renames}
-        if any(p.endswith("/.gitattributes") for p in [*changed, *removed]) and not await self._refresh_nested(
-            repo, to_sha, changed, removed=removed, whole=False,  # the compare's blob shas: a changed one is read again
-        ):
-            self.logger.warning("A nested .gitattributes of %s could not be read; the changes are applied next run", repo.full_name)
-            return False
+        if any(p.endswith("/.gitattributes") for p in [*changed, *removed]):
+            before = {p: f.get("text") for p, f in self._nested.items()}
+            if not await self._refresh_nested(
+                repo, to_sha, changed, removed=removed, whole=False,  # the compare's blob shas: a changed one is read again
+            ):
+                self.logger.warning("A nested .gitattributes of %s could not be read; the changes are applied next run", repo.full_name)
+                return False
+            if {p: f.get("text") for p, f in self._nested.items()} != before:
+                # The new rules may keep, drop or re-role files this commit did not touch: only a walk finds them, so the
+                # checkpoint is not stamped current and the next run walks the tree.
+                self._rules_settled = False
         deletes, adds, modifies, renames = self._drop_excluded_changes(deletes, adds, modifies, renames)
 
         # Order is load-bearing: deletes before upserts (file->folder swaps),
@@ -1455,6 +1465,7 @@ class ReposSync:
             for old_path, new_path, new_sha in renames
         ]
         try:
+            moves = await self._moves_without_new_nested_only(moves)
             await c.data_entities_processor.on_records_moved(moves)
         except Exception as e:
             # Caught here (rather than left to propagate) so a rename failure
@@ -1666,6 +1677,20 @@ class ReposSync:
             return records
         stored = await self.c.data_entities_processor.get_records_by_external_ids(self.c.connector_id, sorted(held))
         return [r for r in records if r.external_record_id not in held or r.external_record_id in stored]
+
+    async def _moves_without_new_nested_only(self, moves: list[tuple[str, Record, list]]) -> list[tuple[str, Record, list]]:
+        """``_without_new_nested_only`` for renames: a move whose source has no record is an add, so one to a path only a nested
+        `.gitattributes` refuses is dropped; a stored record still moves."""
+        if self._new_only is None:
+            return moves
+        held = {
+            old for old, r, _ in moves
+            if isinstance(r, CodeFileRecord) and r.file_path and not self._new_only.keeps_file(r.file_path)
+        }
+        if not held:
+            return moves
+        stored = await self.c.data_entities_processor.get_records_by_external_ids(self.c.connector_id, sorted(held))
+        return [m for m in moves if m[0] not in held or m[0] in stored]
 
     def _code_files_indexing_enabled(self) -> bool:
         return code_indexing_flags(self.c.indexing_filters)[0]
