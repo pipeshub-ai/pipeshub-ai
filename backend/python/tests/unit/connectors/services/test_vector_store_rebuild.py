@@ -10,6 +10,13 @@ import pytest
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import EventTypes, ProgressStatus
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
+from app.modules.indexing.record_diagnostics import (
+    WriteKind,
+    aql_parts,
+    cypher_parts,
+    reference,
+    sql_patch,
+)
 from app.services.vector_db.collection_epoch import CollectionEpochs
 from app.services.vector_db.collection_manifest import (
     CollectionManifestStore,
@@ -369,13 +376,13 @@ async def test_reindex_marks_parked_records_queued_before_it_sends_them(
     off, queued = ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
     names = {"QUEUED": queued, "OFF": off}
     stored = {"r1": off, "r5": off}
-    stamps: dict[str, int] = {}
+    tokens: dict[str, str] = {}
     sent_while: dict[str, str] = {}
 
     async def write_if_match(_collection: str, rows: list[tuple[str, dict, dict]]) -> list[str]:
         if any(names[n] == rows[0][1]["indexingStatus"] for n in write_errors):
             raise ConnectionError("store down")
-        return _apply_if_match(stored, stamps, rows)
+        return _apply_if_match(stored, tokens, rows)
 
     async def reindex(records: list, **_: object) -> list[str]:
         sent_while.update({r.id: stored[r.id] for r in records if r.id in stored})
@@ -429,16 +436,16 @@ async def test_reindex_marks_parked_records_queued_before_it_sends_them(
     assert JOB_LOCK_KEY not in redis.store
 
 
-def _apply_if_match(statuses: dict[str, str], stamps: dict[str, int], rows: list[tuple[str, dict, dict]]) -> list[str]:
-    """``update_nodes_fields_if_match`` over two dicts: status and queue time per record id."""
+def _apply_if_match(statuses: dict[str, str], tokens: dict[str, str], rows: list[tuple[str, dict, dict]]) -> list[str]:
+    """``update_nodes_fields_if_match`` over two dicts: status and rebuild claim per record id."""
     changed = []
     for record_id, updates, expected in rows:
-        held = {"indexingStatus": statuses.get(record_id), "queuedAtTimestamp": stamps.get(record_id)}
+        held = {"indexingStatus": statuses.get(record_id), "rebuildClaimToken": tokens.get(record_id)}
         if any(held[field] != value for field, value in expected.items()):
             continue
         statuses[record_id] = updates["indexingStatus"]
-        if "queuedAtTimestamp" in updates:
-            stamps[record_id] = updates["queuedAtTimestamp"]
+        if "rebuildClaimToken" in updates:
+            tokens[record_id] = updates["rebuildClaimToken"]
         changed.append(record_id)
     return changed
 
@@ -447,12 +454,12 @@ def _parked(record_id: str) -> MagicMock:
     return MagicMock(id=record_id, is_internal=False, indexing_status=ProgressStatus.AUTO_INDEX_OFF.value)
 
 
-def _parked_graph(statuses: dict[str, str], stamps: dict[str, int]) -> AsyncMock:
+def _parked_graph(statuses: dict[str, str], tokens: dict[str, str]) -> AsyncMock:
     graph = AsyncMock()
     graph.get_document = AsyncMock(return_value={"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value})
     graph.get_existing_keys = AsyncMock(side_effect=lambda _collection, ids: set(ids))
     graph.update_nodes_fields_if_match = AsyncMock(
-        side_effect=lambda _collection, rows: _apply_if_match(statuses, stamps, rows)
+        side_effect=lambda _collection, rows: _apply_if_match(statuses, tokens, rows)
     )
     return graph
 
@@ -462,13 +469,13 @@ async def test_reindex_parks_records_again_when_the_publish_raises() -> None:
     from app.connectors.services import vector_store_rebuild as rebuild
 
     off = ProgressStatus.AUTO_INDEX_OFF.value
-    statuses, stamps = {"r1": off}, {}
+    tokens, statuses = {}, {"r1": off}
     processor = AsyncMock()
     processor.reindex_existing_records = AsyncMock(side_effect=ConnectionError("broker down"))
 
     with pytest.raises(ConnectionError):
         await rebuild._reindex_page(
-            processor, _parked_graph(statuses, stamps), AsyncMock(), MagicMock(), [_parked("r1")],
+            processor, _parked_graph(statuses, tokens), AsyncMock(), MagicMock(), [_parked("r1")],
         )
 
     assert statuses == {"r1": off}
@@ -480,7 +487,7 @@ async def test_reindex_keeps_records_queued_when_the_send_outcome_is_unknown() -
     from app.connectors.services import vector_store_rebuild as rebuild
 
     off, queued = ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
-    statuses, stamps = {"r1": off, "r2": off}, {}
+    tokens, statuses = {}, {"r1": off, "r2": off}
 
     async def reindex(_records: list, *, unconfirmed: set[str], **_: object) -> list[str]:
         unconfirmed.add("r1")
@@ -490,7 +497,7 @@ async def test_reindex_keeps_records_queued_when_the_send_outcome_is_unknown() -
     processor.reindex_existing_records = reindex
 
     failed = await rebuild._reindex_page(
-        processor, _parked_graph(statuses, stamps), AsyncMock(), MagicMock(), [_parked("r1"), _parked("r2")],
+        processor, _parked_graph(statuses, tokens), AsyncMock(), MagicMock(), [_parked("r1"), _parked("r2")],
     )
 
     assert statuses == {"r1": queued, "r2": off}
@@ -502,44 +509,97 @@ async def test_reindex_keeps_records_queued_when_cancelled_during_the_send() -> 
     from app.connectors.services import vector_store_rebuild as rebuild
 
     off, queued = ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
-    statuses, stamps = {"r1": off}, {}
+    tokens, statuses = {}, {"r1": off}
     processor = AsyncMock()
     processor.reindex_existing_records = AsyncMock(side_effect=asyncio.CancelledError())
 
     with pytest.raises(asyncio.CancelledError):
         await rebuild._reindex_page(
-            processor, _parked_graph(statuses, stamps), AsyncMock(), MagicMock(), [_parked("r1")],
+            processor, _parked_graph(statuses, tokens), AsyncMock(), MagicMock(), [_parked("r1")],
         )
 
     assert statuses == {"r1": queued}
 
 
 @pytest.mark.asyncio
-async def test_reindex_does_not_park_a_record_another_request_queued() -> None:
-    """The claim fails after landing, and a single-record reindex queues r1 before the rollback."""
+async def test_reindex_parks_records_again_when_cancelled_while_claiming() -> None:
+    """The claim landed but its reply never came back: nothing was sent, so the records are parked again."""
     from app.connectors.services import vector_store_rebuild as rebuild
 
-    off, queued = ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
-    statuses, stamps = {"r1": off, "r2": off}, {}
-    graph = _parked_graph(statuses, stamps)
+    off = ProgressStatus.AUTO_INDEX_OFF.value
+    tokens, statuses = {}, {"r1": off, "r2": off}
+    graph = _parked_graph(statuses, tokens)
     calls = 0
 
     def write(_collection: str, rows: list[tuple[str, dict, dict]]) -> list[str]:
         nonlocal calls
         calls += 1
-        applied = _apply_if_match(statuses, stamps, rows)
+        applied = _apply_if_match(statuses, tokens, rows)
         if calls == 1:
-            stamps["r1"] += 5  # the other request's QUEUED, with its own queue time
-            raise ConnectionError("reply lost")
+            raise asyncio.CancelledError
         return applied
 
     graph.update_nodes_fields_if_match = AsyncMock(side_effect=write)
     processor = AsyncMock()
 
-    await rebuild._reindex_page(processor, graph, AsyncMock(), MagicMock(), [_parked("r1"), _parked("r2")])
+    with pytest.raises(asyncio.CancelledError):
+        await rebuild._reindex_page(processor, graph, AsyncMock(), MagicMock(), [_parked("r1"), _parked("r2")])
 
-    assert statuses == {"r1": queued, "r2": off}
+    assert statuses == {"r1": off, "r2": off}
     processor.reindex_existing_records.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reindex_does_not_park_a_record_another_request_queued_in_the_same_millisecond() -> None:
+    """The claim fails after landing, and a single-record reindex queues r1 before the rollback.
+
+    The clock is frozen, so both writes carry the same queue time: only the claim token tells them apart.
+    """
+    from app.connectors.services import vector_store_rebuild as rebuild
+
+    off, queued = ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
+    records = {record_id: {"indexingStatus": off} for record_id in ("r1", "r2")}
+    calls = 0
+
+    def write(_collection: str, rows: list[tuple[str, dict, dict]]) -> list[str]:
+        nonlocal calls
+        calls += 1
+        changed = []
+        for record_id, updates, expected in rows:
+            record = records[record_id]
+            if all(record.get(field) == value for field, value in expected.items()):
+                record.update(updates)
+                changed.append(record_id)
+        if calls == 1:
+            # What the other request's status writes do: the run patch of each removes the claim.
+            record = records["r1"]
+            for status in (ProgressStatus.NOT_STARTED.value, queued):
+                record.update(reference(record, WriteKind.STATUS_VAR, 1000, status=status), indexingStatus=status)
+            raise ConnectionError("reply lost")
+        return changed
+
+    graph = _parked_graph({}, {})
+    graph.update_nodes_fields_if_match = AsyncMock(side_effect=write)
+    processor = AsyncMock()
+
+    with patch.object(rebuild, "get_epoch_timestamp_in_ms", return_value=1000):
+        await rebuild._reindex_page(processor, graph, AsyncMock(), MagicMock(), [_parked("r1"), _parked("r2")])
+
+    assert records["r1"]["queuedAtTimestamp"] == records["r2"]["queuedAtTimestamp"] == 1000
+    assert records["r1"]["indexingStatus"] == queued
+    assert records["r2"]["indexingStatus"] == off
+    processor.reindex_existing_records.assert_not_awaited()
+
+
+@pytest.mark.parametrize("kind", list(WriteKind))
+def test_every_run_patch_removes_a_rebuild_claim(kind: WriteKind) -> None:
+    claimed = {"indexingStatus": ProgressStatus.QUEUED.value, "rebuildClaimToken": "t"}
+
+    patched = reference(claimed, kind, 1000, status=ProgressStatus.QUEUED.value)
+
+    assert patched["rebuildClaimToken"] is None
+    for statement in (aql_parts("doc", kind)[1], cypher_parts("n", kind)[1], sql_patch("doc", kind)):
+        assert "rebuildClaimToken" in statement
 
 
 @pytest.mark.asyncio

@@ -19,7 +19,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.sync.sync_coordinator import get_coordinator
 from app.connectors.core.sync.task_manager import reindex_task_manager
 from app.exceptions.graph_db_exceptions import GraphQueryError
-from app.modules.indexing.record_diagnostics import WriteKind
+from app.modules.indexing.record_diagnostics import REBUILD_CLAIM, WriteKind
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.services.messaging.config import Topic
@@ -178,29 +178,35 @@ async def _reindex_page(
         if r.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value and not r.is_internal
     ]
     claimed: list[str] = []
-    # The queue time this job writes with its claim; parking again requires it, so that a
-    # QUEUED written by another request (which stamps its own time) is left alone.
-    claim_stamp = get_epoch_timestamp_in_ms()
-    if parked:
-        try:
-            claimed = await _claim_parked(graph_provider, parked, claim_stamp)
-        except Exception:
-            logger.exception("Failed to mark %d manual-indexing record(s) QUEUED; not sending them", len(parked))
-            held_back = set(parked)
-            records = [r for r in records if r.id not in held_back]
-            # The write may have landed before it failed, so put these back too.
-            claimed = parked
+    # Written with the claim and removed by any other status write; parking again requires it,
+    # so that a QUEUED written by another request is left alone.
+    claim_token = str(uuid4())
     published: set[str] = set()
     unconfirmed: set[str] = set()
     failed: list[str] = []
+    sending = False
     try:
+        if parked:
+            try:
+                claimed = await _claim_parked(graph_provider, parked, claim_token)
+            except Exception:
+                logger.exception("Failed to mark %d manual-indexing record(s) QUEUED; not sending them", len(parked))
+                held_back = set(parked)
+                records = [r for r in records if r.id not in held_back]
+                # The write may have landed before it failed, so put these back too.
+                claimed = parked
         if records:
+            sending = True
             published = set(await processor.reindex_existing_records(
                 records, vector_db_only=True, unconfirmed=unconfirmed
             ))
     except asyncio.CancelledError:
-        # Cancelled during the send: any of them may have reached the broker.
-        unconfirmed.update(parked)
+        if sending:
+            # Cancelled during the send: any of them may have reached the broker.
+            unconfirmed.update(parked)
+        else:
+            # Nothing was sent, and part of the claim may have landed; the token limits the rollback to it.
+            claimed = parked
         raise
     finally:
         not_published = [record_id for record_id in parked if record_id not in published]
@@ -208,13 +214,13 @@ async def _reindex_page(
             failed = await _park_unsent(
                 graph_provider, logger, not_published,
                 [record_id for record_id in claimed if record_id not in published | unconfirmed],
-                claim_stamp,
+                claim_token,
             )
     return failed
 
 
-async def _claim_parked(graph_provider: IGraphDBProvider, record_ids: list[str], claim_stamp: int) -> list[str]:
-    """Mark the records that are still AUTO_INDEX_OFF QUEUED at ``claim_stamp``; return their ids."""
+async def _claim_parked(graph_provider: IGraphDBProvider, record_ids: list[str], claim_token: str) -> list[str]:
+    """Mark the records that are still AUTO_INDEX_OFF QUEUED under ``claim_token``; return their ids."""
     rows = []
     for record_id in record_ids:
         stored = await graph_provider.get_document(
@@ -222,10 +228,12 @@ async def _claim_parked(graph_provider: IGraphDBProvider, record_ids: list[str],
         )
         if not stored:
             continue
+        now = get_epoch_timestamp_in_ms()
         updates = {
             "indexingStatus": ProgressStatus.QUEUED.value,
-            "queuedAtTimestamp": claim_stamp,
-            **run_reference(stored, WriteKind.QUEUE, claim_stamp),
+            "queuedAtTimestamp": now,
+            **run_reference(stored, WriteKind.QUEUE, now),
+            REBUILD_CLAIM: claim_token,
         }
         rows.append((record_id, updates, {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value}))
     if not rows:
@@ -238,7 +246,7 @@ async def _park_unsent(
     logger: Logger,
     not_published: list[str],
     claimed: list[str],
-    claim_stamp: int,
+    claim_token: str,
 ) -> list[str]:
     """Park the claimed records whose event was not sent again; return the unpublished ones that still exist."""
     if claimed:
@@ -248,8 +256,8 @@ async def _park_unsent(
                 [
                     (
                         record_id,
-                        {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value},
-                        {"indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": claim_stamp},
+                        {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, REBUILD_CLAIM: None},
+                        {"indexingStatus": ProgressStatus.QUEUED.value, REBUILD_CLAIM: claim_token},
                     )
                     for record_id in claimed
                 ],

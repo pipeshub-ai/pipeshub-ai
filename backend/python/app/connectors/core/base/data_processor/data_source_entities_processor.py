@@ -187,6 +187,7 @@ from app.modules.indexing.parse_now_marker import PARSE_NOW_STATUS
 from app.modules.indexing.record_diagnostics import (
     FIRST_QUEUED_AT,
     INDEXING_ATTEMPTS,
+    REBUILD_CLAIM,
     WriteKind,
 )
 from app.modules.indexing.record_diagnostics import reference as run_reference
@@ -3151,6 +3152,8 @@ class DataSourceEntitiesProcessor:
             patch = run_reference(stored_run, WriteKind.QUEUE, now)
             record.first_queued_at = patch.get(FIRST_QUEUED_AT)
             record.indexing_attempts = patch.get(INDEXING_ATTEMPTS)
+            held = getattr(stored, "_stored_run", None)
+            record.clear_rebuild_claim = bool(held and held.get(REBUILD_CLAIM))
 
     @classmethod
     def _content_changed(cls, new_record: Record, old_record: Record) -> bool:

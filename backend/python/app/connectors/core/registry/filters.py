@@ -1068,8 +1068,8 @@ class FilterCollection(BaseModel):
                     log.warning(f"Skipping filter: expected dict, got {type(val).__name__}")
                     continue
 
-                if not strict and isinstance(val.get("value"), bool):
-                    # A toggle says what it means without them. Skipped, "enable manual
+                if not strict and key == IndexingFilterKey.ENABLE_MANUAL_SYNC.value and isinstance(val.get("value"), bool):
+                    # The toggle says what it means without them. Skipped, "enable manual
                     # indexing: true" reads as off and every record is queued.
                     val = {"operator": BooleanOperator.IS, "type": FilterType.BOOLEAN, **val}
 

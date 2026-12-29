@@ -685,6 +685,7 @@ class Record(StampedOnce):
     queued_at: int | None = Field(default=None, description="Epoch ms the platform last put this record in line for indexing. Platform-owned, unlike updated_at, which connectors may fill with source-system time; the stranded-record sweep ages on it")
     strand_republish: bool | None = Field(default=None, description="True on an upload the stranded-record sweep may re-send (a pushed record). Internal: never returned by the API; the sweep seeks uploads by it")
     first_queued_at: int | None = Field(default=None, description="Epoch ms the record first went in line for its current processing run. Internal: never returned by the API; set by the writer, not read back from the stored doc, so an entity round-trip does not write it")
+    clear_rebuild_claim: bool = Field(default=False, exclude=True, description="This save queues a record that carries a vector-store reindex claim, so it removes the claim")
     indexing_attempts: int | None = Field(default=None, description="How many times processing has been attempted for the record. Internal: never returned by the API; set by the writer, not read back from the stored doc, so an entity round-trip does not write it")
     # What the stored document said about the record's current run when it was read. Never serialised: it only lets the
     # save path decide, from the stored values, whether a write continues the run or starts a new one.
@@ -966,6 +967,8 @@ class Record(StampedOnce):
             base["strandRepublish"] = self.strand_republish
         if self.first_queued_at is not None:
             base["firstQueuedAt"] = self.first_queued_at
+        if self.clear_rebuild_claim:
+            base["rebuildClaimToken"] = None
         if self.indexing_attempts is not None:
             base["indexingAttempts"] = self.indexing_attempts
         # Only written once set: a pod still on the old strict Arango schema

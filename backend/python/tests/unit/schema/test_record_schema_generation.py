@@ -77,6 +77,7 @@ PINNED = {
     # recorded here only; 23 is above both.
     23: "876d5d04fc9de6cd32872b66ea9f91d0b1cc4ce4e3aea88f427034f078e8b857",  # 22 + linkKeysDigest, linkRefsDigest, linksJoinPending (links between records of different connectors)
     24: "edddba1fe138fe81cae83495ed14ef0a84cf8d3a3c9a81ef22a216bc83a38151",  # + contentState
+    25: "77d808e97884183395bf0af1a7ca9f1ae09ebd70792ed8916b08e3d1a1bc05b8",  # + rebuildClaimToken
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
