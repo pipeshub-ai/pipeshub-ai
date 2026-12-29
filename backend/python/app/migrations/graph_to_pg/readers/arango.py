@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import CollectionNames
 from app.edition import extra_node_collections
 from app.migrations.graph_to_pg.model import (
     EDGE,
+    LINK_REF_TYPES,
     NODE,
     PG_EDGE_COLL,
     collapsed,
@@ -48,6 +50,9 @@ _OF_PAIRS = "FOR p IN @pairs FOR e IN @@c FILTER e._from == p[0] AND e._to == p[
 _CROSS = "FOR l IN @@a FOR e IN @@b FILTER e._from == l._from AND e._to == l._to RETURN [l, e]"
 # the org a document names, as org_of reads it (orgId, else org_id): the PostgreSQL writer refuses a node or edge naming another org
 _FOREIGN = "FOR d IN @@c LET o = d.orgId != null ? d.orgId : d.org_id FILTER o != null AND o != @org COLLECT WITH COUNT INTO n RETURN n"
+# link references PostgreSQL has no key for (``_ekey``): the copy would stop at the first one it read
+_UNKEYED_LINKS = ("FOR e IN @@c FILTER e.kind NOT IN @kinds OR (e.kind == 'REFERS_TO' AND (e.relation == null OR e.part == null)) "
+                  "COLLECT kind = e.kind AGGREGATE n = COUNT(1), first = MIN(e._key) RETURN [kind, n, first]")
 _PAIR_BATCH = 1000
 
 
@@ -97,6 +102,11 @@ class ArangoReader:
             # The notes hold the ids the delete stashed before deleting; a retry on PostgreSQL would not find the ones already gone.
             problems.append(Problem("connector_delete_running", "connector deletes are running or failed partway: finish or retry them, then copy"))
         edges = {s.coll for s in streams if s.kind == EDGE}
+        links = CollectionNames.LINK_REFS.value
+        if links in edges and (unkeyed := await self._aql(_UNKEYED_LINKS, {"@c": links, "kinds": LINK_REF_TYPES})):
+            problems += [Problem("link_reference", f"{links}: {n} edges of kind {kind!r} are of no kind this version knows, or name no relation or part; "
+                                 f"the first by key is {first}") for kind, n, first in unkeyed]
+            edges.remove(links)      # they have no PostgreSQL key to compare below
         candidates = []          # edges sharing a pair with another: the rows that may become one PostgreSQL row
         for coll in sorted(edges):
             pairs = await self._aql(_PAIRS, {"@c": coll})

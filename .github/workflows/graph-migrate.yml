@@ -24,6 +24,7 @@ on:
       - 'backend/python/tests/worldgen/**'
       - 'backend/python/tests/integration/real_graph.py'
       - 'backend/python/tests/integration/graph_db/code_path_scope_support.py'
+      - 'backend/python/tests/integration/graph_db/link_order_support.py'
       - 'backend/db/versions/graph/**'
       - 'backend/db/versions/kg/**'
       - 'backend/db/versions/identity/**'
