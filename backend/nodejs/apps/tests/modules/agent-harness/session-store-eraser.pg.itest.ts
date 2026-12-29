@@ -66,7 +66,7 @@ for (const bin of pgBins()) {
           JSON.stringify({ orgId, runId, sessionId: 'S', status: 'completed', actorId: 'ana', harnessMajor: 2, ...fields }),
         ]);
       await doc(org, 'r-b', {});
-      await doc(org, 'r-a', {});
+      await doc(org, 'r-a', { requires: { foldVersion: 1, features: ['executor_engine'] } });
       await doc(org, 'r-child', { parent: { runId: 'r-a' } });
       await doc(org, 'r-v1', { harnessMajor: 1 });
       await doc(org, 'r-ben', { actorId: 'ben' });
@@ -77,6 +77,7 @@ for (const bin of pgBins()) {
       expect(await lookup.ownRootRunsOf(org, 'S', 'ben')).to.deep.equal(['r-ben']);
       expect(await lookup.ownRootRunsOf(other, 'Q', 'ana')).to.deep.equal([]);
       expect((await lookup.runsOf(org, 'S')).map((run) => run.runId)).to.deep.equal(['r-a', 'r-b', 'r-ben', 'r-child', 'r-v1']);
+      expect((await lookup.runsOf(org, 'S')).map((run) => run.requires?.features)).to.deep.equal([['executor_engine'], ...Array<undefined>(4)]);
     });
 
     it('ER-7: ws:S and every ws:S:* go with their snapshots; ws:S0 and another org stay; a second run removes nothing', async () => {

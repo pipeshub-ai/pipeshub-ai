@@ -346,7 +346,7 @@ export class PgErasureJobStore
 
 type RunSummary = Pick<
   HarnessRun,
-  'runId' | 'status' | 'revision' | 'harnessMajor'
+  'runId' | 'status' | 'revision' | 'harnessMajor' | 'requires'
 >;
 
 /** A session's runs on PostgreSQL (`harness.runs`, the execution store's), as erasure and the views read them. */
@@ -361,7 +361,7 @@ export class PgSessionRunLookup implements SessionRunLookup {
         const { rows } = await k.query<{ doc: Record<string, unknown> }>(
           `/* pipeshub:harness.runs_of_session */ SELECT jsonb_strip_nulls(jsonb_build_object(
                'runId', doc->'runId', 'status', doc->'status', 'revision', doc->'revision',
-               'harnessMajor', doc->'harnessMajor')) AS doc
+               'harnessMajor', doc->'harnessMajor', 'requires', doc->'requires')) AS doc
              FROM harness.runs WHERE org_id = $1 AND session_id = $2 ORDER BY run_id`,
           [orgId, sessionId],
         );

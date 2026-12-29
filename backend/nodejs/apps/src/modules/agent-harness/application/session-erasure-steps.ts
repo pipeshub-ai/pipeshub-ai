@@ -1,6 +1,7 @@
 import type { PartRegistry } from '../ports/part-registry';
 import { HarnessConflictError } from '../domain/errors';
 import { TERMINAL_RUN_STATUSES } from '../domain/execution';
+import { ENGINE_FEATURE, requirementsOf } from '../domain/worker-compat';
 import { JournalEventInput } from '../domain/journal';
 import { sessionAppend } from '../domain/session-participants';
 import {
@@ -252,8 +253,18 @@ export function createErasureSteps<Tx>(
         ...(erased.writers !== undefined ? { writers: erased.writers } : {}),
       });
     }),
-    step('sandbox_folders', async (job) => {
+    step('sandbox_folders', async (job, context) => {
       if (deps.sandboxFolders === undefined || deps.sandboxFolders === null) {
+        return done();
+      }
+      // Only an engine run keeps a folder on the broker, and its row says so from admission on. A row that does not say
+      // what its run needed reads as one, so the broker is asked.
+      const runs = context.pass?.runs ?? (await readRuns(job, context));
+      if (
+        !runs.some((run) =>
+          requirementsOf(run).features.includes(ENGINE_FEATURE),
+        )
+      ) {
         return done();
       }
       try {
