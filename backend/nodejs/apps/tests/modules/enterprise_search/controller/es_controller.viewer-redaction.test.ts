@@ -1066,6 +1066,36 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
     return r.json.firstCall.args[0].conversation.messages as any[]
   }
 
+  it("a service agent's answer from a file of an earlier question shows on a page without that question, while its asker can open the file", async () => {
+    // What the agent can open is none of the asker's file, on every page.
+    const seen = async (readable: string[], query: Record<string, string>) => {
+      sinon.restore()
+      sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
+        const body = this.body ? JSON.parse(this.body) : {}
+        const agent = body.agentKey === undefined ? {} : { agentKey: body.agentKey }
+        return { statusCode: 200, data: { ...agent, accessible: body.agentKey === undefined ? readable : [], accessibleUrls: [], unmatchedUrls: [] }, msg: '' } as any
+      })
+      const read = { ...READ_NOTHING, sourcesRead: { recordIds: ['att-ok'], complete: true, asAgent: true } }
+      const rows = [
+        { messageType: 'user_query', content: QUESTION, attachments: [{ recordId: 'att-ok', recordName: 'ok.pdf' }], ...at(0) },
+        { messageType: 'bot_response', content: 'First', citations: [], ...read, ...at(1) },
+        { messageType: 'user_query', content: 'And now?', ...at(2) },
+        { messageType: 'bot_response', content: 'Second', citations: [], ...read, ...at(3) },
+      ]
+      stubConversation(rows, undefined, { agentKey: 'agent-1' })
+      pageReads(rows)
+      const r = res()
+      await getAgentChat()(req(OWNER, { params: { conversationId: SESSION, agentKey: 'agent-1' }, query }), r, sinon.stub())
+      const page = r.json.firstCall.args[0].conversation.messages as any[]
+      return page.filter((m) => m.messageType === 'bot_response').map((m) => m.answerHidden ?? m.content)
+    }
+    const newest = { page: '1', limit: '2' }
+    expect(await seen(['att-ok'], {})).to.deep.equal(['First', 'Second'])
+    expect(await seen(['att-ok'], newest)).to.deep.equal(['Second'])
+    expect(await seen([], {})).to.deep.equal([lost, lost])
+    expect(await seen([], newest)).to.deep.equal([lost])
+  })
+
   it('a card saved before its answer (the live order) is hidden with it, in the fetch and in the model history', async () => {
     stubAccess(['rec-ok', 'att-ok'])
     const rows = [{ messageType: 'user_query', content: QUESTION, ...at(0) }, card(1), { ...answer(), ...at(2) }]

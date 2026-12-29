@@ -1129,6 +1129,7 @@ const redactPageForViewer = async <M extends object>(
             ) => string | undefined,
             {
               known,
+              sessionId: conversation._id,
               leadUnknown: edges.leadUnknown,
               trailUnknown: edges.trailUnknown,
               checkFailed,
