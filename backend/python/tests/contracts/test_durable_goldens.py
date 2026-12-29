@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import uuid
@@ -30,6 +31,7 @@ from app.harness.adapters.content_store import PipesHubContentStore
 from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.harness.assembly.model import ClassifiedModelPort, ResolvedModel
 from app.harness.labels import marks_unnamed
+from app.harness.live_citations import CitedLiveSink
 from harness_core.contracts.generated.common import ContentRef
 from harness_core.driver import RunDriver
 from harness_core.failpoints import Arm, Nth, Raise
@@ -361,6 +363,9 @@ async def run_durably(
                 ("app.agents.actions.internal_tools.intrim_tools.uuid", _question_ids()),
                 ("app.models.citation_source.uuid4", golden_support.live_ids()),
                 ("app.agents.agent_loop.parked_turn.datetime", _on_clock(clock)),
+                # A scripted model's tokens arrive at once: a stopped clock numbers each attempt's first frame only,
+                # where the host's clock numbered more frames on a slow runner and the journals drifted.
+                ("app.harness.live_citations.CitedLiveSink", functools.partial(CitedLiveSink, clock=lambda: 3600.0)),
                 *golden_support.prefetch_patches(),
                 ("app.api.routes.chatbot.get_llm_for_chat", golden_support.llm_for_chat(scenario)),
             ):
