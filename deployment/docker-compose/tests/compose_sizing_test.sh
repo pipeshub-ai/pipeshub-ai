@@ -124,6 +124,24 @@ YML
     "$(summarize "$TMP/ovr.json" | grep heap_max)"
 done
 
+# A source build on its own file takes the same tuning from .env as docker-compose.yml.
+render docker-compose.build.neo4j.yml "$TMP/build.json" APP_MEMORY_LIMIT=18G APP_MEMSWAP_LIMIT=20G PIPESHUB_EMBED_TOKEN_LIMIT=240
+check "docker-compose.build.neo4j.yml passes the tuning on" "$((18*GiB)) $((20*GiB)) 240 missing:" \
+  "$(python3 - "$TMP/build.json" docker-compose.yml docker-compose.build.neo4j.yml <<'PY'
+import json, re, sys
+
+app = json.load(open(sys.argv[1]))["services"]["pipeshub-ai"]
+main, build = (set(re.findall(r"(?m)^      - ([A-Z][A-Z0-9_]*)=", open(f).read().split("\n  pipeshub-ai:\n")[1].split("\n    volumes:\n")[0]))
+               for f in sys.argv[2:])
+tuning = re.compile(
+    r"EMBED|PIPESHUB_EMBED|INDEXING_|MAX_CONCURRENT_|GOVERNOR_|PARSE_|PDF_|RECORD_PROCESSING|EXTRACTION_|VECTOR_|QDRANT_|SEARCH_"
+    r"|PRIORITY_LANE|RERANKER_|KH_READ|CODE_|PIPESHUB_(CPU|MEMORY|CAPACITY)_|CONNECTOR_UVICORN|NEO4J_|DB_SLOW")
+assert len(main) > 300, "the settings of docker-compose.yml were not found"
+print(app["deploy"]["resources"]["limits"]["memory"], app["memswap_limit"], app["environment"]["PIPESHUB_EMBED_TOKEN_LIMIT"],
+      " ".join(["missing:", *sorted(n for n in main - build if tuning.match(n))]))
+PY
+)"
+
 render docker-compose.yml "$TMP/search-diversity.json" \
   SEARCH_SOURCE_DIVERSITY=true SEARCH_DIVERSITY_WINDOW=20 SEARCH_DIVERSITY_PER_SOURCE=2 SEARCH_DIVERSITY_POOL=100
 check "docker-compose.yml forwards search diversity tuning" "true 20 2 100" \
