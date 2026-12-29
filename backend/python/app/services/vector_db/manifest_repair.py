@@ -28,7 +28,6 @@ import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TextIO
 
-from app.config.constants.service import config_node_constants
 from app.services.vector_db.collection_manifest import MANIFEST_CONFIG_KEY
 from app.services.vector_db.collection_registry import lost_label
 from app.services.vector_db.embed_probe import Verdict
@@ -58,11 +57,12 @@ class Configured:
 
 
 async def configured_embedder(config_service) -> Configured:  # noqa: ANN001
-    """The default embedding entry, else the first, else the built-in model: the one indexing and search build."""
+    """The default embedding entry, else the first, else the built-in model: the one indexing and search build. Read as
+    start-up reads the embedding models, with no org bound. Settings that cannot be read raise."""
+    from app.edition_services import startup_embedding_configs
     from app.utils.llm import build_embeddings
 
-    ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False, raise_on_error=True)
-    entries = [c for c in ((ai_models or {}).get("embedding") or []) if isinstance(c, dict)]
+    entries = [c for c in await startup_embedding_configs(config_service) if isinstance(c, dict)]
     chosen = next((c for c in entries if c.get("isDefault")), entries[0]) if entries else None
     embedder = await build_embeddings(config_service, chosen)
     model = (

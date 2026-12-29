@@ -169,3 +169,10 @@ class NodeMemoryAuthority:
     async def orgs(self) -> list[str]:
         body = await self._call("GET", "/orgs")
         return [str(o) for o in body.get("orgIds") or ()]
+
+    async def deleted_orgs(self) -> list[str]:
+        """The orgs whose own record says deleted. Their entries are deleted by this list, so an answer that is not whole raises."""
+        ids = (await self._call("GET", "/deleted-orgs")).get("orgIds")
+        if not isinstance(ids, list) or not all(isinstance(o, str) and o for o in ids):
+            raise MemoryAuthorityUnavailable("Node answered a malformed list of deleted orgs")
+        return ids

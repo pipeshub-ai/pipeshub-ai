@@ -35,6 +35,11 @@ export type TombstoneField =
   'contactEmail' | 'phoneNumber' | 'permanentAddress';
 
 export interface OrgEraseRepository {
+  /**
+   * Every organisation whose own record says deleted and is not erased yet, with or without a `deletedAt`; one that is only
+   * being created, or has no record, is never listed. All of them or an error, never a part.
+   */
+  listDeleted(): Promise<string[]>;
   /** Stamps `deletedAt` (now) on up to `limit` deleted organisations without one; how many it stamped. */
   stampMissingDeletedAt(now: Date, limit: number): Promise<number>;
   /** Deleted organisations whose delete-time deactivation has not completed yet. */

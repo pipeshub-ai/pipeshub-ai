@@ -249,6 +249,41 @@ echo "== Root wrapper: PIPESHUB_REF override wins =="
   if [[ "$log" == *"/v9.9.9/"* ]]; then fail "explicit ref must not fall back to release"; else pass "explicit ref overrides release tag"; fi
 )
 
+echo "== Root wrapper: --version on a new install brings that release's files =="
+for named in 1.2.3 1.2.3-slim 2.0.0-rc.4-slim v2.0.0-rc.4-slim; do
+  (
+    work="$TMP_ROOT/new-$named"; mkdir -p "$work"; cp "$ROOT_INSTALLER" "$work/install.sh"
+    bindir="$TMP_ROOT/bin-new-$named"; make_fake_curl "$bindir"; unset PIPESHUB_REF PIPESHUB_DIR
+    export FAKE_INNER="$TMP_ROOT/fake_inner.sh" CURL_LOG="$TMP_ROOT/curl_new-$named.log" RELEASE_JSON='{"tag_name":"v9.9.9"}'
+    out="$(cd "$work" && PATH="$bindir:$PATH" bash ./install.sh --version "$named" 2>&1)"
+    release="${named%-slim}"
+    check "a new install of $named uses its own files" "$out" "PIPESHUB_INSTALL_REF=v${release#v}"
+    check_exact "and none of the latest release's ($named)" "$(grep -c '/v9.9.9/' "$CURL_LOG" || true)" "0"
+  )
+done
+
+echo "== Root wrapper: run inside the install folder =="
+(
+  bindir="$TMP_ROOT/bin-inside"; make_fake_curl "$bindir"; unset PIPESHUB_REF PIPESHUB_DIR
+  export FAKE_INNER="$TMP_ROOT/fake_inner.sh" CURL_LOG="$TMP_ROOT/curl_inside.log" RELEASE_JSON='{"tag_name":"v9.9.9"}'
+  # What the 1.x one-line installer leaves: these three files.
+  work="$TMP_ROOT/inside/pipeshub"; mkdir -p "$work"; echo "IMAGE_TAG=1.3.0" >"$work/.env"; echo old >"$work/docker-compose.yml"
+  make_fake_inner "$work/install.sh"
+  # The release's own installer saves the version it started; without that the old files are put back.
+  FAKE_INNER="$TMP_ROOT/fake_inner_saves.sh"; make_fake_inner "$FAKE_INNER"; echo 'echo "IMAGE_TAG=2.0.0" >"$(dirname "$0")/.env"' >>"$FAKE_INNER"
+  out="$(cd "$work" && PATH="$bindir:$PATH" bash -s -- --upgrade --version 2.0.0 <"$ROOT_INSTALLER" 2>&1)"
+  check "an upgrade run there takes the release it names" "$out" "PIPESHUB_INSTALL_REF=v2.0.0"
+  check_exact "and replaces that install's files" "$(cat "$work/docker-compose.yml")" "fake-compose"
+  [[ ! -e "$work/pipeshub" ]] && pass "and makes no second install below it" || fail "and makes no second install below it"
+  # The same files in a copy of the repository are the operator's to update.
+  work="$TMP_ROOT/inside-clone/deployment/docker-compose"; mkdir -p "$work"; echo "IMAGE_TAG=1.3.0" >"$work/.env"; echo old >"$work/docker-compose.yml"
+  make_fake_inner "$work/install.sh"; cp "$ROOT_INSTALLER" "$TMP_ROOT/inside-clone/install.sh"
+  ec=0; out="$(cd "$work" && PATH="$bindir:$PATH" bash -s -- --upgrade --version 2.0.0 <"$ROOT_INSTALLER" 2>&1)" || ec=$?
+  check "a copy of the repository is refused" "$ec $out" "1 "
+  check "saying what to run instead" "$out" "./install.sh --upgrade here"
+  check_exact "with nothing changed" "$(cat "$work/docker-compose.yml") $(ls "$work" | wc -l | tr -d ' ')" "old 2"
+)
+
 check "an unreadable release names the rate limit" "$(cat "$ROOT_INSTALLER")" "limit of 60 requests"
 
 echo "== Root wrapper: standalone mode rejects local builds =="

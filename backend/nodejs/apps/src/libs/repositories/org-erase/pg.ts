@@ -265,6 +265,10 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
     return inRole(orgId, true, write, fn);
   }
 
+  async listDeleted(): Promise<string[]> {
+    return (await this.deletedOrgs()).map((o) => o.org_id);
+  }
+
   async stampMissingDeletedAt(now: Date, limit: number): Promise<number> {
     let stamped = 0;
     for (const org of (await this.deletedOrgs())

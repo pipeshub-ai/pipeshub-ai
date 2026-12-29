@@ -88,6 +88,7 @@ def _postgres(precision_filter: object = None) -> PgMessagingConsumer:
     consumer = object.__new__(PgMessagingConsumer)
     consumer.logger = logging.getLogger(LOGGER)
     consumer.indexing = True
+    consumer.disposition_sink = None
     consumer.config = SimpleNamespace(group_id="g")
     consumer.queue = SimpleNamespace(admit=AsyncMock(return_value=True), ack=AsyncMock(return_value=True), nack=AsyncMock(return_value=True))
     consumer.precision_filter = precision_filter

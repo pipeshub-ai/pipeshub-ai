@@ -1,6 +1,6 @@
 """One org's vector data: delete it, and count what is left.
 
-Used by the org purge and the vector rebuild. It never touches the global
+Used by the org purge, the vector rebuild and the memory index's hourly round. It never touches the global
 rebuild-phase key; that belongs to the rebuild.
 """
 from __future__ import annotations
@@ -85,15 +85,35 @@ async def delete_per_org_collection(
     return None
 
 
+async def _collections_of_types(
+    org_id: str, registry: CollectionRegistry, types: frozenset[CollectionType] | None,
+) -> list[str]:
+    managed = await registry.list_managed_collections(fresh=True, strict=True)
+    if types is not None:
+        managed = [m for m in managed if m.collection_type in {t.value for t in types}]
+    return org_collections(org_id, registry, managed)
+
+
+async def count_fixed_name_points(org_id: str, registry: CollectionRegistry, vector_db: IVectorDBService) -> int:
+    """How many points ``delete_filtered`` with ``FIXED_NAME_TYPES`` would delete, writes not yet searchable included. Raises
+    when the store cannot count them all."""
+    if not org_id:
+        raise ValueError("count_fixed_name_points needs an org_id")
+    filt = await vector_db.filter_collection(must={"orgId": org_id})
+    left = 0
+    for name in await _collections_of_types(org_id, registry, FIXED_NAME_TYPES):
+        if await vector_db.collection_exists(name):
+            await vector_db.make_searchable(name)
+            left += await vector_db.count_points(name, filt)
+    return left
+
+
 async def delete_filtered(
     logger: Logger, org_id: str, registry: CollectionRegistry, vector_db: IVectorDBService,
     *, types: frozenset[CollectionType] | None = None,
 ) -> None:
     """Delete the org's vector points via an orgId filter in every managed collection that can hold them (of ``types`` only, when given)."""
-    managed = await registry.list_managed_collections(fresh=True, strict=True)
-    if types is not None:
-        managed = [m for m in managed if m.collection_type in {t.value for t in types}]
-    names = org_collections(org_id, registry, managed)
+    names = await _collections_of_types(org_id, registry, types)
     if not names:
         logger.info("No managed collections found for filtered delete")
         return
