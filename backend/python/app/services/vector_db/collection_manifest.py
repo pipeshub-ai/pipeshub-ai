@@ -42,7 +42,7 @@ from app.config.configuration_service import (
     delete_config_or_raise,
 )
 from app.core.org_context import spawn_in_request
-from app.services.vector_db.collections import FIXED_NAME_TYPES, CollectionType
+from app.services.vector_db.collections import CollectionType, is_fixed_name_of_another_type
 from app.utils.logging_fields import log_event
 
 # The whole-map value of earlier releases: read, never written.
@@ -93,16 +93,12 @@ class ManagedCollection:
 
 
 _ENTRY_FIELDS = frozenset(f.name for f in fields(ManagedCollection))
-_FIXED_NAMES = tuple(t.value for t in FIXED_NAME_TYPES)
 
 
 def _is_of_another(name: str, payload: dict) -> bool:
-    """Whether the value under ``name`` says it is another collection's: another name, or, for a type named by the type
-    alone, a type and a name that differ. Every release writes an entry under its own name."""
-    collection_type = payload.get("collection_type", name)
-    return payload.get("name", name) != name or (
-        collection_type != name and (name in _FIXED_NAMES or collection_type in _FIXED_NAMES)
-    )
+    """Whether the value under ``name`` says it is another collection's: another name, or another type under a name that
+    is a type's own. Every release writes an entry under its own name."""
+    return payload.get("name", name) != name or is_fixed_name_of_another_type(name, payload.get("collection_type", name))
 
 
 def _entry_from(name: str, payload: object) -> ManagedCollection:

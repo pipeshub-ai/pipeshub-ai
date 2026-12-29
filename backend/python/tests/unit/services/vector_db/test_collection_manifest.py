@@ -826,7 +826,6 @@ class TestAnEntrysNameMatchesItsKey:
     MISPLACED = {
         "another-name": ("memory", "entities", "memory"),
         "another-type-under-a-fixed-name": ("memory", "memory", "records"),
-        "a-fixed-type-under-another-name": ("records", "records", "memory"),
         "a-type-that-is-no-word": ("memory", "memory", ["memory"]),
     }
 

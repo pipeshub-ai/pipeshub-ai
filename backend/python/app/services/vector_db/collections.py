@@ -69,3 +69,8 @@ def sanitize_collection_name(name: str) -> str:
 
 def _digest(name: str) -> str:
     return hashlib.sha256(name.encode("utf-8")).hexdigest()[:10]
+
+
+def is_fixed_name_of_another_type(name: str, collection_type: object) -> bool:
+    """Whether ``name`` is the default name of a type in ``FIXED_NAME_TYPES`` and ``collection_type`` is not that type."""
+    return collection_type != name and any(t.value == name for t in FIXED_NAME_TYPES)
