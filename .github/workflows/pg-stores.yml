@@ -68,6 +68,7 @@ jobs:
       fail-fast: false
       matrix:
         pg: ['17', '18']
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['stores'] || fromJSON('[]') }}
     services:
       mongo:
         image: mongo:7.0.48@sha256:9896df581dfd0718b7abe112f4c37598d0986c54060e4ec1384997e6503c8c71

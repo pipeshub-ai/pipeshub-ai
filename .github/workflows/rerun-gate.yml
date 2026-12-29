@@ -2,7 +2,8 @@ name: Rerun gate
 
 # The first job of every workflow that a pull request runs. On a new commit it names the jobs of that workflow that already
 # passed on the pull request (scripts/rerun_gate.py), and each of them is skipped. For any other event, a re-run from the
-# Actions tab, and any trouble reading the earlier runs it names none, so every job runs.
+# Actions tab, and any trouble reading the earlier runs it names none, so every job runs. The security scans do not ask it:
+# they pass with findings too, and a finding goes away only when they scan the commit that fixes it.
 # scripts/test_rerun_gate.py checks that every job asks it.
 
 on:
@@ -11,6 +12,12 @@ on:
       passed:
         description: 'The ids of the jobs to skip, each in double quotes'
         value: ${{ jobs.last-result.outputs.passed }}
+      legs:
+        description: 'JSON: for a matrix that runs in part, the combinations that passed'
+        value: ${{ jobs.last-result.outputs.legs }}
+      files:
+        description: 'JSON: the artifacts of those combinations that a later job needs, each with the run that holds it'
+        value: ${{ jobs.last-result.outputs.files }}
 
 # The callers grant these two alone, and GitHub refuses to start a called workflow that asks for more.
 permissions: {}
@@ -28,6 +35,8 @@ jobs:
       contents: read
     outputs:
       passed: ${{ steps.decide.outputs.passed }}
+      legs: ${{ steps.decide.outputs.legs }}
+      files: ${{ steps.decide.outputs.files }}
     steps:
       - if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.run_attempt == 1
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

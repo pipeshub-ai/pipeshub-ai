@@ -186,6 +186,7 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         node-version: [22, 24]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['nodejs-unit-tests'] || fromJSON('[]') }}
 
     steps:
       - name: Checkout code
@@ -300,6 +301,7 @@ jobs:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
         shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, box, messaging, connectors-core, sharepoint, sharepoint-access, agents, pipeline, services, gateway, governor, modules, modules-b, harness, harness-core, harness-contracts, core]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['python-unit'] || fromJSON('[]') }}
 
     steps:
       - name: Checkout code
@@ -519,7 +521,8 @@ jobs:
           name: py-cov-data-${{ matrix.shard }}
           path: backend/python/.coverage.${{ matrix.shard }}*
           include-hidden-files: true
-          retention-days: 1
+          # A later commit that reruns only some shards takes the others' data from here (python-coverage).
+          retention-days: 5
           if-no-files-found: error
 
       # Per-test times: scripts/unit_shards.py durations turns these into the
@@ -540,6 +543,9 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.python_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"python-coverage"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
 
     steps:
       - name: Checkout code
@@ -562,13 +568,33 @@ jobs:
           path: backend/python
           merge-multiple: true
 
+      # The shards that passed on an earlier commit did not run on this one (rerun-gate): their data and timings come from
+      # the runs that have them.
+      - name: Download the reports of the shards that passed earlier
+        if: ${{ !cancelled() && (needs.rerun-gate.outputs.files || '[]') != '[]' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FILES: ${{ needs.rerun-gate.outputs.files }}
+        run: |
+          echo "$FILES" | jq -r '.[] | "\(.run) \(.name)"' | while read -r run name; do
+            case "$name" in
+              py-cov-data-*) dir=backend/python ;;
+              *) dir="junit/$name" ;;
+            esac
+            echo "$name from run $run"
+            gh run download "$run" --name "$name" --dir "$dir"
+          done
+
       - name: Check coverage
         working-directory: backend/python
         env:
           COVERAGE_THRESHOLD: ${{ inputs.python-coverage-threshold || 89.8 }}
+          # An earlier commit's data can name a file that this one removed.
+          IGNORE_REMOVED: ${{ (needs.rerun-gate.outputs.files || '[]') != '[]' && '--ignore-errors' || '' }}
         run: |
           coverage combine
-          coverage report --fail-under="$COVERAGE_THRESHOLD"
+          coverage report --fail-under="$COVERAGE_THRESHOLD" $IGNORE_REMOVED
 
       - name: Download test timings
         if: ${{ !cancelled() }}
@@ -584,7 +610,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           shopt -s nullglob
-          reports=(junit/*/*.xml)
+          reports=(junit/*.xml junit/*/*.xml)
           python3 scripts/unit_shards.py durations --source "unit-test run ${{ github.run_id }}" "${reports[@]}" > "$RUNNER_TEMP/durations.json"
           python3 scripts/unit_shards.py balance --durations "$RUNNER_TEMP/durations.json"
 
@@ -796,6 +822,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['python-spend-redis'] || fromJSON('[]') }}
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90

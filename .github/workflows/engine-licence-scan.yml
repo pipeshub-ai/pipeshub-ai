@@ -44,6 +44,7 @@ jobs:
       fail-fast: false
       matrix:
         engine: [codex, opencode]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['scan'] || fromJSON('[]') }}
     steps:
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

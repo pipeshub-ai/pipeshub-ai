@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import rerun_gate
 import yaml
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+# They pass with findings too, and a finding goes away only when they scan the commit that fixes it.
+SECURITY_SCANS = {"codeql", "dependency-review", "security-gate", "semgrep"}
 JOBS = {
     "rerun-gate": {"uses": "./.github/workflows/rerun-gate.yml"},
     "changes": {"needs": "rerun-gate", "outputs": {"x": "1"}},
@@ -32,7 +36,7 @@ def skipped(*commits: dict[str, str | None], said: str = "", gate: str | None = 
         first = {"name": "rerun-gate / last-result", "conclusion": "success" if i else gate,
                  "steps": [{"name": f"Already passed: {'' if i else said}"}]}
         return [first, *({"name": name, "conclusion": conclusion} for name, conclusion in commits[i].items())]
-    return rerun_gate.to_skip(JOBS, rerun_gate.last_results(JOBS, runs, jobs_of))
+    return rerun_gate.to_skip(JOBS, rerun_gate.last_results(JOBS, runs, jobs_of)[0])
 
 
 class Decision(unittest.TestCase):
@@ -75,7 +79,7 @@ class Decision(unittest.TestCase):
         self.assertEqual(rerun_gate.to_skip(jobs, {"lint": True, "build": True, "test": True, "deploy": None}), ["build", "lint", "test"])
 
     def test_a_job_the_new_commit_adds_runs_with_the_one_it_needs(self) -> None:
-        results = rerun_gate.last_results(JOBS, [{"id": 1, "head_sha": "a"}], lambda _: [
+        results, _ = rerun_gate.last_results(JOBS, [{"id": 1, "head_sha": "a"}], lambda _: [
             {"name": "Lint the code", "conclusion": "success"}, {"name": "coverage", "conclusion": "skipped"}])
         self.assertEqual(results, {"lint": True, "coverage": None})
         self.assertEqual(rerun_gate.to_skip(JOBS | {"new": {"needs": ["rerun-gate", "lint"]}}, results), [])
@@ -85,6 +89,62 @@ class Decision(unittest.TestCase):
                 "storage": {"name": "storage · ${{ matrix.backend }}", "strategy": {}}, "build": {"uses": "./x.yml"}}
         names = {"kv · redis": "matrix", "storage · s3": "storage", "build / mac": "build", "other": None}
         self.assertEqual({name: rerun_gate._job_id(name, jobs) for name in names}, names)
+
+
+def _matrix(axes: dict, **job: object) -> dict:
+    return {"needs": "rerun-gate", "strategy": {"matrix": axes | {"exclude": "${{ fromJSON(needs.rerun-gate.outputs.legs) }}"}}, **job}
+
+
+class MatrixInPart(unittest.TestCase):
+    JOBS = {
+        "rerun-gate": {"uses": "./.github/workflows/rerun-gate.yml"},
+        "unit": _matrix({"shard": ["a", "b", "c"]}, name="unit (${{ matrix.shard }})", steps=[
+            {"uses": "actions/upload-artifact@v7", "with": {"name": "cov-${{ matrix.shard }}"}}]),
+        "coverage": {"needs": ["rerun-gate", "unit"], "if": "!cancelled()", "steps": [{"uses": "actions/download-artifact@v8"}]},
+    }
+
+    def decide(self, ran: dict[str, str], said: str = "", jobs: dict | None = None, held: dict | None = None) -> tuple:
+        jobs = jobs or self.JOBS
+        listing = [{"name": "rerun-gate / last-result", "conclusion": "success", "steps": [{"name": f"Already passed: {said}"}]},
+                   *({"name": name, "conclusion": conclusion} for name, conclusion in ran.items())]
+        results, passed = rerun_gate.last_results(jobs, [{"id": 1, "head_sha": "a"}], lambda _: listing)
+        skip = rerun_gate.to_skip(jobs, results)
+        held = {"cov-a": 7, "cov-b": 7, "cov-c": 7} if held is None else held
+        left_out, files = rerun_gate.to_leave_out(jobs, results, passed, skip, lambda names: {n: r for n, r in held.items() if n in names})
+        return skip, {job_id: list(legs.values()) for job_id, legs in left_out.items()}, files
+
+    def test_only_the_jobs_that_did_not_pass_run(self) -> None:
+        ran = {"unit (a)": "success", "unit (b)": "failure", "unit (c)": "cancelled", "coverage": "failure"}
+        self.assertEqual(self.decide(ran), ([], {"unit": [{"shard": "a"}]}, [{"run": 7, "name": "cov-a"}]))
+
+    def test_a_job_left_out_earlier_is_remembered(self) -> None:
+        ran = {"unit (b)": "failure", "unit (c)": "success", "coverage": "failure"}
+        self.assertEqual(self.decide(ran, said='"unit (a)"')[1], {"unit": [{"shard": "a"}, {"shard": "c"}]})
+        ran = {"unit (b)": "success", "coverage": "success"}
+        self.assertEqual(self.decide(ran, said='"unit (a)" "unit (c)"'), (["coverage", "unit"], {}, []))
+        self.assertEqual(self.decide({"unit (${{ matrix.shard }})": "skipped"}, said='"unit" "unit (a)" "unit (b)" "unit (c)" "coverage"')[0],
+                         ["coverage", "unit"])
+
+    def test_a_job_added_to_the_matrix_runs(self) -> None:
+        jobs = self.JOBS | {"unit": self.JOBS["unit"] | _matrix({"shard": ["a", "b", "c", "d"]})}
+        ran = {"unit (a)": "success", "unit (b)": "success", "unit (c)": "success", "coverage": "success"}
+        self.assertEqual(self.decide(ran, jobs=jobs), (["coverage"], {"unit": [{"shard": "a"}, {"shard": "b"}, {"shard": "c"}]}, []))
+
+    def test_all_run_when_the_job_after_them_needs_new_files_or_lost_ones(self) -> None:
+        ran = {"unit (a)": "success", "unit (b)": "success", "unit (c)": "success", "coverage": "failure"}
+        self.assertEqual(self.decide(ran), ([], {}, []), "coverage is too low: only new data can change that")
+        self.assertEqual(self.decide(ran | {"unit (c)": "failure"}, held={"cov-a": 7}), ([], {}, []), "one file is gone")
+
+    def test_names_are_the_ones_github_gives(self) -> None:
+        self.assertEqual(rerun_gate.matrix_legs("node", _matrix({"os": ["ubuntu-latest"], "node-version": [22, 24]})),
+                         {"node (ubuntu-latest, 22)": {"os": "ubuntu-latest", "node-version": 22},
+                          "node (ubuntu-latest, 24)": {"os": "ubuntu-latest", "node-version": 24}})
+        self.assertEqual(rerun_gate.matrix_legs("unit", {"strategy": {"matrix": {"shard": ["a"]}}}), {}, "it did not ask")
+
+    def test_the_newest_run_with_an_artifact_is_used(self) -> None:
+        held = {3: ["cov-b"], 2: ["cov-a", "cov-b", "other"], 1: ["cov-a"]}
+        with unittest.mock.patch.object(rerun_gate, "_api", lambda path, *_: held[int(path.split("/")[1])]):
+            self.assertEqual(rerun_gate._find_artifacts([{"id": 3}, {"id": 2}, {"id": 1}], {"cov-a", "cov-b"}), {"cov-b": 3, "cov-a": 2})
 
 
 class EveryWorkflow(unittest.TestCase):
@@ -98,8 +158,11 @@ class EveryWorkflow(unittest.TestCase):
             types = ((on["pull_request"] if isinstance(on, dict) else None) or {}).get("types")
             if types and "synchronize" not in types:
                 continue
-            checked += 1
             jobs = dict(workflow["jobs"])
+            if path.stem in SECURITY_SCANS:
+                self.assertNotIn("rerun-gate", jobs, f"{path.name} scans every commit")
+                continue
+            checked += 1
             self.assertEqual(jobs.pop("rerun-gate", {}).get("uses"), "./.github/workflows/rerun-gate.yml", path.name)
             for job_id, job in jobs.items():
                 with self.subTest(workflow=path.name, job=job_id):
@@ -107,6 +170,28 @@ class EveryWorkflow(unittest.TestCase):
                     asks = re.escape(f"!contains(needs.rerun-gate.outputs.passed, '\"{job_id}\"')")
                     self.assertRegex(" ".join(str(job.get("if")).split()), rf"(^|&& |\$\{{\{{ ){asks}( \}}\}}|\))?$")
         self.assertGreater(checked, 50)
+
+    def test_a_matrix_that_runs_in_part_can(self) -> None:
+        checked = 0
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+            for job_id, job in jobs.items():
+                if "rerun-gate.outputs.legs" not in str((job.get("strategy") or {}).get("matrix")):
+                    continue
+                checked += 1
+                with self.subTest(workflow=path.name, job=job_id):
+                    matrix = job["strategy"]["matrix"]
+                    self.assertEqual(matrix["exclude"], f"${{{{ fromJSON(needs.rerun-gate.outputs.legs || '{{}}')['{job_id}'] || fromJSON('[]') }}}}")
+                    # GitHub adds an `include` entry back after `exclude`, and the gate cannot read an expression.
+                    self.assertNotIn("include", matrix)
+                    self.assertTrue(all(isinstance(values, list) for axis, values in matrix.items() if axis != "exclude"))
+                    legs = rerun_gate.matrix_legs(job_id, job)
+                    self.assertFalse([name for name in legs if "${{" in name])
+                    self.assertEqual(len(legs), math.prod(len(values) for axis, values in matrix.items() if axis != "exclude"))
+                    for other in jobs.values():
+                        if job_id in rerun_gate._needs(other) and rerun_gate._uses(other, "download-artifact"):
+                            self.assertIn("needs.rerun-gate.outputs.files", str(other["steps"]), "it would miss the files of the others")
+        self.assertGreater(checked, 10)
 
     def test_trouble_in_the_gate_skips_nothing(self) -> None:
         gate = yaml.safe_load((WORKFLOWS / "rerun-gate.yml").read_text(encoding="utf-8"))["jobs"]["last-result"]

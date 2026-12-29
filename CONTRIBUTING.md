@@ -418,13 +418,17 @@ On a pull request from a fork a label does not start the full integration suite,
 secrets: it still runs only the helper tests, and a maintainer runs the suite on the reviewed commit with
 *Run workflow* on `integration-tests.yml`, as described above.
 
-**A new commit runs only the jobs that failed.** On a push to an open pull request, a job that already passed on it is
-skipped; one that failed, was cancelled, has not finished or has not run yet runs. A matrix job runs again with all its
-shards, and a job that passed runs again when one that failed needs its outputs or files. The first job of every workflow
-(`rerun-gate`, `.github/workflows/rerun-gate.yml`) decides, and `scripts/test_rerun_gate.py` fails for a new job that does
-not ask it. The gate's last step lists the jobs it skips. They passed on an earlier commit and did not test this one, and
-a push can break something that passed before. Other skipped jobs are held back by their own conditions. To run a workflow in full on the latest commit, open its run for that commit (a skipped
-check on the pull request links to it) and use *Re-run all jobs*. Re-running an older run tests the older commit again.
+**A new commit runs only the jobs that have not passed.** On a push to an open pull request, a job that already passed on it
+is skipped; one that failed, was cancelled, has not finished or has not run yet runs. This holds for each job of a matrix whose
+`exclude` asks for it (`python-unit`, for one); any other matrix runs again whole. A job that passed runs again when one that
+runs needs its outputs or files. The security scans (CodeQL, Semgrep, `security-gate`, dependency review) run on every commit
+as before.
+
+The first job of every other workflow (`rerun-gate`, `.github/workflows/rerun-gate.yml`) decides, and
+`scripts/test_rerun_gate.py` fails for a new job that does not ask it. The gate's last step lists the jobs it skips. They passed
+on an earlier commit and did not test this one, and a push can break something that passed before. Other skipped jobs are held
+back by their own conditions. To run a workflow in full on the latest commit, open its run for that commit (a skipped check on
+the pull request links to it) and use *Re-run all jobs*. Re-running an older run tests the older commit again.
 
 **Which checks gate a merge.** The checks listed in `.github/required-checks.txt` (job check names, as branch
 protection matches them) gate a merge: they run on every pull request with no label and no path filter. The heavy `ci:` suites are advisory on a pull request, so

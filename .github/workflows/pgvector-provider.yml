@@ -115,6 +115,7 @@ jobs:
       fail-fast: false
       matrix:
         pg: ['17', '18']
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['provider'] || fromJSON('[]') }}
     env:
       PG_BIN: /usr/lib/postgresql/${{ matrix.pg }}/bin
       KERNEL_TEST_PORT_BASE: '62500'

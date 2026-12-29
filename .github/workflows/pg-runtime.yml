@@ -622,6 +622,7 @@ jobs:
       matrix:
         pg: ['17', '18']
         suite: [test_drive_returned_files_pg, test_drive_unconfirmed_folder_pg]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['source-accounts'] || fromJSON('[]') }}
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90

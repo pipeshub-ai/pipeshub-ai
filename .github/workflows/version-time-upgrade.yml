@@ -51,6 +51,7 @@ jobs:
       fail-fast: false
       matrix:
         store: [neo4j, arango, postgres]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['upgrade'] || fromJSON('[]') }}
     env:
       NEO4J_IT_URI: bolt://localhost:17687
       NEO4J_IT_PASSWORD: ensure-it-pass

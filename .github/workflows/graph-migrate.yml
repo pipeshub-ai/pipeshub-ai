@@ -75,6 +75,7 @@ jobs:
       fail-fast: false
       matrix:
         pg: ['17', '18']
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['arango-to-pg'] || fromJSON('[]') }}
     services:
       arango:
         image: arangodb:3.12.4@sha256:b7cc8dbf5f24c0fe235b6e50a26dbcfaebaf9abe0d322acefcf3dab63b5a0102

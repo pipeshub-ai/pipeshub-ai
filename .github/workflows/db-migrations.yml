@@ -242,6 +242,7 @@ jobs:
       matrix:
         pg: ['17', '18']
         shard: [rls, vetted, upgrade]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['managed'] || fromJSON('[]') }}
     env:
       MANAGED_ADMIN: ci_managed_admin
     steps:

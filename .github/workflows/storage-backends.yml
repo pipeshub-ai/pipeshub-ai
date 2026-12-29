@@ -75,6 +75,7 @@ jobs:
       fail-fast: false
       matrix:
         backend: [s3, azure]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['file-storage'] || fromJSON('[]') }}
     defaults:
       run:
         working-directory: backend/nodejs/apps

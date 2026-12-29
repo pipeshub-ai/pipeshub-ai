@@ -168,6 +168,7 @@ jobs:
         # paired so each appears once. arangodb-redis also runs the code
         # sandbox on a small DinD sidecar and checks it.
         variant: [neo4j-kafka, arangodb-redis]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['install'] || fromJSON('[]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

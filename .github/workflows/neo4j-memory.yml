@@ -216,6 +216,7 @@ jobs:
         # full single-store sequence, which `STEPS="gprov gperm viewer kh kh_legacy"` reproduces. The heap rule's "all" is the union of the
         # steps of the job it runs in.
         steps: ['gprov viewer', 'gperm kh kh_legacy']
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['lmin-suite'] || fromJSON('[]') }}
     steps:
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
