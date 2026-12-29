@@ -841,15 +841,26 @@ class TestAnEntrysNameMatchesItsKey:
         with pytest.raises(ValueError, match="name must match its key"):
             await _store(kv).list(fresh=True, strict=True)
 
+    # The value under the memory key and the type it is kept with: an unknown one ("") is never rebuilt.
+    KEPT = {
+        "another-name": ({"name": "entities", "collection_type": "memory"}, "memory"),
+        "another-type-under-a-fixed-name": ({"name": "memory", "collection_type": "records"}, "memory"),
+        "no-type": ({"name": "memory"}, "memory"),
+        "no-type-and-another-name": ({"name": "entities"}, "memory"),
+        "an-unknown-type": ({"name": "memory", "collection_type": "future_type"}, ""),
+        "an-unknown-type-and-another-name": ({"name": "entities", "collection_type": "future_type"}, ""),
+        "a-type-that-is-no-word": ({"name": "memory", "collection_type": ["memory"]}, ""),
+    }
+
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("key", "name", "ctype"), MISPLACED.values(), ids=MISPLACED)
-    async def test_one_that_names_a_model_is_kept_as_its_keys_own_type(self, key, name, ctype) -> None:
-        kv = FakeKV()
-        kv.data[MANIFEST_ENTRY_PREFIX + key] = asdict(ManagedCollection(name, ctype, 1024, "single", "BAAI/bge-m3"))
+    @pytest.mark.parametrize(("value", "kept_type"), KEPT.values(), ids=KEPT)
+    async def test_one_that_names_a_model_is_kept_as_its_keys_own_type_unless_its_type_is_unknown(self, value, kept_type) -> None:
+        key, kv = "memory", FakeKV()
+        kv.data[MANIFEST_ENTRY_PREFIX + key] = {**value, "embedding_model": "BAAI/bge-m3"}
         store = _store(kv)
         await store.list(fresh=True)
 
-        assert [(k, e.name, e.collection_type) for k, e in store.kept().items()] == [(key, key, key)]
+        assert [(k, e.name, e.collection_type) for k, e in store.kept().items()] == [(key, key, kept_type)]
         # So the collection's own writer can still replace it.
         right = ManagedCollection(key, key, 768, "single", "another-model")
         assert await store.record(right) is True

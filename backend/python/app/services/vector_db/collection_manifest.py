@@ -117,16 +117,18 @@ def _entry_from(name: str, payload: object) -> ManagedCollection:
 
 
 def _kept_entry(name: str, payload: object) -> ManagedCollection | None:
-    """What an unreadable entry still says, when it names its model: the model, the collection type (which the name
-    ends with when the entry does not say it, or says it is another collection's) and the strategy it names, if any. It
-    has no dimension, so it never equals a stored entry."""
+    """What an unreadable entry still says, when it names its model: the model, the collection type (the one ``name`` ends
+    with when the entry names none, or is another collection's with a type this release knows; none when it names a type
+    this release does not know) and the strategy it names, if any. It has no dimension, so it never equals a stored entry."""
     model = payload.get("embedding_model") if isinstance(payload, dict) else None
     if not isinstance(model, str) or not model:
         return None
     types = [t.value for t in CollectionType]
-    stored = None if _is_of_another(name, payload) else payload.get("collection_type")
-    # Inferred from the name only when the entry names no type: a type it names that this release does not know stays
-    # unknown, so nothing rebuilds or recreates it as a type it is not.
+    stored = payload.get("collection_type")
+    if stored in types and _is_of_another(name, payload):
+        stored = None
+    # A type the entry names that this release does not know stays unknown, whatever name the entry has, so nothing
+    # rebuilds or recreates it as a type it is not.
     if stored is None:
         collection_type = next((t for t in types if f"_{name}".endswith(f"_{t}")), "")
     else:

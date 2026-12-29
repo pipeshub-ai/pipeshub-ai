@@ -1302,6 +1302,12 @@ class TestAMemoryDropFollowsTheKeysNotTheNames:
         assert await self._dropped("memory", value) == (["memory"], False)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["memory", "entities"])
+    async def test_an_entry_of_a_type_this_release_does_not_know_stops_it(self, name) -> None:
+        value = asdict(ManagedCollection(name, "future_type", 1024, "single", "BAAI/bge-m3"))
+        assert await self._dropped("memory", value) == ([], True)
+
+    @pytest.mark.asyncio
     async def test_an_entry_that_gives_the_type_to_another_collection_stops_it(self) -> None:
         value = asdict(ManagedCollection("records", "memory", 1024, "single", "BAAI/bge-m3"))
         assert await self._dropped("records", value) == ([], True)
