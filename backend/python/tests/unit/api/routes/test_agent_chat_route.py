@@ -1022,8 +1022,11 @@ class TestChatStreamKnowledge:
             return object(), chosen, stored
         monkeypatch.setattr("app.api.routes.agent.get_llm_for_chat", llm)
         c, _ = make_client(graph)
-        assert _stream(c, "own", "alice", {"query": "hi", **named}).status_code == 200
-        assert _stream(c, "own", "alice").status_code == 200
+        for body in ({"query": "hi", **named}, {"query": "hi"}):
+            # A failed turn is a 200 too, with a RUN_ERROR frame.
+            frames = dict(_frames(_stream(c, "own", "alice", body)))
+            assert "RUN_ERROR" not in frames
+            assert frames["RUN_FINISHED"]["result"]["answer"] == "42"
         assert answered == ["org-default", "agents-own"]
 
     def test_loop_failure_becomes_a_plain_error_frame(self, graph, monkeypatch, caplog) -> None:
