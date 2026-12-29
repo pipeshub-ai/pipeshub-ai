@@ -11240,7 +11240,7 @@ async def delete_connector_instance(
         log_failure(logger, "connector_delete.left_marked", e, level=logging.WARNING, include_error_text=False,
                     org_id=org_id, connector_id=connector_id)
         if isinstance(e.__cause__, HTTPException):
-            raise e.__cause__  # refused: why it was matters more
+            raise e.__cause__ from None  # refused: why it was matters more
         raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=CONNECTOR_LEFT_MARKED) from e
     except Exception as e:
         logger.error(f"❌ Failed to initiate deletion for connector {connector_id}: {e}", exc_info=True)
