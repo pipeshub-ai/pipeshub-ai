@@ -95,6 +95,7 @@ def _world(connector: str, record_type: str, title: str, mime: str, ext: str) ->
     reader = world.processor
     reader.process_code_document = Processor.process_code_document.__get__(reader)
     reader.graph_provider = world.graph
+    reader.config_service.get_config = AsyncMock(return_value={})  # saved, without filters: "Index Generated Code" reads as off
     reader.process_delimited_document = MagicMock(side_effect=world._parse)
     reader.process_structured_document = MagicMock(side_effect=world._parse)
     reader._lookup_code_file_path = AsyncMock(return_value=None)

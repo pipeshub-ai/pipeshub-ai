@@ -794,7 +794,7 @@ class EventProcessor:
         elsewhere, ``text/html`` for a ``.py``, keeps its reader and its own limits), and through the parsing service every
         file read as a code file (the service path plans it whatever its mime). ``bounds_text`` says the event caps the text of a
         ``.log``/``.cfg`` before any reader sees it (``bound_text``): a file the lines route does not read is judged as capped.
-        ``plan_code`` is the code route's own planner (``Processor.plan_repository_code`` for these bytes); without it the plain
+        ``plan_code`` is the code route's own planner (``processor.plan_repository_code`` for these bytes); without it the plain
         ``plan_code_file``, which never plans symbols-only."""
         if not isinstance(content, (str, bytes, bytearray)):
             return PreDedupJudgement()

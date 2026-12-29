@@ -2496,16 +2496,6 @@ class Processor:
             self.logger.warning(f"Could not read filePath for {record_id}: {error_text(e)}")
             return None
 
-    async def plan_repository_code(
-        self, record_id: str, record_doc: Mapping[str, Any], record_name: str, file_path: str | None,
-        extension: str | None, content: bytes, *, repository_connector: bool,
-    ) -> CodeFilePlan:
-        """``plan_repository_code`` with this processor's graph and config."""
-        return await plan_repository_code(
-            self.graph_provider, self.config_service, record_id, record_doc, record_name, file_path, extension, content,
-            repository_connector=repository_connector,
-        )
-
     async def _skip_code_file(
         self, record_name: str, record_id: str, size_bytes: int, cause: str, reason: str | None,
         *, org_id: str, virtual_record_id: str | None,
@@ -2672,8 +2662,8 @@ class Processor:
                 file_path = await self._lookup_code_file_path(recordId)
             file_path = file_path or recordName
 
-            plan = await self.plan_repository_code(
-                recordId, record_doc, recordName, file_path, extension, code_binary,
+            plan = await plan_repository_code(
+                self.graph_provider, self.config_service, recordId, record_doc, recordName, file_path, extension, code_binary,
                 repository_connector=repository_connector,
             )
 
