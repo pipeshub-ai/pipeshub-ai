@@ -50,6 +50,14 @@ async def _before(org: str) -> None:
     record_status._whole.discard(org)
 
 
+async def _org_node(org: str) -> None:
+    await _admin("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES ($1, 'organizations', $1, jsonb_build_object('id', $1::text))", org)
+
+
+async def _marks(org: str) -> int:
+    return (await _read("SELECT count(*) FROM graph.record_status_sweeps WHERE org_id = $1", org))[0][0]
+
+
 async def _kept(db: Any, org: str) -> bool:  # noqa: ANN401
     with _bound(org):
         return await db.run(lambda tx: record_status.kept(tx, org))
@@ -81,6 +89,7 @@ async def test_the_records_of_before_the_table_are_read_in_once_a_page_a_unit(pg
         assert await record_status.run(pg_db, org) == 0
     assert not seen, seen      # an idle pass asks nothing about an organisation that is read in
     bare = new_org()
+    await _org_node(bare)
     assert not await _kept(pg_db, bare) and await record_status.run(pg_db, bare) == 0 and await _kept(pg_db, bare) and not await asked(bare)
 
 
@@ -159,6 +168,67 @@ async def test_a_row_that_outlives_its_record_is_neither_listed_nor_counted(pg_d
             with ctx(org):
                 page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=sorted(docs), filters={"indexing_status": ["COMPLETED"]}, **order), limit=3, exact_total=asked)
             assert sorted(rows) == want and (page["total"], bool(page.get("totalCapped"))) == (len(want), False), (order, asked, page["total"])
+
+
+async def _erase(p: Any, org: str, budget: int) -> list[int]:  # noqa: ANN401
+    pages = []
+    with ctx(org):
+        while (n := await p.delete_org_data_page(org, budget)):
+            pages.append(n)
+            assert n <= budget and len(pages) < 200
+    return pages
+
+
+async def test_the_org_erase_leaves_no_status_row_and_no_mark_of_that_org_and_every_one_of_another(pg_db) -> None:
+    """Rows that outlived their record go a budget at a time, and the erase answers 0 only with none left. One stopped half way ends clean when it starts again."""
+    p, org, other = prov(pg_db), new_org(), new_org()
+    for o in (org, other):
+        await _seed_states(p, pg_db, o)
+        await _admin("INSERT INTO graph.record_status SELECT $1, 'gone' || i, 'app1', 'COMPLETED', i FROM generate_series(1, 7) i", o)
+        await read_statuses(pg_db, o)
+    kept = await _rows(other)
+    assert len(await _rows(org)) == len(kept) == 47 and await _marks(org) == await _marks(other) == 1
+    with ctx(org):
+        while len(await _rows(org)) != 4:      # the last three rows of a page are of no record: stopped here
+            assert await p.delete_org_data_page(org, 3)
+    assert await _marks(org) == 1
+    assert await _erase(p, org, 3) == [3, 1]
+    assert not await _rows(org) and not await _marks(org)
+    assert await _erase(p, org, 3) == []
+    assert await _rows(other) == kept and await _marks(other) == 1
+
+
+async def test_the_org_erase_removes_the_mark_of_an_org_with_no_record(pg_db) -> None:
+    p, org = prov(pg_db), new_org()
+    await _org_node(org)
+    assert await record_status.run(pg_db, org) == 0 and await _marks(org) == 1
+    assert await _erase(p, org, 10) and not await _marks(org)
+
+
+async def test_a_pass_that_listed_the_org_before_its_erase_writes_nothing_after_it(pg_db) -> None:
+    p, org = prov(pg_db), new_org()
+    await seed(p, pg_db, org, 5, promote=False)
+    await _before(org)
+    await _erase(p, org, 10)
+    assert await record_status.run(pg_db, org) == 0
+    assert not await _rows(org) and not await _marks(org)
+
+
+async def test_the_org_erase_waits_for_a_page_being_read_in_and_removes_what_it_wrote(pg_db) -> None:
+    p, org = prov(pg_db), new_org()
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        async with con.transaction():
+            await con.execute("SELECT pg_advisory_xact_lock($1::int, hashtext($2))", LOCK_CLASS, f"{org}|record_status")
+            await con.execute("INSERT INTO graph.record_status (org_id, id) VALUES ($1, 'late')", org)
+            await con.execute("INSERT INTO graph.record_status_sweeps (org_id, after, done) VALUES ($1, 'late', true)", org)
+            erase = asyncio.create_task(_erase(p, org, 10))
+            done, _ = await asyncio.wait({erase}, timeout=1)
+            assert not done
+        assert await erase == [1]
+    finally:
+        await con.close()
+    assert not await _rows(org) and not await _marks(org)
 
 
 async def test_the_page_before_lists_a_record_whose_new_time_kg_does_not_hold_yet(pg_db, monkeypatch) -> None:

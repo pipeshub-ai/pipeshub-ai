@@ -109,3 +109,11 @@ describe('storage mimetypes', () => {
     expect(getMimeType('no-such-type')).to.equal('')
   })
 })
+
+describe('getMimeType and a name every object has', () => {
+  it('knows no type for it', () => {
+    for (const name of ['constructor', '__proto__', 'valueof', 'tostring']) {
+      expect(getMimeType(name), name).to.equal('')
+    }
+  })
+})

@@ -8,7 +8,10 @@ import pytest
 
 from app.config.constants.service import TokenScopes
 from app.models.blocks import BlocksContainer, SemanticMetadata
-from app.modules.transformers.document_extraction import ExtractionContentFilteredError
+from app.modules.transformers.document_extraction import (
+    ExtractionContentFilteredError,
+    ExtractionTooLargeError,
+)
 from app.services.base_client import ServiceUnavailableError
 from app.services.extraction.client import ExtractionClient, ExtractionClientError
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
@@ -555,12 +558,16 @@ async def test_the_services_own_500_with_usage_is_a_retry_charged_what_it_spent(
     assert trace.requests == 1
 
 
+@pytest.mark.parametrize(
+    ("code", "error"),
+    [("LLM_CONTENT_FILTERED", ExtractionContentFilteredError), ("LLM_REQUEST_TOO_LARGE", ExtractionTooLargeError)],
+)
 @pytest.mark.asyncio
-async def test_classify_maps_a_content_filter_refusal_to_its_typed_error() -> None:
+async def test_classify_maps_a_final_refusal_to_its_typed_error(code: str, error: type[Exception]) -> None:
     client = ExtractionClient(service_url="http://fake-extraction:8093", max_retries=1)
-    body = {"success": False, "error": "refused", "error_code": "LLM_CONTENT_FILTERED"}
+    body = {"success": False, "error": "refused", "error_code": code}
     with patch.object(client, "_post_json", new=AsyncMock(return_value=httpx.Response(424, json=body))):
-        with pytest.raises(ExtractionContentFilteredError):
+        with pytest.raises(error):
             await client.classify(_bc(), "org-1")
 
 

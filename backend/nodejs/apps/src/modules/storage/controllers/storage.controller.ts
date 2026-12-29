@@ -130,6 +130,7 @@ import {
   StorageError,
   StorageNotFoundError,
 } from '../../../libs/errors/storage.errors';
+import { uploadLinkKey } from '../services/ingest-uploads.service';
 
 const TREE_MOVE_WRITE_BATCH = 1000;
 
@@ -450,6 +451,30 @@ export class StorageController {
     req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
   ): Promise<string> {
     return (await this.readConfiguredStorageType(req)) || 'local';
+  }
+
+  /** The storage vendor this request's files go to. */
+  resolveStorageType(
+    req: AuthenticatedUserRequest | AuthenticatedServiceRequest,
+  ): Promise<string> {
+    return this.getConfiguredStorageType(req);
+  }
+
+  /** A storage request for one organisation, for a route whose proof of it is not a service token. */
+  serviceRequestFor(orgId: string): AuthenticatedServiceRequest {
+    const token = scopedStorageServiceJwtGenerator(orgId, this.scopedJwtSecret);
+    return {
+      headers: { authorization: `Bearer ${token}` },
+      tokenPayload: { orgId },
+    } as unknown as AuthenticatedServiceRequest;
+  }
+
+  /** The key local upload links are signed with. */
+  uploadLinkKey(): Buffer {
+    if (!this.scopedJwtSecret) {
+      throw new InternalServerError('Scoped JWT secret is not configured');
+    }
+    return uploadLinkKey(this.scopedJwtSecret);
   }
 
   /** The per-file cap the internal upload route enforces, before its own ceiling. */

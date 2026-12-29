@@ -4,8 +4,10 @@ import {
   IUserActivity,
 } from '../../../modules/auth/schema/userActivities.schema';
 import {
+  ACCOUNT_CHANGES,
   LAST_ACTIVE_ACTIVITIES,
   SESSION_INVALIDATING_ACTIVITIES,
+  isAccountChange,
   userActivitiesType,
 } from '../../utils/userActivities.utils';
 import { Org } from '../../../modules/user_management/schema/org.schema';
@@ -14,6 +16,7 @@ import { ambientOrgId, sessionOf } from '../mongo';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
 import type {
+  AccountChange,
   ActivityAgeRow,
   ActivityDto,
   ActivityKey,
@@ -24,6 +27,12 @@ import type {
 
 // newest-row lookups of one page run this many at a time
 const KEEP_LOOKUPS_AT_ONCE = 50;
+
+/** An `AccountChange`, by the index `account_change_without_holds`. */
+const UNSETTLED = {
+  holdsDone: null,
+  activityType: { $gte: ACCOUNT_CHANGES.first, $lte: ACCOUNT_CHANGES.last },
+};
 
 /** The organisation as stored (null matches the rows that name none). */
 const orgOf = (orgId: string | null): Types.ObjectId | null =>
@@ -104,6 +113,7 @@ export class MongoActivityRepository implements ActivityRepository {
     const result = await UserActivities.deleteMany({
       orgId: { $eq: orgId },
       userId: { $eq: userId },
+      $nor: [UNSETTLED],
     }).exec();
     return result.deletedCount;
   }
@@ -234,7 +244,7 @@ export class MongoActivityRepository implements ActivityRepository {
         ? { _id: { $gt: new Types.ObjectId(q.after) } }
         : {}),
     })
-      .select('_id userId activityType isDeleted')
+      .select('_id userId activityType isDeleted holdsDone')
       .sort({ _id: 1 })
       .limit(q.limit)
       .lean<
@@ -243,6 +253,7 @@ export class MongoActivityRepository implements ActivityRepository {
           userId?: Types.ObjectId;
           activityType: string;
           isDeleted?: boolean;
+          holdsDone?: boolean;
         }>
       >()
       .exec();
@@ -251,6 +262,9 @@ export class MongoActivityRepository implements ActivityRepository {
       ...(r.userId ? { userId: String(r.userId) } : {}),
       activityType: r.activityType,
       isDeleted: r.isDeleted === true,
+      ...(isAccountChange(r.activityType) && !r.holdsDone
+        ? { unsettled: true }
+        : {}),
     }));
   }
 
@@ -309,5 +323,62 @@ export class MongoActivityRepository implements ActivityRepository {
       if (!(await Org.exists({ _id: row.orgId }))) return String(row.orgId);
       from = row.orgId;
     }
+  }
+
+  async nextOrgWithChanges(after: string | null): Promise<string | null> {
+    const row = await UserActivities.findOne({
+      ...UNSETTLED,
+      orgId:
+        after === null ? { $ne: null } : { $gt: new Types.ObjectId(after) },
+    })
+      .sort({ orgId: 1 })
+      .select('orgId')
+      .lean<{ orgId: Types.ObjectId } | null>()
+      .exec();
+    return row ? String(row.orgId) : null;
+  }
+
+  async openChanges(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<AccountChange[]> {
+    const rows = await UserActivities.find({
+      ...UNSETTLED,
+      orgId: new Types.ObjectId(orgId),
+      ...(after ? { _id: { $gt: new Types.ObjectId(after) } } : {}),
+    })
+      .sort({ _id: 1 })
+      .limit(limit)
+      .select('userId activityType')
+      // An older row may lack the account.
+      .lean<
+        {
+          _id: Types.ObjectId;
+          userId?: Types.ObjectId;
+          activityType: string;
+        }[]
+      >()
+      .exec();
+    return rows.map((r) => ({
+      id: String(r._id),
+      ...(r.userId ? { userId: String(r.userId) } : {}),
+      back:
+        r.activityType === userActivitiesType.ACCOUNT_RESTORED ||
+        r.activityType === userActivitiesType.ACCOUNT_ENABLED,
+      at: r._id.getTimestamp(),
+    }));
+  }
+
+  async noteChangesSettled(
+    orgId: string,
+    ids: readonly string[],
+  ): Promise<void> {
+    if (ids.length === 0) return;
+    await UserActivities.updateMany(
+      { _id: { $in: [...ids] }, orgId: new Types.ObjectId(orgId) },
+      { $set: { holdsDone: true } },
+      { timestamps: false },
+    );
   }
 }

@@ -5,9 +5,10 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import { PassThrough } from 'node:stream';
+import mongoose from 'mongoose';
 import { MongoClient, ObjectId } from 'mongodb';
 import { PG_BINS, haveStack } from '../../stores/pg-store-harness';
-import { readMongoFence } from '../../../src/scripts/docstore-migrate/fence';
+import { appClients, readMongoFence } from '../../../src/scripts/docstore-migrate/fence';
 import { migrateOffline } from '../../../src/scripts/docstore-migrate/offline';
 import { CutoverOptions, cutover, onlineStart, onlineVerify, precheck, verifyConverge } from '../../../src/scripts/docstore-migrate/online';
 import { JobState } from '../../../src/scripts/docstore-migrate/state';
@@ -15,7 +16,10 @@ import { Client } from 'pg';
 import { K_DOCS_HOLD, RUN_KIND, takeDocsHold, unlessHeld } from '../../../src/scripts/docstore-migrate/hold';
 import { contentDocs } from './fixtures/content';
 import { conversationDocs } from './fixtures/conversation';
-import { ADMIN_A, ORG_A, identityDocs } from './fixtures/identity';
+import { ADMIN_A, MEMBER_A, ORG_A, identityDocs } from './fixtures/identity';
+import { hashUsedAddress } from '../../../src/libs/repositories/used-address/types';
+import { MongoUsedAddressRepository } from '../../../src/libs/repositories/used-address/mongo';
+import { MongoUserRepository } from '../../../src/libs/repositories/user/mongo';
 import { haveMongod } from './mongo-harness';
 import { World, startWorld } from './world';
 
@@ -57,7 +61,41 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     const cut = (extra: Partial<CutoverOptions> = {}): ReturnType<typeof cutover> =>
       cutover(w.rt, { log, dryRun: false, drainWaitMs: 5000, force: false, maxFreezeMs: 120_000, graceMs: 300, lagMaxMs: 60_000, fenceArmed: true, shadowClean: true, ...extra });
 
+    /** Its own address of an account, as the store of a source notes it. */
+    const noteAddress = (accountId: ObjectId, address: string) =>
+      w.mongo.client.db(DB).collection('usedAddresses').insertOne({ orgId: ORG_A, addressHash: hashUsedAddress(String(ORG_A), address), accountId, createdAt: new Date(), updatedAt: new Date() });
+    /** What an older release writes when it changes an address. */
+    const moveAddress = (id: ObjectId, email: string) =>
+      w.mongo.client.db(DB).collection('users').updateOne({ _id: id as never }, { $set: { email, updatedAt: new Date() } });
+
     describe('offline', () => {
+      it('waits until the addresses an older release took are noted, then brings them across as used ones', async () => {
+        await w.mongo.client.db(DB).collection('users').updateOne({ _id: ADMIN_A as never }, { $set: { pushAddress: 'ada@acme.example' } });
+        await noteAddress(ADMIN_A, 'ada@acme.example');
+        await noteAddress(MEMBER_A, 'zoe@acme.example');
+        await noteAddress(new ObjectId(), 'erased@acme.example');
+        await moveAddress(ADMIN_A, 'ada.new@acme.example');
+        const refused = await migrateOffline(w.rt, { dryRun: false, allowWriters: false, log });
+        expect(refused.ok).to.equal(false);
+        expect(refused.preflight!.red.map((x) => x.check)).to.deep.equal(['open_account_changes']);
+        expect(await pgUsers()).to.equal(0);
+
+        await mongoose.connect(w.mongo.uri, { dbName: DB });
+        try {
+          await new MongoUsedAddressRepository().noteErased(String(ORG_A));
+          await new MongoUserRepository().settleOlderWrites(String(ORG_A));
+        } finally {
+          await mongoose.disconnect();
+        }
+        // the server lists a closed connection for a moment longer; the move takes it for the application
+        while ((await appClients(w.rt)).length > 0) await new Promise((res) => setTimeout(res, 50));
+        const r = await migrateOffline(w.rt, { dryRun: false, allowWriters: false, log });
+        expect(r, JSON.stringify(r.verify ?? r.postLoad ?? r.preflight?.red)).to.include({ ok: true, stage: 'done' });
+        const hashes = (await sql('SELECT address_hash FROM identity.used_addresses WHERE org_id = $1', [String(ORG_A)])).map((x) => x.address_hash);
+        // the third is the fixture's; the address its account still has is not a used one
+        expect(hashes.sort()).to.deep.equal(['b'.repeat(64), ...['ada@acme.example', 'erased@acme.example'].map((a) => hashUsedAddress(String(ORG_A), a))].sort());
+      });
+
       it('copies, checks and verifies, then retires MongoDB and makes PostgreSQL the store', async () => {
         const r = await migrateOffline(w.rt, { dryRun: false, allowWriters: false, log });
         expect(r, JSON.stringify(r.verify ?? r.postLoad ?? r.preflight?.red)).to.include({ ok: true, stage: 'done' });
@@ -145,6 +183,18 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(await store()).to.include({ backend: 'postgres', readonly: false, epoch: epoch + 1 });
         expect((await sql('SELECT full_name FROM identity.users WHERE id = $1', [String(ADMIN_A)]))[0].full_name).to.equal('Written Before The Cut');
         expect(await pgUsers()).to.equal(await users());
+      });
+
+      it('an older release changes an address after the copy: the cut waits until it is noted and gives MongoDB back', async () => {
+        await noteAddress(ADMIN_A, 'ada@acme.example');
+        const started = await onlineStart(w.rt, { dryRun: false, log });
+        expect(started, JSON.stringify(started.verify)).to.include({ ok: true, stage: 'online_ready' });
+        await moveAddress(ADMIN_A, 'ada.new@acme.example');
+        const r = await cut();
+        expect(r).to.include({ ok: false, stage: 'F5', aborted: true });
+        expect(r.message).to.contain('1 account changes of an older release have not been looked at yet');
+        expect(await mode()).to.equal('active');
+        expect(await store()).to.include({ backend: 'mongo', readonly: true });
       });
 
       it('a user and a group created while the copy follows leave the counters above their slugs, so the next ones do not collide', async () => {

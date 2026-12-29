@@ -956,6 +956,7 @@
       "queued": "已排入佇列",
       "waitingForParsingCapacity": "正在等待解析容量。索引會自動繼續。",
       "stoppedByAdmin": "管理員已停止此檔案的索引。重新索引即可再次開始；程式碼儲存庫中的檔案需要重新索引整個儲存庫。",
+      "tooLargeForModel": "此檔案可以搜尋，但它太大，AI 模型無法為其新增主題和類別等更多資訊。管理員可以在「工作區 → AI 模型」中調低該模型的上下文長度，然後重新索引此檔案（程式碼儲存庫中的檔案需要重新索引整個儲存庫）。將其拆分為較小的檔案也有幫助。",
       "manualIndexing": "手動索引",
       "empty": "空白",
       "paused": "已暫停",
@@ -2472,6 +2473,111 @@
     "triggerLabelNoName": "工作區和帳戶選單"
   },
   "workspace": {
+    "customSources": {
+      "offNote": "自訂來源已在 Labs 中關閉。您可以撤銷憑證、暫停或移除此來源。",
+      "title": "自訂來源",
+      "subtitle": "由您自己的程式傳送到 PipesHub 的內容",
+      "new": "新增來源",
+      "emptyTitle": "尚無自訂來源",
+      "emptyDescription": "新增一個來源，然後將其憑證交給傳送內容的程式。",
+      "notFoundTitle": "找不到來源",
+      "notFound": "它可能已被移除。",
+      "noPermissionTitle": "您沒有存取權限",
+      "noPermission": "只有您組織的管理員才能管理自訂來源。",
+      "pause": "暫停",
+      "resume": "繼續",
+      "remove": "移除來源",
+      "pauseFailed": "無法暫停來源",
+      "resumeFailed": "無法繼續來源",
+      "removeFailed": "無法移除來源",
+      "removeTitle": "移除 {{name}}？",
+      "removeMessage": "PipesHub 會刪除此來源傳送的所有內容，其憑證也會失效。此操作無法復原。",
+      "removingNote": "PipesHub 正在移除此來源及其傳送的內容。",
+      "pausedNote": "暫停期間，來源會拒絕新內容。已傳送的內容仍可讀取。",
+      "pausedClosedNote": "暫停期間，來源會拒絕新內容。",
+      "showMore": "顯示更多",
+      "moreFailed": "無法更新清單。請再試一次。",
+      "copy": "複製",
+      "copied": "已複製",
+      "copyNamed": "複製：{{name}}",
+      "copyFailed": "瀏覽器不允許複製。請選取文字後自行複製。",
+      "state": {
+        "active": "啟用中",
+        "paused": "已暫停",
+        "removing": "正在移除"
+      },
+      "create": {
+        "title": "新增自訂來源",
+        "description": "您自己的程式向它傳送內容，並指明每個項目可由誰讀取。每個項目送達後會建立索引，因此大量資料需要時間和儲存空間。",
+        "name": "名稱",
+        "submit": "建立來源",
+        "failed": "無法建立來源。請再試一次。"
+      },
+      "send": {
+        "tokenAddress": "權杖位址",
+        "pushAddress": "內容傳送位址",
+        "example": "請求範例"
+      },
+      "secret": {
+        "title": "請立即複製用戶端密鑰",
+        "once": "密鑰僅顯示這一次。如果遺失，請更新憑證。",
+        "clientId": "用戶端 ID",
+        "clientSecret": "用戶端密鑰",
+        "done": "我已儲存密鑰"
+      },
+      "credential": {
+        "title": "憑證",
+        "description": "傳送內容的程式使用它登入。它僅適用於此來源。",
+        "none": "此來源沒有憑證，因此無法向其傳送任何內容。",
+        "create": "建立憑證",
+        "renew": "更新",
+        "revoke": "撤銷",
+        "createdAt": "建立於 {{date}}",
+        "createFailed": "無法建立憑證。如果您正在更新，舊憑證可能已失效。請再試一次，並將新密鑰交給您的程式。",
+        "revokeFailed": "無法撤銷憑證",
+        "renewTitle": "更新憑證？",
+        "renewMessage": "目前的密鑰會立即失效。取得新密鑰之前，您的程式無法傳送內容。",
+        "revokeTitle": "撤銷憑證？",
+        "revokeMessage": "密鑰會立即失效且無法復原。來源已傳送的內容會保留。",
+        "lastUsedAt": "上次使用：{{date}}"
+      },
+      "status": {
+        "title": "狀態",
+        "items": "記錄",
+        "indexed": "已建立索引",
+        "waiting": "等待或建立索引中",
+        "failed": "失敗",
+        "nothingYet": "尚未收到任何內容。您的程式傳送內容後會顯示在這裡。",
+        "behind_other": "索引進度落後：有 {{count}} 筆記錄正在等待。",
+        "notIndexed": "未建立索引"
+      },
+      "problems": {
+        "title": "問題",
+        "description": "需要處理的項目",
+        "none": "沒有問題。"
+      },
+      "held": {
+        "title": "保留中的人員",
+        "description": "存取權限尚待生效的地址。如果某個地址以前使用過，或者有人移除或停用過其帳戶（即使未完成），則需要確認。",
+        "none": "沒有等待中的地址。",
+        "needsConfirmation": "需要確認",
+        "notJoined": "等待加入",
+        "confirm": "確認",
+        "confirmNamed": "確認 {{email}}",
+        "confirmTitle": "確認新的持有人？",
+        "confirmMessage": "{{email}} 以前使用過，或者有人移除或停用過其帳戶。僅當現在持有該地址的人應取得存取權時才確認。以前傳送的內容不會移交：系統會要求來源重新傳送。此操作無法復原。",
+        "confirmed": "已確認 {{email}}",
+        "confirmFailed": "無法確認地址",
+        "checking": "此帳戶仍在檢查中。請一分鐘後再試一次。",
+        "unchanged": "{{email}} 未確認。請檢查清單後再試一次。"
+      },
+      "reopen": {
+        "title": "還原之後",
+        "description": "PipesHub 已從備份還原。在您的程式重新傳送全部內容之前，此來源對讀者保持關閉。之後請讓執行您的 PipesHub 伺服器的人員重新開放它。",
+        "closedTitle": "來源已關閉",
+        "closedDescription": "在您的程式重新傳送全部內容之前，此來源對讀者保持關閉。之後請讓執行您的 PipesHub 伺服器的人員重新開放它。"
+      }
+    },
     "users": {
       "title": "使用者",
       "subtitle": "您工作區中所有使用者的清單。",
@@ -5876,6 +5982,7 @@
         },
         "saved": "工具核准已儲存",
         "saveError": "無法儲存工具核准",
+        "saveWaitForRules": "這些工具的規則仍在載入中，請稍後再試。",
         "kindSource": {
           "name": "依名稱歸類：伺服器沒有說明此工具的作用。",
           "none": "伺服器沒有說明此工具的作用，因此將其視為會變更資料。"

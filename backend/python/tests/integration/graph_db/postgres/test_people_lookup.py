@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 import asyncpg
 import pytest
 
-from app.config.constants.arangodb import Connectors
+from app.config.constants.arangodb import CollectionNames, Connectors
 from app.core.org_context import OrgContext, bind
 from app.schema.arango.documents import record_schema
 from app.services.graph_db.postgres import entity_access, record_status
@@ -251,7 +251,8 @@ async def test_recent_keys_equal_a_plain_reading(monkeypatch: pytest.MonkeyPatch
     """Every way a page is read (by the table, from the documents, by the keys a small selection names) gives the plain reading."""
     monkeypatch.setattr(entity_access, "_RECENT_NAMED_MAX", named_max)
     async with connect_postgres(logging.getLogger("recent-keys-pg")) as (graph, db, org):
-        if filled:
+        if filled:      # an org with nothing in it is taken for an erased one, and the table is not marked whole
+            await graph.batch_upsert_nodes([{"_key": org, "id": org, "name": "Acme", "isActive": True}], CollectionNames.ORGS.value)
             await fill_record_status(db, org)
         await cases.check_recent_keys_equal_a_plain_reading(graph, org)
 

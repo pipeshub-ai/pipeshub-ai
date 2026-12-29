@@ -159,6 +159,11 @@ def test_pick_orphans_skips_merge_losers_winners_and_untimed_nodes() -> None:
     assert pick_orphans(CATEGORIES, rows, CUTOFF, include_legacy_stub_users=False) == (["ok"], 0)
 
 
+def test_a_pen_of_a_custom_source_is_no_orphan() -> None:
+    rows = [_row("pen", pushAddress="a@x.io"), _row("person")]
+    assert pick_orphans(PEOPLE, rows, CUTOFF, include_legacy_stub_users=False) == (["person"], 0)
+
+
 def test_unknown_collection_is_refused() -> None:
     from app.services.graph_db.common.orphan_nodes import check_orphan_collection
 

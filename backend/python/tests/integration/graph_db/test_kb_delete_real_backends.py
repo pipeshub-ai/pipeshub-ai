@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from neo4j.exceptions import Neo4jError
 
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -460,6 +461,107 @@ async def test_update_push_during_cascade(env, deleting, seed, run, hold_at) -> 
     # push's; a deadlock between a batch and the push has either side as the victim, and both run again.
 
 
+# ---- a deadlock between a batch of the delete and a push -------------------------------------------------
+#
+# On Neo4j the two can deadlock: removing a record takes the lock of the knowledge base's node at the other end of its links,
+# while a push holds its record and asks for that node next. Neo4j picks the victim, so each side is made the victim here.
+# What holds: the victim runs again, both end, the delete is complete and the item is not readable in between.
+
+def _deadlock() -> Exception:
+    return Neo4jError._hydrate_neo4j(code="Neo.TransientError.Transaction.DeadlockDetected", message="from test")
+
+
+async def _nothing_left(env_: IT.Env) -> None:
+    assert await kb_doc(env_) is None
+    assert await survivors(env_) == [], "a record of the deleted KB survived"
+    assert after_release(env_) == set()
+
+
+@pytest.mark.neo4j_only  # the deadlock and its error are Neo4j's
+async def test_a_push_that_loses_a_deadlock_to_the_delete_runs_again_and_both_end(env, deleting, caplog) -> None:
+    IT.record_keys(env, "upd-1")
+    await env.push(env.body(ext="upd-1", name="upd-1", version=1, text="old"))
+    claimed, delete_marked = asyncio.Event(), asyncio.Event()
+    claims = {"n": 0}
+
+    async def lose_to_the_delete(*_a: object, **_kw: object) -> None:
+        claims["n"] += 1
+        if claims["n"] == 1:
+            claimed.set()
+            await delete_marked.wait()
+            raise _deadlock()
+
+    async def marked(collection: str, *_a: object, **_kw: object) -> None:
+        delete_marked.set()
+
+    undo = wrap(env.graph, "claim_push_record", after=lose_to_the_delete)
+    undo_delete = wrap(env.graph, "_remove_page", before=marked)
+    try:
+        push_task = asyncio.ensure_future(push_outcome(env, ext="upd-1", version=2, text="new"))
+        await asyncio.wait_for(claimed.wait(), 30)
+        result = await asyncio.wait_for(deleting.delete(), 60)
+        outcome = await asyncio.wait_for(push_task, 30)
+    finally:
+        delete_marked.set()
+        undo()
+        undo_delete()
+
+    assert result["success"] is True, result
+    # Run again, the push finds the delete's mark, or the knowledge base gone.
+    assert outcome in (("refused", 409, "KB_BEING_DELETED"), ("refused", 404, "KB_NOT_FOUND")), outcome
+    assert [r for r in caplog.records if "lost its graph transaction" in r.getMessage()], "the push ran a second time"
+    await _nothing_left(env)
+
+
+@pytest.mark.neo4j_only
+async def test_a_batch_of_the_delete_that_loses_a_deadlock_runs_again_and_nobody_reads_the_item(env, deleting, monkeypatch) -> None:
+    IT.record_keys(env, "upd-1")
+    await env.push(env.body(ext="upd-1", name="upd-1", version=1, text="old"))
+    record = await env.record("upd-1")
+    record_id = record.get("_key") or record.get("id")
+    assert await env.graph.check_record_access_with_details(env.user_id, env.org_id, record_id), "readable before the delete"
+    run_query = env.graph.client.execute_query
+    between: list[tuple] = []
+
+    async def lose_the_first_record_batch(query: str, *a: object, **kw: object) -> object:
+        if not between and "(n:Record)" in query and "DETACH DELETE n" in query:
+            between.append((
+                (await kb_doc(env))["status"],
+                await env.graph.check_record_access_with_details(env.user_id, env.org_id, record_id),
+                await push_outcome(env, ext="upd-1", version=2, text="new"),
+            ))
+            raise _deadlock()
+        return await run_query(query, *a, **kw)
+
+    monkeypatch.setattr(env.graph.client, "execute_query", lose_the_first_record_batch)
+    result = await asyncio.wait_for(deleting.delete(), 60)
+
+    assert between == [("DELETING", None, ("refused", 409, "KB_BEING_DELETED"))], between
+    assert result["success"] is True, result
+    await _nothing_left(env)
+
+
+@pytest.mark.neo4j_only
+async def test_a_push_that_loses_every_attempt_is_told_to_retry_and_changes_nothing(env) -> None:
+    IT.record_keys(env, "upd-1")
+    await env.push(env.body(ext="upd-1", name="upd-1", version=1, text="old"))
+    before = await env.record("upd-1")
+
+    async def lose(*_a: object, **_kw: object) -> None:
+        raise _deadlock()
+
+    undo = wrap(env.graph, "claim_push_record", after=lose)
+    try:
+        outcome = await push_outcome(env, ext="upd-1", version=2, text="new")
+    finally:
+        undo()
+
+    assert outcome == ("refused", 409, "PUSH_CONFLICT"), outcome
+    after = await env.record("upd-1")
+    assert (after["externalRevisionId"], after["externalRecordId"]) == (before["externalRevisionId"], before["externalRecordId"])
+    assert await push_outcome(env, ext="upd-1", version=2, text="new") == ("ok", 200, "updated")
+
+
 @pytest.mark.arango_only  # the lock wait is Arango's; Neo4j batches wait for the lock and are retried only on a deadlock
 @pytest.mark.parametrize("lost_attempts", [1, 2])
 async def test_update_push_held_past_the_lock_wait_makes_the_cascade_retry(env, deleting, lost_attempts) -> None:
@@ -885,7 +987,7 @@ class ConnectorDelete:
             return True
 
         self.container.messaging_producer.send_message = send_message
-        monkeypatch.setattr(EventService, "_await_remote_sync_stop", AsyncMock(return_value=True))
+        monkeypatch.setattr(EventService, "_await_sync_stop", AsyncMock(return_value=True))
         monkeypatch.setattr(EventService, "_release_storage", AsyncMock())
         monkeypatch.setattr(es_module, "free_lane_of_deleted_connector", self.freed)
 

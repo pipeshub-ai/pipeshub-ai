@@ -22,6 +22,8 @@ import { getUserRepository } from '../repositories/user';
 import { findSessionRefusal } from '../utils/user-session.utils';
 import { resetLinkRefusal } from '../utils/reset-link-account';
 import { TokenScopes } from '../enums/token-scopes.enum';
+import { ingestAllowanceOf } from './ingest-token';
+import { SERVICE_AUTHORIZATION_HEADER } from './rate-limit.middleware';
 import { OAuthTokenService } from '../../modules/oauth_provider/services/oauth_token.service';
 import { parseScopeString } from '../../modules/oauth_provider/services/scope.validator.service';
 import {
@@ -96,6 +98,20 @@ export class AuthMiddleware {
     private oauthTokenServiceFactory: OAuthTokenServiceFactory = resolveOAuthTokenService,
   ) {
     this.authenticate = this.authenticate.bind(this);
+  }
+
+  /** Whether the request also carries a PipesHub service's own token for `scope`. */
+  async hasServiceCredential(req: Request, scope: string): Promise<boolean> {
+    const header = req.headers[SERVICE_AUTHORIZATION_HEADER];
+    if (typeof header !== 'string' || !header.startsWith('Bearer ')) {
+      return false;
+    }
+    try {
+      await this.tokenService.verifyScopedToken(header.slice(7), scope);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private isOAuthToken(decoded: Record<string, any> | null): boolean {
@@ -232,7 +248,10 @@ export class AuthMiddleware {
     const oauthTokenService = this.oauthTokenServiceFactory()!;
 
     // verify the oauth token (checks signature, expiry, revocation status)
-    const payload = await oauthTokenService.verifyAccessToken(token);
+    const payload = await oauthTokenService.verifyAccessToken(
+      token,
+      ingestAllowanceOf(req),
+    );
 
     // Audience-bound tokens (RFC 8707) are only issued for /mcp, so one works elsewhere only
     // as part of an /mcp tool call. That includes the role lookup a Python service makes for the

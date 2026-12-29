@@ -30,6 +30,7 @@ import logging
 import os
 import uuid
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -408,10 +409,18 @@ class _WorldCollection(SingleCollectionStrategy):
         return self._collection
 
 
+async def _stored_head(w: _World, vrid: str, _org_id: str, *, head_only: bool) -> dict[str, str]:
+    """Each stored copy of this world is of the content its holders have."""
+    assert head_only
+    holders = await w.graph.get_records_by_virtual_record_id(vrid, raise_on_error=True)
+    return {"md5_hash": (await w.graph.get_document(holders[0], CollectionNames.RECORDS.value))["md5Checksum"]}
+
+
 def _processor(w: _World) -> EventProcessor:
     host = MagicMock()
     host.indexing_pipeline = w.pipeline
     host.sink_orchestrator.blob_storage.get_actual_content_path = AsyncMock(return_value="stored/path")
+    host.sink_orchestrator.blob_storage.get_record_from_storage = partial(_stored_head, w)
     processor = EventProcessor(MagicMock(), host, w.graph, MagicMock(), collection_strategy=_WorldCollection(w.collection))
     # The entity-vector side of an attach (the taxonomy points), not the record search under test.
     processor._sync_entities_for_attached_copy = AsyncMock()  # type: ignore[method-assign]

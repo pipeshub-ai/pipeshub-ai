@@ -12,6 +12,12 @@ records not yet settled, one index seek. ``detail="full"`` adds the
 connector's stats with the reasons records are not searchable, which walks the
 connector and so is cached briefly. The run history is small and on the doc,
 so both levels carry it.
+
+A custom source also gets ``recordCounts``: what was pushed need not sit under
+a record group, and the stats walk record groups only, so its records are
+counted by connector id. Its one count then asks every status, so it reads all
+of the source's records, not only the unsettled ones; the answer is cached as
+for any connector.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import AppStatus, CollectionNames, ProgressStatus
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_progress import parse_json_field, parse_run_history
+from app.connectors.sources.custom_source.model import is_custom_source
 from app.services.messaging.work_hold import work_held
 from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -51,6 +58,7 @@ MIN_RATE_SPAN_MS = 60 * 1000
 
 _WAITING = (ProgressStatus.NOT_STARTED.value, ProgressStatus.QUEUED.value, ProgressStatus.PAUSED.value)
 _UNSETTLED = (*_WAITING, ProgressStatus.IN_PROGRESS.value, ProgressStatus.FAILED.value)
+_EVERY_STATUS = tuple(status.value for status in ProgressStatus)
 _SYNCING = (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value)
 
 # How long the progress answer waits to hear whether indexing is on hold.
@@ -111,6 +119,19 @@ def _live_run(doc: dict[str, Any], now: int) -> dict[str, Any] | None:
     }
 
 
+_BEING_INDEXED = (*_WAITING, ProgressStatus.IN_PROGRESS.value)
+
+
+def indexing_groups(by_status: dict[str, int]) -> dict[str, int]:
+    """Records per indexing status, as a custom source's page and its ``GET /ingest`` give them. A status in none of
+    these (nothing to index, or indexing is off for the record) counts in a total only."""
+    return {
+        "indexed": by_status.get(ProgressStatus.COMPLETED.value, 0),
+        "indexing": sum(by_status.get(status, 0) for status in _BEING_INDEXED),
+        "failed": by_status.get(ProgressStatus.FAILED.value, 0),
+    }
+
+
 def _indexing_summary(
     counts: dict[str, int], indexed_recently: int, span_ms: int = RATE_WINDOW_MS,
 ) -> dict[str, Any]:
@@ -163,17 +184,19 @@ async def build_progress_view(
         return None
     now = get_epoch_timestamp_in_ms()
     since = now - RATE_WINDOW_MS
+    custom_source = is_custom_source(doc)
 
-    async def load_indexing() -> dict[str, Any]:
-        counts = await graph_provider.count_connector_records_by_status(connector_id, list(_UNSETTLED))
+    async def load_indexing() -> tuple[dict[str, Any], dict[str, int]]:
+        asked = _EVERY_STATUS if custom_source else _UNSETTLED
+        counts = await graph_provider.count_connector_records_by_status(connector_id, list(asked))
         indexed_recently, first_finish = await graph_provider.count_records_indexed_since(connector_id, since)
         span = now - first_finish if first_finish is not None else RATE_WINDOW_MS
-        return _indexing_summary(counts, indexed_recently, span)
+        return _indexing_summary(counts, indexed_recently, span), counts
 
     runs = parse_run_history(doc.get(ConnectorStateKeys.SYNC_RUNS))
     # Part of the cache key: a count from before a run's last items must not say "up to date" once it has ended.
     settled = f"{connector_id}:{runs[0].get('finishedAt') if runs else None}"
-    indexing = await _cached(("summary", settled), load_indexing)
+    indexing, counts = await _cached(("summary", settled), load_indexing)
     view: dict[str, Any] = {
         "connectorId": connector_id,
         "status": doc.get("status") or AppStatus.IDLE.value,
@@ -192,6 +215,8 @@ async def build_progress_view(
             ("content", connector_id), lambda: graph_provider.has_records_indexed_since(connector_id, 0)
         ),
     }
+    if custom_source:
+        view["recordCounts"] = {"total": sum(counts.values()), **indexing_groups(counts), "indexingStatus": counts}
     if detail == "full":
 
         async def load_stats() -> dict[str, Any] | None:

@@ -985,6 +985,7 @@
       "queued": "Ve frontě",
       "waitingForParsingCapacity": "Čeká se na kapacitu zpracování. Indexování pokračuje automaticky.",
       "stoppedByAdmin": "Indexování tohoto souboru zastavil správce. Znovu ho spustíte přeindexováním; u souboru z repozitáře kódu je třeba přeindexovat celý repozitář.",
+      "tooLargeForModel": "Tento soubor lze vyhledat, ale je příliš velký na to, aby k němu model AI doplnil další údaje, například témata a kategorie. Správce může v části Pracovní prostor → Modely AI snížit délku kontextu modelu a pak soubor přeindexovat (u souboru z repozitáře kódu celý repozitář). Pomůže také rozdělit soubor na menší.",
       "manualIndexing": "Ruční indexování",
       "empty": "Prázdné",
       "paused": "Pozastaveno",
@@ -2586,6 +2587,114 @@
     "triggerLabelNoName": "Menu pracovního prostoru a účtu"
   },
   "workspace": {
+    "customSources": {
+      "offNote": "Vlastní zdroje jsou v Labs vypnuté. Můžete zrušit přihlašovací údaje, pozastavit nebo odebrat tento zdroj.",
+      "title": "Vlastní zdroje",
+      "subtitle": "Obsah, který do PipesHub posílají vaše vlastní programy",
+      "new": "Nový zdroj",
+      "emptyTitle": "Zatím žádné vlastní zdroje",
+      "emptyDescription": "Vytvořte zdroj a jeho přihlašovací údaje předejte programu, který obsah posílá.",
+      "notFoundTitle": "Zdroj nenalezen",
+      "notFound": "Možná byl odstraněn.",
+      "noPermissionTitle": "Nemáte přístup",
+      "noPermission": "Vlastní zdroje může spravovat jen správce vaší organizace.",
+      "pause": "Pozastavit",
+      "resume": "Obnovit",
+      "remove": "Odstranit zdroj",
+      "pauseFailed": "Zdroj se nepodařilo pozastavit",
+      "resumeFailed": "Zdroj se nepodařilo obnovit",
+      "removeFailed": "Zdroj se nepodařilo odstranit",
+      "removeTitle": "Odstranit {{name}}?",
+      "removeMessage": "PipesHub smaže vše, co tento zdroj poslal, a jeho přihlašovací údaje přestanou fungovat. Tuto akci nelze vrátit zpět.",
+      "removingNote": "PipesHub odstraňuje tento zdroj a vše, co poslal.",
+      "pausedNote": "Pozastavený zdroj nový obsah odmítá. Dříve poslaný obsah lze nadále číst.",
+      "pausedClosedNote": "Pozastavený zdroj nový obsah odmítá.",
+      "showMore": "Zobrazit další",
+      "moreFailed": "Seznam se nepodařilo aktualizovat. Zkuste to znovu.",
+      "copy": "Kopírovat",
+      "copied": "Zkopírováno",
+      "copyNamed": "Kopírovat: {{name}}",
+      "copyFailed": "Prohlížeč kopírování nepovolil. Označte text a zkopírujte ho sami.",
+      "state": {
+        "active": "Aktivní",
+        "paused": "Pozastaveno",
+        "removing": "Odstraňuje se"
+      },
+      "create": {
+        "title": "Nový vlastní zdroj",
+        "description": "Obsah do něj posílají vaše vlastní programy spolu s lidmi, kteří smějí jednotlivé položky číst. Každá položka se po doručení indexuje, velké dávky proto zaberou čas a úložiště.",
+        "name": "Název",
+        "submit": "Vytvořit zdroj",
+        "failed": "Zdroj se nepodařilo vytvořit. Zkuste to znovu."
+      },
+      "send": {
+        "tokenAddress": "Adresa pro token",
+        "pushAddress": "Adresa pro odesílání obsahu",
+        "example": "Ukázkové požadavky"
+      },
+      "secret": {
+        "title": "Zkopírujte teď tajný klíč klienta",
+        "once": "Tajný klíč se zobrazí jen tentokrát. Pokud ho ztratíte, obnovte přihlašovací údaje.",
+        "clientId": "ID klienta",
+        "clientSecret": "Tajný klíč klienta",
+        "done": "Tajný klíč je uložený"
+      },
+      "credential": {
+        "title": "Přihlašovací údaje",
+        "description": "Program, který posílá obsah, se jimi přihlašuje. Platí jen pro tento zdroj.",
+        "none": "Tento zdroj nemá přihlašovací údaje, takže do něj nelze nic poslat.",
+        "create": "Vytvořit přihlašovací údaje",
+        "renew": "Obnovit údaje",
+        "revoke": "Zrušit platnost",
+        "createdAt": "Vytvořeno {{date}}",
+        "createFailed": "Přihlašovací údaje se nepodařilo vytvořit. Pokud jste je obnovovali, staré už nemusí fungovat. Zkuste to znovu a nový tajný klíč předejte svému programu.",
+        "revokeFailed": "Platnost údajů se nepodařilo zrušit",
+        "renewTitle": "Obnovit přihlašovací údaje?",
+        "renewMessage": "Současný tajný klíč okamžitě přestane platit. Dokud program nedostane nový, nemůže obsah posílat.",
+        "revokeTitle": "Zrušit platnost údajů?",
+        "revokeMessage": "Tajný klíč okamžitě přestane platit a nelze ho obnovit. Dříve poslaný obsah zůstane.",
+        "lastUsedAt": "Naposledy použito {{date}}"
+      },
+      "status": {
+        "title": "Stav",
+        "items": "Záznamy",
+        "indexed": "Indexováno",
+        "waiting": "Čeká nebo se indexuje",
+        "failed": "Selhalo",
+        "nothingYet": "Zatím nic nedorazilo. Obsah se tu zobrazí, až ho váš program pošle.",
+        "behind_one": "Indexování se zpožďuje: čeká {{count}} záznam.",
+        "behind_few": "Indexování se zpožďuje: čekají {{count}} záznamy.",
+        "behind_many": "Indexování se zpožďuje: čeká {{count}} záznamu.",
+        "behind_other": "Indexování se zpožďuje: čeká {{count}} záznamů.",
+        "notIndexed": "Neindexováno"
+      },
+      "problems": {
+        "title": "Problémy",
+        "description": "Položky, které vyžadují pozornost",
+        "none": "Žádné problémy."
+      },
+      "held": {
+        "title": "Pozastavené osoby",
+        "description": "Adresy, jejichž přístup čeká. Adresu je třeba potvrdit, pokud už byla použita dříve nebo pokud někdo odebral či pozastavil její účet, i když se to nedokončilo.",
+        "none": "Žádné adresy nečekají.",
+        "needsConfirmation": "Vyžaduje potvrzení",
+        "notJoined": "Čeká na připojení",
+        "confirm": "Potvrdit",
+        "confirmNamed": "Potvrdit {{email}}",
+        "confirmTitle": "Potvrdit nového držitele?",
+        "confirmMessage": "Adresa {{email}} už byla použita dříve nebo někdo odebral či pozastavil její účet. Potvrďte jen tehdy, pokud má přístup dostat osoba, která ji má nyní. Nic dříve odeslaného se nepředá: zdroj bude požádán, aby to odeslal znovu. Tuto akci nelze vrátit zpět.",
+        "confirmed": "Adresa {{email}} potvrzena",
+        "confirmFailed": "Adresu se nepodařilo potvrdit",
+        "checking": "Tento účet se ještě kontroluje. Zkuste to znovu za minutu.",
+        "unchanged": "Adresa {{email}} nebyla potvrzena. Zkontrolujte seznam a zkuste to znovu."
+      },
+      "reopen": {
+        "title": "Po obnovení ze zálohy",
+        "description": "PipesHub byl obnoven ze zálohy. Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel.",
+        "closedTitle": "Zdroj je uzavřen",
+        "closedDescription": "Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel."
+      }
+    },
     "users": {
       "title": "Uživatelé",
       "subtitle": "Seznam všech uživatelů, kteří jsou součástí vašeho pracovního prostoru.",
@@ -6072,6 +6181,7 @@
         },
         "saved": "Schvalování nástrojů bylo uloženo",
         "saveError": "Schvalování nástrojů se nepodařilo uložit",
+        "saveWaitForRules": "Pravidla pro tyto nástroje se ještě načítají. Zkuste to za chvíli znovu.",
         "kindSource": {
           "name": "Zařazeno podle názvu: server neuvádí, co tento nástroj dělá.",
           "none": "Server neuvádí, co tento nástroj dělá, proto se považuje za nástroj měnící data."

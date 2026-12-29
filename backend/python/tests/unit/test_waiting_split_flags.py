@@ -2,7 +2,7 @@
 
 Each is written by exactly the writers listed here: a static scan of ``app/`` finds every place that names the field, and fails on one that is not listed, so a
 new writer is a decision and not an accident. The behaviours: the handler's deferral sets the flag and clears it with the wait, the sweep's claim clears it and
-never writes ``retryNotBefore``, a restore and a push set ``strandRepublish``.
+never writes ``retryNotBefore``, a restore, a push and a replaced file set ``strandRepublish``.
 """
 from __future__ import annotations
 
@@ -39,10 +39,12 @@ def test_the_deferral_flag_is_written_by_the_deferral_the_claim_and_the_clearing
     }
 
 
-def test_the_upload_flag_is_written_by_a_push_only() -> None:
+def test_the_upload_flag_is_written_by_a_push_and_a_replaced_file_only() -> None:
     assert _files_naming("strandRepublish", "STRAND_REPUBLISH_FIELD", "strand_republish") == {
         "services/graph_db/common/utils.py",              # the name
         "connectors/sources/localKB/push/service.py",     # a push (create and a new content version)
+        "connectors/sources/localKB/handlers/kb_service.py",   # a replaced file, whose bytes are stored before the save
+        "modules/indexing/record_republish.py",           # the sweep's rule reads it
         "models/entities.py",                             # the record's field, written only when set
         "schema/arango/documents.py",
         "services/graph_db/neo4j/neo4j_provider.py",
@@ -77,3 +79,11 @@ def test_both_push_actions_stamp_the_upload_flag_where_they_make_the_upload_elig
     push = (APP / "connectors/sources/localKB/push/service.py").read_text()
     assert "indexing_status=ProgressStatus.NOT_STARTED.value, strand_republish=True" in push           # a create
     assert "record.strand_republish = True\n            record.indexing_status = ProgressStatus.NOT_STARTED.value" in push   # a new content version
+
+
+def test_a_replaced_file_stamps_the_upload_flag_in_its_own_save() -> None:
+    save = (APP / "connectors/sources/localKB/handlers/kb_service.py").read_text()
+    assert save.count("strand_republish") == 1
+    before, after = save.split("record.strand_republish = True")
+    assert before.rindex("if file_metadata is not None:") > before.rindex("async def update_record(")   # only where new bytes were stored
+    assert "record.indexing_status = ProgressStatus.NOT_STARTED.value" in after.split("await processor.on_record_content_update(record)")[0]

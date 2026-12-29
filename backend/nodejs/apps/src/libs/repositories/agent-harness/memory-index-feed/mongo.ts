@@ -135,6 +135,12 @@ export class MongoMemoryIndexFeed implements MemoryIndexFeed<Tx> {
     );
   }
 
+  async orgs(): Promise<string[]> {
+    return (await AgentMemoryIndexFeedModel.distinct('orgId'))
+      .map(String)
+      .sort();
+  }
+
   async eraseOrg(orgId: string): Promise<number> {
     const { deletedCount } = await AgentMemoryIndexFeedModel.deleteMany({
       orgId,

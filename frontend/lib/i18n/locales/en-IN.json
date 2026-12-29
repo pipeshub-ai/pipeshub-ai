@@ -937,6 +937,7 @@
       "queued": "Queued",
       "waitingForParsingCapacity": "Waiting for parsing capacity. Indexing continues automatically.",
       "stoppedByAdmin": "Indexing of this file was stopped by an administrator. Reindex it to start again; a file of a code repository starts again when the whole repository is reindexed.",
+      "tooLargeForModel": "This file is searchable, but it is too large for the AI model to add extra details such as its topics and categories. An admin can lower the model's context length in Workspace → AI Models, then Reindex the file (for a file of a code repository, the whole repository). Splitting it into smaller files also helps.",
       "manualIndexing": "Manual indexing",
       "empty": "Empty",
       "paused": "Paused",
@@ -2470,6 +2471,112 @@
     "triggerLabelNoName": "Workspace and account menu"
   },
   "workspace": {
+    "customSources": {
+      "offNote": "Custom sources are turned off in Labs. You can revoke the credential, pause or remove this source.",
+      "title": "Custom sources",
+      "subtitle": "Content that your own programs send to PipesHub",
+      "new": "New source",
+      "emptyTitle": "No custom sources yet",
+      "emptyDescription": "Create one, then give its credential to the program that sends the content.",
+      "notFoundTitle": "Source not found",
+      "notFound": "It may have been removed.",
+      "noPermissionTitle": "You don't have access",
+      "noPermission": "Only an admin of your organization can manage custom sources.",
+      "pause": "Pause",
+      "resume": "Resume",
+      "remove": "Remove source",
+      "pauseFailed": "Couldn't pause the source",
+      "resumeFailed": "Couldn't resume the source",
+      "removeFailed": "Couldn't remove the source",
+      "removeTitle": "Remove {{name}}?",
+      "removeMessage": "PipesHub deletes everything this source sent, and its credential stops working. You can't undo this.",
+      "removingNote": "PipesHub is removing this source and what it sent.",
+      "pausedNote": "While paused, the source refuses new content. What it already sent stays readable.",
+      "pausedClosedNote": "While paused, the source refuses new content.",
+      "showMore": "Show more",
+      "moreFailed": "Couldn't update the list. Try again.",
+      "copy": "Copy",
+      "copied": "Copied",
+      "copyNamed": "Copy: {{name}}",
+      "copyFailed": "Your browser didn't allow copying. Select the text and copy it yourself.",
+      "state": {
+        "active": "Active",
+        "paused": "Paused",
+        "removing": "Removing"
+      },
+      "create": {
+        "title": "New custom source",
+        "description": "Your own programs send content to it, with the people who may read each item. Each item is indexed after it arrives, so large loads take time and storage.",
+        "name": "Name",
+        "submit": "Create source",
+        "failed": "Couldn't create the source. Try again."
+      },
+      "send": {
+        "tokenAddress": "Token address",
+        "pushAddress": "Address to send content to",
+        "example": "Example requests"
+      },
+      "secret": {
+        "title": "Copy the client secret now",
+        "once": "This is the only time the secret is shown. If you lose it, renew the credential.",
+        "clientId": "Client ID",
+        "clientSecret": "Client secret",
+        "done": "I've saved the secret"
+      },
+      "credential": {
+        "title": "Credential",
+        "description": "The program that sends content signs in with this. It works for this source only.",
+        "none": "This source has no credential, so nothing can be sent to it.",
+        "create": "Create credential",
+        "renew": "Renew",
+        "revoke": "Revoke",
+        "createdAt": "Created {{date}}",
+        "createFailed": "Couldn't create the credential. If you were renewing, the old one may have stopped working. Try again and give the new secret to your program.",
+        "revokeFailed": "Couldn't revoke the credential",
+        "renewTitle": "Renew the credential?",
+        "renewMessage": "The current secret stops working at once. Your program can't send content until it has the new one.",
+        "revokeTitle": "Revoke the credential?",
+        "revokeMessage": "The secret stops working at once and can't be restored. What the source already sent stays.",
+        "lastUsedAt": "Last used {{date}}"
+      },
+      "status": {
+        "title": "Status",
+        "items": "Records",
+        "indexed": "Indexed",
+        "waiting": "Waiting or indexing",
+        "failed": "Failed",
+        "nothingYet": "Nothing has arrived yet. Content appears here after your program sends it.",
+        "behind_one": "Indexing is falling behind: {{count}} record is waiting.",
+        "behind_other": "Indexing is falling behind: {{count}} records are waiting.",
+        "notIndexed": "Not indexed"
+      },
+      "problems": {
+        "title": "Problems",
+        "description": "Records that need attention",
+        "none": "No problems."
+      },
+      "held": {
+        "title": "People on hold",
+        "description": "Addresses whose access is waiting. An address needs confirmation if it was used before, or if someone removed or suspended its account, even if that didn't finish.",
+        "none": "No addresses are waiting.",
+        "needsConfirmation": "Needs confirmation",
+        "notJoined": "Waiting to join",
+        "confirm": "Confirm",
+        "confirmNamed": "Confirm {{email}}",
+        "confirmTitle": "Confirm the new holder?",
+        "confirmMessage": "{{email}} was used before, or someone removed or suspended its account. Confirm only if the person who has it now should get access. Nothing sent before is handed over: the source is asked to send it again. You can't undo this.",
+        "confirmed": "{{email}} confirmed",
+        "confirmFailed": "Couldn't confirm the address",
+        "checking": "This account is still being checked. Try again in a minute.",
+        "unchanged": "{{email}} was not confirmed. Check the list and try again."
+      },
+      "reopen": {
+        "title": "After a restore",
+        "description": "PipesHub was restored from a backup. This source stays closed to readers until your program has sent everything again. Then ask the person who runs your PipesHub server to reopen it.",
+        "closedTitle": "Source closed",
+        "closedDescription": "This source stays closed to readers until your program has sent everything again. Then ask the person who runs your PipesHub server to reopen it."
+      }
+    },
     "users": {
       "title": "Users",
       "subtitle": "List of all the users who are part of your workspace.",
@@ -5792,6 +5899,7 @@
         },
         "saved": "Tool approvals saved",
         "saveError": "Couldn't save the tool approvals",
+        "saveWaitForRules": "The rules for these tools are still loading. Try again in a moment.",
         "kindSource": {
           "name": "Grouped by its name: the server doesn't say what this tool does.",
           "none": "The server doesn't say what this tool does, so it's treated as changing data."

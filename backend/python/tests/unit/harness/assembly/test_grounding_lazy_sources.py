@@ -25,6 +25,7 @@ from app.agents.mcp.models import MCPToolInfo
 from app.harness.assembly.grounding_gate import GroundingGate
 from harness_core.logs import HarnessLog
 from harness_core.tools.base import ToolOutput
+from tests.support.mcp_tool_rule_layer import FakeLayer, install
 from tests.unit.agents.adapter.conftest import make_context
 
 from .test_answer_contract import _run
@@ -158,6 +159,15 @@ async def test_gl4_a_search_whose_rule_asks_is_never_listed_or_called(monkeypatc
         return tool_approvals._InstanceRules(tool_approvals.ToolRules(tools={SEARCH: "ask"}))  # pyright: ignore[reportPrivateUsage]
 
     monkeypatch.setattr(tool_approvals, "_rules_for", rules)
+    checked = await gate.check(None, delegating=True)
+    assert checked is not None and checked.grounding.places == ()
+    assert world.listings == [] and world.calls == []
+
+
+async def test_gl4b_a_search_an_extra_rule_layer_blocks_is_never_listed_or_called(monkeypatch: pytest.MonkeyPatch) -> None:
+    install(monkeypatch, FakeLayer({"inst-1": {SEARCH: "block"}}))
+    world = _World(monkeypatch, stored=[_tool(SEARCH, True)], live=[_tool(SEARCH, True)], attached=[SEARCH])
+    gate, _ = await world.build()
     checked = await gate.check(None, delegating=True)
     assert checked is not None and checked.grounding.places == ()
     assert world.listings == [] and world.calls == []
