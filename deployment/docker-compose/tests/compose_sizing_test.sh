@@ -127,7 +127,7 @@ done
 # A source build on its own file takes the same tuning from .env as docker-compose.yml, with the same defaults. The four that
 # differ on purpose: it requires the passwords and gives Qdrant less memory.
 render docker-compose.build.neo4j.yml "$TMP/build.json" APP_MEMORY_LIMIT=18G APP_MEMSWAP_LIMIT=20G PIPESHUB_EMBED_TOKEN_LIMIT=240
-check "docker-compose.build.neo4j.yml passes the tuning on" "$((18*GiB)) $((20*GiB)) 240 missing or different: NEO4J_PASSWORD NEO4J_USERNAME QDRANT_API_KEY QDRANT_MEMORY_LIMIT" \
+check "docker-compose.build.neo4j.yml passes the tuning on" "$((18*GiB)) $((20*GiB)) 240 missing: different: NEO4J_PASSWORD NEO4J_USERNAME QDRANT_API_KEY QDRANT_MEMORY_LIMIT" \
   "$(python3 - "$TMP/build.json" "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.build.neo4j.yml" <<'PY'
 import json, re, sys
 
@@ -139,7 +139,8 @@ tuning = re.compile(
     r"|PRIORITY_LANE|RERANKER_|KH_READ|CODE_|PIPESHUB_(CPU|MEMORY|CAPACITY)_|CONNECTOR_UVICORN|NEO4J_|DB_SLOW")
 assert len(main) > 300, "the settings of docker-compose.yml were not found"
 print(app["deploy"]["resources"]["limits"]["memory"], app["memswap_limit"], app["environment"]["PIPESHUB_EMBED_TOKEN_LIMIT"],
-      " ".join(["missing or different:", *sorted(n for n in main if tuning.match(n) and build.get(n) != main[n])]))
+      "missing:", *sorted(n for n in main if tuning.match(n) and n not in build),
+      "different:", *sorted(n for n in main if tuning.match(n) and n in build and build[n] != main[n]))
 PY
 )"
 
