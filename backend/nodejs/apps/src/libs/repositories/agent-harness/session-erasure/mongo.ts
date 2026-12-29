@@ -294,7 +294,12 @@ export class MongoSessionRunLookup implements SessionRunLookup {
     orgId: string,
     sessionId: string,
   ): Promise<
-    Array<Pick<HarnessRun, 'runId' | 'status' | 'revision' | 'harnessMajor'>>
+    Array<
+      Pick<
+        HarnessRun,
+        'runId' | 'status' | 'revision' | 'harnessMajor' | 'requires'
+      >
+    >
   > {
     return AgentRunModel.find(
       { orgId, sessionId },
@@ -304,6 +309,7 @@ export class MongoSessionRunLookup implements SessionRunLookup {
         status: 1,
         revision: 1,
         harnessMajor: 1,
+        requires: 1,
       },
     )
       .read('primary')
