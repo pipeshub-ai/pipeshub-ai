@@ -19,8 +19,15 @@ env:
   SPEC: backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   lint:
     name: Lint the spec with Spectral
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -39,6 +46,8 @@ jobs:
 
   breaking:
     name: Detect breaking changes
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 

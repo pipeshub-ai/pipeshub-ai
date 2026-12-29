@@ -23,8 +23,15 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   dependency-review:
     name: Dependency review
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -418,11 +418,12 @@ On a pull request from a fork a label does not start the full integration suite,
 secrets: it still runs only the helper tests, and a maintainer runs the suite on the reviewed commit with
 *Run workflow* on `integration-tests.yml`, as described above.
 
-**A new commit runs only what has not passed yet.** On a push to an open pull request, "Rerun only failing workflows"
-cancels the workflows whose last result on that pull request was a pass, so only the failing ones, and those with no
-result yet, run again. A cancelled check there means "passed on an earlier commit", not that this commit was tested:
-a push can break something that passed before. To run it on the latest commit, re-run the cancelled workflow from the
-Actions tab. Pull requests from forks still run everything (`scripts/rerun_only_failing.py`).
+**A new commit runs only the workflows that failed.** On a push to an open pull request, a workflow that passed on the
+last commit it ran on is skipped; one that failed, was cancelled or has not run yet runs. The first job of every
+workflow (`rerun-gate`, `.github/workflows/rerun-gate.yml`) decides, and `scripts/test_rerun_gate.py` fails for a new
+workflow without it. A skipped check there means "passed on an earlier commit", not that this commit was tested: a push
+can break something that passed before. To run a workflow on the latest commit, use *Re-run all jobs* on its page in the
+Actions tab.
 
 **Which checks gate a merge.** The checks listed in `.github/required-checks.txt` (job check names, as branch
 protection matches them) gate a merge: they run on every pull request with no label and no path filter. The heavy `ci:` suites are advisory on a pull request, so

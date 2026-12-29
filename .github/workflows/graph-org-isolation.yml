@@ -66,8 +66,15 @@ env:
   KH_PERM_ARANGO_DB: kh_perm_isolation
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   isolation:
     name: isolation (Neo4j and ArangoDB)
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:

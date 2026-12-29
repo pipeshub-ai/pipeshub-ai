@@ -422,16 +422,28 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
-  # Which suites below this pull request's changes can affect
-  # (scripts/pr_changes.py); every other event runs them all. The backend job's
-  # matrix cannot be filtered, so a leg whose suite did not change starts and
-  # skips every step (SUITE_RUNS) in a few seconds.
-  changes:
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  # Which suites below this pull request's changes can affect
+  # (scripts/pr_changes.py); every other event runs them all. The backend job's
+  # matrix cannot be filtered, so a leg whose suite did not change starts and
+  # skips every step (SUITE_RUNS) in a few seconds.
+  changes:
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

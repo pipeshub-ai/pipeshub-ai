@@ -19,9 +19,16 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   # Which of the jobs below this pull request's changes can affect
   # (scripts/pr_changes.py). Every other event runs them all.
   changes:
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -268,6 +275,8 @@ jobs:
         run: npx vitest run --merge-reports --coverage
 
   ruff-lint-pr:
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -346,6 +355,8 @@ jobs:
           echo "$CHANGED_TESTS" | xargs ruff check --select F811 --output-format=concise
 
   pyright-type-check-pr:
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -380,6 +391,8 @@ jobs:
           fi
 
   validate-docker-compose:
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -511,6 +524,8 @@ jobs:
 
   workflow-lint:
     name: Lint GitHub Actions workflows
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -539,6 +554,8 @@ jobs:
   # library only; the network checks (a fresh resolve, hashes against PyPI) run in supply-chain-weekly.yml.
   supply-chain:
     name: Supply chain (locks, installs, image pins)
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -610,6 +627,8 @@ jobs:
 
   connector-coverage:
     name: Connector integration coverage
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code

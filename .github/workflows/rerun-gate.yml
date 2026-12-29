@@ -1,0 +1,57 @@
+name: Rerun gate
+
+# The first job of every workflow a pull request runs. On a new commit it answers run=false when the workflow passed on
+# the last commit of the pull request it has a result for, and the workflow's other jobs are skipped. Every other event,
+# a re-run from the Actions tab, and any trouble reading the earlier runs answer run=true.
+# scripts/test_rerun_gate.py checks that every such workflow asks it.
+
+on:
+  workflow_call:
+    outputs:
+      run:
+        description: "'true' when the calling workflow should run"
+        value: ${{ jobs.last-result.outputs.run }}
+
+permissions:
+  contents: read
+
+jobs:
+  last-result:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: Read the workflow's last result on this pull request
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          CREATED_AT: ${{ github.event.pull_request.created_at }}
+        run: |
+          set -euo pipefail
+          answer() { echo "run=$1" >> "$GITHUB_OUTPUT"; echo "$2" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+          if [ "$EVENT" != pull_request ] || [ "$ACTION" != synchronize ]; then
+            answer true "Runs: not a new commit on a pull request."
+          elif [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+            answer true "Runs: started again by hand."
+          fi
+          # The runs of the newest earlier commit that has any. Skipped runs say nothing; one that failed, was
+          # cancelled or has not finished is not a pass. The branch name alone may also be another repository's.
+          passed='[.workflow_runs[] | select((.id | tostring) != env.GITHUB_RUN_ID and .conclusion != "skipped"
+              and .head_repository.full_name == env.HEAD_REPO)]
+            | .[0].head_sha as $sha | map(select(.head_sha == $sha))
+            | if length > 0 and all(.[]; .conclusion == "success") then $sha else empty end'
+          if ! workflow="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .workflow_id)" \
+            || ! sha="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" -f event=pull_request \
+              -f branch="$BRANCH" -f created=">=$CREATED_AT" -F per_page=100 --jq "$passed")"; then
+            echo "::warning::The earlier runs could not be read."
+            answer true "Runs: the earlier runs could not be read."
+          fi
+          [ -z "$sha" ] || answer false "Skipped: it passed on ${sha:0:10}. Re-run all jobs to run it on this commit."
+          answer true "Runs: it has not passed on the last commit it ran on."

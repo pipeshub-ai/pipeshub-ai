@@ -61,8 +61,15 @@ env:
   KIND_SHA256: b22ff7e5c02b8011e82cc3223d069d178b9e1543f1deb21e936d11764780a3d8
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   check:
     name: Lint and validate every configuration
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -111,6 +118,8 @@ jobs:
     # helpers must read as a number. The default Helm above never produces one, so the render tests of the budget and of the platform
     # presets (network policy ports) run here too.
     name: Render the disruption budget and presets on Helm 3.18.0
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

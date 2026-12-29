@@ -109,9 +109,16 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   # Which of the jobs below this pull request's changes can affect
   # (scripts/pr_changes.py). Every other event runs them all.
   changes:
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -135,7 +142,8 @@ jobs:
   # main.yml checks the component map on each pull request, but one that adds a harness file and one that changes the
   # map can each pass and still leave the file with no component on main; the nightly canary catches that.
   harness-test-inventory:
-    if: github.event_name != 'pull_request'
+    needs: rerun-gate
+    if: github.event_name != 'pull_request' && needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -945,7 +953,8 @@ jobs:
   # compares 200 of them in its shard. A job of its own, as a shard has no room for it under its limit.
   dashboard-reference-worlds:
     # The weekly coverage run calls this workflow too, and has no use for it.
-    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.generate-coverage-reports
+    needs: rerun-gate
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.generate-coverage-reports && needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

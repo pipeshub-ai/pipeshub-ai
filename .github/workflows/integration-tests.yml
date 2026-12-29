@@ -152,11 +152,18 @@ env:
   PYTEST_WORKERS: ${{ github.event.inputs.pytest_workers || '2' }}
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   # Which shards a pull request runs, from the files it changes
   # (scripts/pr_changes.py): a change to one connector runs that connector's
   # shard and core, a change to unit tests or docs runs none. Every other event
   # gets every shard. The it-all label runs every shard on a pull request too.
   changes:
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -180,6 +187,8 @@ jobs:
   # use the default; a manual run uses what it asked for (scripts/nightly_setup.py).
   setup:
     name: Pick the setup to test
+    needs: rerun-gate
+    if: needs.rerun-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
