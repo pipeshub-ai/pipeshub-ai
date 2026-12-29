@@ -361,7 +361,7 @@ export class OAuthAppService {
       params.orgId,
     );
     const clientId = `${INGEST_APP_CLIENT_ID_PREFIX}${randomUUID()}`;
-    const clientSecret = this.generateClientSecret();
+    const clientSecret = generateClientSecret();
     await getOAuthAppRepository().create({
       clientId,
       clientSecretEncrypted: this.encryptionService.encrypt(clientSecret),
