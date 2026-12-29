@@ -20,6 +20,7 @@ from app.migrations.graph_to_pg.checkpoints import CheckpointStore, asyncpg_url
 from app.migrations.graph_to_pg.stage import Stores
 from app.models.entities import Org
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
+from tests.integration.graph_db import link_order_support as links
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -84,6 +85,82 @@ async def add_chat_node(source: Any, org: str) -> str:  # noqa: ANN401
     return chat_node_key(org, "chat-1")
 
 
+async def _unused(*_a: object) -> list:
+    return []
+
+
+def link_world(graph: Any, org: str) -> links.LinkStore:  # noqa: ANN401
+    """The same records whatever store they are saved to: fixed names and connector."""
+    return links.LinkStore(graph, org, _unused, _unused, run="lw", connector_id="conn-links")
+
+
+async def save_link_world(graph: Any, org: str) -> None:  # noqa: ANN401
+    """Saved by the application's own link writer: a holder that refers to a live page, a page in the trash and a bare issue key, and a save whose
+    link work is still owed."""
+    world, site = link_world(graph, org), links.SITE
+    with for_org(org, job=TEST_JOB):
+        await world.connector_app()
+        await world.save("live", links.WIKI)
+        await world.save("gone", f"{site}/wiki/spaces/ENG/pages/77/Gone")
+        await world.save("issue", f"{site}/browse/ENG-7")
+        await world.save("holder", f"{site}/browse/ENG-1", [links.WIKI_PASTED, f"{site}/wiki/spaces/ENG/pages/77/Gone", "ENG-7"])
+        await world.save("owed", f"{site}/browse/ENG-2", [links.WIKI], phase2=False)
+        with links.collecting_link_work() as work:
+            await world.trash(["gone"])
+        await world.runner.run(work, trigger="delete")
+
+
+async def change_link_world(graph: Any, org: str) -> None:  # noqa: ANN401
+    """What an install does after the copy: a live page to the trash and back, a page in the trash restored, a holder and a page saved again."""
+    world = link_world(graph, org)
+    with for_org(org, job=TEST_JOB):
+        for name in ("live", "gone"):
+            with links.collecting_link_work() as work:
+                doc = await world.stored(name)
+                batch = doc["deleteBatchId"] if doc.get("isDeleted") else await world.trash([name])
+                assert await graph.restore_records([{"id": world.rid(name)}], batch, connector_id=world.connector_id) == [world.rid(name)]
+            await world.runner.run(work, trigger="restore")
+        await world.save("holder", f"{links.SITE}/browse/ENG-1", [links.WIKI])
+        await world.save("live", f"{links.SITE}/wiki/spaces/ENG/pages/4243/Moved")
+
+
+async def wipe_pg(rig: Any) -> None:  # noqa: ANN401
+    for table in ("graph.edges", "graph.nodes"):
+        await rig.pg(lambda tx, t=table: tx.execute(f"DELETE FROM {t} WHERE org_id = $1", rig.org), write=True)
+
+
+_STAMPS = ("token", "tokenAt", "work", "workAt", "createdAtTimestamp", "updatedAtTimestamp")
+_LINK_ROWS = """SELECT e.coll, e.from_id, e.to_id, e.ekey, e.doc::text AS doc FROM graph.edges e
+        WHERE e.org_id = $1 AND (e.coll = 'linkRefs' OR (e.coll = 'nodeRelations' AND e.doc ? 'matchedBy'))
+    UNION ALL SELECT n.coll, n.id, '', '', n.doc::text FROM graph.nodes n WHERE n.org_id = $1 AND n.coll IN ('linkKeys', 'linkStates')"""
+
+
+async def link_rows(rig: Any) -> dict[tuple[str, ...], dict]:  # noqa: ANN401
+    """Every link row PostgreSQL holds; a random token or a time only as set, a null as absent, and no org on an edge (ArangoDB's hold one)."""
+    def plain(r: Any) -> dict:  # noqa: ANN401
+        doc = {k: k in _STAMPS or v for k, v in json.loads(r["doc"]).items() if v is not None}
+        return doc if r["to_id"] == "" else {k: v for k, v in doc.items() if k != "orgId"}
+    return {(r["coll"], r["from_id"], r["to_id"], r["ekey"]): plain(r) for r in await rig.pg(lambda tx: tx.fetch(_LINK_ROWS, rig.org))}
+
+
+async def assert_links_live_on(rig: Any) -> None:  # noqa: ANN401
+    """After a copy of ``save_link_world``: the link rows are those the PostgreSQL provider writes for the same saves, and stay so through later changes."""
+    copied = await link_rows(rig)
+    assert {(k[3].split("\x1f")[0], d["kind"]) for k, d in copied.items() if k[0] == "linkRefs"} == {
+        ("REFERS_TO", "REFERS_TO"), ("at", "LIVES_AT"), ("at", "LIVED_AT")}
+    stores = await rig.build()
+    try:
+        await change_link_world(stores.target, rig.org)
+        changed = await link_rows(rig)
+        await wipe_pg(rig)
+        await save_link_world(stores.target, rig.org)
+        assert copied == await link_rows(rig)
+        await change_link_world(stores.target, rig.org)
+        assert changed == await link_rows(rig)
+    finally:
+        await stores.db.close()
+
+
 class Rig:
     """One test's source, org and PostgreSQL graph, and the copy's command line over them."""
 
@@ -126,5 +203,4 @@ class Rig:
                                                     "+ (SELECT count(*) FROM graph.edges e WHERE e.org_id = $1)", self.org))
 
     async def wipe_pg(self) -> None:
-        for table in ("graph.edges", "graph.nodes"):
-            await self.pg(lambda tx, t=table: tx.execute(f"DELETE FROM {t} WHERE org_id = $1", self.org), write=True)
+        await wipe_pg(self)

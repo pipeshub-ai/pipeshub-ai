@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
 import msgspec
 from neo4j import READ_ACCESS, Query
 from neo4j.exceptions import Neo4jError
 
+from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import (
     COLLECTION_TO_LABEL,
     EDGE_COLLECTION_TO_RELATIONSHIP,
@@ -26,6 +28,7 @@ from app.config.constants.neo4j import (
 from app.edition import extra_node_collections
 from app.migrations.graph_to_pg.model import (
     EDGE,
+    LINK_REF_TYPES,
     NODE,
     PG_EDGE_COLL,
     Row,
@@ -93,6 +96,8 @@ _PAIRS = "MATCH (a:`{l}`)-[r:`{t}`]->(b) WHERE COUNT {{ (a)-[:`{t}`]->(b) }} > 1
 _CROSS = ("MATCH (a:`{l}`) WHERE EXISTS {{ (a)-[:`{ta}`]->() }} AND EXISTS {{ (a)-[:`{tb}`]->() }} CALL (a) {{ MATCH (a)-[r:`{ta}`|`{tb}`]->(b) "
           "WITH b, collect(r) AS rs WHERE any(x IN rs WHERE type(x) = $ta) AND any(x IN rs WHERE type(x) = $tb) UNWIND rs AS r RETURN b, r }} "
           "RETURN " + _EDGE_COLS)
+# link references PostgreSQL has no key for (``_ekey``): the copy would stop at the first one it read
+_UNKEYED_LINKS = "MATCH ()-[r:REFERS_TO]->() WHERE r.relation IS NULL OR r.part IS NULL RETURN count(r)"
 _EDGE_FOREIGN = "MATCH ()-[r:`{t}`]->() RETURN count(CASE WHEN coalesce(r.orgId, r.org_id) <> $org THEN 1 END)"
 
 
@@ -103,8 +108,10 @@ def label_map() -> dict[str, str]:
 
 
 def type_map() -> dict[str, str]:
-    """Neo4j relationship type -> edge collection (``RECORD_LINK`` -> ``recordLinks``, which PostgreSQL keeps in ``nodeRelations``)."""
-    colls = dict.fromkeys([*EDGE_COLLECTION_TO_RELATIONSHIP, *(n for n, _ in EDGE_COLLECTIONS)])
+    """Neo4j relationship type -> edge collection (``RECORD_LINK`` -> ``recordLinks``, which PostgreSQL keeps in ``nodeRelations``).
+    ``linkRefs`` has no type of its own here: each of ``LINK_REF_TYPES`` is a stream by its own name (``PG_EDGE_COLL``)."""
+    edges = (n for n, _ in EDGE_COLLECTIONS if n != CollectionNames.LINK_REFS.value)
+    colls = dict.fromkeys([*EDGE_COLLECTION_TO_RELATIONSHIP, *edges, *LINK_REF_TYPES])
     return _one_to_one({edge_collection_to_relationship(c): c for c in colls}, colls)
 
 
@@ -213,6 +220,8 @@ class Neo4jReader:
 
     def edge(self, coll: str, rec: dict[str, Any], from_coll: str | None = None) -> Row:
         e = self._p._neo4j_to_arango_edge(rec["p"], coll)
+        if coll in LINK_REF_TYPES:
+            e["kind"] = coll
         return edge_row(coll, {**e, "_from": f"{from_coll or self._coll(rec['fl'])}/{rec['f']}", "_to": f"{self._coll(rec['tl'])}/{rec['t']}"})
 
     async def page(self, stream: Stream, after: str | None, limit: int) -> Page:
@@ -321,17 +330,19 @@ class Neo4jReader:
                    + [await self._one(f"MATCH (n:`{x}`) RETURN count(n)") for x in NOT_GRAPH if not x.isupper()])      # relationship types are upper case
         if (total := await self._one("MATCH (n) RETURN count(n)")) != held:
             problems.append(Problem("node_labels", f"{total} nodes, {held} in exactly one known label: some have none or two"))
-        starts, candidates = await self.starts(), []
+        starts, candidates, edges = await self.starts(), [], [s.coll for s in streams if s.kind == EDGE]
+        if "REFERS_TO" in edges and (unkeyed := await self._one(_UNKEYED_LINKS)):
+            problems.append(Problem("link_reference", f"REFERS_TO: {unkeyed} relationships name no relation or part"))
+            edges.remove("REFERS_TO")      # they have no PostgreSQL key to compare below
         for s in (s for s in streams if s.kind == EDGE):
             rel = edge_collection_to_relationship(s.coll)
             if (n := await self.count(s)) != sum(c for _, c in starts.get(rel, [])):
                 problems.append(Problem("edge_start", f"{rel}: of {n} relationships, some start at a node no copied label holds"))
             if foreign := await self._one(_EDGE_FOREIGN.format(t=rel), org=org):
                 problems.append(Problem("foreign_org", f"{rel}: {foreign} relationships name another org"))
-            for label, _ in starts.get(rel, []):
+            for label, _ in starts.get(rel, []) if s.coll in edges else []:
                 candidates += [self.edge(s.coll, rec) for rec in await self._read(_PAIRS.format(l=label, t=rel))]
-        have = {s.coll for s in streams if s.kind == EDGE}
-        for a, b in ((x, y) for x, y in PG_EDGE_COLL.items() if x in have and y in have):
+        for a, b in ((x, y) for x, y in combinations(edges, 2) if PG_EDGE_COLL.get(x, x) == PG_EDGE_COLL.get(y, y)):
             ta, tb = edge_collection_to_relationship(a), edge_collection_to_relationship(b)
             for label, _ in starts.get(ta, []):
                 query = _CROSS.format(l=label, ta=ta, tb=tb)
