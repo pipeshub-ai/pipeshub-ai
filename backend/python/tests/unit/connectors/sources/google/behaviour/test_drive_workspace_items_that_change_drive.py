@@ -2101,7 +2101,8 @@ async def test_a_group_whose_only_synced_member_met_the_item_is_asked_about_too(
 
     def behind(request: ApiRequest) -> object:
         answer = files_list(request)
-        if request.identity == CAROL and isinstance(answer, dict):
+        trash = "trashed=true" in request.query.get("q", "").replace(" ", "")
+        if request.identity == CAROL and isinstance(answer, dict) and not trash:
             answer = {**answer, "files": [*answer.get("files", []), row]}
         return answer
 
@@ -2172,9 +2173,9 @@ async def test_the_checks_of_a_page_are_listed_in_one_write(
         m.setattr(ws.connector, "_change_owed_checks", noted)
         m.setattr(ws.connector, "_recheck_parked_holders", AsyncMock())  # stopped before the end of the run
         await ws.sync()
-    assert owed[0] == set(files)
+    assert owed[0] == {"f1", "f2"}, "the feed answers two changes a page"
     if write == "succeeds":
-        assert len(owed) == 1 and len(_owed(ws)) == 3
+        assert owed == [{"f1", "f2"}, {"f3"}] and len(_owed(ws)) == 3
     ws.connector._checks_to_list = {}  # a restart
     await ws.sync()
     assert not any(CAROL in _people(ws, f) for f in files) and not _owed(ws)

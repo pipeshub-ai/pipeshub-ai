@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import copy
 import json
+import logging
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock
 
@@ -19,8 +20,12 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
     stopped_sync,
 )
 
+from app.config.constants.arangodb import AppStatus
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_runner import run_sync_task
+from app.connectors.sources.google.common.connector_google_exceptions import (
+    DriveSyncIncomplete,
+)
 from app.connectors.sources.google.drive.utils import id_queue
 from app.services.graph_db.common.record_visibility import in_connector_trash
 
@@ -870,13 +875,13 @@ async def test_the_connector_shows_a_run_that_could_not_list_a_folder_as_failed(
     drive.world.folder("inner", "inner", parent="picked", owner=drive.owner)
     await drive.harness.sync()
     store = AsyncMock()
-    store.get_document.return_value = {}
+    store.get_document.return_value = {"id": "c1", "status": AppStatus.SYNCING.value}
 
     async def shown() -> tuple[str, str]:
-        store.reset_mock()
-        await run_sync_task(drive.harness.connector, "c1", store, Mock())
-        fields = [f for c in store.mock_calls for f in (*c.args, *c.kwargs.values()) if isinstance(f, dict)]
-        [ended] = [f for f in fields if ConnectorStateKeys.LAST_SYNC_OUTCOME in f]
+        store.update_node.reset_mock()
+        with contextlib.suppress(DriveSyncIncomplete):  # recorded first, then passed on
+            await run_sync_task(drive.harness.connector, "c1", store, logging.getLogger("test"), start_status=AppStatus.SYNCING.value)
+        [ended] = [c.args[2] for c in store.update_node.await_args_list if c.args[2].get("status") == AppStatus.IDLE.value]
         return ended[ConnectorStateKeys.LAST_SYNC_OUTCOME], json.dumps(ended, default=str)
 
     unlisted(drive, "inner", (500, "backendError"))
