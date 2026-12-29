@@ -1338,6 +1338,19 @@ class TestDriveDeltaSync:
         await connector.run_sync()
         assert sorted(db.records) == ["f1", "f2"] and drive_checkpoint(checkpoints)["unconfirmedDeletions"] == ["f2"]
 
+    async def test_reading_the_old_link_once_more_does_not_ask_about_unconfirmed_deletions_again(
+        self, cloud, tenant, db, checkpoints
+    ) -> None:
+        connector = await self._unconfirmed(tenant, db, checkpoints, "f2")
+        permission_key = _drive_permissions_key(DRIVE)
+        await connector.drive_delta_sync_point.update_sync_point(permission_key, {"migrationDeltaLink": delta_link("u-ana", "N1")})
+        cloud.requests.clear()
+        await connector._adopt_sharing_changes_link("u-ana", DRIVE, [])
+
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "N1"), "the old link was read to its end"
+        assert cloud.calls("GET", f"/v1.0/drives/{DRIVE}/items/f2") == []
+        assert drive_checkpoint(checkpoints)["unconfirmedDeletions"] == ["f2"]
+
     async def test_a_confirmed_deletion_the_store_refuses_stays_open_and_holds_nothing(
         self, cloud, tenant, db, checkpoints, monkeypatch
     ) -> None:

@@ -1932,7 +1932,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 old_link,
                 _DeltaCursor(
                     key=user_key, next_field="nextLink", held_field="heldPage",
-                    held_attempts_field="heldPageAttempts", delta_field="deltaLink", state=current,
+                    held_attempts_field="heldPageAttempts", delta_field="deltaLink",
+                    # This run has asked about them already.
+                    state={**current, "unconfirmedDeletions": None},
                 ),
                 pending_access,
             )

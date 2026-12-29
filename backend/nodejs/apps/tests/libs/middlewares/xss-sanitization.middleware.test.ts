@@ -1505,7 +1505,7 @@ describe('xssSanitizationMiddleware - names of teams, collections, folders and f
   })
 
   // `<` before a digit or `=`, with or without spaces, is text to every parser, also with a `>` later on.
-  const COMPARISONS = ['x <5 & y> 3', 'x < 5 & y > 3', 'x <= y and y >= z', '<5>', 'a > b <5 c> d', 'p <  5 or q <= 2 > r']
+  const COMPARISONS = ['x <5 & y> 3', 'x < 5 & y > 3', 'x <= y and y >= z', '<5>', 'a > b <5 c> d', 'p <  5 or q <= 2 > r', 'one<=two', 'one <= 5 > 3']
 
   for (const [path, field] of NAMES) {
     it(`keeps a comparison with both < and > as typed in ${field} of ${path}`, () => {

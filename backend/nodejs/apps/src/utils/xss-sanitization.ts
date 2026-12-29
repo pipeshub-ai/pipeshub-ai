@@ -159,11 +159,12 @@ const UNSAFE_LESS_THAN_IN_NAME = /<(?! *[\d=])/;
 
 /**
  * What to check of a name people give a team, collection, folder or file, or of a search for one: a comparison such as
- * `x <5 & y> 3` without its `<`, so that it is not read as a tag. Any other name is checked as it is. Never store the result.
+ * `x <5 & y> 3` with `~` for each `<`, so that it is not read as a tag. Not a space: `one<=two` would read as `one =two`, an
+ * event handler. Any other name is checked as it is. Never store the result.
  */
 export function nameToCheckForXSS<T>(name: T): T | string {
   return typeof name === 'string' && !UNSAFE_LESS_THAN_IN_NAME.test(name)
-    ? name.replace(/</g, ' ')
+    ? name.replace(/</g, '~')
     : name;
 }
 
