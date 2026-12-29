@@ -1000,6 +1000,35 @@ class TestChatStreamKnowledge:
         assert {"pg-alice", "pg-team", "drive-alice", "drive-team", "kb-1"} <= self._knowledge(call)
         assert not graph.calls_to("get_user_connector_instances")
 
+    @pytest.mark.parametrize("named", [{"modelKey": "gone", "modelName": "no-such-model"}, {"modelName": "no-such-model"}])
+    def test_a_model_that_is_not_set_up_is_answered_by_the_default_not_the_agents_own(
+        self, graph, loop, monkeypatch, named,
+    ) -> None:
+        """The Node API records the default on such a chat (`recordAnsweringModel`), so the two must agree."""
+        from app.api.routes.chatbot import get_model_config
+
+        graph.add_agent("own", "alice", models=["agents-own_own-model"])
+        entries = [
+            {"modelKey": "agents-own", "provider": "openai", "configuration": {"model": "own-model"}},
+            {"modelKey": "org-default", "provider": "openai", "configuration": {"model": "default-model"}, "isDefault": True},
+        ]
+        settings = AsyncMock()
+        settings.get_config.return_value = {"llm": entries}
+        answered: list[str] = []
+
+        async def llm(_config: object, key: str | None, name: str | None, *_a: object, **_k: object) -> tuple[object, dict, dict]:
+            chosen, stored = await get_model_config(settings, key, name)
+            answered.append(chosen["modelKey"])
+            return object(), chosen, stored
+        monkeypatch.setattr("app.api.routes.agent.get_llm_for_chat", llm)
+        c, _ = make_client(graph)
+        for body in ({"query": "hi", **named}, {"query": "hi"}):
+            # A failed turn is a 200 too, with a RUN_ERROR frame.
+            frames = dict(_frames(_stream(c, "own", "alice", body)))
+            assert "RUN_ERROR" not in frames
+            assert frames["RUN_FINISHED"]["result"]["answer"] == "42"
+        assert answered == ["org-default", "agents-own"]
+
     def test_loop_failure_becomes_a_plain_error_frame(self, graph, monkeypatch, caplog) -> None:
         def boom(*_a: object, **_k: object) -> NoReturn:
             raise RuntimeError("socket closed by 10.0.0.7")

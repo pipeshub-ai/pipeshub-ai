@@ -972,6 +972,7 @@
       "queued": "In coda",
       "waitingForParsingCapacity": "In attesa di capacità di parsing. L'indicizzazione continua automaticamente.",
       "stoppedByAdmin": "L'indicizzazione di questo file è stata interrotta da un amministratore. Reindicizzalo per riavviarla; per un file di un repository di codice occorre reindicizzare l'intero repository.",
+      "tooLargeForModel": "Questo file è ricercabile, ma è troppo grande perché il modello AI possa aggiungere altri dettagli, come argomenti e categorie. Un amministratore può ridurre la lunghezza del contesto del modello in Area di lavoro → Modelli AI e poi reindicizzare il file (per un file di un repository di codice, l'intero repository). Aiuta anche dividerlo in file più piccoli.",
       "manualIndexing": "Indicizzazione manuale",
       "empty": "Vuoto",
       "paused": "In pausa",

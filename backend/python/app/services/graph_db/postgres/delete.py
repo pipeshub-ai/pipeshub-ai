@@ -952,7 +952,7 @@ class DeleteMixin(PgBase):
         except _PartlyDeletedError as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="delete_connector_instance", connector_id=connector_id, partial=True)
-            return {"success": False, "partial": True, "error": f"Failed to delete connector instance: {e.__cause__}"}
+            return {"success": False, "partial": True, "error_class": error_class.classify_error(e), "error": f"Failed to delete connector instance: {e.__cause__}"}
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="delete_connector_instance", connector_id=connector_id)

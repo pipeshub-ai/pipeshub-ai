@@ -362,8 +362,9 @@ the auth middleware bound.
   A segment made only of letters, digits and `._:-` is shown, so a single-word name, a dotted name, a number or a name
   split across segments still appears.
 - Node: a 401 for a credential the request submitted (a sign-in code, a password, a CAPTCHA, an identity-provider token) that
-  is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`; the request's own session or
-  token refused stays `auth_expired`. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
+  is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`, and so is a session token that
+  does not verify (a wrong signature, or not a token), also in `socket.auth.rejected`; any other refusal of the request's own
+  session or token stays `auth_expired`. The client is told no more than before. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
 - Node: a 401 `auth_expired` for a request that sent neither `Authorization`, `x-session-token` nor the SAML sign-in
   handoff cookie (an anonymous caller, such as the probe an MCP client sends before it starts OAuth) writes its
   `http.request.error` at INFO, with the same class. A token, session or handoff cookie that was sent and refused stays
@@ -451,7 +452,7 @@ short: a count that is absent is 0.
 A write counts once its transaction commits; deletes count after theirs. Limits: on a deadlock retry,
 `retry_on_deadlock` re-runs the whole `on_new_records` call, so `records_unchanged` and `records_failed` can count again
 records an earlier attempt stored or refused; likewise a connector that sends a failed batch again counts it failed, then
-new. A slice whose transaction timed out, or lost an ArangoDB write conflict, is not a whole-call retry: `on_new_records`
+new, unless it says so (`sent_again_if_failed`, as OneDrive does): then only what fails alone counts. A slice whose transaction timed out, or lost an ArangoDB write conflict, is not a whole-call retry: `on_new_records`
 writes that slice's records again in halves and keeps the halved size for the rest of the call, so only the records of
 slices that never committed count failed. A record that still loses a write conflict alone is written again up to five times
 with growing waits, then fails the call. A slice the schema refused is written again one record per transaction, and a timeout on one of those is retried
@@ -473,6 +474,7 @@ connector"). Each line carries `org_id`, `connector_id` and the `log_failure` fi
 | Event | Level | Meaning |
 | --- | --- | --- |
 | `connector_delete.request_unanswered` | WARNING | a store did not say whether the connector is marked `DELETING` or its delete recorded, so the request did not fail; if either is so, the delete goes on |
+| `connector_delete.left_marked` | WARNING | a delete was refused or failed and its `DELETING` mark could not be cleared; nothing is deleted, and the storage-release loop clears the mark within 35 minutes |
 | `connector_delete.event_not_sent` | WARNING | the delete event was not sent; the storage-release loop starts the delete |
 | `connector_delete.try_failed` | WARNING; ERROR for the last try | one try failed; `retry_in_s` is the wait before the next one, absent on the last |
 | `connector_delete.not_put_back` | the failure's level | the connector could not be put back: it stays `DELETING` and its delete goes on |

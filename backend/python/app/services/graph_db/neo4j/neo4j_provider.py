@@ -235,6 +235,8 @@ from app.services.graph_db.common.app_visibility import (
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
+    CONNECTOR_DELETE_STATEMENT_SECONDS,
+    ended_by_lock_or_limit,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.connector_delete import Emptied
@@ -557,6 +559,7 @@ from app.utils.env_config import env_int, env_seconds
 from app.utils.env_utils import env_bool
 from app.utils.logging_fields import log_event, log_once, shown_id
 from app.utils.request_deadline import seconds_left
+from app.utils.store_deadline import statement_limit
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
 from app.utils.user_messages import action_failed, folder_in_trash
@@ -15589,6 +15592,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return (targets, True)
 
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_collect_isoftype_targets")
             return ([], False)
@@ -15950,6 +15955,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return (deleted_count, True)
 
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_delete_nodes_by_connector_id", collection=collection)
             return (0, False)
@@ -16077,6 +16084,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 if len(rows) < _STAGE_STATE_DELETE_BATCH:
                     return (total, True)
         except Exception as e:
+            if ended_by_lock_or_limit(e):
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_delete_stage_states_by_connector_id", connector_id=connector_id)
             return (total, False)
@@ -16312,14 +16321,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         retry's result still names everything the connector had, not only what the failed
         attempt left. With one, all of it is in that transaction, which has to hold it.
         """
-        result = await self._delete_connector_instance(connector_id, org_id, transaction)
-        if result.get("success") and transaction is None:
-            try:
-                await self.kh_scope_forget(connector_id)
-            except Exception as e:
-                error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
-                                        op="delete_connector_instance", step="kh_scope_drop", connector_id=connector_id)
-        return result
+        with statement_limit(CONNECTOR_DELETE_STATEMENT_SECONDS):
+            result = await self._delete_connector_instance(connector_id, org_id, transaction)
+            if result.get("success") and transaction is None:
+                try:
+                    await self.kh_scope_forget(connector_id)
+                except Exception as e:
+                    error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                            op="delete_connector_instance", step="kh_scope_drop", connector_id=connector_id)
+            return result
 
     async def _delete_connector_instance(
         self,
@@ -16646,6 +16656,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return {
                 "success": False,
                 "partial": emptied.started,
+                "error_class": error_class.classify_error(e),
                 "error": f"Failed to delete connector instance: {str(e)}"
             }
 

@@ -60,7 +60,11 @@ from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.memory_fields import MEMORY_PAYLOAD_INDEXES
 from app.services.vector_db.models import CollectionConfig, MemoryTier
 from app.services.vector_db.precision_guard import PrecisionGuard
-from app.services.vector_db.search_retry import store_unavailable
+from app.services.vector_db.search_retry import (
+    VectorSearchUnavailableError,
+    classify_search_error,
+    store_unavailable,
+)
 from app.services.vector_db.strategy import (
     CollectionStrategy,
     DeleteAction,
@@ -77,6 +81,9 @@ from app.utils.logging_fields import log_event, log_once
 # How long a periodic listing waits before it tries to rebuild a kept manifest entry again.
 _KEPT_RETRY_SECONDS = 600.0
 _EXISTENCE_CACHE_TTL_SECONDS = 60
+# How long a read waits for the store to say what a collection is, before the search itself. The clients' own timeout
+# (300 s by default) would use up the request's deadline, and the search would blame its filters for a store that is down.
+_READ_CHECK_SECONDS = 5.0
 
 # Signature of the optional probe that answers "is this connector the last one
 # writing to `collection_name`?". Only a multi-collection strategy needs the
@@ -1158,7 +1165,9 @@ class CollectionRegistry:
 
         A non-existent collection is silently skipped rather than erroring — a
         strategy can legitimately name a collection before anything has been
-        indexed into it.
+        indexed into it. One the store could not be asked about is kept: the
+        search that follows reports a store that is down, where leaving the
+        collection out would read as "nothing found".
         """
         # Strict: a failed read is not a manifest that names no model, which a Private floor reads as the default model.
         managed = await self._manifest_store.list(raise_if_unreadable=True)
@@ -1176,23 +1185,35 @@ class CollectionRegistry:
             stored = models.get(name)
             # An index that names no model is judged only once it holds vectors: before the first write there is
             # nothing to mismatch, and the search answers "nothing indexed yet".
-            if not same_embedder(stored, ctx.embedding_model) and (stored or await self._holds_points(name)):
+            if not same_embedder(stored, ctx.embedding_model) and (stored or await self._holds_points_for_read(name)):
                 # Scores against another model's vectors mean nothing: an explicit error, never an empty result.
                 raise (EmbedderLabelMissingError if name in models and not stored else EmbedderMismatchError)(name)
-        existing: list[str] = []
-        for name in candidates:
-            if self._existence.is_fresh(name):
-                existing.append(name)
-                continue
-            try:
-                if await self._vector_db_service.collection_exists(name):
-                    self._existence.mark(name)
-                    existing.append(name)
-            except Exception as e:
-                self._logger.warning(
-                    "Could not check existence of collection %s: %s", name, error_text(e)
-                )
-        return existing
+        found = await asyncio.gather(*(self._may_exist(name) for name in candidates))
+        return [name for name, there in zip(candidates, found, strict=True) if there]
+
+    async def _holds_points_for_read(self, name: str) -> bool:
+        try:
+            return await asyncio.wait_for(self._holds_points(name), timeout=_READ_CHECK_SECONDS)
+        except Exception as e:
+            kind = classify_search_error(self._vector_db_service, e)
+            if kind is None:
+                raise
+            raise VectorSearchUnavailableError(kind, name) from e
+
+    async def _may_exist(self, name: str) -> bool:
+        """False only when the store says the collection is not there."""
+        if self._existence.is_fresh(name):
+            return True
+        try:
+            there = await asyncio.wait_for(self._vector_db_service.collection_exists(name), timeout=_READ_CHECK_SECONDS)
+        except Exception as e:
+            self._logger.warning(
+                "Could not check existence of collection %s: %s", name, error_text(e)
+            )
+            return True
+        if there:
+            self._existence.mark(name)
+        return there
 
     # ------------------------------------------------------------------
     # Delete-path resolution (execution stays in IndexingPipeline, which

@@ -67,6 +67,7 @@ const failingAfterWrite = (feed: MemoryIndexFeed<Tx>): MemoryIndexFeed<Tx> => ({
   },
   seq: (orgId, partitionKey) => feed.seq(orgId, partitionKey),
   since: (orgId, partitionKey, after, limit) => feed.since(orgId, partitionKey, after, limit),
+  orgs: () => feed.orgs(),
   eraseOrg: (orgId) => feed.eraseOrg(orgId),
 });
 

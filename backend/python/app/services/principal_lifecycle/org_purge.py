@@ -47,6 +47,7 @@ GRAPH_BUDGET = 50_000
 # graph sweep). Entity cleanups stay: the indexing service settles them, and it may hold the only entity index.
 _INTENT_DIRECTORIES = (
     storage_release.PENDING_DIRECTORY,
+    storage_release.UNCONFIRMED_DIRECTORY,
     late_write_sweep.PENDING_DIRECTORY,
     source_removals.PENDING_DIRECTORY,  # settled just before, by ``remove_org_sources``
 )
