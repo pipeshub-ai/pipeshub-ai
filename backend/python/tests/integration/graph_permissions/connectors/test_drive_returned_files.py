@@ -1256,6 +1256,34 @@ async def test_a_file_that_waits_and_is_still_to_be_filed_comes_back(sim: Sim) -
     assert await sim.opens(ALICE, "x") and await sim.wrong(["x"]) == []
 
 
+async def test_a_file_removed_here_after_refusals_is_back_once_drive_answers(sim: Sim) -> None:
+    """Carol loses it while Drive can't be asked, so whether anyone else opens it stays open for five runs. The refusals
+    that follow remove it here, and are more than an item we never stored gets."""
+    world = sim.world
+    world.add_group("team@example.com", [CAROL])
+    own(sim, {ALICE: "reader", BOB: "reader"}, files=0)
+    world.folder("dir", "Dir", parent=OWN)
+    world.folder("sub", "Sub", parent=OWN)
+    world.add_item("x", "x.txt", parent="sub", perms=[{"type": "group", "role": "reader", "emailAddress": "team@example.com", "id": "p-team"}])
+    await sim.sync()
+    assert await sim.wrong() == [] and await sim.opens(CAROL, "x")
+    world._mutate("x", lambda: (world.files["x"].perms.clear(), world._bump("x")))
+    world.move("x", "dir")
+    sim.http.fail("GET", "/drive/v3/files/x(/permissions)?", 503, "backendError")
+    for _ in range(team_connector.MAX_UNRECOGNISED_403_RUNS):
+        await sim.sync()
+    sim.http.clear_faults()
+    sim.http.fail("GET", "/drive/v3/files/x", 403, "insufficientFilePermissions")
+    for _ in range(team_connector.MAX_UNRECOGNISED_403_RUNS + 1):
+        await sim.sync()
+        assert not any([await sim.opens(person, "x") for person in PEOPLE])
+    assert in_connector_trash(await sim.record("x"))
+    del world.drives[OWN]["members"][BOB]
+    sim.http.clear_faults()
+    await sim.sync()
+    assert [p for p in PEOPLE if await sim.opens(p, "x")] == [ALICE] and await sim.wrong() == []
+
+
 async def test_files_that_wait_hold_nothing_else_up(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
     """More files wait than a drive's list of ids has room for: what else changes in the drive is applied in each run."""
     monkeypatch.setattr(team_connector, "MAX_FAILED_ITEMS", 2)

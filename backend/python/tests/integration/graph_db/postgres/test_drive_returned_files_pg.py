@@ -23,6 +23,7 @@ from tests.integration.graph_permissions.connectors.test_drive_returned_files im
     test_a_file_filed_nowhere_stays_while_nobody_is_shown_its_folder,
     test_a_file_filed_nowhere_that_is_back_in_the_selection_stays,
     test_a_file_filed_nowhere_waits_while_its_new_folder_cannot_be_read,
+    test_a_file_removed_here_after_refusals_is_back_once_drive_answers,
     test_a_file_returns_with_its_folder_when_drive_reports_it_else_with_the_next_full_sync,
     test_a_file_somebody_outside_its_drive_brings_back_is_open_to_them_alone_at_first,
     test_a_file_that_leaves_a_shared_drive_for_a_personal_one_leaves_the_access_of_its_old_folder,

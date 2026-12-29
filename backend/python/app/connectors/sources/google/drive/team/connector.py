@@ -2213,10 +2213,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         return found
 
     async def _holds(self, file_id: str) -> bool:
-        record = await self.data_entities_processor.get_record_by_external_id(
+        """Also in our trash: a removal may have been settled from refusals, and only reading the item brings it back."""
+        return await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id, external_record_id=file_id
-        )
-        return record is not None and not in_connector_trash(record)
+        ) is not None
 
     async def _read_failed_again(
         self, ids: list[str], source: GoogleDriveDataSource, key: str, sync_point: dict
