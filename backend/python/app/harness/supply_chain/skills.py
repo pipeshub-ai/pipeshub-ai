@@ -96,6 +96,9 @@ def skill_source(files: Mapping[str, bytes]) -> str:
 def with_imported_source(content: str) -> str:
     """``content`` whose metadata says it was imported, whatever the package claimed (``builtin`` or ``manual``
     included): the import route is the one place that knows."""
+    from app.agent_loop_lib.modules.providers.skills.base import SkillSource
+    from app.agent_loop_lib.modules.providers.skills.loader import SOURCE_FREE_LABEL
+
     if not content.startswith("---"):
         raise ValueError("an imported SKILL.md has YAML frontmatter")
     parts = content.split("---", 2)
@@ -107,8 +110,15 @@ def with_imported_source(content: str) -> str:
     front = _mapping(cast("object", loaded))
     metadata = _mapping(front.get("metadata"))
     loop = _mapping(metadata.get(_AGENT_LOOP))
+    by_an_agent = loop.get("source") == SkillSource.AGENT_CREATED.value
     loop["source"] = IMPORTED
     _ = loop.pop("status", None)
+    # What a package says it was written from is no record of ours, and is not nothing either: not known. So is an agent's
+    # text that says nothing. That it was written from nothing claims no more than a person's package does.
+    if loop.get("label") == SOURCE_FREE_LABEL:
+        del loop["label"]
+    elif "label" in loop or by_an_agent:
+        loop["label"] = {"complete": False, "sources": []}
     metadata[_AGENT_LOOP] = loop
     front["metadata"] = metadata
     return f"---\n{yaml.safe_dump(front, sort_keys=False)}---{parts[2]}"

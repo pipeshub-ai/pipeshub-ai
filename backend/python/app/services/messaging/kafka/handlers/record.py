@@ -43,6 +43,7 @@ from app.connectors.services.entity_cleanup_intents import (
     clear_pending_entity_cleanup,
     read_pending_entity_cleanup,
 )
+from app.connectors.services.owed_files import settle_owed_files
 from app.connectors.services.vector_cleanup_events import (
     STORED_DOCUMENTS_REASON_ABANDONED_UPLOAD,
     STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
@@ -416,6 +417,11 @@ def stored_documents_retry_delay_seconds(reschedules: int) -> float:
     """Delay before a rescheduled deleteStoredDocuments is picked up again: 15s doubling to 5 min."""
     base = _seconds_from_env("STORED_DOCUMENTS_RETRY_DELAY_SECONDS", 15.0)
     return min(300.0, base * (2 ** min(reschedules, 10)))
+
+
+# A message whose files are saved as owed goes round in the queue this often (about 13 minutes); then the storage-release
+# loop sends new ones. Without the limit, each of those would go round for as long as storage is down.
+_OWED_QUEUE_RETRIES = 6
 
 
 def stored_documents_give_up_seconds() -> float:
@@ -2364,7 +2370,8 @@ class RecordEventHandler(BaseEventService):
     async def _reschedule_stored_documents(
         self, payload: dict, still_listed: set[str], not_removed: set[str]
     ) -> None:
-        """Put the event back for files not yet removed, without spending a delivery attempt.
+        """Put the event back for files not yet removed, without spending a delivery attempt. The others are settled: they
+        leave the entry the sender saved (``owed_files``), and while that holds the rest the queue need not.
 
         Two reasons a file stays: a record still lists it (the event is published
         before the graph delete, which may be slow), or storage could not remove
@@ -2386,7 +2393,15 @@ class RecordEventHandler(BaseEventService):
                 len(still_listed), payload.get("connectorId"), sorted(still_listed),
             )
             still_listed = set()
-        if not still_listed and not not_removed:
+        left = still_listed | not_removed
+        held = False
+        if payload.get("owedId"):
+            try:
+                held = await settle_owed_files(self.config_service, payload, set(payload.get("documentIds") or []) - left)
+            except Exception as exc:
+                # The entry stays as it was, and its files are only sent again.
+                log_failure(self.logger, "owed_files.not_settled", exc, level=logging.WARNING, include_error_text=False)
+        if not left or (held and reschedules >= _OWED_QUEUE_RETRIES):
             return
         # Files storage could not remove are never given up: nothing else holds their ids.
         if not self.producer:
@@ -2396,14 +2411,14 @@ class RecordEventHandler(BaseEventService):
             event_type=EventTypes.DELETE_STORED_DOCUMENTS.value,
             payload={
                 **{k: v for k, v in payload.items() if k != "_retry_tracking_id"},
-                "documentIds": sorted(still_listed | not_removed),
+                "documentIds": sorted(left),
                 "scheduledAt": scheduled_at,
                 "reschedules": reschedules + 1,
                 "_retry_not_before": time.time() + stored_documents_retry_delay_seconds(reschedules),
             },
             # One key per scheduled removal, not per connector: where messages of a key are delivered in order, a waiting
             # one holds back those behind it. Removals scheduled together share the time, but no file.
-            key=f"{payload.get('connectorId')}:{scheduled_at}:{min(still_listed | not_removed)}",
+            key=f"{payload.get('connectorId')}:{scheduled_at}:{min(left)}",
         )
 
     async def _org_ids_to_sweep(self) -> list[str]:
@@ -3207,6 +3222,10 @@ class RecordEventHandler(BaseEventService):
                     still_listed, unread = await self._still_linked(org_id, document_ids)
                 elif connector_id:
                     still_listed, unread = await self._still_listed(connector_id, document_ids)
+                    if payload.get("owedId"):
+                        # Sent again for as long as it takes, so a record elsewhere may have come to use a file.
+                        linked, unknown = await self._still_linked(org_id, document_ids)
+                        still_listed, unread = still_listed | linked, unread | unknown
                 to_purge = [d for d in document_ids if d not in still_listed and d not in unread]
                 if still_listed and payload.get("reason") in _KEEP_LISTED_REASONS:
                     # These files never belonged to a delete: a record listing them is final, not a delete in flight.
@@ -3227,7 +3246,7 @@ class RecordEventHandler(BaseEventService):
                     not_removed, unread = set(), set()
                 # Neither a failed read nor a failed purge says the delete never happened,
                 # so only files a record was seen to list can be given up on.
-                if still_listed or not_removed or unread:
+                if still_listed or not_removed or unread or payload.get("owedId"):
                     await self._reschedule_stored_documents(payload, still_listed, not_removed | unread)
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id="stored_documents", count=len(document_ids)))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="stored_documents", count=len(document_ids)))
