@@ -37,6 +37,7 @@ from app.agent_loop_lib.tools.builtin.data.skills import (
     SkillManageTool,
 )
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
+from app.agents.agent_loop.section_order import PROMPT_PARTS_STATE
 from app.agents.agent_loop.skills.bundle_source import GraphSkillSource
 from app.agents.agent_loop.skills.graph_store import (
     GraphSkillStore,
@@ -47,6 +48,7 @@ from app.agents.agent_loop.skills.labelled_manager import (
     LabelledSkillManager,
 )
 from app.agents.agent_loop.skills.provenance import (
+    SHOWN_SKILLS_STATE,
     RunSkillProvenance,
     content_label,
     join_wire,
@@ -83,6 +85,10 @@ from tests.unit.agents.adapter.test_skills_graph_store import (
     FakeGraphProvider,
     _NullIndex,
 )
+from tests.unit.agents.agent_loop.skills.test_request_skill_sources import (
+    HELD,
+    _Records,
+)
 from tests.unit.harness_core.durable.support import RUN, SESSION, World, reply, scripted
 
 if TYPE_CHECKING:
@@ -98,7 +104,7 @@ OUT = SinkDescriptor(egress="external", args_leave_boundary=True)
 INSIDE = SinkDescriptor(egress="none", args_leave_boundary=False)
 SEARCH = "dynamic__web_search"
 SEARCH_EFFECT = ToolEffect("web@duckduckgo/web_search", "read", True, OUT)
-PRIVATE = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-1"}]}
+PRIVATE = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-1"}], "unnamedReads": False}
 HUMAN_MD = "---\nname: {name}\ndescription: Use when deploying\n---\n\nStep 1. Build.\n"
 
 
@@ -118,8 +124,13 @@ class _Labels:
         return self.label
 
 
+def _shown(*labels: dict[str, Any]) -> dict[str, Any]:
+    """The state of a run whose prompt was fixed text, that was shown skills with these labels."""
+    return {SHOWN_SKILLS_STATE: {(f"s{n}", None): label for n, label in enumerate(labels)}, PROMPT_PARTS_STATE: {"identity"}}
+
+
 def _provenance(label: dict[str, Any] | None, session: str = "conv-1") -> RunSkillProvenance:
-    provenance = RunSkillProvenance("run-w", session)
+    provenance = RunSkillProvenance("run-w", session, _shown())
     provenance.bind(_Labels(label))  # type: ignore[arg-type]
     return provenance
 
@@ -159,7 +170,7 @@ async def test_a_skill_a_run_writes_carries_the_runs_label_and_conversation() ->
 
 async def test_a_run_without_a_ledger_writes_unknown() -> None:
     graph = FakeGraphProvider()
-    tool = SkillManageTool(_manager(graph, RunSkillProvenance("run-w", "conv-1")))
+    tool = SkillManageTool(_manager(graph, RunSkillProvenance("run-w", "conv-1", _shown())))
     assert (await tool.execute(action="create", name="q3", description="Use it", body="Steps.")).success
     assert _label_of(graph, "q3") == {"complete": False, "sources": []}
 
@@ -204,9 +215,9 @@ async def test_a_label_that_may_not_name_every_read_says_so_through_edits_and_lo
     # One that names no source is noted all the same when it is loaded.
     await _learned(graph, free, name="q4-summary")
     context = _context()
-    _ = await LabelledSkillManager(_manager(graph), context.tool_state).activate_skill("q4-summary")
+    _ = await LabelledSkillManager(_manager(graph), context.tool_state, HELD).activate_skill("q4-summary")
     delta = CitationJournal(context).delta("c1")
-    assert delta is not None and delta["skillLabels"] == [{"skill": "q4-summary", "label": free}]
+    assert delta is not None and delta["skillLabels"] == [{"skill": "q4-summary", "label": {**free, "complete": False}}]
 
 
 async def test_a_skill_saved_before_labels_said_it_is_noted_as_not_known_until_every_label_says_no() -> None:
@@ -215,18 +226,18 @@ async def test_a_skill_saved_before_labels_said_it_is_noted_as_not_known_until_e
     await _learned(graph, older)
     assert _label_of(graph) == older
     context = _context()
-    _ = await LabelledSkillManager(_manager(graph), context.tool_state).activate_skill("q3-summary")
+    _ = await LabelledSkillManager(_manager(graph), context.tool_state, HELD).activate_skill("q3-summary")
     delta = CitationJournal(context).delta("c1")
     assert delta is not None and brought_unnamed_reads(delta)
-    # For the flow rule it still brings nothing.
-    assert citation_sources(delta) == label_from_wire(older)
+    # The flow rule counts it as not known too.
+    assert citation_sources(delta) == label_from_wire({"complete": False, "sources": []})
     # A later edit doesn't speak for the text that was there.
     assert join_wire([older, free]) == older
     # One that says no adds nothing to a run.
     assert join_wire([free, free]) == free
     await _learned(graph, free, name="q4-summary")
     context = _context()
-    _ = await LabelledSkillManager(_manager(graph), context.tool_state).activate_skill("q4-summary")
+    _ = await LabelledSkillManager(_manager(graph), context.tool_state, HELD).activate_skill("q4-summary")
     assert CitationJournal(context).delta("c1") is None
 
 
@@ -258,7 +269,7 @@ async def test_loading_a_learned_skill_journals_its_label_and_a_person_s_journal
     await _learned(graph)
     await _manager(graph).create("deploy", HUMAN_MD.format(name="deploy"))
     context = _context()
-    manager = LabelledSkillManager(_manager(graph), context.tool_state)
+    manager = LabelledSkillManager(_manager(graph), context.tool_state, HELD)
     journal = CitationJournal(context)
 
     assert (await LoadSkillTool(manager).execute(name="deploy")).data["body"]
@@ -270,12 +281,49 @@ async def test_loading_a_learned_skill_journals_its_label_and_a_person_s_journal
     assert label_from_wire(PRIVATE) == citation_sources(delta)
 
 
+@pytest.mark.parametrize(("held", "kept"), [
+    ({"rec-2": "records"}, ["rec-2"]), ({}, []), (None, ["rec-1", "rec-2"]),
+], ids=["one deleted", "all deleted", "no answer"])
+async def test_a_source_that_is_gone_or_not_looked_up_is_noted_as_not_known(held: dict[str, str] | None, kept: list[str]) -> None:
+    live = {"kind": "live", "connector": "jira", "externalRecordId": "J-1"}
+    label = {"complete": True, "sources": [*({"kind": "indexed", "recordId": r} for r in ("rec-1", "rec-2")), live], "unnamedReads": False}
+    noted = {"complete": False, "sources": [*({"kind": "indexed", "recordId": r} for r in kept), live], "unnamedReads": True}
+    graph, records = FakeGraphProvider(), _Records(held)
+    await _learned(graph, label)
+    context = _context()
+    manager = LabelledSkillManager(_manager(graph), context.tool_state, records)
+    _ = await manager.activate_skill("q3-summary")
+    _ = await manager.get_resources("q3-summary")
+    assert context.tool_state[SKILL_LABELS_STATE] == [{"skill": "q3-summary", "label": noted}]
+    assert citation_sources({"skillLabels": context.tool_state[SKILL_LABELS_STATE]}).complete is False
+    # The bundle an engine mounts is the same text.
+    graph.get_existing_keys = records.get_existing_keys  # type: ignore[attr-defined]
+    mounted = await mounted_skills((await _pin(graph, "q3-summary"),), graph, _claim(None), LOG)
+    assert mounted.labels is not None
+    assert mounted.labels.data == {"skillLabels": [{"skill": "q3-summary", "label": noted}]}
+
+
+@pytest.mark.parametrize("said", [{"unnamedReads": True}, {}], ids=["it says so", "saved before labels said it"])
+async def test_a_skill_that_may_leave_a_read_out_names_what_it_has_and_is_not_known_to_be_whole(said: dict[str, bool]) -> None:
+    label = {"complete": True, "sources": PRIVATE["sources"], **said}
+    graph = FakeGraphProvider()
+    await _learned(graph, label)
+    assert _label_of(graph) == label
+    noted = [{"skill": "q3-summary", "label": {**label, "complete": False}}]
+    context = _context()
+    _ = await LabelledSkillManager(_manager(graph), context.tool_state, HELD).activate_skill("q3-summary")
+    assert context.tool_state[SKILL_LABELS_STATE] == noted
+    graph.get_existing_keys = HELD.get_existing_keys  # type: ignore[attr-defined]
+    mounted = await mounted_skills((await _pin(graph, "q3-summary"),), graph, _claim(None), LOG)
+    assert mounted.labels is not None and mounted.labels.data == {"skillLabels": noted}
+
+
 async def test_a_learned_skills_resource_brings_its_label_too() -> None:
     graph = FakeGraphProvider()
     await _learned(graph)
     assert await _manager(graph, _provenance(PRIVATE)).write_resource("q3-summary", "references/q3.md", "4.2M")
     context = _context()
-    out = await LoadSkillResourceTool(LabelledSkillManager(_manager(graph), context.tool_state)).execute(
+    out = await LoadSkillResourceTool(LabelledSkillManager(_manager(graph), context.tool_state, HELD)).execute(
         name="q3-summary", path="references/q3.md"
     )
     assert out.data["content"] == "4.2M"
@@ -289,7 +337,7 @@ async def test_a_learned_skill_without_a_label_loads_as_unknown() -> None:
     ))
     await _manager(graph).create("old", content)
     context = _context()
-    _ = await LabelledSkillManager(_manager(graph), context.tool_state).activate_skill("old")
+    _ = await LabelledSkillManager(_manager(graph), context.tool_state, HELD).activate_skill("old")
     [entry] = context.tool_state[SKILL_LABELS_STATE]
     assert entry["label"] == {"complete": False, "sources": []}
     unknown = citation_sources({"skillLabels": [entry]})
@@ -302,7 +350,7 @@ async def test_a_journal_that_cannot_record_the_label_gets_no_learned_skill() ->
     graph = FakeGraphProvider()
     await _learned(graph)
     await _manager(graph).create("deploy", HUMAN_MD.format(name="deploy"))
-    manager = LabelledSkillManager(_manager(graph), _context(labels=False).tool_state)
+    manager = LabelledSkillManager(_manager(graph), _context(labels=False).tool_state, HELD)
     assert (await manager.activate_skill("deploy")).name == "deploy"
     with pytest.raises(RegistryError, match="upgraded"):
         await manager.activate_skill("q3-summary")
@@ -313,7 +361,7 @@ async def test_a_journal_that_cannot_record_the_label_gets_no_learned_skill() ->
 
 async def _load_tool(graph: FakeGraphProvider) -> Any:  # noqa: ANN401
     context = _context()
-    tool = LoadSkillTool(LabelledSkillManager(_manager(graph), context.tool_state))
+    tool = LoadSkillTool(LabelledSkillManager(_manager(graph), context.tool_state, HELD))
     journal = CitationJournal(context)
 
     async def load_skill(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
@@ -384,7 +432,7 @@ async def test_the_run_that_learns_stamps_what_its_ledger_had_read(marks: bool) 
     graph = FakeGraphProvider()
     world = World(extension_writers={CITATIONS_EVENT: frozenset({"worker"})})
     ledger = GrantingLedger(SessionSourceLedger())
-    provenance = RunSkillProvenance(RUN, SESSION)
+    provenance = RunSkillProvenance(RUN, SESSION, _shown())
     provenance.bind(ledger)
     manage = SkillManageTool(_manager(graph, provenance))
 
@@ -410,6 +458,23 @@ async def test_the_run_that_learns_stamps_what_its_ledger_had_read(marks: bool) 
     assert _stored(graph)["sourceSessionIds"] == [SESSION]
 
 
+@pytest.mark.parametrize(("state", "named", "whole"), [
+    (_shown(), [], True),
+    (_shown(PRIVATE), ["rec-1"], True),
+    (_shown({"complete": False, "sources": []}), [], False),
+    ({}, [], False),
+], ids=["nothing", "a skill with sources", "one not known", "it does not say"])
+async def test_the_run_that_learns_stamps_the_descriptions_it_was_shown(
+    state: dict[str, Any], named: list[str], whole: bool
+) -> None:
+    graph = FakeGraphProvider()
+    provenance = RunSkillProvenance("run-w", "conv-1", state)
+    provenance.bind(_Labels({"complete": True, "sources": [], "unnamedReads": False}))  # type: ignore[arg-type]
+    await _manager(graph, provenance).create("deploy", HUMAN_MD.format(name="deploy"))
+    label = _label_of(graph, "deploy")
+    assert ([s["recordId"] for s in label["sources"]], label["complete"]) == (named, whole)
+
+
 # An engine mounts its pinned bundles: the mount journals the learned ones' labels before the engine runs.
 
 
@@ -428,6 +493,7 @@ def _claim(accepts: frozenset[str] | None) -> Any:  # noqa: ANN401
 
 async def test_an_engine_mount_journals_the_learned_bundles_label_and_the_child_run_counts_it() -> None:
     graph = FakeGraphProvider()
+    graph.get_existing_keys = HELD.get_existing_keys  # type: ignore[attr-defined]
     await _learned(graph)
     await _manager(graph).create("deploy", HUMAN_MD.format(name="deploy"))
     pins = (await _pin(graph, "q3-summary"), await _pin(graph, "deploy"))
@@ -472,7 +538,7 @@ async def test_an_exported_learned_skill_imports_with_its_label() -> None:
     await _manager(other_org).create("q3-summary", exported)
     assert _label_of(other_org) == PRIVATE
     context = _context()
-    _ = await LabelledSkillManager(_manager(other_org), context.tool_state).activate_skill("q3-summary")
+    _ = await LabelledSkillManager(_manager(other_org), context.tool_state, HELD).activate_skill("q3-summary")
     assert context.tool_state[SKILL_LABELS_STATE] == [{"skill": "q3-summary", "label": PRIVATE}]
 
 

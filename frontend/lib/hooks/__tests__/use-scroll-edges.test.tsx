@@ -18,6 +18,9 @@ function box(el: HTMLElement, scrollWidth: number, clientWidth: number) {
   Object.defineProperty(el, 'clientWidth', { configurable: true, value: clientWidth });
 }
 
+// This case reads the whole source tree, which is disk-bound when the file cache is cold, so it gets more than vitest's 5 s default.
+const SCAN_TIMEOUT_MS = 60_000;
+
 describe('useScrollEdges', () => {
   it('SCROLLEDGE-1: a row wider than its box hides content at the end, then at the start once scrolled to the end', () => {
     expect(scrollEdgesOf({ scrollLeft: 0, clientWidth: 374, scrollWidth: 699 })).toEqual({ start: false, end: true });
@@ -57,7 +60,7 @@ describe('useScrollEdges', () => {
       .filter((file) => file !== path.join('lib', 'hooks', 'use-scroll-edges.ts'))
       .filter((file) => /scrollLeft \+ [\w.]*clientWidth <|setCanScroll(?:Left|Right)\b/.test(readFileSync(path.join(frontend, file), 'utf8')));
     expect(copies).toEqual([]);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it('SCROLLEDGE-5: a scroller that mounts later, when `remount` changes, is still watched', () => {
     function Later({ show }: { show: boolean }) {

@@ -425,3 +425,17 @@ def test_a_forwarder_is_walked_through_only_in_a_graph_provider(module: str, nam
     scope: dict[str, object] = {"__name__": module, "_origin_of_my_caller": _origin_of_my_caller}
     exec(compile(_FORWARDING, f"<{module}>", "exec"), scope)  # frames whose module is ``module``
     assert scope["provider"](("tests.unit.utils.no_such_module",)).f_code.co_name == named
+
+
+async def test_the_write_capture_wrapper_is_not_named_as_the_caller() -> None:
+    # Every provider method is wrapped by the write capture, so its frame sits right above a forwarder's: naming it
+    # would give each slow query and metric the wrapper's name instead of the method that asked.
+    scope: dict[str, object] = {"__name__": "app.services.graph_db.capture.runtime"}
+    exec(compile("async def captured(fn, *args):\n    return await fn(*args)\n", "<capture>", "exec"), scope)
+    captured = scope["captured"]
+    provider: dict[str, object] = {"__name__": "app.services.graph_db.arango.fake_provider",
+                                   "_origin_of_my_caller": _origin_of_my_caller, "captured": captured}
+    exec(compile(
+        "async def execute_query(skip):\n    return _origin_of_my_caller(skip)\n"
+        "async def get_people(skip):\n    return await captured(execute_query, skip)\n", "<provider>", "exec"), provider)
+    assert (await provider["get_people"](("tests.unit.utils.no_such_module",))).f_code.co_name == "get_people"

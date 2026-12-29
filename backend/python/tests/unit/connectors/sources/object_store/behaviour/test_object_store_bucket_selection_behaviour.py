@@ -19,6 +19,7 @@ from object_store_behaviour_fakes import (
 )
 
 from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.registry.filters import FilterSettingsUnavailableError
 
 ALL = ["s3", "minio", "gcs", "azure_blob"]
 OTHER = "bucket-2"
@@ -146,7 +147,12 @@ class TestDeselectedBucket:
         config.set_selection(filter_name(kind), [named], operator=operator)
         config.fail_mode, config.fail_from = fail_mode, config.reads + first_failing_read
 
-        await connector.run_sync()
+        if (fail_mode, first_failing_read) == ("raise", 0):
+            # The filters cannot be read at all: the run stops before it syncs anything (CC-T07-F2).
+            with pytest.raises(FilterSettingsUnavailableError):
+                await connector.run_sync()
+        else:
+            await connector.run_sync()
 
         assert db.deleted == []
         assert in_bucket(db, OTHER) == {f"{OTHER}/a.txt", f"{OTHER}/docs/b.txt", f"{OTHER}/docs"}

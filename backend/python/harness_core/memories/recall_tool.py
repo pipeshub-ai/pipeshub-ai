@@ -28,6 +28,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any, Final, override
 
 from harness_core.memories.packet import (
+    Held,
     PacketCandidate,
     PacketUnavailable,
     render_passage,
@@ -40,10 +41,11 @@ from harness_core.tools.base import ParameterType, Tag, Tool, ToolOutput, ToolPa
 from harness_core.tools.tags import TAG_EFFECT_READ
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, MutableSequence
+    from collections.abc import Collection, MutableSequence, Sequence
     from datetime import tzinfo
 
-    from harness_core.memories.packet import SaidPeriod
+    from harness_core.kernel.core.messages import Message
+    from harness_core.memories.packet import Passage, SaidPeriod
     from harness_core.memories.passage_recall import PassageRecall, RecalledPassages
     from harness_core.memories.ports import MemorySource
     from harness_core.memories.types import RecalledMemory
@@ -122,7 +124,9 @@ class RecallMemoriesTool(Tool):
     tool only where its journal records them. ``zone``: the person's, for the day each note was learned and the dates
     the model names. ``source``: the person's kept notes, None when the run has none. ``passages``: their earlier
     conversations, where the run has the pre-run packet. ``given``: references of passages the run's packet notes gave,
-    read on each call (the shaper fills it), so a recall does not serve them again."""
+    read on each call (the shaper fills it), so a recall does not serve them again. ``held``: the messages of the
+    run's current request, read on each call (the kernel's request observer replaces them per request); a passage
+    whose words they hold is not served. Empty: nothing is left out for it."""
 
     def __init__(
         self,
@@ -132,6 +136,7 @@ class RecallMemoriesTool(Tool):
         zone: tzinfo | None = None,
         passages: PassageRecall | None = None,
         given: Collection[str] = (),
+        held: Sequence[Message] = (),
     ) -> None:
         if source is None and passages is None:
             raise ValueError("recall_memories needs notes or passages to search")
@@ -140,10 +145,13 @@ class RecallMemoriesTool(Tool):
         self._zone = zone
         self._passages = passages
         self._given = given
+        self._held = held
         # shortcut: per attempt (the tool is rebuilt for each); a retried attempt counts again. Move to the journal if
         # retried attempts are seen looping.
         self._calls = 0
-        self._answered: set[tuple[str, date | None, date | None]] = set()
+        # Each query answered in full, with the passages its answer left out because the request held them: it is
+        # answered again only while the current request still holds every one.
+        self._answered: dict[tuple[str, date | None, date | None], tuple[Passage, ...]] = {}
         self._shown_notes: set[str] = set()
         self._shown_passages: list[PacketCandidate] = []
 
@@ -226,13 +234,20 @@ class RecallMemoriesTool(Tool):
         self._calls += 1
         words = query.strip()[:MAX_QUERY_CHARS]
         asked = (_SPACE.sub(" ", words).casefold(), said_from, said_to)
-        if asked in self._answered:
+        if asked in self._answered and self._still_held(self._answered[asked]):
             return ToolOutput(success=True, data=REPEATED_NOTE)
         notes, found = await asyncio.gather(self._notes(words), self._passages_for(words, period))
         complete, data = self._answer(notes, found, dated=period is not None)
         if complete:
-            self._answered.add(asked)
+            self._answered[asked] = found.echoed if found is not None else ()
         return ToolOutput(success=True, data=data)
+
+    def _still_held(self, echoed: tuple[Passage, ...]) -> bool:
+        """Whether the current request still holds every passage an answer left out as held: a compaction frees them."""
+        if not echoed:
+            return True
+        held = Held.of(self._held)
+        return all(held.holds(p) for p in echoed)
 
     async def _notes(self, query: str) -> list[RecalledMemory] | None:
         """The kept notes found; None when they could not be checked."""
@@ -249,7 +264,9 @@ class RecallMemoriesTool(Tool):
             return None
         given = [c for ref in self._given if (c := PacketCandidate.of_ref(ref)) is not None]
         try:
-            return await self._passages.find(query, said=period, shown=[*self._shown_passages, *given])
+            return await self._passages.find(
+                query, said=period, shown=[*self._shown_passages, *given], held=Held.of(self._held) if self._held else None,
+            )
         except PacketUnavailable:
             return None
 

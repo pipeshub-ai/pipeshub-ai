@@ -1009,6 +1009,10 @@ E3 and E8's change feed (the memory index's marks, which tell the projector what
 - **What is marked** is what the write changed: the holders it replaced, removed or suspended or resumed, before and
   after (`changedContents`). A move or a link changes no content and is not marked. A person's erasure resets their
   partition even when nothing was left to erase, so a retry still resets.
+- **Removal does not follow the harness switch.** New entries are written only for an org whose harness is on (ADR-OPS-08).
+  A deleted chat's or person's entries leave the index with the harness off too: a wake-up and the hourly round then run
+  `MemoryRemover`, which deletes what the registry no longer holds, writes nothing and needs no embedding model. The
+  round covers every org the feed ever marked (`MemoryIndexFeed.orgs`), an org whose last chat went included.
 - **Every registry that writes parts takes the marks** (`createPartRegistry(marks)` in the parts binder, the
   conversation erasure step and the person's erasure). The argument is required: the org's erasure, which changes no
   holder, passes `null`. The org's erasure deletes the feed's rows beside the registry's
@@ -1049,6 +1053,15 @@ E11's pre-run push of the person's earlier words (the memory packet, `harness_co
   references and a hash in the journal, left in history and re-resolved through the gate on each request); "found
   nothing" only when the index has caught up and every leg ran; otherwise the fixed note that memory could not be
   checked. Memory off gives the model nothing. A passage an earlier note of the conversation gave is not given again.
+- **Not the conversation's own words.** E11's "a card already given is not given again" also covers words the request
+  already holds: a passage whose text, whitespace collapsed, is found whole in a typed message of the same speaker in
+  the history the run's first request starts from (the driver's rendered history, compactions applied, notes left
+  out), or in the run's input, is left out after the gate answers and before the budget, so it takes no budget and
+  leaves no reference. The test reads the rendered result, so no replay rule is copied: a turn replayed whole holds
+  all its passages, a cut turn only those in its kept head, imported and pinned turns theirs; a compacted or dropped
+  turn holds none and is memory again. A history that cannot be rendered leaves nothing out. Only echoes: the slot is
+  `none`. The `memory.packet` line counts them (`echoed`). `recall_memories` applies the same test to the request
+  its call belongs to, replaced on each request by the shaper.
 - **Flow rule.** A run's packet that gave passages makes its session private (`SessionSourceLedger`, from the pre-run
   slot), as a recalled memory does.
 - **Not built:** the person's assistant answers in the pushed packet (E11; `recall_memories` serves them, below); paste
@@ -1133,6 +1146,19 @@ under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet'
   answers written before the switch, imported or seeded without a harness label.
 
 ## Deviations
+
+- **The echo test's known limits** (memory packet). (1) The history is read at pre-run, so a reduction journaled
+  between pre-run and the first request can compact a turn the packet treated as held; `recall_memories` and the next
+  run give it back. (2) Echoes still take candidate slots, as before (the search cannot leave them out); a refill is
+  built only if passages of other conversations are measured as crowded out. (3) Words typed again in another
+  conversation are left out with the echo: only their earlier date is lost.
+  (4) On the shaped path the history read at pre-run is not yet the first request: the turn shaper's in-request
+  compaction and sliding window (never journaled) run after it, so a turn they summarise or evict still counts as held
+  and the packet withholds it. `recall_memories` reads the request as sent (the kernel's request observer) and gives
+  it back; the packet's filter moves to the first request if measurement shows this.
+  (5) An attempt resumed between a journaled response and its tool call has sent no request, so a `recall_memories`
+  call it dispatches then leaves out no echo (one repeated passage, nothing lost). A run that carries the person's
+  `/compact` counts nothing as held at pre-run, since the compaction runs between pre-run and the first request.
 
 - **`recall_memories` journals the passages' words** (B2), against E13 and ADR-MEM-05 D11, which want tool-result
   events of memory to hold references. No tool-result note exists in the kernel (it would be a new fold version), and

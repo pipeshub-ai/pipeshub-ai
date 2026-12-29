@@ -15,8 +15,8 @@ A run walks each org's trash oldest first, in pages, by
    and due, so a record restored meanwhile stays.
 3. Each removed record gets the hard delete's own events: ``deleteRecord``
    (vectors, stored content of its virtual record, entity point) and
-   ``deleteStoredDocuments`` for its uploaded file or stored copy. Then the
-   outbox entry goes.
+   ``deleteStoredDocuments`` for its uploaded file or stored copy, which is
+   saved as owed until it is gone (``owed_files``). Then the outbox entry goes.
 
 A crash or a broker outage after step 2 leaves the outbox entry; the next tick
 publishes the events of every record in it that is gone from the graph and
@@ -60,6 +60,7 @@ from uuid import uuid4
 
 from app import platform_events
 from app.config.constants.arangodb import CollectionNames, EventTypes
+from app.connectors.services.owed_files import save_owed_files, withdraw_owed_files
 from app.connectors.services.vector_cleanup_events import (
     build_stored_document_cleanup_events,
 )
@@ -598,24 +599,27 @@ class TrashPurger:
             )
             for record_id, cleanup in owed.items()
         ]
+        file_events: list[dict] = []
         documents: dict[str, list[str]] = defaultdict(list)
         for cleanup in owed.values():
             if cleanup.get("connectorId"):
                 documents[cleanup["connectorId"]].extend(cleanup.get("documentIds") or [])
         for connector_id, document_ids in documents.items():
-            messages.extend(
-                (connector_id, event)
-                for event in build_stored_document_cleanup_events(
-                    org_id=org_id, document_ids=document_ids, connector_id=connector_id
-                )
+            events = build_stored_document_cleanup_events(
+                org_id=org_id, document_ids=document_ids, connector_id=connector_id
             )
+            file_events.extend(events)
+            messages.extend((connector_id, event) for event in events)
         try:
+            # The outbox holds the files only until the broker took their events; these entries, until they are gone.
+            await save_owed_files(self.config_service, file_events)
             results = await self.producer.send_messages(RECORD_EVENTS_TOPIC, messages)
         except Exception as exc:
             self.logger.error(
                 "Trash purge: could not publish the cleanup of %d purged record(s) in org %s; "
                 "it stays owed: %s", len(owed), org_id, exc,
             )
+            await withdraw_owed_files(self.config_service, file_events, self.logger)
             return False
         refused = sum(1 for ok in results if not ok)
         if refused:
@@ -623,6 +627,7 @@ class TrashPurger:
                 "Trash purge: the broker refused %d of %d cleanup event(s) for org %s; they stay owed",
                 refused, len(messages), org_id,
             )
+            await withdraw_owed_files(self.config_service, file_events, self.logger)
             return False
         return True
 

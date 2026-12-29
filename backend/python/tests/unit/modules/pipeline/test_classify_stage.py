@@ -13,6 +13,7 @@ from app.modules.pipeline.stages.classify import ClassifyStage
 from app.modules.transformers.document_extraction import (
     ExtractionContentFilteredError,
     ExtractionLLMError,
+    ExtractionTooLargeError,
 )
 from app.services.base_client import (
     ServiceBackpressureError,
@@ -173,6 +174,7 @@ async def test_an_unreadable_stored_record_is_retried() -> None:
         (ServiceUnavailableError("breaker open"), StageOutcome.PAUSED),
         (ExtractionLLMError("no output"), StageOutcome.RETRY),
         (ExtractionContentFilteredError(), StageOutcome.FAILED),
+        (ExtractionTooLargeError(), StageOutcome.FAILED),
         (ExtractionClientError(message="500"), StageOutcome.RETRY),
         (ServiceCallError("422 invalid", status_code=422), StageOutcome.FAILED),
         (LLMUnavailableError("provider refused the connection"), StageOutcome.PAUSED),
@@ -551,3 +553,16 @@ async def test_a_dropped_extraction_reply_retries_and_charges_what_was_recorded(
         result = await ClassifyStage().run(_job(), _Dropped())
     assert result.outcome is StageOutcome.RETRY
     assert (trace.requests, trace.unavailable) == (2, 0)
+
+
+@pytest.mark.parametrize(("departments", "in_graph", "lost"), [
+    (["Legal"], False, True), (["Legal"], True, False), (["Nowhere"], False, False), ([], False, False),
+])
+@pytest.mark.asyncio
+async def test_a_department_alone_is_missed_only_when_the_organization_has_it(departments: list[str], in_graph: bool, lost: bool) -> None:
+    class _Graph(_IO):
+        async def labels_lost(self, job: StageJob) -> bool:
+            return not in_graph
+
+    kept = SemanticMetadata(departments=departments).model_dump_json()
+    assert await ClassifyStage().output_lost(_job(), _Graph(), kept) is lost

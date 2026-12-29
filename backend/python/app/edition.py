@@ -86,6 +86,12 @@ def db_org_limits() -> object:
     return None
 
 
+def settings_kept_per_org() -> bool:
+    """Whether this build keeps an org's settings under a key prefix of its own. A job that has no org bound cannot list such
+    settings across orgs, so it must find its orgs another way. Here settings belong to the whole install."""
+    return False
+
+
 def kv_key_binds_org(key: str) -> bool:
     """Whether the PostgreSQL key-value store binds the ambient org (``app.org_id``) while it reads or writes ``key`` (for a
     listing, the prefix it lists). This build's keys belong to the whole install, so it binds none."""

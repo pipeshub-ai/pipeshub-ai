@@ -430,8 +430,9 @@ class FakeEntitiesProcessor:
     # lookups
     @staticmethod
     def _plain(record: Record) -> Record:
-        """Both graph stores answer these lookups with a plain Record, never a FileRecord."""
-        return Record.model_validate(record.model_dump(include=set(Record.model_fields)))
+        """Both graph stores answer these lookups with a plain Record, never a FileRecord, and with what is saved of one:
+        whether it inherits is not (`inheritance_when_unreadable`)."""
+        return Record.from_arango_base_record(record.to_arango_base_record())
 
     async def get_record_by_external_id(
         self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False
@@ -662,7 +663,7 @@ class FakeEntitiesProcessor:
         records_with_permissions: list[tuple[Any, list[Any]]],
         *,
         replace_permissions: bool = False,
-    ) -> None:
+    ) -> list[Any]:
         del replace_permissions
         for record, _ in records_with_permissions:
             self._check_write(record.external_record_id)
@@ -675,6 +676,7 @@ class FakeEntitiesProcessor:
             self._upsert_permissions(record.external_record_id, permissions)
             self._ensure_parent(record)
             self._note_written(record)
+        return [record for record, _ in records_with_permissions]
 
     def _upsert_permissions(self, external_id: str, permissions: list[Any]) -> None:
         existing = self.permissions.setdefault(external_id, [])
@@ -701,7 +703,7 @@ class FakeEntitiesProcessor:
             external_record_group_id=record.external_record_group_id,
         )
 
-    async def on_record_metadata_update(self, record: Record) -> None:
+    async def on_record_metadata_update(self, record: Record, *, content_follows: bool = False) -> None:
         self._check_write(record.external_record_id)
         self.metadata_updates.append(record)
         self.records[record.external_record_id] = record

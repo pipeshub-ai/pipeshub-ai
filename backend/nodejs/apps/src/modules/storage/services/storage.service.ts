@@ -1,3 +1,9 @@
+import type { Readable } from 'stream';
+import type {
+  UploadContent,
+  UploadWriteLimits,
+  UploadWriteOutcome,
+} from '../types/storage.service.types';
 import type { FileHandle } from 'fs/promises';
 import type { ObjectStat } from '../utils/storage-fingerprint';
 import {
@@ -272,4 +278,30 @@ export interface StorageServiceInterface {
   openObject?(
     storageKey: string,
   ): Promise<{ handle: FileHandle; size: number } | null>;
+
+  /** The size of an uploaded object; null when there is none. */
+  statUpload?(storageKey: string): Promise<number | null>;
+  /** Reads the object through: its size, hash and first bytes; null when there is none. */
+  inspectUpload?(
+    storageKey: string,
+    headBytes: number,
+    maxBytes: number,
+  ): Promise<UploadContent | null>;
+  /**
+   * Copies an uploaded object to a new key, with the given content type and nothing else the uploader set.
+   * Returns the URL a document row saves, or null when the source holds no bytes that were sent to it.
+   */
+  promoteUpload?(
+    sourceKey: string,
+    destinationKey: string,
+    contentType: string,
+  ): Promise<string | null>;
+  /** Local storage only: streams an upload into one key, never holding the file in memory. */
+  writeUpload?(
+    storageKey: string,
+    source: Readable,
+    limits: UploadWriteLimits,
+  ): Promise<UploadWriteOutcome>;
+  /** Removes one uploaded object, and whatever would keep it or a part of it stored. */
+  removeUpload?(storageKey: string): Promise<void>;
 }

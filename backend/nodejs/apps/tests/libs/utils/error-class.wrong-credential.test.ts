@@ -8,6 +8,7 @@ import {
   WrongCredentialError,
 } from '../../../src/libs/errors/http.errors'
 import { withCause } from '../../../src/libs/errors/base.error'
+import { AuthTokenService } from '../../../src/libs/services/authtoken.service'
 
 const wrong = (message = 'That sign-in code is not right.'): UnauthorizedError =>
   new WrongCredentialError(message)
@@ -39,6 +40,20 @@ describe('error-class: a submitted credential is bad_request, an expired session
     it('stays internal when our own 500 wraps it', () => {
       expect(classifyRequestError(withCause(new InternalServerError('boom'), wrong()), 500)).to.equal('internal')
     })
+  })
+
+  it('a token that never verified is bad_request, not auth_expired', async () => {
+    const tokens = new AuthTokenService('the-session-secret', 'the-scoped-secret')
+    const forged = jwt.sign({ userId: 'u', orgId: 'o' }, 'another-secret')
+    const [header, , signature] = forged.split('.')
+    for (const token of [forged, 'not-a-token', `${header}.bm90IGpzb24.${signature}`]) {
+      const error = await tokens.verifyToken(token).catch((e: unknown) => e)
+      expect(error).to.be.instanceOf(UnauthorizedError)
+      expect(classifyError(error)).to.equal('bad_request')
+      expect(classifyRequestError(error, 401)).to.equal('bad_request')
+    }
+    const late = jwt.sign({ userId: 'u', orgId: 'o' }, 'the-session-secret', { expiresIn: -10 })
+    expect(classifyError(await tokens.verifyToken(late).catch((e: unknown) => e))).to.equal('auth_expired')
   })
 
   describe('[guard] unchanged', () => {

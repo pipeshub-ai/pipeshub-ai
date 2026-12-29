@@ -277,6 +277,15 @@ describe('memory index wiring (MEM-V2 V1.3)', () => {
       expect(await authority.existing(ORG, [PERSON])).to.deep.equal([]);
     });
 
+    it('still names an org whose last conversation went: its index may hold what that conversation said', async () => {
+      store.sessions.set('s1', { messages: turn('t1', 1_000, 'q', 'a') });
+      await ingestion.syncSession(ORG, 's1');
+      store.sessions.get('s1')!.deleted = true;
+      await ingestion.syncSession(ORG, 's1');
+      expect(await registry.orgs()).to.deep.equal([]);
+      expect(await authority.orgs()).to.deep.equal([ORG]);
+    });
+
     it('an unreadable store throws, never "nothing"', async () => {
       store.sessions.set('s1', { messages: turn('t1', 1_000, 'q', 'a') });
       await ingestion.syncSession(ORG, 's1');

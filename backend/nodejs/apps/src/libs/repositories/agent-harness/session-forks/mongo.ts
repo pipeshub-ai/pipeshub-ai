@@ -7,6 +7,10 @@ import {
 } from '../../conversation';
 import { withTheirOwners } from '../../conversation/hand-overs/rows';
 import type { Tx } from '../../uow';
+import {
+  cameWithThreadText,
+  holdsThreadText,
+} from '../../../utils/thread-text';
 import { takenOver } from '../chat-session-repository/mongo';
 import { parseTurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
 import { ClientSession, Types } from 'mongoose';
@@ -51,7 +55,14 @@ import {
   ForkSource,
   SessionForkStore,
 } from '../../../../modules/agent-harness/ports/session-forks';
-import { withMemoryWord } from '../../../../modules/enterprise_search/utils/viewer-redaction';
+import {
+  isEmptied,
+  withMemoryWord,
+} from '../../../../modules/enterprise_search/utils/viewer-redaction';
+import {
+  answersACard,
+  withheldCardAnswer,
+} from '../../../../modules/enterprise_search/services/conversation/privacy/visibility';
 
 type Json = Record<string, unknown>;
 
@@ -160,6 +171,7 @@ export function sourceMessage(
       fields[field] = message[field];
     }
   }
+  if (cameWithThreadText(message)) fields['carriedThread'] = true;
   const createdAt =
     message['createdAt'] instanceof Date ||
     typeof message['createdAt'] === 'string'
@@ -198,6 +210,9 @@ export function sourceMessage(
     ...(typeof writer === 'string' &&
       writer !== '' && { respondingAgentKey: writer }),
     content: typeof message['content'] === 'string' ? message['content'] : '',
+    ...(answersACard(message) && {
+      othersContent: String(withheldCardAnswer(message)['content']),
+    }),
     citations,
     fields: fields,
     ...(earlier !== undefined && { earlier }),
@@ -209,6 +224,8 @@ export function sourceMessage(
       ),
     }),
     ...(message['copied'] === true ? { copied: true } : {}),
+    ...(isEmptied(message) && { emptied: true as const }),
+    ...(holdsThreadText(message) && { holdsThread: true as const }),
   };
 }
 
@@ -322,7 +339,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
       orgId: new Types.ObjectId(scope.orgId),
       ...NOT_REMOVED,
     })
-      .select('+label')
+      .select('+label +carriedThread')
       .sort({ seq: 1 })
       .populate({
         path: 'citations.citationId',

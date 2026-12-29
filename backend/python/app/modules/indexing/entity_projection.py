@@ -14,6 +14,7 @@ from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
 from app.modules.entity_resolution.models import KINDS_BY_COLLECTION
 from app.modules.entity_resolution.organizations import searchable_organizations
 from app.modules.named_entities.domain.kinds import gets_vector_point
+from app.modules.retrieval.person_identity import is_address
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
@@ -67,6 +68,8 @@ async def project_taxonomy_nodes(
     nodes = {
         key: row for row in rows
         if (key := _key_of(row)) and isinstance(row.get("name"), str) and row["name"].strip()
+        # A ``person`` node is not named by an address in the index: it gets no point.
+        and not (collection == CollectionNames.PEOPLE.value and is_address(row["name"]))
     }
     failed = 0
     if entity_type is EntityType.NAMED_ENTITY:

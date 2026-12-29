@@ -352,6 +352,21 @@ async def test_a_connector_of_another_type_is_not_touched() -> None:
     assert result["migrated"] == 0 and store[_path("c1")]["filters"]["sync"]["values"] == SHAPES["exclude null row"][1]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("connector_type", sorted(LENIENT_BEFORE))
+@pytest.mark.parametrize("row", [{"value": True}, {"type": "boolean", "value": True}, {"operator": "is", "value": True}])
+async def test_a_manual_indexing_toggle_saved_without_type_or_operator_stays_on(row: dict, connector_type: str) -> None:
+    """Moved out like other refused rows, it would switch manual indexing off and the next run would queue every record."""
+    store = {_path("c1"): _config("indexing", {"enable_manual_sync": row})}
+
+    await run_strict_filter_rows_migration(_MemoryConfigService(store), _graph({connector_type: ["c1"]}), LOGGER)
+
+    migrated = store[_path("c1")]
+    assert migrated["filters"]["indexing"]["values"]["enable_manual_sync"] == {"operator": "is", "type": "boolean", "value": True}
+    assert migrated[LEGACY_FIELD] == {"indexing": {"enable_manual_sync": row}}
+    assert _strict_reads(migrated)
+
+
 # ---- cycle 84 -----------------------------------------------------------------------------------------------------------------------------------
 
 BAD_BOUND = {"modified": {"operator": "is_after", "type": "datetime", "value": {"start": [1]}}}      # int() cannot take it: the lenient read raises TypeError

@@ -182,8 +182,8 @@ export const ConnectorsApi = {
     baseUrl?: string;
     /** Explicit replacement of stored settings that cannot be read; the server accepts it only from an admin session. */
     replaceUnreadable?: boolean;
-  }) {
-    const { data } = await apiClient.post(BASE_URL, payload);
+  }, config?: { suppressErrorToast?: boolean }) {
+    const { data } = await (config ? apiClient.post(BASE_URL, payload, config) : apiClient.post(BASE_URL, payload));
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);
     return data;
   },

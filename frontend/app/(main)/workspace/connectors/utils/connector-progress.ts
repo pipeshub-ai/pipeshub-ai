@@ -61,6 +61,8 @@ export interface IndexingProgress {
   perMinute: number;
   etaSeconds: number | null;
   waitingInLine: boolean;
+  /** Indexing is paused for this connector: nothing moves until that ends. Absent from an older backend. */
+  onHold?: boolean;
 }
 
 export interface ReasonGroup {
@@ -82,6 +84,15 @@ export interface ConnectorProgress {
   /** Some records are searchable; false only for a connector with no history and no content. */
   hasSearchableContent?: boolean;
   indexing: IndexingProgress;
+  /** Custom sources only: records counted by connector id. */
+  recordCounts?: {
+    total: number;
+    indexed: number;
+    /** Waiting, paused or being indexed. */
+    indexing: number;
+    failed: number;
+    indexingStatus: Record<string, number>;
+  };
   stats?: {
     stats: { total: number; indexingStatus: Record<string, number> };
     byReason?: ReasonGroup[];
@@ -251,6 +262,9 @@ export function describeConnectorProgress(
     };
   }
   if (backlog > 0) {
+    if (indexing.onHold) {
+      return { tone: 'off', text: t(`${K}.indexing.onHold`, { n: backlog }), percent: null, moving: false };
+    }
     if (indexing.waitingInLine) {
       return { tone: 'busy', text: t(`${K}.indexing.inLine`, { n: backlog }), percent: null, moving: false };
     }
@@ -274,17 +288,21 @@ export function describeConnectorProgress(
   }
   // A run that left part of the source unread is not "up to date", however recently it ended.
   const partial = lastRun?.outcome === 'partial';
+  // Nor is a connector whose first sync is not searchable yet, such as a repository nobody has pushed to.
+  const settingUp = !!lastRun && !partial && view.awaitingFirstSync;
   const base = !lastRun
     // Content synced before run history was kept is not "not synced yet".
     ? t(`${K}.noSyncRecorded`)
     : partial
       ? t(`${K}.partial`)
-      : lastRun.finishedAt
-        ? t(`${K}.upToDateAgo`, { time: formatRelativeTime(lastRun.finishedAt) })
-        : t(`${K}.upToDate`);
+      : settingUp
+        ? t(`${K}.settingUp`)
+        : lastRun.finishedAt
+          ? t(`${K}.upToDateAgo`, { time: formatRelativeTime(lastRun.finishedAt) })
+          : t(`${K}.upToDate`);
   const withFailures = indexing.failed > 0 ? t(`${K}.withFailures`, { base, n: indexing.failed }) : base;
   return {
-    tone: partial || indexing.failed > 0 ? 'warn' : 'ok',
+    tone: partial || indexing.failed > 0 ? 'warn' : settingUp ? 'busy' : 'ok',
     text: withFailures,
     percent: null,
     moving: false,

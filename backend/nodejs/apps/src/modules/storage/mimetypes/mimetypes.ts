@@ -11,5 +11,7 @@ export const getMimeType = (extension: string): string => {
     return '';
   }
   const normalizedExtension = extension.toLowerCase().replace('.', '');
-  return extensionToMimeType[normalizedExtension] || '';
+  return Object.hasOwn(extensionToMimeType, normalizedExtension)
+    ? extensionToMimeType[normalizedExtension] || ''
+    : '';
 };

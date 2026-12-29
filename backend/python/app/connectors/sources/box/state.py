@@ -135,6 +135,8 @@ class OwedWalk:
     scope_key: str = ""
     # The checkpoint's ``arrivals``, kept here too: a walk whose checkpoint lacks any of them does not resume it.
     arrivals: list[str] = field(default_factory=list)
+    # The checkpoint's ``after_gap``, kept here too: a walk that starts over still stands in for the lost changes.
+    after_gap: bool = False
 
     @classmethod
     def from_doc(cls, doc: Optional[dict]) -> "OwedWalk":
@@ -150,7 +152,7 @@ class OwedWalk:
             position = Anchor(str(doc["position"]), int(doc.get("position_updated_at") or 0))
         return cls(
             {str(r) for r in reasons if r}, anchor, doc.get("generation") or None, position,
-            str(doc.get("scope_key") or ""), [str(i) for i in doc.get("arrivals") or []],
+            str(doc.get("scope_key") or ""), [str(i) for i in doc.get("arrivals") or []], doc.get("after_gap") is True,
         )
 
     def as_doc(self) -> dict[str, Any]:
@@ -164,6 +166,7 @@ class OwedWalk:
             "position_updated_at": self.position.taken_at if self.position else 0,
             "scope_key": self.scope_key,
             "arrivals": self.arrivals,
+            "after_gap": self.after_gap,
         }
 
     @property
@@ -192,12 +195,19 @@ class WalkCheckpoint:
     # Items the walk wrote anew under a stored folder whose grants the run could not vouch for, and then failed to
     # write at the top (``BoxWalk.owed_arrivals``).
     arrivals: list[str] = field(default_factory=list)
+    # Folders in finished roots that Box would not list, each owed a read: its owner, then who sees it
+    # (``BoxConnector._refused_listings``). A walk that resumes past those roots owes them again.
+    refused: dict[str, list[str]] = field(default_factory=dict)
     # Roots finished since the last save (not stored).
     unsaved: int = field(default=0, compare=False)
 
     @classmethod
     def new(cls, anchor: Optional[Anchor], scope_key: str = "") -> "WalkCheckpoint":
         return cls(uuid.uuid4().hex, anchor, [], False, get_epoch_timestamp_in_ms(), scope_key=scope_key)
+
+    def owed(self) -> OwedWalk:
+        """What is owed until this walk is finished."""
+        return OwedWalk({WALK_INCOMPLETE}, self.anchor, self.generation, arrivals=self.arrivals, after_gap=self.after_gap)
 
     @classmethod
     def from_value(cls, value: object) -> Optional["WalkCheckpoint"]:
@@ -213,6 +223,7 @@ class WalkCheckpoint:
             value.get("after_gap") is True,
             scope_key=str(value.get("scope_key") or ""),
             arrivals=[str(i) for i in value.get("arrivals") or []],
+            refused={str(k): [str(i) for i in v] for k, v in (value.get("refused") or {}).items()},
         )
 
     def as_value(self) -> dict[str, Any]:
@@ -226,6 +237,7 @@ class WalkCheckpoint:
             "after_gap": self.after_gap,
             "scope_key": self.scope_key,
             "arrivals": self.arrivals,
+            "refused": self.refused,
         }
 
 

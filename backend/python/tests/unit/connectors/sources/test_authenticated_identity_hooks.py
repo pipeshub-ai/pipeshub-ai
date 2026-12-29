@@ -1435,7 +1435,7 @@ class TestJiraDataCenterSyncOrder:
         step = _steps(order)
         conn = _connector(
             JiraDataCenterConnector, data_source=MagicMock(), config_service=MagicMock(), _user_listing=None,
-            _user_read_unfinished=False, _listed_user_keys={"key-1"}, _seen_user_keys={"key-1"},
+            _user_read_unfinished=False, _app_roles_forbidden=False, _listed_user_keys={"key-1"}, _seen_user_keys={"key-1"},
         )
         conn.drop_authenticator_link_if_listed = step("drop")
         conn._read_own_account = step("own", ("admin@corp.com", "key-admin"))

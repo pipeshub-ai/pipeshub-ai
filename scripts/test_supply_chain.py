@@ -273,6 +273,56 @@ class TestSecSc07HashedPythonLocks(SupplyChainCase):
                                env={**os.environ, "PYTHON": str(fake), "INSTALL_WITH": how})
             self.assertEqual(r.returncode, 2, r.stderr)
 
+    def _vcs_lock_installs(self, origin: dict | None, *pip_args: str, pip_config: str | None = "") -> int:
+        """How often install.sh hands vcs.lock to pip, with etcd3 installed from ``origin`` (None: not installed) and
+        ``pip config list`` printing ``pip_config`` (None: it fails)."""
+        tmp = Path(tempfile.mkdtemp(dir=self._tmp.name))
+        if origin is not None:
+            info = tmp / "site/etcd3-0.12.0.dist-info"
+            info.mkdir(parents=True)
+            (info / "METADATA").write_text("Metadata-Version: 2.1\nName: etcd3\nVersion: 0.12.0\n")
+            (info / "direct_url.json").write_text(json.dumps(origin))
+        # Records pip's arguments, passes the interpreter check on any version, and runs everything else for real; -S
+        # hides this interpreter's own packages, which hold a real etcd3 in CI and in the images.
+        (tmp / "pip.conf.txt").write_text(pip_config or "")
+        fake = tmp / "python"
+        fake.write_text(f"""#!/bin/sh
+case "$*" in
+  "-m pip config list") cat "{tmp}/pip.conf.txt"; exit {int(pip_config is None)} ;;
+  "-m pip "*) echo "$*" >> "{tmp}/pip.log"; exit 0 ;;
+  *"the locks are resolved for"*) exit 0 ;;
+esac
+PYTHONPATH="{tmp}/site" exec "{sys.executable}" -S "$@"
+""")
+        fake.chmod(0o755)
+        r = subprocess.run(["sh", str(REAL_REPO / "backend/python/requirements/install.sh"), "runtime", *pip_args],
+                           capture_output=True, text=True, check=False,
+                           env={**os.environ, "PYTHON": str(fake), "INSTALL_WITH": "pip"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = (tmp / "pip.log").read_text().splitlines()
+        self.assertTrue(any("runtime.lock" in c for c in calls), "the hashed lock is always installed")
+        return sum("vcs.lock" in c for c in calls)
+
+    def test_sec_sc_07_install_sh_fetches_a_git_requirement_only_when_its_locked_commit_is_not_installed(self) -> None:
+        lock = (REAL_REPO / "backend/python/requirements/vcs.lock").read_text(encoding="utf-8")
+        url, commit = re.search(r"^etcd3 @ git\+(\S+)@([0-9a-f]{40})", lock, re.M).groups()
+        locked = {"url": url, "vcs_info": {"vcs": "git", "commit_id": commit}}
+        self.assertEqual(self._vcs_lock_installs(locked), 0, "the base image has it: no route to github.com is needed")
+        for why, origin in (("not installed", None),
+                            ("another commit", {"url": url, "vcs_info": {"vcs": "git", "commit_id": "0" * 40}}),
+                            ("another repository", {**locked, "url": "https://github.com/x/etcd3.git"}),
+                            ("a subdirectory of it", {**locked, "subdirectory": "etcd3"}),
+                            ("no recorded origin", {})):
+            with self.subTest(why):
+                self.assertEqual(self._vcs_lock_installs(origin), 1)
+        with self.subTest("PIP_ARGS"):
+            self.assertEqual(self._vcs_lock_installs(locked, "--", "--dry-run"), 1)
+        for config in (":env:.target='/x'", "global.prefix='/x'", "install.user='true'", None):
+            with self.subTest(pip_config=config):
+                self.assertEqual(self._vcs_lock_installs(locked, pip_config=config), 1, "pip installs somewhere else")
+        # The Dockerfile sets this one; it names no destination.
+        self.assertEqual(self._vcs_lock_installs(locked, pip_config=":env:.root-user-action='ignore'"), 0)
+
     def test_sec_sc_07_git_requirements_are_split_out_of_the_resolver_output(self) -> None:
         body, vcs = sc._split_vcs(
             "etcd3 @ git+https://github.com/x/y.git@" + "1" * 40 + " ; sys_platform == 'linux'\n"

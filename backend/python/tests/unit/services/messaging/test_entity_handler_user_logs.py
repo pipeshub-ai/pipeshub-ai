@@ -102,6 +102,26 @@ async def test_user_added_whose_adoption_fails_logs_the_user_key(caplog: pytest.
     assert errors == ["Failed to adopt existing person for user graph-key-1: RuntimeError: graph down"]
 
 
+@pytest.mark.parametrize(("failures", "attempts", "logged"), [(1, 2, False), (100, 6, True)])
+async def test_a_join_that_loses_a_write_conflict_is_tried_again(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, failures: int, attempts: int, logged: bool,
+) -> None:
+    existing = MagicMock()
+    existing.id = "graph-key-1"
+    gp = _user_added_provider(existing)
+    gp.is_transient_error = MagicMock(return_value=True)
+    refused = [RuntimeError("write-write conflict")] * failures
+    gp.migrate_person_to_user = AsyncMock(side_effect=[*refused, PersonMigrationMode.MIGRATED])
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+
+    assert await _service(gp).process_event("userAdded", dict(PAYLOAD)) is True
+
+    assert gp.migrate_person_to_user.await_count == attempts
+    failed = [r.getMessage() for r in caplog.records
+              if r.name == LOGGER_NAME and r.levelno == logging.ERROR and "Failed to adopt" in r.getMessage()]
+    assert bool(failed) is logged
+
+
 async def test_user_added_that_fails_still_logs_no_personal_data(caplog: pytest.LogCaptureFixture) -> None:
     gp = _user_added_provider()
     gp.get_document = AsyncMock(return_value=None)

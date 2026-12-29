@@ -2,7 +2,7 @@ import type { OwnedForHandover } from '../../conversation/types';
 import type { Tx } from '../../uow';
 
 /**
- * The reads and writes a person's deletion (CLEANUP-G2) and deactivation make on the platform's own user and
+ * The reads and writes a person's deletion (CLEANUP-G2) makes on the platform's own user and
  * conversation data. Ids arrive as strings; a malformed one finds nothing.
  */
 export interface OrgDeletionData {
@@ -12,12 +12,6 @@ export interface OrgDeletionData {
     except: string,
     tx?: Tx,
   ): Promise<string | null>;
-  /** A member's account turned off (deactivation) or back on. */
-  setAccountDisabled(
-    orgId: string,
-    userId: string,
-    disabled: boolean,
-  ): Promise<void>;
   /**
    * A user's own live conversations; `shared` when someone else holds a share of it. In `tx`, no share of one of them
    * commits between this read and the transaction's writes to it.

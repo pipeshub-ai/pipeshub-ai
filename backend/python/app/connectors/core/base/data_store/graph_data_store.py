@@ -19,7 +19,10 @@ except ImportError:
     DriverError = Neo4jError = TransientError = None
     NEO4J_AVAILABLE = False
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import (
+    AccessLimit,
+    CollectionNames,
+)
 from app.connectors.core.base.data_store.data_store import (
     DataStoreProvider,
     TransactionStore,
@@ -30,7 +33,13 @@ from app.connectors.core.sync.run_context import (
     current_timeout_budget,
     reset_timeout_budget,
 )
-from app.core.org_context import bound_org_id
+from app.connectors.services.connector_intents import names_another_org
+from app.connectors.sources.custom_source.model import (
+    LedgerRow,
+    SourceState,
+    is_custom_source,
+)
+from app.core.org_context import bound_org_id, current_org_id, for_org
 from app.exceptions.graph_db_exceptions import GraphMemoryLimitError, GraphWriteError
 from app.models.entities import (
     STORED_CONTENT_FIELDS,
@@ -48,13 +57,24 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.modules.attributes.claims import ClaimWriteOutcome
 from app.modules.attributes.values_pass import ChunkRead, write_chunk
+from app.modules.indexing import derived_data
 from app.services.graph_db import edge_effects
 from app.services.graph_db.common.app_visibility import is_app_deleting
 from app.services.graph_db.common.grant_locks import retried_work
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.transaction_timeout import transaction_timeout_limit
 from app.services.graph_db.errors import UniqueConstraintViolation, error_text_matches
+from app.services.graph_db.ingest_rows import (
+    DetailsRow,
+    IngestRows,
+    RowKey,
+    SessionRow,
+    UploadRow,
+    UploadState,
+    ingest_rows_for,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.graph_db.push_rows import PushRows, push_rows_for
 from app.services.graph_db.taxonomy import MAX_TAXONOMY_ALIASES
 from app.services.permissions.mode import (
     graph_serves_scope_fields,
@@ -465,6 +485,9 @@ _RAW_CLIENTS = frozenset({"client", "http_client"})
 _RAW_ACCESS = _RAW_CLIENTS | {"execute_query", "execute_aql", "execute"}
 
 
+# Why a source waits for everything to be sent again. While any of them is set, no start-up check opens it.
+RESYNC_FIELDS = ("closedForResync", "resyncRequired", "resyncReason")
+
 class UnclassifiedProviderWrite(RuntimeError):
     """A graph write reached the provider from a store method nobody classified as structural or harmless."""
 
@@ -546,6 +569,10 @@ class GraphTransactionStore(TransactionStore):
         self.graph_provider = (
             _GuardedProvider(graph_provider) if self.tracked else graph_provider)
         self.txn = txn  # Transaction ID (string) for HTTP provider
+        self._looked_for: set[tuple] = set()  # what lock_stored_records has already looked for
+        self._started: set[int] = set()  # the record objects whose save has begun in this transaction
+        # The org of the processor that opened this transaction, set by it; never taken from a record being saved.
+        self.own_org_id: str | None = None
         self.explicit = explicit  # the block runs in one real transaction
         # each person this store upserted, by the id it got: without a transaction, what a grant to one the reaper removed is written to again
         self._people_written: dict[str, Person] = {}
@@ -699,23 +726,118 @@ class GraphTransactionStore(TransactionStore):
             connector_id, CollectionNames.APPS.value, expected if write_back else {}, expected, transaction=self.txn,
         )
 
-    async def set_app_access_limit(self, connector_id: str, access_limit: str | None, permission_model: str | None) -> None:
+    async def set_app_access_limit(self, connector_id: str, access_limit: str | None, permission_model: str | None) -> bool:
         """Write the connector's ``accessLimit`` (None: no limit) and its ``permissionModel`` (None: leave the stored one) in one
         write, and raise when the app document was not written. Both decide who reads the connector's records, so its structure
-        generation moves in this transaction."""
-        self.structural_connectors.add(connector_id)
-        fields = {"accessLimit": access_limit}
+        generation moves in this transaction. The write is conditional on the limit read here, so one that changes under it is not overwritten.
+        A limit of ``NONE`` is left as it is, and False answered: no caller of this lifts it."""
+        app = await self.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True)
+        current = (app or {}).get("accessLimit")
+        if current == AccessLimit.NONE.value and access_limit != current:
+            return False
+        updates = {"accessLimit": access_limit}
         if permission_model is not None:
-            fields["permissionModel"] = permission_model
-        if access_limit is None:
-            fields["accessLimitKept"] = None      # said of the limit that ends here, not of a later one
-            fields["accessLimitHeldBy"] = None
+            updates["permissionModel"] = permission_model
+        if app and app.get("accessCheckPending"):
+            updates["accessCheckPending"] = None  # whatever is written now is meant to stay
+        await self._write_app_access(connector_id, app, updates, {"accessLimit": current})
+        if access_limit is None and is_custom_source(app):
+            await self._hide_old_texts(connector_id)
+        return True
+
+    async def close_app_until_checked(self, connector_id: str) -> bool:
+        """``accessLimit`` NONE with ``accessCheckPending``, in one write: closed until ``reopen_checked_app``. False
+        where the connector is closed for good. Nothing is written where it is closed already."""
+        app = await self.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True)
+        current, pending = (app or {}).get("accessLimit"), (app or {}).get("accessCheckPending")
+        if current == AccessLimit.NONE.value:
+            return bool(pending)
+        await self._write_app_access(connector_id, app, {
+            "accessLimit": AccessLimit.NONE.value, "accessCheckPending": True,
+        }, {"accessLimit": current, "accessCheckPending": pending})
+        return True
+
+    async def close_app_for_resync(self, connector_id: str, marks: dict, expected: dict | None = None) -> bool:
+        """``accessLimit`` NONE together with ``marks``, which say why, in one write, also where NONE is there already.
+        False, with nothing written, where the app does not hold ``expected``."""
+        app = await self.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True)
+        if expected and any((app or {}).get(field) != value for field, value in expected.items()):
+            return False
+        read = {field: (app or {}).get(field) for field in ("accessLimit", "accessCheckPending")}
+        await self._write_app_access(connector_id, app, {
+            **marks, "accessLimit": AccessLimit.NONE.value, "accessCheckPending": None,
+        }, {**read, **(expected or {})})
+        return True
+
+    async def reopen_checked_app(self, connector_id: str, permission_model: str, *, only_unshared: bool) -> bool:
+        """Lift the NONE that ``close_app_until_checked`` wrote, and no other: False for one that is for good or that
+        waits for a resync. With ``only_unshared``, False also where the connector holds groups or org-wide grants by
+        now."""
+        app = await self.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True)
+        closed = {"accessLimit": AccessLimit.NONE.value, "accessCheckPending": True}
+        if not app or any(app.get(field) != value for field, value in closed.items()) \
+                or any(app.get(field) for field in RESYNC_FIELDS):
+            return False
+        return await self._lift_none(
+            connector_id, app, permission_model, only_unshared=only_unshared, updates={})
+
+    async def reopen_resynced_app(
+        self, connector_id: str, permission_model: str, *, only_unshared: bool, restore_id: str | None,
+    ) -> bool:
+        """End the wait for the resync ``restore_id``, in one write: the marks go, and with them the NONE that was
+        written for it. A NONE from before stays. False where the app no longer waits for that resync."""
+        app = await self.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True)
+        if not app or not app.get("resyncRequired") or app.get("restoreId") != restore_id:
+            return False
+        done = {"resyncRequired": False, "closedForResync": False}
+        if app.get("closedForResync") and app.get("accessLimit") == AccessLimit.NONE.value:
+            return await self._lift_none(
+                connector_id, app, permission_model, only_unshared=only_unshared, updates={**done, "resyncReason": None})
+        await self._write_app_access(
+            connector_id, app, done, {"accessLimit": app.get("accessLimit"), "restoreId": restore_id})
+        return True
+
+    async def _lift_none(
+        self, connector_id: str, app: dict, permission_model: str, *, only_unshared: bool, updates: dict,
+    ) -> bool:
+        org_id = current_org_id()
+        if names_another_org(app, org_id):
+            return False
+        if only_unshared and (app.get("orgGrantsAllowed") or await self.graph_provider.get_documents_paginated(
+            CollectionNames.GROUPS.value, limit=1, filters={"orgId": org_id, "connectorId": connector_id},
+            transaction=self.txn, raise_on_error=True,
+        )):
+            return False
+        held = ("accessCheckPending", "orgGrantsAllowed", "restoreId", *RESYNC_FIELDS)
+        await self._write_app_access(
+            connector_id, app,
+            {**updates, "accessLimit": None, "permissionModel": permission_model, "accessCheckPending": None},
+            {"accessLimit": AccessLimit.NONE.value, **{field: app.get(field) for field in held}})
+        await self._hide_old_texts(connector_id)
+        return True
+
+    async def _hide_old_texts(self, connector_id: str) -> None:
+        """A custom source opens, and the write of its app holds it: see ``custom_source/old_text.py``."""
+        # Here, not above: that package imports this module.
+        from app.connectors.sources.custom_source import old_text
+
+        await old_text.hide(self, current_org_id(), connector_id)
+
+    async def _write_app_access(self, connector_id: str, app: dict | None, updates: dict, expected: dict) -> None:
+        if "accessLimit" in updates and updates["accessLimit"] is None:
+            updates = {**updates, "accessLimitKept": None, "accessLimitHeldBy": None}  # said of the limit that ends here, not of a later one
         ensure_written(
-            await self.graph_provider.update_node(
-                connector_id, CollectionNames.APPS.value, fields, transaction=self.txn,
+            app is not None and await self.graph_provider.update_node_fields_if_match(
+                connector_id, CollectionNames.APPS.value, updates, expected, transaction=self.txn,
             ),
             f"the access limit of connector {connector_id}",
         )
+        self.structural_connectors.add(connector_id)
 
     async def set_app_model_under_limit(self, connector_id: str, access_limit: str, permission_model: str) -> bool:
         """Write the ``permissionModel`` of a connector while its ``accessLimit`` is still ``access_limit``, and whether it was
@@ -732,6 +854,66 @@ class GraphTransactionStore(TransactionStore):
         return await self.graph_provider.update_node_fields_if_match(
             record_id, CollectionNames.RECORDS.value, {}, {"orgId": org_id}, transaction=self.txn,
         )
+
+    async def lock_nodes(self, collection: str, node_ids: Collection[str]) -> None:
+        """Hold the nodes until the commit; what is read afterwards is not older than the last holder's commit. May raise
+        a write conflict, so it belongs into a transaction that is run again (``IGraphDBProvider.lock_nodes``)."""
+        await self.graph_provider.lock_nodes(collection, node_ids, self.txn)
+
+    async def drop_derived_data(self, record_ids: Collection[str]) -> None:
+        """Remove what indexing read out of the records' text (``derived_data.drop``)."""
+        await derived_data.drop(self.graph_provider, record_ids, self.txn)
+
+    def _ingest_rows(self) -> IngestRows:
+        provider = self.graph_provider
+        return ingest_rows_for(provider._provider if isinstance(provider, _GuardedProvider) else provider)
+
+    def push_rows(self) -> PushRows:
+        """The waiting rows and the persons' doors; its methods take ``txn``."""
+        provider = self.graph_provider
+        return push_rows_for(provider._provider if isinstance(provider, _GuardedProvider) else provider)
+
+    # A custom source's own rows, written in this transaction (``IngestRows`` says what each does).
+    async def lock_ingest_rows(self, org_id: str, connector_id: str, keys: Sequence[RowKey]) -> dict[str, LedgerRow]:
+        return await self._ingest_rows().lock_rows(self.txn, org_id, connector_id, keys)
+
+    async def delete_ingest_rows(self, org_id: str, connector_id: str, ids: Sequence[str]) -> int:
+        return await self._ingest_rows().delete_rows(self.txn, org_id, connector_id, ids)
+
+    async def delete_ingest_uploads(self, org_id: str, connector_id: str, upload_ids: Sequence[str]) -> int:
+        return await self._ingest_rows().delete_uploads(self.txn, org_id, connector_id, upload_ids)
+
+    async def delete_ingest_sessions(self, org_id: str, session_ids: Sequence[str], now_ms: int) -> int:
+        return await self._ingest_rows().delete_sessions(self.txn, org_id, session_ids, now_ms)
+
+    async def mark_ingest_rows_unresolved(
+        self, org_id: str, connector_id: str, ids: Sequence[str], reason: str
+    ) -> int:
+        return await self._ingest_rows().mark_unresolved(self.txn, org_id, connector_id, ids, reason)
+
+    async def get_ingest_old_texts(self, org_id: str, connector_id: str, limit: int) -> list[LedgerRow]:
+        return await self._ingest_rows().old_texts(self.txn, org_id, connector_id, limit)
+
+    async def save_ingest_rows(self, org_id: str, rows: Sequence[LedgerRow]) -> None:
+        await self._ingest_rows().save_rows(self.txn, org_id, rows)
+
+    async def touch_ingest_source(self, org_id: str, connector_id: str, deltas: Mapping[str, int]) -> SourceState | None:
+        return await self._ingest_rows().touch_source(self.txn, org_id, connector_id, deltas)
+
+    async def save_ingest_details(self, org_id: str, rows: Sequence[DetailsRow]) -> None:
+        await self._ingest_rows().save_details(self.txn, org_id, rows)
+
+    async def add_ingest_uploads(self, org_id: str, rows: Sequence[UploadRow]) -> None:
+        await self._ingest_rows().add_uploads(self.txn, org_id, rows)
+
+    async def move_ingest_upload(
+        self, org_id: str, connector_id: str, upload_id: str, expect: UploadState, to: UploadState, /,
+        **fields: object
+    ) -> bool:
+        return await self._ingest_rows().move_upload(self.txn, org_id, connector_id, upload_id, expect, to, **fields)
+
+    async def save_ingest_session(self, org_id: str, row: SessionRow) -> None:
+        await self._ingest_rows().save_session(self.txn, org_id, row)
 
     async def set_source_account_state_if(self, account_key: str, state: str, expected: dict) -> bool:
         """Write a source account's ``state``, only while the stored account still holds ``expected``."""
@@ -1223,6 +1405,14 @@ class GraphTransactionStore(TransactionStore):
     ) -> list[str]:
         """Bring records back from the trash within the active transaction. A restore makes the records' grants count for the reaper again, so
         their apps' locks are held first, as a grant writer's are (``_write_grant``)."""
+        # A custom source deletes for good: what it says is gone never comes back. A failed read refuses too.
+        if connector_id and restores and is_custom_source(await self.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True,
+        )):
+            from app.connectors.core.base.data_processor.data_source_entities_processor import (
+                RestoreRefused,
+            )
+            raise RestoreRefused(403, "Deleting from a custom source is permanent, so deleted items can't be restored.")
         if self.explicit and restores:
             await self.graph_provider.lock_grant_apps(
                 sorted({(CollectionNames.RECORDS.value, r["id"]) for r in restores if r.get("id")}), transaction=self.txn,
@@ -1579,28 +1769,89 @@ class GraphTransactionStore(TransactionStore):
 
         Records built from a stored row are read again, in a fixed number of queries. A row is used only if it is
         stored for the record's own org. Those rows are then written with the id and org they already have and read
-        once more, so that no one changes them before the save in this transaction commits: the other writer waits
-        (Neo4j, PostgreSQL) or one of the two fails with a write conflict (ArangoDB)."""
+        once more, so that the save never writes over a change somebody else makes before it commits: the other writer
+        waits (Neo4j, PostgreSQL) or the commit fails with a write conflict (ArangoDB)."""
         read = {r.id: r for r in records if isinstance(r, Record) and r.read_content is not None}
         rows = await self._stored_content_of(read)
         if not rows:
             return
-        await self.graph_provider.batch_update_nodes(
-            [{"id": key, "orgId": row["orgId"]} for key, row in rows.items()],
-            CollectionNames.RECORDS.value, transaction=self.txn,
-        )
+        await self._lock_rows({key: read[key].org_id for key in rows})
         for key, row in (await self._stored_content_of({key: read[key] for key in rows})).items():
             read[key].keep_content_stored_since(row)
 
+    async def _lock_rows(self, orgs: dict[str, str]) -> None:
+        """Write-lock rows known to be stored for the org given with each id, in id order, so that two batches cannot
+        deadlock."""
+        await self.graph_provider.lock_records(orgs, transaction=self.txn)
+
+    async def lock_stored_records(
+        self, records: list[Record], org_id: str, *, also: Collection[tuple[str, str]] = (),
+    ) -> None:
+        """Lock what is stored of *records* (found by id or external id, and by each ``(connector id, external id)``
+        of *also*) before a save reads it, and bring records that were read earlier up to date.
+
+        What is read afterwards is what the save writes over: a change somebody else makes before the commit is not
+        lost, they wait (Neo4j, PostgreSQL) or the commit fails with a write conflict (ArangoDB). Only rows of ``org_id``
+        are locked. A record already looked for in this transaction costs nothing; the rest of a call takes a fixed
+        number of queries, however many records it names.
+        """
+        for record in records:
+            if id(record) not in self._started:
+                self._started.add(id(record))
+                record.forget_what_was_taken()
+        keys = {r.id for r in records if r.id and ("id", r.id) not in self._looked_for}
+        externals: dict[str, set[str]] = {}
+        for connector_id, external_id in [*((r.connector_id, r.external_record_id) for r in records), *also]:
+            if connector_id and external_id and ("external", connector_id, external_id) not in self._looked_for:
+                externals.setdefault(connector_id, set()).add(external_id)
+        if not keys and not externals:
+            return
+        self._looked_for.update(("id", key) for key in keys)
+        wanted = set(keys)
+        for connector_id, external_ids in externals.items():
+            self._looked_for.update(("external", connector_id, external_id) for external_id in external_ids)
+            # Those in the trash too: a save reads them, and restores them.
+            found = await self.graph_provider.get_records_by_connector_external_ids(
+                connector_id, sorted(external_ids), transaction=self.txn, visibility=RecordVisibility.ALL,
+            )
+            wanted.update(record.id for record in found.values())
+            self._looked_for.update(("id", record.id) for record in found.values())
+            for external_id in external_ids:
+                self._memo_drop_external_id(connector_id, external_id)
+        rows = await self._rows_of_org(wanted, org_id)
+        if not rows:
+            return
+        await self._lock_rows(dict.fromkeys(rows, org_id))
+        for key in rows:
+            self._memo_forget_record(key)
+        read = {r.id: r for r in records if r.id in rows and r.read_content is not None}
+        for key, row in (await self._stored_content_of(read)).items():
+            read[key].keep_content_stored_since(row)
+
     async def _stored_content_of(self, records: dict[str, Record]) -> dict[str, dict]:
-        """The content fields of the stored rows, by record id, leaving out any row of another org."""
-        if not records:
+        """The content fields of the stored rows, by record id, leaving out any row that is not of its record's org."""
+        ids_of_org: dict[str, list[str]] = {}
+        for key, record in records.items():
+            ids_of_org.setdefault(record.org_id, []).append(key)
+        rows: dict[str, dict] = {}
+        for org_id, ids in ids_of_org.items():
+            rows.update(await self._rows_of_org(ids, org_id))
+        return rows
+
+    async def _rows_of_org(self, ids: Collection[str], org_id: str) -> dict[str, dict]:
+        """The content fields of those of *ids* stored for ``org_id``, live or in the trash: the query itself filters
+        the org, and with no org nothing is read."""
+        if not ids or not org_id:
             return {}
-        rows = await self.graph_provider.get_nodes_by_field_in(
-            CollectionNames.RECORDS.value, "_key", list(records), return_fields=list(STORED_CONTENT_FIELDS),
-            transaction=self.txn, raise_on_error=True,
-        )
-        return {row["_key"]: row for row in rows if row["orgId"] == records[row["_key"]].org_id}
+        # A save that runs with no org bound reads under its processor's own org. One bound to another org is refused.
+        own = (for_org(self.own_org_id, job="record_save.stored_content")
+               if self.own_org_id and bound_org_id() is None else contextlib.nullcontext())
+        with own:
+            rows = await self.graph_provider.get_records_by_record_ids(
+                sorted(ids), org_id, RecordVisibility.ALL, raise_on_error=True,
+                fields=[name for name in STORED_CONTENT_FIELDS if name != "_key"], transaction=self.txn,
+            )
+        return {row["_key"]: row for row in rows}
 
     async def upsert_record_under_parent(self, record: Record, parent_record_id: str | None) -> None:
         await self._keep_content_stored_since([record])
@@ -1927,7 +2178,7 @@ class GraphTransactionStore(TransactionStore):
                     from_collection = CollectionNames.USERS.value
                 else:
                     self.logger.warning(
-                        f"User not found for email: {permission.email}"
+                        f"User not found for a permission of record group {record_group_id}"
                     )
                     continue
 
@@ -1944,7 +2195,7 @@ class GraphTransactionStore(TransactionStore):
                     from_collection = CollectionNames.GROUPS.value
                 else:
                     self.logger.warning(
-                        f"Group not found for external_id: {permission.external_id}"
+                        f"Group not found for a permission of record group {record_group_id}"
                     )
                     continue
 
@@ -2007,6 +2258,10 @@ class GraphTransactionStore(TransactionStore):
         return await self.graph_provider.get_related_node_field(
             node_id, edge_collection, target_collection, field, direction, transaction=self.txn
         )
+
+    async def delete_blocks_for_records(self, record_ids: list[str]) -> int:
+        """Delete the records' blocks inside this transaction."""
+        return await self.graph_provider.delete_blocks_for_records(record_ids, transaction=self.txn)
 
     async def delete_records_and_relations(self, record_key: str, hard_delete: bool = False) -> None:
         """Delete a record and all its relations"""
@@ -2664,6 +2919,7 @@ _wrap_patch("batch_upsert_nodes")
 
 # writes that move no structure: grants, memberships, people, sync points, content and indexing state, and the transaction itself
 _HARMLESS_WRITERS = frozenset({
+    "delete_blocks_for_records",  # blocks are content: no edge, rule or place of a node changes
     "batch_upsert_nodes", "batch_update_nodes", "batch_upsert_people",
     "upsert_person_by_email", "upsert_person_by_source_key", "ensure_app_membership", "reap_stale_external_app_relations", "create_user_group_hierarchy",
     "create_user_group_membership", "batch_create_user_app_edges", "batch_upsert_user_groups",
@@ -2685,17 +2941,26 @@ _HARMLESS_WRITERS = frozenset({
     "lock_app_if_unchanged",
     # whether a source account is still at the source: who reads through it, never a place or an access rule
     "set_source_account_state_if",
-    # these two write the app document, and add its connector to `structural_connectors` themselves (they are not provider
+    # these write the app document, and add its connector to `structural_connectors` themselves (they are not provider
     # methods, so `_CONNECTOR_WRITERS` cannot list them)
-    "set_app_access_limit",
-    "set_app_model_under_limit",
+    "set_app_access_limit", "set_app_model_under_limit", "close_app_until_checked", "reopen_checked_app", "close_app_for_resync",
+    "reopen_resynced_app",
     # an empty write that only locks a record document
     "lock_record_if_present",
+    # gives stored records the org they have, only to lock them before a save reads them
+    "lock_stored_records",
+    # writes nodes as they are, only to lock them
+    "lock_nodes",
+    # topics, languages, named entities and values read out of a text: never a hierarchy, group, inherit or grant edge
+    "drop_derived_data",
     # edges at records that are not stored: the upsert that creates each record is noted itself. A stored record that inherited from
     # one is not: it is as after a delete of that record, which sweeps the same edge
     "delete_access_edges_of_missing_records",
     # a record's link references and the keys it can be found at: link keys, their edges and the record's digests
     "replace_record_refs", "attach_link_keys",
+    # a custom source's own rows and counters (services/graph_db/ingest_rows.py): no graph node or edge
+    "lock_ingest_rows", "save_ingest_rows", "touch_ingest_source", "save_ingest_details", "add_ingest_uploads", "move_ingest_upload", "save_ingest_session",
+    "delete_ingest_rows", "delete_ingest_uploads", "delete_ingest_sessions",
 })
 CLASSIFIED_WRITERS = (
     frozenset(_STRUCTURAL_WRITERS) | frozenset(_CONNECTOR_WRITERS) | frozenset(_CONNECTOR_WRITERS_WHEN_REMOVED) | _HARMLESS_WRITERS

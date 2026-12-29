@@ -31,7 +31,7 @@ export function legacyActivityKeepMs(
 /**
  * The rows of a page no read can return. Every read takes a person's newest live row of a type, so that row stays however
  * old it is (a sign-out from a year ago still ends a token issued before it); older rows of the same person and type,
- * removed rows and attempts with no person go.
+ * removed rows and attempts with no person go. An account change that no pass has looked at yet stays too (`AccountChange`).
  */
 export async function trimmableActivities(
   repo: Pick<ActivityRepository, 'newestLiveIds'>,
@@ -46,7 +46,7 @@ export async function trimmableActivities(
         activityType: r.activityType,
       });
   const newest = new Set(await repo.newestLiveIds(orgId, [...keys.values()]));
-  return rows.filter((r) => !newest.has(r.id)).map((r) => r.id);
+  return rows.filter((r) => !r.unsettled && !newest.has(r.id)).map((r) => r.id);
 }
 
 /**

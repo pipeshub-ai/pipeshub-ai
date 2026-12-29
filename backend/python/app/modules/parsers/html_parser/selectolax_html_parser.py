@@ -86,7 +86,8 @@ class SelectolaxHtmlParser:
 
             urls_to_convert = [image["url"] for image in images]
             base64_urls = await ImageParser.urls_to_base64(
-                urls_to_convert, allow_remote_fetch=self._allow_remote_fetch
+                urls_to_convert,
+                allow_remote_fetch=self._allow_remote_fetch and (config or {}).get("allow_remote_fetch", True),
             )
 
             for i, image in enumerate(images):

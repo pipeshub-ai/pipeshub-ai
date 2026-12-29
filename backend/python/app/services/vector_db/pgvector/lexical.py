@@ -1,10 +1,11 @@
-"""The lexical leg: the vetted ``retrieval.search_sparse`` function (BM25-style scores over the postings, the membership arms and
-tombstones applied inside it, the org taken from the unit of work), joined to the point ids.
+"""The lexical leg: the vetted ``retrieval.search_sparse_counted`` function (BM25-style scores over the postings, the membership arms and
+tombstones applied inside it, the org taken from the unit of work), joined to the point ids. A word's rarity is counted over the points
+``counted`` chooses, none of them outside the search, so what the caller may not read moves no score.
 
 The function cannot see the extra conditions on promoted point columns (entity or block), so they are applied to the rows it returns:
 it is asked for ``lexical_overfetch`` rows per row wanted when there are any, and the answer may then be shorter than asked.
 Parameters: ``$1`` org, ``$2`` collection, ``$3`` term ids, ``$4`` weights, ``$5``-``$9`` the scope, ``$10`` the rows the function
-returns, ``$11`` the rows kept, then the scope's extra conditions.
+returns, ``$11`` the points the rarity is counted over (NULL: the organisation's counts), then the scope's extra conditions.
 """
 
 from __future__ import annotations
@@ -12,11 +13,13 @@ from __future__ import annotations
 import logging
 import math
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app import platform_events
 from app.core.db import ConnectionLost, DbError, DbTimeout
+from app.services.vector_db.pgvector import counted
 from app.services.vector_db.pgvector.tuning import POOL_WAIT_MS
+from app.utils.store_deadline import store_deadline
 
 if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
@@ -25,19 +28,19 @@ if TYPE_CHECKING:
     from app.services.vector_db.pgvector.visibility import Scope
 
 logger = logging.getLogger(__name__)
-MAX_TERMS = 20_000          # what search_sparse accepts
+MAX_TERMS = 20_000          # what search_sparse_counted accepts
 MAX_LEG = 1_000             # the most rows it returns
 
 def lexical_sql(extra: str) -> str:
-    """The function's rows in score order with ``ok``: whether the scope's extra conditions (``scope.extra_sql(first_param=11)``: fixed
+    """The function's rows in score order with ``ok``: whether the scope's extra conditions (``scope.extra_sql(first_param=12)``: fixed
     text, every value a ``$n``) hold. Without extra conditions every row is ``ok``.
 
     Equal scores are in point id order, here and at the function's own cut at ``$10`` rows (retrieval_0012), so which of a tie larger
     than the cut is returned does not depend on the order the points were written in."""
     return f"""/* pipeshub:pgvector.lexical */
     SELECT p.point_sk, p.point_id, (true{extra}) AS ok
-      FROM retrieval.search_sparse($2::smallint, $3::bigint[], $4::real[], $5::text[], $6::text[], $7::text[],
-                                   $8::text[], $9::text[], $10::int) s
+      FROM retrieval.search_sparse_counted($2::smallint, $3::bigint[], $4::real[], $5::text[], $6::text[], $7::text[],
+                                   $8::text[], $9::text[], $10::int, $11::bigint[]) s
       JOIN retrieval.points p ON p.org_id = $1 AND p.point_sk = s.point_sk
      ORDER BY s.score DESC, p.point_id"""
 
@@ -63,15 +66,16 @@ def rows_asked(leg: int, scope: Scope, t: Tuning) -> int:
     return min(leg * (t.lexical_overfetch if scope.filtered else 1), MAX_LEG)
 
 
-async def _run(tx: Tx, org: str, collection_id: int, sparse: SparseVector, scope: Scope, leg: int, t: Tuning) -> tuple[list[tuple[int, str]], bool]:
+async def _run(tx: Tx, org: str, collection_id: int, space_id: int, sparse: SparseVector, scope: Scope, over: Scope | None, leg: int, t: Tuning) -> tuple[list[tuple[int, str]], bool]:
     """``(rows, partial)``. With extra conditions the function cannot apply them, so when its answer was full and the conditions dropped
     rows the statement is asked again for four times as many, up to ``MAX_LEG``; ``partial``: that bound was reached with fewer than
     ``leg`` rows kept although the function had more."""
     terms, weights = terms_of(sparse)
-    extra, extra_params = scope.extra_sql(first_param=11)
+    extra, extra_params = scope.extra_sql(first_param=12)
+    over_points = await counted.points(tx, org, collection_id, space_id, over)
     asked = rows_asked(leg, scope, t)
     while True:
-        rows = await tx.fetch(lexical_sql(extra), org, collection_id, terms, weights, *scope.args(), asked, *extra_params)
+        rows = await tx.fetch(lexical_sql(extra), org, collection_id, terms, weights, *scope.args(), asked, over_points, *extra_params)
         kept = [(r["point_sk"], str(r["point_id"])) for r in rows if r["ok"]][:leg]
         more = len(rows) >= asked                       # the function had at least as many as asked: there may be more
         if len(kept) >= leg or not more or not scope.filtered:
@@ -82,13 +86,21 @@ async def _run(tx: Tx, org: str, collection_id: int, sparse: SparseVector, scope
         asked = min(asked * 4, MAX_LEG)
 
 
+async def _run_in(tx: Tx, budget_ms: int, *args: Any) -> tuple[list[tuple[int, str]], bool]:      # noqa: ANN401
+    """``_run`` with ``budget_ms`` for its statements together: PostgreSQL's own limit starts again at each, and the leg holds one of the slots every
+    organisation of the process waits for."""
+    with store_deadline(time.monotonic() + budget_ms / 1000):
+        return await _run(tx, *args)
+
+
 async def search(
-    db: KernelDB, org: str, collection_id: int, sparse: SparseVector, scope: Scope, leg: int, t: Tuning
+    db: KernelDB, org: str, collection_id: int, space_id: int, sparse: SparseVector, scope: Scope, leg: int, t: Tuning, *, asked: Scope | None = None
 ) -> tuple[list[tuple[int, str]], str | None]:
     """``(rows, degraded)``: the lexical leg's points in order, and why it is incomplete: ``timeout`` (it ran out of time, or no
     connection was free in time) and ``error`` (any other database failure, logged as an error) answer nothing, ``partial`` answers
     what was found within ``MAX_LEG`` rows. The dense leg still answers in every other case. A malformed query, and a database that cannot
-    be reached (``ConnectionLost``), raise."""
+    be reached (``ConnectionLost``), raise. ``asked``: the request's own scope when ``scope`` is wider (:meth:`Scope.narrowed_to`); words are
+    counted over it."""
     if not 1 <= leg <= MAX_LEG:
         raise ValueError(f"a lexical leg is 1..{MAX_LEG} rows")
     terms_of(sparse)             # validated before any statement
@@ -96,10 +108,13 @@ async def search(
     if scope.matches_nothing:    # every row fails the filter: an empty, complete answer, not a search that is repeated up to MAX_LEG and reported partial
         platform_events.emit("vector_search.leg.completed", tier="lexical", leg_size=leg, duration_seconds=time.monotonic() - started)
         return [], None
+    over = counted.scope_to_count(asked or scope)
     try:
+        # One snapshot for the statements: a stamp or a membership that changes after the points were chosen would otherwise leave a point the
+        # search may no longer read among the ones the words are counted over.
         rows, partial = await db.run(
-            lambda tx: _run(tx, org, collection_id, sparse, scope, leg, t), timeout_ms=t.h_timeout_ms(leg), pool_wait_ms=POOL_WAIT_MS,
-            custom_plan=True)
+            lambda tx: _run_in(tx, t.h_timeout_ms(leg), org, collection_id, space_id, sparse, scope, over, leg, t), timeout_ms=t.h_timeout_ms(leg), pool_wait_ms=POOL_WAIT_MS,
+            custom_plan=True, isolation="repeatable_read")
         if partial:
             platform_events.emit("vector_search.leg.degraded", reason="partial", tier="lexical", leg_size=leg)
         platform_events.emit("vector_search.leg.completed", tier="lexical", leg_size=leg, duration_seconds=time.monotonic() - started)

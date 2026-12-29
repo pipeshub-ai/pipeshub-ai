@@ -141,15 +141,19 @@ def _regenerated(_plan: RowPlan, obs: Observation) -> list[str]:
     ran an action is not regenerated: it stays, and what it did is not done again."""
     if obs.regenerate_refused:
         # An intent is journaled once its call is allowed, right before it is made; code counts, as it may reach outside.
-        acted = obs.effects > 0 or any(e.get("type") == "tool.intent" and (e.get("data") or {}).get("effect")
-                                       not in ("read", "workspace") for e in obs.session_events)
+        # Today's loop journals nothing: it says on the stream that it let such a call through.
+        acted = (obs.effects > 0
+                 or any(e.get("type") == "tool.intent" and (e.get("data") or {}).get("effect")
+                        not in ("read", "workspace") for e in obs.session_events)
+                 or any(f.get("type") == "CUSTOM" and f.get("name") == "tool_call_allowed" for f in obs.frames))
         kept = obs.saved_messages.count("bot_response")
         return ([] if acted else ["the regenerate was refused though the reply ran no action"]) + (
             [] if kept == 1 else [f"the refused regenerate left {kept} answers to the question, not the one there was"])
     problems = []
     if obs.previous_effects:
         problems.append(f"the reply was regenerated though it had made {obs.previous_effects} write(s)")
-    if obs.previous_run_id is None or obs.run_id in (None, obs.previous_run_id) or not obs.of_type("run.admitted"):
+    if obs.route == "durable" and (obs.previous_run_id is None or obs.run_id in (None, obs.previous_run_id)
+                                   or not obs.of_type("run.admitted")):
         problems.append(f"the regenerate is not a durable run of its own (first {obs.previous_run_id}, then {obs.run_id})")
     answers = obs.saved_messages.count("bot_response")
     if answers > 1 or (obs.terminal == "finished" and answers != 1):
@@ -336,7 +340,7 @@ CHECKS: tuple[Check, ...] = (
     Check("route durable: spec pinned first", _durable, _spec_pinned_first),
     Check("route legacy: nothing admitted", lambda p, o: o.route == "legacy", _legacy_unadmitted),
     Check("card: rule named, decision chained", lambda p, o: bool(o.cards), _card_rule),
-    Check("action regenerate: a durable run of its own, or refused after an action", lambda p, o: p.turn.action == "regenerate" and o.route == "durable",
+    Check("action regenerate: a run of its own, or refused after an action", lambda p, o: p.turn.action == "regenerate",
           _regenerated),
     Check("route durable: ids unique and in order, each card announced once", lambda p, o: o.route == "durable",
           _stream_ids),

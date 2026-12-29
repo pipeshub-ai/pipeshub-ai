@@ -8,6 +8,7 @@ For comprehensive guidance and resources, refer to our documentation:
 In-repo design docs:
 
 - [Connectors — design, decisions, permissions, error logging and testing for building a connector](./connectors/) (start at [CONNECTOR.md](../CONNECTOR.md))
+- [Custom sources — send your own content to PipesHub: create a source, push items with their readers, upload files, limits and errors](../backend/python/app/connectors/sources/custom_source/README.md) (running one: [operations](./custom-source-operations.md))
 - [How the context layer works: Blocks, hierarchy and knowledge graph, agent tools, permissions, agent loop](./context-layer.md)
 - [Indexing service — architecture, data flow, admission control, and the throughput-collapse root cause](./indexing-service.md)
 - [Paid calls — the parse's paid model calls through the application pods' endpoint: the plan, the grant, the per-record path, the ceilings and the rules](./paid-calls.md)

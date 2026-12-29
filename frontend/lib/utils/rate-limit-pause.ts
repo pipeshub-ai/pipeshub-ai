@@ -7,8 +7,8 @@ const RATE_LIMIT_PAUSE_WORDING = 'is limiting how often PipesHub can read from i
  * resumes. Every other QUEUED reason stays hidden, such as the generic "will
  * retry" of a transient requeue.
  *
- * The record details carry `retryNotBefore`; the Knowledge Hub list does not,
- * so there the reason's wording is the signal.
+ * Without `retryNotBefore` the reason's wording is the signal. (The Knowledge
+ * Hub list shows every QUEUED reason, so it does not ask.)
  */
 export function isRateLimitPause(
   status: string | null | undefined,

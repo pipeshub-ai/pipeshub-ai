@@ -17,6 +17,7 @@ from tests.support.log_capture import logged_line
 
 S = "record-events.0"
 log = logging.getLogger("retention-test")
+UNREAD = "has no consumers and has read nothing"
 
 
 class Lease:
@@ -168,10 +169,44 @@ async def test_unread_group_without_consumers_is_capped_by_length(redis, caplog)
     # A group made only to measure another pool's backlog must not lift the cap.
     await fill(redis, 300)
     await redis.xgroup_create(S, "judged", id="0")
+    now = [0.0]
+    r = StreamRetention(redis, log, Lease(), no_group_maxlen=100, monotonic=lambda: now[0])
     with caplog.at_level(logging.WARNING):
-        await StreamRetention(redis, log, Lease(), no_group_maxlen=100).trim_once([S])
-    assert 100 <= await redis.xlen(S) < 300
+        await r.trim_once([S])
+        assert 100 <= await redis.xlen(S) < 300  # the cap does not wait for the warning's grace
+        assert UNREAD not in caplog.text
+        now[0] += 60.0
+        await r.trim_once([S])
     assert "capped at 100 entries" in caplog.text and "holds back trimming" not in caplog.text
+
+
+async def test_an_unread_group_whose_consumer_joins_before_the_next_pass_is_not_reported(redis, caplog) -> None:
+    """A starting consumer makes its groups before it reads them, so a pass in between finds them without a consumer."""
+    await fill(redis, 5)
+    await redis.xgroup_create(S, "g", id="0")
+    now = [0.0]
+    r = StreamRetention(redis, log, Lease(), monotonic=lambda: now[0])
+    with caplog.at_level(logging.WARNING):
+        await r.trim_once([S])
+        await redis.xreadgroup("g", "c", {S: ">"}, count=1)
+        now[0] += 60.0
+        await r.trim_once([S])
+    assert not [rec for rec in caplog.records if rec.levelno >= logging.WARNING]
+
+
+async def test_passes_a_second_apart_do_not_report_an_unread_group_before_the_grace(redis, caplog) -> None:
+    await fill(redis, 5)
+    await redis.xgroup_create(S, "g", id="0")
+    now = [0.0]
+    r = StreamRetention(redis, log, Lease(), monotonic=lambda: now[0])
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            await r.trim_once([S])
+            now[0] += 1.0
+        assert UNREAD not in caplog.text
+        now[0] += 60.0
+        await r.trim_once([S])
+    logged_line(caplog.records, logging.WARNING, "Consumer group g", S, UNREAD)
 
 
 async def test_group_that_has_read_is_not_capped_by_length(redis) -> None:
@@ -272,8 +307,12 @@ def test_the_editions_own_streams_are_trimmed_too(monkeypatch) -> None:
 async def test_group_without_consumers_is_named_in_a_warning(redis, caplog) -> None:
     await fill(redis, 3)
     await redis.xgroup_create(S, "abandoned", id="0")
+    now = [0.0]
+    r = StreamRetention(redis, log, Lease(), monotonic=lambda: now[0])
     with caplog.at_level(logging.WARNING):
-        await StreamRetention(redis, log, Lease()).trim_once([S])
+        await r.trim_once([S])
+        now[0] += 60.0
+        await r.trim_once([S])
     assert "abandoned" in caplog.text and S in caplog.text
     assert "abandoned" in {g["name"] for g in await redis.xinfo_groups(S)}  # never deleted
 

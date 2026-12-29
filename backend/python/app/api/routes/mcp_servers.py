@@ -138,6 +138,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import await_or_503
 from app.utils.user_messages import action_failed
 from harness_core.mcp_hub.errors import MCPHubRefused
+from harness_core.sandbox.egress.policy import normalize_host
 from harness_core.sandbox.mcp_runner.errors import MCPRunnerRefused
 from harness_core.sandbox.mcp_runner.policy import parse_egress_host
 
@@ -534,10 +535,14 @@ def _check_declared_egress(payload: MCPServerInstanceConfig) -> None:
     if payload.type_id or payload.transport != MCPTransport.STDIO:
         raise _bad_request("Only a custom STDIO server lists the hosts it reaches.")
     try:
-        for host in payload.egress_hosts:
-            parse_egress_host(host)
+        hosts = [parse_egress_host(host) for host in payload.egress_hosts]
     except MCPRunnerRefused as e:
         raise _bad_request(str(e)) from e
+    # The proxy goes by the first entry for a host and port, so two that differ would depend on their order.
+    https: dict[tuple[str, tuple[int, ...]], bool] = {}
+    for host in hosts:
+        if https.setdefault((normalize_host(host.host), host.ports), host.https) != host.https:
+            raise _bad_request(f"{host.host}:{host.ports[0]} is listed both with and without http://. List it once.")
 
 
 def _validate_instance_config(payload: MCPServerInstanceConfig, registry: MCPRegistry) -> None:
@@ -1018,7 +1023,7 @@ def _connection_target_changed(existing: dict[str, Any], record: dict[str, Any],
 async def _purge_instance_credentials(
     config_service: ConfigurationService, existing: dict[str, Any], user_id: str,
 ) -> None:
-    await mcp_lifecycle.purge_instance_credentials(config_service, existing, user_id=user_id)
+    await mcp_lifecycle.purge_instance_credentials(config_service, existing, user_id=user_id, new_target=True)
 
 
 async def _assert_instance_not_in_use(request: Request, instance: dict[str, Any]) -> None:

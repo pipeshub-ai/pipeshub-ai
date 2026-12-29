@@ -6,6 +6,8 @@ import asyncio
 
 import pytest
 
+from app.services.permissions.errors import ViewerScopesUnavailable
+
 from . import gen
 from .scenario import Scenario, load_all
 from .scope_layer import (
@@ -29,6 +31,30 @@ async def test_every_corpus_world_resolves_to_the_oracle_scopes() -> None:
         total.merge(await runner.check_world(world))
     assert total.viewers > 300
     assert not total.findings, _describe(total)
+
+
+@pytest.mark.parametrize("left", [None, "someone-else"], ids=["never-opened", "open-for-another-account"])
+async def test_the_scopes_of_a_custom_source_are_refused_while_the_viewer_s_door_is_closed(left: str | None) -> None:
+    class Closed(FakeScopeLayer):
+        def door(self, person: dict) -> str:      # closed after the gate was read
+            return super().door({**person, "pushOpenFor": left})
+
+    world = _scenario("CUS-S-01").final_world()
+    assert (await FakeScopeLayer().viewer_scopes(world, "ann")).principal_tokens      # open, as the world is seeded
+    with pytest.raises(ViewerScopesUnavailable, match="door_moved"):
+        await Closed().viewer_scopes(world, "ann")
+
+    class Shut(FakeScopeLayer):
+        def shape(self, graph: dict) -> dict:      # closed before anything was read: the gate leaves the source out
+            for node in graph["nodes"]:
+                if node["kind"] == "User":
+                    node["props"].pop("pushOpenFor", None)
+                    if left:
+                        node["props"]["pushOpenFor"] = left
+            return graph
+
+    assert (await FakeScopeLayer().viewer_scopes(world, "ann")).gated_apps
+    assert not (await Shut().viewer_scopes(world, "ann")).gated_apps
 
 
 @pytest.mark.parametrize("kind", sorted(gen.GENERATORS))

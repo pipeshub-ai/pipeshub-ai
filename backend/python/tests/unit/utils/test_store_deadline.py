@@ -14,7 +14,7 @@ from app.core import org_context
 from app.core.db.uow import KernelDB
 from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
 from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
-from app.utils.store_deadline import store_deadline, store_timeout
+from app.utils.store_deadline import statement_limit, store_deadline, store_timeout
 
 
 def test_outside_a_deadline_a_statement_keeps_its_own_limit() -> None:
@@ -34,6 +34,15 @@ def test_inside_one_the_shorter_of_its_own_limit_and_the_time_left_applies() -> 
 def test_a_passed_deadline_still_sets_a_limit_so_the_store_refuses_the_statement() -> None:
     with store_deadline(time.monotonic() - 5):
         assert store_timeout(None) == pytest.approx(0.001)
+
+
+def test_a_statement_limit_holds_for_every_statement_from_its_own_start() -> None:
+    with statement_limit(5):
+        assert store_timeout(None) == store_timeout(None) == 5
+        assert store_timeout(2.0) == 2.0
+        with store_deadline(time.monotonic() + 1):
+            assert store_timeout(None) <= 1
+    assert store_timeout(None) is None
 
 
 class _Response:

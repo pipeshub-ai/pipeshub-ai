@@ -23,7 +23,8 @@ from app.connectors.core.attributes.kit import (
     DefinitionsPass,
     DefinitionsUnreadable,
     read_definitions,
-    source_field_id,
+    source_field_ref,
+    spec_ref,
 )
 from app.modules.attributes import keys
 from app.modules.attributes.catalog_store import (
@@ -74,6 +75,9 @@ class ConformanceCase:
     hidden: Mapping[str, frozenset[str]] = field(default_factory=dict)
     connector_id: str = "conn-adapter-1"
     connector_name: str = "TEST"
+    #: The source can hide every field from any reader (Salesforce field-level security), so no field is open: the
+    #: twin's control then compares the world with every field opened instead of with an open field changed.
+    every_field_restricted: bool = False
 
     @property
     def kit(self) -> AttributeKit:
@@ -96,7 +100,7 @@ def _rows(found: DefinitionsPass) -> str:
 def check_complete_definitions(case: ConformanceCase) -> None:
     kit = case.kit
     found = kit.definitions(case.definitions)
-    ids = {source_field_id(d) for d in found.definitions}
+    ids = {source_field_ref(case.source, d) for d in found.definitions}
     assert ids == set(case.attribute_ids), (
         f"definitions are not the world's attributes: missing {sorted(case.attribute_ids - ids)}, "
         f"extra {sorted(ids - case.attribute_ids)}")
@@ -208,9 +212,12 @@ def check_fails_closed(case: ConformanceCase) -> None:
     found = case.kit.definitions(case.definitions)
     hidden = case.hidden_ids()
     for d in found.definitions:
-        fid = source_field_id(d)
+        fid = source_field_ref(case.source, d)
         if fid in hidden:
             assert d.fails_closed, f"{fid} is hidden from some readers of its record yet open to all of them"
+    if case.every_field_restricted:
+        assert all(d.fails_closed for d in found.definitions), "a field of a source that hides any field is open"
+        return
     assert any(not d.fails_closed for d in found.definitions), "the case has no open field, so nothing was compared"
 
 
@@ -244,6 +251,21 @@ def _labels(case: ConformanceCase, *worlds: World) -> set[str]:
     return out
 
 
+class _Opened:
+    """``source`` with every field shown to every reader of its record: the control a fully restricted case compares
+    against."""
+
+    def __init__(self, source: AttributeSource) -> None:
+        self._source = source
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._source, name)
+
+    def field_spec(self, raw: Mapping[str, Any]) -> Any:  # noqa: ANN401
+        spec = self._source.field_spec(raw)
+        return None if spec is None else dataclasses.replace(spec, audiences=self._source.record_audiences)
+
+
 def check_hidden_twin(case: ConformanceCase) -> None:
     for audience in sorted(case.source.record_audiences):
         ids = case.hidden.get(audience, frozenset())
@@ -253,8 +275,15 @@ def check_hidden_twin(case: ConformanceCase) -> None:
         labels = _labels(case, case.world, twin)
         assert reader_view(case, case.world, labels) == reader_view(case, twin, labels), (
             f"audience {audience}: a field hidden from it changes what a reader sees")
+    if case.every_field_restricted:
+        opened = dataclasses.replace(case, source=_Opened(case.source))
+        control = case.twin(case.world, case.attribute_ids)
+        labels = _labels(case, case.world, control)
+        assert reader_view(opened, case.world, labels) != reader_view(opened, control, labels), (
+            "the reader view does not change when an opened field changes, so the twin compared nothing")
+        return
     found = case.kit.definitions(case.definitions)
-    open_ids = frozenset(source_field_id(d) for d in found.definitions if not d.fails_closed) - case.hidden_ids()
+    open_ids = frozenset(source_field_ref(case.source, d) for d in found.definitions if not d.fails_closed) - case.hidden_ids()
     control = case.twin(case.world, open_ids)
     labels = _labels(case, case.world, control)
     assert reader_view(case, case.world, labels) != reader_view(case, control, labels), (
@@ -265,12 +294,12 @@ def check_hidden_twin(case: ConformanceCase) -> None:
 
 def check_source_scoped_only(case: ConformanceCase) -> None:
     found, values = _all_values(case)
-    kinds = {s.field_id: s.kind for raw in case.definitions if (s := case.source.field_spec(raw)) is not None}
+    specs = {spec_ref(case.source, s): s for raw in case.definitions if (s := case.source.field_spec(raw)) is not None}
     for d in found.definitions:
         parsed = keys.parse_key(d.key)
         assert parsed.scope == case.connector_id, f"{d.key} is not scoped to the connector"
-        fid = source_field_id(d)
-        parts = (kinds[fid], fid) if kinds[fid] else (fid,)
+        spec = specs[source_field_ref(case.source, d)]
+        parts = (spec.kind, spec.field_id) if spec.kind else (spec.field_id,)
         assert d.key == keys.make_key(case.connector_id, *parts), f"{d.key} is not the source field's key"
         assert d.origin == "connector" and d.claim_methods == (ClaimMethod.CONNECTOR,), f"{d.key}: not a connector fact"
     defined = {d.key for d in found.definitions}

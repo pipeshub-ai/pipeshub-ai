@@ -99,7 +99,7 @@ class _FakeSkillManager:
         return [_FakeSkillMetadata()]
 
 
-async def _fake_build_skill_manager(context: Any, transport_registry: Any) -> _FakeSkillManager:
+async def _fake_build_skill_manager(context: Any, transport_registry: Any, **_: object) -> _FakeSkillManager:
     return _FakeSkillManager()
 
 

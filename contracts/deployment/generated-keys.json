@@ -67,6 +67,21 @@
       "why": "work still to do"
     },
     {
+      "file": "backend/python/app/connectors/services/owed_files.py",
+      "key": "_key(owner_of(payload), payload['owedId'])",
+      "why": "work still to do: a new name each time"
+    },
+    {
+      "file": "backend/python/app/connectors/services/owed_files.py",
+      "key": "key",
+      "why": "that an organisation's admins were told: removed once no file waits"
+    },
+    {
+      "file": "backend/python/app/connectors/sources/box/connector.py",
+      "key": "path",
+      "why": "how far a sync has read the share history again, not made at start"
+    },
+    {
       "file": "backend/python/app/connectors/sources/box/governor.py",
       "key": "self.state_key",
       "why": "what a sync has met, not made at start"
@@ -75,6 +90,11 @@
       "file": "backend/python/app/connectors/sources/box/governor.py",
       "key": "f'{self.root}/budget_notices/{month}/{name}'",
       "why": "a notice already sent"
+    },
+    {
+      "file": "backend/python/app/connectors/sources/custom_source/attributes.py",
+      "key": "key",
+      "why": "lock with an expiry"
     },
     {
       "file": "backend/python/app/connectors/sources/gitlab/leavers.py",

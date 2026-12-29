@@ -289,7 +289,7 @@ async def test_qa37_i5_without_a_pin_a_removed_role_model_is_read_as_every_unpin
     providers: Providers,
 ) -> None:
     """Existing behaviour of a run without a pin (CPD-6 D4), kept as it is: ``get_model_config`` answers a key it
-    no longer finds with the configured list, and the run is built on its first entry. Only ``CONTROL_PLANE_PIN=on``
+    no longer finds with the default entry, or the first when none is marked default. Only ``CONTROL_PLANE_PIN=on``
     refuses instead (the case above)."""
     family = _family(pins=False)
     child = await family.spawn()

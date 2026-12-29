@@ -30,6 +30,15 @@ import release_artifacts as release  # noqa: E402
 COMPOSE_DIR = ROOT / "deployment" / "docker-compose"
 D1, D2, D3 = ("sha256:" + c * 64 for c in "123")
 REVIEWED = {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "Team"}]}]}
+
+
+def refs(*named: tuple[str, str], total: int | None = None) -> dict[str, Any]:
+    """The refs an environment accepts, as GitHub lists them."""
+    return {"total_count": len(named) if total is None else total,
+            "branch_policies": [{"type": kind, "name": name} for kind, name in named]}
+
+
+RELEASE_REFS = refs(("tag", "v*"), ("branch", "main"), ("branch", "release/*"))
 RULED = [{"target": "tag", "enforcement": "active",
           "conditions": {"ref_name": {"include": ["refs/tags/v*", "refs/tags/v*/**/*"], "exclude": []}},
           "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}]}]
@@ -185,12 +194,15 @@ class Preflight(Sandbox):
 
     def signing_step(self, tree: Path, rulesets: list[dict[str, Any]] | None = RULED, environment: bool = True,
                      ref_type: str = "tag", signing: str = "keyless",
-                     repository: str = "o/r") -> subprocess.CompletedProcess[str]:
+                     repository: str = "o/r", publishing: Any = REVIEWED, accepts: Any = RELEASE_REFS,
+                     token_outside: str = "false") -> subprocess.CompletedProcess[str]:
         found = json.dumps(REVIEWED if environment else {"message": "Not Found"})
         listed = "\n".join(str(n) for n in range(len(rulesets or [])))
         for n, ruleset in enumerate(rulesets or []):
             (self.dir / f"ruleset-{n}.json").write_text(json.dumps(ruleset))
         self.stub("gh", f"""case "$2" in
+  */environments/dockerhub-publish/deployment-branch-policies*) echo '{json.dumps(accepts)}' ;;
+  */environments/dockerhub-publish) echo '{json.dumps(publishing)}' ;;
   */environments/*) echo '{found}'; exit {0 if environment else 1} ;;
   *'/rulesets?'*) {f"printf '%s\\n' {listed.replace(chr(10), ' ')}" if rulesets else ('true' if rulesets == [] else 'exit 1')} ;;
   */rulesets/*) cat "{self.dir}/ruleset-${{2##*/}}.json" ;;
@@ -198,7 +210,33 @@ esac""")
         return self.bash(step_script("release-publish.yml", "preflight", "Release signing is ready"), cwd=tree,
                          VERSION="1.4.0", PROMOTE="true", REF_TYPE=ref_type, REF_NAME="v1.4.0", SIGNING=signing,
                          GITHUB_REPOSITORY=repository, ENVIRONMENT_JSON=str(self.dir / "environment.json"),
-                         TAG_RULESETS_JSON=str(self.dir / "rulesets.json"))
+                         TAG_RULESETS_JSON=str(self.dir / "rulesets.json"),
+                         PUBLISH_ENVIRONMENT_JSON=str(self.dir / "publishing.json"),
+                         PUBLISH_REFS_JSON=str(self.dir / "publishing-refs.json"), HUB_TOKEN_OUTSIDE=token_outside)
+
+    def test_no_run_gets_the_push_token_without_a_reviewer(self) -> None:
+        tree = self.tagged_tree("1.4.0", "1.4.0")
+        tags = ("tag", "v*")
+        refused = [({"publishing": p}, "dockerhub-publish") for p in ({"message": "Not Found"}, {"protection_rules": []})]
+        refused += [({"accepts": a}, "dockerhub-publish") for a in (
+            {"message": "Not Found"}, refs(), refs(("branch", "main")), refs(tags, ("branch", "*")), refs(tags, ("tag", "*")),
+            refs(tags, ("branch", "v*")), refs(tags, total=2))]
+        for kw, words in (*refused, ({"token_outside": "true"}, "DOCKERHUB_TOKEN"), ({"token_outside": ""}, "DOCKERHUB_TOKEN")):
+            for ref_type in ("tag", "branch"):
+                with self.subTest(kw=kw, ref_type=ref_type):
+                    done = self.signing_step(tree, ref_type=ref_type, **kw)
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertIn(words, done.stdout)
+
+    def test_each_job_with_the_push_token_is_in_a_reviewed_environment(self) -> None:
+        release_jobs = jobs("release-publish.yml")
+        signing = {"sign", "mirror-ghcr", "chart", "offline-bundle"}
+        # The preflight only asks whether the token is set where it must not be.
+        holders = {name for name, job in release_jobs.items() if "secrets.DOCKERHUB_TOKEN }}" in str(job)}
+        self.assertEqual(holders - signing, {"build", "build-sandbox", "build-stores", "promote"})
+        for name in holders:
+            self.assertIn("release-signing" if name in signing else "dockerhub-publish",
+                          release_jobs[name].get("environment", ""), name)
 
     def test_the_workflow_step_fails_closed(self) -> None:
         tree = self.tagged_tree("1.4.0", "1.4.0")
@@ -880,11 +918,29 @@ class PostgresRevision(Sandbox):
         self.assertIn("exists=false", self.outputs())
         self.assertEqual(self.lookup("echo 'UNAUTHORIZED' >&2; exit 1").returncode, 1)
 
+    def test_a_build_that_fails_under_emulation_is_tried_again(self) -> None:
+        script = step_script("release-publish.yml", "build-stores", "Build the PostgreSQL layers")
+        for failures, code in ((0, 0), (4, 0), (5, 1)):
+            with self.subTest(failures=failures):
+                count = self.dir / "count"
+                count.write_text("")
+                self.stub("docker", f'echo x >>{count}; [ "$(wc -l <{count})" -gt {failures} ]')
+                done = self.bash(script, PG_MAJOR="17")
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                self.assertEqual(done.stdout.count("::warning::"), failures)
+        build = {s.get("name"): s for s in jobs("release-publish.yml")["build-stores"]["steps"]}
+        push = build["Build and push the PostgreSQL candidate"]
+        self.assertEqual(build["Build the PostgreSQL layers"]["if"], push["if"])
+        self.assertIn(f"--platform {push['with']['platforms']} --build-arg PG_MAJOR=17 {push['with']['context']}", self.calls())
+
     def test_the_store_smoke_needs_a_migrated_database(self) -> None:
         smoke = COMPOSE_DIR / "tests" / "store_images_smoke.sh"
         for tables, code in (("42", 0), ("0", 1)):
             with self.subTest(tables=tables):
-                self.stub("docker", f'case "$*" in *" psql "*) echo {tables} ;; esac')
+                # Compose does not find a service whose profile is off, and pipeshub-migrate depends on postgres.
+                self.stub("docker", f"""case "$*" in
+                    *" psql "*) echo {tables} ;;
+                    *pipeshub-migrate) [ "$COMPOSE_PROFILES" = postgres,postgres-migrate ] || exit 1 ;; esac""")
                 done = self.bash(f"bash {smoke}", PG_CANDIDATE="r/postgres:x", MIGRATE_CANDIDATE="r/migrate:x")
                 self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         self.assertIn("run --rm --no-deps pipeshub-migrate", self.calls())

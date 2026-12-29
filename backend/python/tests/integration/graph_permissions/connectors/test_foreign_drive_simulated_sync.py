@@ -938,8 +938,6 @@ async def test_a_partners_shared_drive_through_its_life_on_both_orgs(partnership
     assert await p.theirs.wrong() == [] and await p.crossings() == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "a file the sync moved to the trash stays there when the filter lets its drive in again, an own drive's too"))
 async def test_a_partners_drive_the_filter_lets_in_again_comes_back(partnership: Partnership) -> None:
     p, ours = partnership, partnership.ours
     p.change(lambda w: w.add_drive(FOREIGN, "Partner drive", {DAVE: "organizer", ALICE: "reader"}))
@@ -952,6 +950,68 @@ async def test_a_partners_drive_the_filter_lets_in_again_comes_back(partnership:
     await ours.full_resync()  # as a filter change makes
     await p.sync()
     await p.check()
+
+
+@pytest.mark.parametrize("then", ["sync", "full_resync"])
+@pytest.mark.parametrize("roles", ["viewers", "a writer"])
+@pytest.mark.parametrize("sharee", ["read first", "read last"])
+@pytest.mark.parametrize("what", ["moves", "stays"])
+async def test_a_file_shared_with_a_person_who_is_no_member_follows_its_folder(
+    sim: Sim, what: str, sharee: str, roles: str, then: str,
+) -> None:
+    """The person is not told the file's folder. The members are: a changed file that did not move stays theirs, one
+    moved below a limited folder does not."""
+    shared, members = (ALICE, (BOB, CAROL)) if sharee == "read first" else (CAROL, (ALICE, BOB))
+    foreign(sim, {members[0]: "writer" if roles == "a writer" else "reader", members[1]: "reader"}, files=0)
+    for folder in ("F", "G"):
+        sim.world.folder(folder, folder, parent=FOREIGN)
+    sim.world.limit("G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[{"type": "user", "role": "reader", "emailAddress": shared}])
+    await sim.sync()
+    assert await sim.wrong(["c"]) == [] and await sim.opens(members[1], "c")
+    if what == "moves":
+        sim.world.move("c", "G")
+    else:
+        sim.world.rename("c", "new.txt")
+    for step in (then, "sync", "full_resync", "sync"):
+        await (sim.sync() if step == "sync" else sim.full_resync())
+        assert await sim.wrong(["c"]) == [] and not sim.incomplete, step
+
+
+@pytest.mark.parametrize("then", ["sync", "full_resync"])
+async def test_a_file_that_moves_below_a_limited_folder_during_a_sync_stays_there_for_later_readers(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, then: str,
+) -> None:
+    """Alice is shown it in F, then Bob, who has G, in G. Carol, read last, is no member and is told no folder."""
+    foreign(sim, {ALICE: "reader", BOB: "reader"}, files=0)
+    sim.world.folder("F", "F", parent=FOREIGN)
+    sim.world.folder("G", "G", parent=FOREIGN, perms=[{"type": "user", "role": "reader", "emailAddress": BOB}])
+    sim.world.limit("G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[{"type": "user", "role": "reader", "emailAddress": CAROL}])
+    await sim.sync()
+    assert await sim.wrong(["c"]) == []
+    process, readers = sim.connector._process_drive_item, []
+
+    async def then_moves(metadata: dict, user_id: str, user_email: str, *args: object, **kwargs: object) -> object:
+        update = await process(metadata, user_id, user_email, *args, **kwargs)
+        if metadata["id"] == "c":
+            readers.append((user_email, metadata.get("parents")))
+            if user_email == ALICE and sim.world.files["c"].meta["parents"] == ["F"]:
+                sim.world.move("c", "G")
+        return update
+
+    monkeypatch.setattr(sim.connector, "_process_drive_item", then_moves)
+    sim.world.rename("c", "new.txt")
+    await (sim.sync() if then == "sync" else sim.full_resync())
+    assert readers == [(ALICE, ["F"]), (BOB, ["G"]), (CAROL, [])]
+    assert (await sim.record("c")).parent_external_record_id == "G"
+    # The first reader was read before it moved: what that read gave ends with the next sync.
+    assert await sim.wrong(["c"]) == (["EXTRA alice c"] if then == "sync" else [])
+    await sim.sync()
+    assert await sim.wrong(["c"]) == []
+    for step in ("sync", "full_resync", "sync"):
+        await (sim.sync() if step == "sync" else sim.full_resync())
+        assert await sim.wrong(["c"]) == [], step
 
 
 async def test_a_manager_keeps_an_item_whose_folder_its_first_reader_cannot_see(sim: Sim) -> None:

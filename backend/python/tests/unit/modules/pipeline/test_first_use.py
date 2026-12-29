@@ -153,3 +153,11 @@ class TestOwedCopiesAreNotFirstUse:
 
     def test_only_the_classify_marker_counts(self) -> None:
         assert [d["_key"] for d in first_use.unclassified([_doc("a", entitiesOwed=True)])] == ["a"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_a_custom_source_is_sorted_on_first_use_whatever_the_setting(producer: AsyncMock, enabled: bool) -> None:
+    results = {"records": [_doc("a", connectorName="CUSTOM SOURCE"), _doc("b")]}
+    with _on(enabled):
+        assert await first_use.classify_on_first_use(results, "org-1", object(), _LOG) == (2 if enabled else 1)
+    assert "a" in [c.args[1]["payload"]["recordId"] for c in producer.send_message.await_args_list]

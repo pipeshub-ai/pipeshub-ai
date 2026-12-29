@@ -31,8 +31,12 @@ from packaging.version import Version
 from requests.structures import CaseInsensitiveDict
 
 from app.config.configuration_service import NO_CHANGE
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    SavedRecords,
+)
 from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
 from app.services.graph_db.common.record_visibility import is_live_record
+from tests.support.neo4j_values import storable
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -110,6 +114,13 @@ class MicrosoftCloudStub:
 
     def calls(self, method: str, path: str) -> list[httpx.Request]:
         return [r for r in self.requests if r.method == method.upper() and self.path_of(r) == path]
+
+    def shown(self, path: str) -> dict[str, Any]:
+        """What this address shows now, looked up without a request; {} when it refuses, or answers by what it is asked."""
+        response = next((r for method, p, r in self._routes if (method, p) == ("GET", path)), None)
+        while isinstance(response, list):
+            response = response[0]
+        return response if isinstance(response, dict) else {}
 
     def token_requests(self) -> list[dict[str, str]]:
         """The form fields of every sign-in request, parsed rather than searched as text."""
@@ -205,7 +216,7 @@ def bearer(request: httpx.Request) -> str:
 
 
 class FakeCheckpointStore:
-    """In-memory sync points with ArangoDB ``UPDATE`` (merge) semantics."""
+    """In-memory sync points with ArangoDB ``UPDATE`` (merge) semantics. Refuses the values that Neo4j refuses."""
 
     def __init__(self) -> None:
         self.sync_points: dict[str, dict[str, Any]] = {}
@@ -218,8 +229,16 @@ class FakeCheckpointStore:
         return dict(stored) if stored is not None else None
 
     async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
-        self.writes.append((key, dict(data)))
+        self.writes.append((key, storable(data)))
         self.sync_points.setdefault(key, {}).update(data)
+
+    async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
+        stored = self.sync_points.get(key)
+        if stored is None or any(stored.get(field) != value for field, value in expected.items()):
+            return False
+        self.writes.append((key, storable(data)))
+        stored.update(data)
+        return True
 
     async def delete_sync_point(self, key: str) -> None:
         self.sync_points.pop(key, None)
@@ -295,6 +314,8 @@ class FakeRecordsDb:
 
     def __init__(self, org_id: str = "org-1") -> None:
         self.org_id = org_id
+        # The licence gate's limit on the connector, as stored on its app.
+        self.access_limit: str | None = None
         self.records: dict[str, Any] = {}
         self.unreadable_file_records: set[str] = set()
         self.record_permissions: dict[str, list[Any]] = {}
@@ -431,17 +452,22 @@ class FakeRecordsDb:
         records_with_permissions: list[tuple[Any, list[Any]]],
         *,
         replace_permissions: bool = False,
-    ) -> None:
+        report: bool = False,
+        sent_again_if_failed: bool = False,
+    ) -> SavedRecords | None:
         del replace_permissions
         self.record_batches.append([rec for rec, _ in records_with_permissions])
+        saved: list[Any] = []
         for record, permissions in records_with_permissions:
             if self._stays_in_trash(record):
                 continue
+            saved.append(record)
             self.records[record.external_record_id] = record
             self.record_permissions[record.external_record_id] = list(permissions)
             self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)
+        return SavedRecords(saved=saved, quarantined=[]) if report else None
 
-    async def on_record_metadata_update(self, record: Record) -> None:
+    async def on_record_metadata_update(self, record: Record, *, content_follows: bool = False) -> None:
         self.metadata_updates.append(record)
         if record.external_record_id in (self.trash or {}):
             return  # a metadata update leaves a record in the trash
@@ -461,9 +487,12 @@ class FakeRecordsDb:
 
     async def inheritance_when_unreadable(self, collection: str, stored_id: str | None) -> bool:
         """Whether the stored node has an inherit edge, read from the edge store as the processor
-        does; without one, from the flag the node was saved with."""
+        does; without one, from the flag the node was saved with. A stand-in always has one: the store
+        hangs it in the record group of what was written under it."""
         if not stored_id:
             return False
+        if any(record.id == stored_id and record.is_placeholder for record in self.records.values()):
+            return True
         if self.edge_store is not None:
             return bool(await self.edge_store.get_edges_from_node(f"{collection}/{stored_id}", "inheritPermissions"))
         stored = (
@@ -471,6 +500,18 @@ class FakeRecordsDb:
         )
         node = next((n for n in stored if getattr(n, "id", None) == stored_id), None)
         return bool(node is not None and getattr(node, "inherit_permissions", False))
+
+    async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
+        """The people (by lowercased email) and groups (by source id) with a stored grant on the record, and their roles."""
+        stored = next((e for e, r in self.records.items() if r.id == record_id), None)
+        people: dict[str, str] = {}
+        groups: dict[str, str] = {}
+        for grant in self.record_permissions.get(stored, []):
+            if grant.entity_type.value == "USER":
+                people[grant.email.lower()] = grant.type.value
+            elif grant.entity_type.value == "GROUP":
+                groups[grant.external_id] = grant.type.value
+        return people, groups
 
     async def on_record_deleted(self, record_id: str, **_: object) -> None:
         self.deleted.append(record_id)
@@ -608,6 +649,9 @@ class FakeRecordsDb:
     def full_sync_running(self, connector_id: str) -> bool:
         return False
 
+    async def get_access_limit(self, connector_id: str) -> str | None:
+        return self.access_limit
+
     def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
         self.kept_records.extend(record_ids)
 
@@ -633,6 +677,13 @@ class FakeRecordsDb:
         for group, members in groups:
             self.user_group_writes.append((group, list(members)))
             self.user_groups[group.source_user_group_id] = [m.email for m in members]
+
+    async def get_user_group_by_external_id(
+        self, connector_id: str, external_id: str, *, raise_on_error: bool = False,
+    ) -> object | None:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(source_user_group_id=external_id) if external_id in self.user_groups else None
 
     async def on_user_group_deleted(self, external_group_id: str, connector_id: str) -> bool:
         # Like the real processor: a delete that fails raises.

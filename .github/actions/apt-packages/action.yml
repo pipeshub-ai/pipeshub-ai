@@ -1,0 +1,135 @@
+name: Install apt packages
+description: >-
+  Installs Ubuntu packages from a cache of their .debs, and otherwise downloads
+  them with a time limit and a second mirror. For the packages a job cannot do
+  without. Give the step that uses it a timeout-minutes: network-seconds, one
+  kill grace and the install's own time (scripts/test_apt_packages_action.py).
+
+inputs:
+  name:
+    description: What is installed, in lower case. Names the cache and the messages.
+    required: true
+  packages:
+    description: The apt packages, separated by single spaces.
+    required: true
+  attempt-seconds:
+    description: The longest one download may take before the next one goes to archive.ubuntu.com.
+    default: '240'
+  refresh-seconds:
+    description: The longest one refresh of the package lists may take.
+    default: '90'
+  network-seconds:
+    description: What all refreshes and downloads may take together.
+    default: '480'
+
+runs:
+  using: composite
+  steps:
+    - name: Read the runner image
+      id: runner-image
+      shell: bash
+      run: |
+        if [ -z "${ImageOS:-}" ] || [ -z "${ImageVersion:-}" ]; then
+          echo "::error::The runner set no ImageOS or ImageVersion, which the cache key of the apt packages needs"
+          exit 1
+        fi
+        { echo "os=$ImageOS"; echo "version=$ImageVersion"; } >> "$GITHUB_OUTPUT"
+
+    # Restore and save are separate steps because a composite action cannot rely on a nested action's post step.
+    - name: Restore the packages
+      id: debs
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ github.workspace }}/.${{ inputs.name }}-debs/*.deb
+        key: ${{ inputs.name }}-debs-${{ steps.runner-image.outputs.os }}-${{ inputs.packages }}-${{ steps.runner-image.outputs.version }}
+        restore-keys: ${{ inputs.name }}-debs-${{ steps.runner-image.outputs.os }}-${{ inputs.packages }}-
+
+    # The runner's mirror (azure.archive.ubuntu.com) sometimes serves 40-100 kB/s: LibreOffice's ~108 MB once took
+    # 16-26 minutes, Tesseract's 23 MB over 8. apt only fails over between the image's mirrors
+    # (/etc/apt/apt-mirrors.txt) on an error, never on a slow transfer, so each download attempt is bounded and the
+    # second one goes to archive.ubuntu.com. Rewriting the mirror list leaves the list filenames in place (they
+    # follow the mirror+file: URI), so the retry refreshes their contents before it downloads again. Only the
+    # download is bounded; the install reads local files, so a timeout can never interrupt dpkg.
+    # All network calls (list refreshes and downloads) share one deadline, NETWORK_SECONDS. A download also stops at
+    # ATTEMPT_SECONDS and a refresh at REFRESH_SECONDS, so two stalled refreshes and a stalled download still leave
+    # the retry part of the budget. With the install's own time the step ends, with its own error, inside the
+    # timeout-minutes of the step that uses this action.
+    - name: Install the packages
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+        PACKAGES: ${{ inputs.packages }}
+        DEBS: ${{ github.workspace }}/.${{ inputs.name }}-debs
+        ATTEMPT_SECONDS: ${{ inputs.attempt-seconds }}
+        REFRESH_SECONDS: ${{ inputs.refresh-seconds }}
+        NETWORK_SECONDS: ${{ inputs.network-seconds }}
+        KILL_AFTER_SECONDS: '10'
+      run: |
+        read -ra packages <<< "$PACKAGES"
+        # apt keeps the .debs it downloads in the restored cache directory, and installs from there.
+        archives=(-o "Dir::Cache::archives=$DEBS")
+        mkdir -p "$DEBS"
+        # Every package the install needs is in the cache (the same runner image): no network call at all. When one
+        # is missing, apt stops before dpkg runs, and the download below fetches only what the cache lacks.
+        if compgen -G "$DEBS/*.deb" >/dev/null \
+          && sudo apt-get install -y --no-install-recommends --no-download "${archives[@]}" "${packages[@]}"; then
+          echo "Installed $NAME from the cached packages"
+          exit 0
+        fi
+        deadline=$(( $(date +%s) + NETWORK_SECONDS ))
+        bounded() { # args: cap command...; the cap or what is left of the network deadline, whichever is less
+          local cap=$1 left=$(( deadline - $(date +%s) ))
+          shift
+          if (( left <= 0 )); then
+            echo "::error::The ${NETWORK_SECONDS}s apt network budget is spent"
+            return 1
+          fi
+          (( left < cap )) || left=$cap
+          sudo timeout --kill-after="$KILL_AFTER_SECONDS" "$left" "$@"
+        }
+        download() {
+          bounded "$ATTEMPT_SECONDS" apt-get install -y --no-install-recommends --download-only "${archives[@]}" \
+            -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${packages[@]}"
+        }
+        # A failed refresh does not end the step (the shell runs with -e): the download that follows decides.
+        # Every refresh and download draws on one deadline, so however many run, the network phase ends within
+        # NETWORK_SECONDS plus one KILL_AFTER_SECONDS grace; the rest of timeout-minutes is the install's.
+        refresh_lists() {
+          bounded "$REFRESH_SECONDS" apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+            || echo "::warning::Refreshing the apt package lists failed or took too long"
+        }
+        has_lists() { apt-cache show "${packages[0]}" >/dev/null 2>&1; }
+        # Some runner images ship no package lists ("E: Unable to locate package"): the download cannot even start.
+        if ! has_lists; then
+          echo "::warning::The runner has no apt package lists; refreshing them"
+          refresh_lists
+        fi
+        if ! download; then
+          if grep -rqs 'mirror+file:/etc/apt/apt-mirrors.txt' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+            echo "::warning::The $NAME download from the runner's apt mirror failed or took over ${ATTEMPT_SECONDS}s; retrying from archive.ubuntu.com"
+            printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
+              | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+            # Fresh lists from archive.ubuntu.com: the image's lists can name versions the archive has since
+            # replaced and no longer serves, and a retry on those lists would ask for the same missing files.
+            refresh_lists
+          else
+            # No mirror list to rewrite: the sources name their host directly, so the second attempt is a fresh list and a retry.
+            echo "::warning::The $NAME download failed or took over ${ATTEMPT_SECONDS}s; refreshing the lists and retrying"
+            refresh_lists
+          fi
+          if ! download; then
+            echo "::error::The $NAME download failed twice, or ran out of the ${NETWORK_SECONDS}s apt network budget"
+            exit 1
+          fi
+        fi
+        sudo apt-get install -y --no-install-recommends "${archives[@]}" "${packages[@]}"
+        # Drops the cached .debs of versions the lists no longer offer (an older image's), so the cache does not grow.
+        sudo apt-get autoclean "${archives[@]}" || echo "::warning::Pruning the cached $NAME packages failed"
+
+    # Not from a pull request: its cache would be its own, and main's is the one every pull request can restore.
+    - name: Save the packages
+      if: github.event_name != 'pull_request' && steps.debs.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ github.workspace }}/.${{ inputs.name }}-debs/*.deb
+        key: ${{ inputs.name }}-debs-${{ steps.runner-image.outputs.os }}-${{ inputs.packages }}-${{ steps.runner-image.outputs.version }}

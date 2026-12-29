@@ -32,12 +32,12 @@ HEAD = {
     "location": "PROJ",
     "weburl": "https://example.com/browse/EXT-1",
     "hide_weburl": False,
+    "md5_hash": "abc",
     "semantic_metadata": {"summary": "What the doc says.", "topics": ["a"], "categories": ["b"]},
 }
 RECORD = {
     **HEAD,
     "virtual_record_id": "vr-1",
-    "md5_hash": "abc",
     "block_containers": {"blocks": [{"index": 0, "type": "text", "data": "Borgartún " * 50}], "block_groups": []},
 }
 

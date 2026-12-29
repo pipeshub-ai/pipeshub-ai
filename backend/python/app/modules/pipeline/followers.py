@@ -55,6 +55,7 @@ from app.modules.pipeline.stages.classify import (
     resolution_is_absent,
 )
 from app.modules.pipeline.stages.entities import MENTION_SNAPSHOT_KEY
+from app.services.graph_db.common.record_visibility import holds_replaced_text
 from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_GRACE_MS,
@@ -72,7 +73,7 @@ from app.services.messaging.config import (
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_once
-from app.utils.user_errors import CONNECTOR_OFF, ENRICHMENT_FAILED
+from app.utils.user_errors import CONNECTOR_OFF, enrichment_failed_reason
 
 FOLLOWER_TOPIC = "pipeline-followers"
 FOLLOWER_GROUP = "pipeline_followers_group"
@@ -548,6 +549,7 @@ class FollowerEnrichment:
             if (
                 org_of(document) != org_of(row)
                 or str(document.get("contentRev") or "") not in (rev, "")
+                or holds_replaced_text(document)
             ):
                 continue
             if document.get("indexingStatus") in _INDEXING_AHEAD or _parked_while_connector_off(document):
@@ -606,7 +608,7 @@ class FollowerEnrichment:
         if status is ProgressStatus.FAILED:
             # What the twin's record shows (`worker._failed_reason_for_users`): the stage state keeps the internal reason, which can quote the
             # model's output, and the record's `reason` is read by users.
-            fields["reason"] = ENRICHMENT_FAILED
+            fields["reason"] = enrichment_failed_reason(reason)
         elif status is ProgressStatus.COMPLETED:
             fields["reason"] = None      # a failure sentence an earlier settle wrote does not outlive the classification (a null drops the field)
         elif reason is not None:

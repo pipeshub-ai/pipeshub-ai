@@ -48,6 +48,7 @@ import type { GroupRepository } from '../../../../src/libs/repositories/group/ty
 import type { DocumentRepository } from '../../../../src/libs/repositories/document';
 import type { MailLogRepository } from '../../../../src/libs/repositories/mail-log';
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
+import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema';
 import { OAuthApp } from '../../../../src/modules/oauth_provider/schema/oauth.app.schema';
 import { MailModel } from '../../../../src/modules/mail/schema/mailInfo.schema';
@@ -90,6 +91,8 @@ export interface Raw {
   clearSession(orgId: string, id: string, fields: Array<'deletedAt' | 'lastActivityAt'>): Promise<void>;
   session(orgId: string, id: string): Promise<{ deletedAt: number | null; lastActivityAt: number | null; updatedAt: number }>;
   markAppDeleted(orgId: string, id: string): Promise<void>;
+  /** Takes the hold off a removed account, as a release before the hold left it. */
+  forgetHold(orgId: string, id: string): Promise<void>;
   /** Ids of the organisation's rows of a kind. */
   ids(kind: Kind, orgId: string): Promise<string[]>;
   /** Ids of the mail log rows with this subject, in any organisation. */
@@ -206,6 +209,10 @@ const mongoStore: Store = {
     async markAppDeleted(_orgId, id) {
       await OAuthApp.collection.updateOne({ _id: oid(id) }, { $set: { isDeleted: true } });
     },
+    async forgetHold(_orgId, id) {
+      const r = await Users.collection.updateOne({ _id: oid(id), isDeleted: true }, { $unset: { pushHold: '', pushLife: '', pushClosedLife: '', pushAddress: '' } });
+      if (r.matchedCount !== 1) throw new Error(`no removed account ${id}`);
+    },
     async ids(kind, orgId) {
       const rows = await MODELS[kind].collection.find({ orgId: { $in: [oid(orgId), orgId] } }, { projection: { _id: 1 } }).toArray();
       return rows.map((r) => String(r._id)).sort();
@@ -302,6 +309,10 @@ const pgStore: Store = {
     },
     async markAppDeleted(orgId, id) {
       await sql((c) => c.query('UPDATE oauth.apps SET is_deleted = true WHERE org_id = $1 AND id = $2', [orgId, id]));
+    },
+    async forgetHold(orgId, id) {
+      const r = await sql((c) => c.query('UPDATE identity.users SET push_hold = NULL, push_life = NULL, push_closed_life = NULL WHERE org_id = $1 AND id = $2 AND is_deleted', [orgId, id]));
+      if (r.rowCount !== 1) throw new Error(`no removed account ${id}`);
     },
     async ids(kind, orgId) {
       const { rows } = await sql((c) => c.query(`SELECT id FROM ${TABLES[kind]} WHERE org_id = $1 ORDER BY id`, [orgId]));

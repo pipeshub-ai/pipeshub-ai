@@ -269,6 +269,20 @@ export function describeDocumentContract(fx: DocumentFixture): void {
       expect(await asOrg(org, () => repo.claimUpload(row._id, StorageVendor.Local, 'd', 60_000))).to.equal(null);
     });
 
+    it('removeUnstored with a lease removes only what that attempt still holds, and says whether it did', async () => {
+      const org = fx.newId();
+      const held = await repo.create(mk(org, { uploadLeaseToken: 'a', uploadLeaseExpiresAt: Date.now() + 60_000 }));
+      const stored = await repo.create(mk(org, { local: { url: 'u' }, uploadLeaseToken: 'a', uploadLeaseExpiresAt: Date.now() + 60_000 }));
+      const remove = (id: string, lease: string, as: string = org) => asOrg(as, () => repo.removeUnstored(id, StorageVendor.Local, lease));
+      expect(await remove(held._id, 'b')).to.equal(false);
+      expect(await remove(held._id, 'a', fx.newId())).to.equal(false);
+      expect(await remove(stored._id, 'a')).to.equal(false);
+      expect(await repo.get(org, held._id)).to.not.equal(null);
+      expect(await repo.get(org, stored._id)).to.not.equal(null);
+      expect(await remove(held._id, 'a')).to.equal(true);
+      expect(await repo.get(org, held._id)).to.equal(null);
+    });
+
     it('a lapsed lease can be taken', async () => {
       const org = fx.newId();
       const row = await repo.create(mk(org, { uploadLeaseToken: 'old', uploadLeaseExpiresAt: Date.now() - 1 }));
