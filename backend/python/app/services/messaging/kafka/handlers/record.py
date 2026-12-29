@@ -257,6 +257,7 @@ from app.services.vector_db.membership import (
     mark_scope_stale,
 )
 from app.services.vector_db.rebuild_state import (
+    PHASE_CHECKED,
     PHASE_FAILED,
     PHASE_READY,
     mark_cleanup_phase,
@@ -2477,15 +2478,23 @@ class RecordEventHandler(BaseEventService):
         # The cleanup job polls for a phase and otherwise waits out its whole
         # deadline, so every exit from here must publish one — a failure
         # included — rather than let the job time out with no explanation.
+        check_only = bool((payload or {}).get("checkOnly"))
         try:
-            await self._recreate_managed_collections()
-            await self._forget_precision_state()
-        except Exception:
+            if check_only:
+                await self._check_managed_collections()
+            else:
+                await self._recreate_managed_collections()
+                await self._forget_precision_state()
+        except Exception as exc:
             await mark_cleanup_phase(
                 self.config_service, PHASE_FAILED, logger=self.logger
             )
-            raise
-        await mark_cleanup_phase(self.config_service, PHASE_READY, logger=self.logger)
+            if not check_only:
+                raise
+            # Answered: a redelivery would only write over the phase of a later cleanup.
+            self.logger.error("The search index cannot be dropped: %s", error_text(exc), exc_info=True)
+        else:
+            await mark_cleanup_phase(self.config_service, PHASE_CHECKED if check_only else PHASE_READY, logger=self.logger)
         yield PipelineEvent(
             event=IndexingEvent.PARSING_COMPLETE,
             data=PipelineEventData(record_id="delete_vector_collection"),
@@ -2507,27 +2516,15 @@ class RecordEventHandler(BaseEventService):
         The embedding dimension is re-derived from the *live* model rather
         than the manifest, because this event fires precisely when the model
         has changed — the manifest still records the outgoing model's width.
+        Only when the model does not answer is the recorded width used: a model that
+        is gone must not stop the cleanup that has to run before another is chosen.
         """
-        sink = getattr(self.event_processor, "sink_orchestrator", None)
-        vector_store = getattr(sink, "vector_store", None) if sink is not None else None
-        if vector_store is None:
-            # Nothing here recovers on redelivery — an unconfigured vector
-            # store is the same on the next attempt.
-            raise IndexingError("Vector store is not configured; cannot drop the records collection")
-
-        await vector_store.get_embedding_model_instance()
-        embedding_size = vector_store.embedding_size
-        if not embedding_size:
-            raise IndexingError(
-                "Could not resolve the embedding dimension; refusing to recreate "
-                "collections without knowing their vector width"
-            )
-
+        embedding_size, model_name = await self._rebuild_model()
         registry = self.event_processor.processor.indexing_pipeline.collection_registry
         reset_strategy_cache()
         current = await resolve_persisted_strategy_name(self.config_service, self.logger)
         recreated = await registry.recreate_records_collections(
-            embedding_size, current_strategy=current, embedding_model=vector_store.model_name,
+            embedding_size, current_strategy=current, embedding_model=model_name,
         )
         # A rebuild is also the supported way to change the strategy, and the
         # resolved one is memoised per process. Without this the collections
@@ -2535,15 +2532,47 @@ class RecordEventHandler(BaseEventService):
         # strategy's names until the service restarts.
         reset_strategy_cache()
         entity_store = self._entity_vector_store()
-        if entity_store is not None:
+        if entity_store is not None and embedding_size is not None:
+            # Without a model it cannot be created again; the entity store does that itself once another model is chosen.
             await entity_store.reset_collection()
         self.logger.info(
             "Recreated %d records collection(s) at dimension %s: %s",
             len(recreated),
-            embedding_size,
+            embedding_size or "recorded for each",
             recreated,
         )
         return recreated
+
+    async def _check_managed_collections(self) -> None:
+        """Raise what would stop ``_recreate_managed_collections`` before it drops anything; changes nothing."""
+        embedding_size, _ = await self._rebuild_model()
+        await self.event_processor.processor.indexing_pipeline.collection_registry.check_records_rebuild(embedding_size)
+        reset_strategy_cache()
+        await resolve_persisted_strategy_name(self.config_service, self.logger)
+
+    async def _rebuild_model(self) -> tuple[int | None, str | None]:
+        """Vector size and name of the configured embedding model; ``(None, None)`` when it does not answer."""
+        sink = getattr(self.event_processor, "sink_orchestrator", None)
+        vector_store = getattr(sink, "vector_store", None) if sink is not None else None
+        if vector_store is None:
+            # Nothing here recovers on redelivery — an unconfigured vector
+            # store is the same on the next attempt.
+            raise IndexingError("Vector store is not configured; cannot drop the records collection")
+
+        try:
+            await vector_store.get_embedding_model_instance()
+        except Exception as exc:
+            self.logger.warning(
+                "The embedding model does not answer (%s); the search index is recreated at the vector size recorded for it",
+                error_text(exc),
+            )
+            return None, None
+        if not vector_store.embedding_size:
+            raise IndexingError(
+                "Could not resolve the embedding dimension; refusing to recreate "
+                "collections without knowing their vector width"
+            )
+        return vector_store.embedding_size, vector_store.model_name
 
     async def _index_from_blob(
         self,
