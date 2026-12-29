@@ -52,6 +52,7 @@ from app.services.graph_db.arango.arango_http_provider import (
 from app.services.graph_db.deletion_log import (
     DELETION_LOG_NEO4J_LABEL as DELETION_LOG_LABEL,
 )
+from app.services.graph_db.ingest_rows import INGEST_COLLECTIONS
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j.ingest_rows import INGEST_LABELS
 from app.services.graph_db.neo4j.neo4j_client import TRANSACTION_TIMED_OUT
@@ -330,7 +331,7 @@ class Neo4jReader:
             # The handles hold the ids the delete stashed before deleting; a retry on PostgreSQL would not find the ones already gone.
             problems.append(Problem("connector_delete_running", f"{handles} connector deletes are running or failed partway: "
                                     "finish or retry them, then copy"))
-        problems += source_removal_left(sum([await self._one(f"MATCH (n:`{x}`) RETURN count(n)") for x in INGEST_LABELS]))
+        problems += source_removal_left(sum([await self.count(Stream(NODE, c)) for c in INGEST_COLLECTIONS]))
         for c in nodes:
             got = (await self._read(_NODE_CHECK.format(l=collection_to_label(c), i=_NODE_ID.get(c, "n.id")), org=org))[0]
             if got["bad_id"]:
