@@ -282,17 +282,13 @@ jobs:
       # One fixed place for the fastembed model files, so the cache step, the
       # pre-download step and test_bm25_golden.py all use the same directory.
       FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed-cache
-      # The LibreOffice packages the modules shard installs, and where their .debs are kept between runs. The cache
-      # key names the list, so changing it starts a new cache.
-      LIBREOFFICE_PACKAGES: libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui
-      LIBREOFFICE_DEBS: ${{ github.workspace }}/.libreoffice-debs
 
     strategy:
       fail-fast: false
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, messaging, connectors-core, sharepoint, agents, pipeline, services, gateway, governor, modules, modules-b, harness, harness-core, harness-contracts, core]
+        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, box, messaging, connectors-core, sharepoint, sharepoint-access, agents, pipeline, services, gateway, governor, modules, modules-b, harness, harness-core, harness-contracts, core]
 
     steps:
       - name: Checkout code
@@ -312,125 +308,33 @@ jobs:
       # only the rest.
       # ImageOS and ImageVersion are the runner process's variables, not the env context's: a key written with
       # env.ImageVersion would render it empty, never change with the image, and never be saved again.
-      - name: Read the runner image
-        id: runner-image
-        if: ${{ matrix.shard == 'modules' }}
-        run: |
-          if [ -z "${ImageOS:-}" ] || [ -z "${ImageVersion:-}" ]; then
-            echo "::error::The runner set no ImageOS or ImageVersion, which the LibreOffice cache key needs"
-            exit 1
-          fi
-          { echo "os=$ImageOS"; echo "version=$ImageVersion"; } >> "$GITHUB_OUTPUT"
-
-      - name: Restore the LibreOffice packages
-        id: libreoffice-debs
-        if: ${{ matrix.shard == 'modules' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.LIBREOFFICE_DEBS }}/*.deb
-          key: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ steps.runner-image.outputs.version }}
-          restore-keys: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-
-
       # Real-file conversions run in the modules shard and must not skip there (checked below). The
       # same LibreOffice components as the application image: Writer (doc, odt, rtf), Calc (xls), Impress (ppt).
-      # The ~108 MB download once took 16-26 minutes from the runner's mirror (azure.archive.ubuntu.com, ~100 kB/s)
-      # and the job hit its 30-minute limit mid-pytest. apt only fails over between the image's mirrors
-      # (/etc/apt/apt-mirrors.txt) on an error, never on a slow transfer, so each download attempt is bounded and the
-      # second one goes to archive.ubuntu.com. Rewriting the mirror list leaves the list filenames in place (they
-      # follow the mirror+file: URI), so the retry refreshes their contents before it downloads again. Only the
-      # download is bounded; the install reads local files, so a timeout can never interrupt dpkg.
-      # All network calls (list refreshes and downloads) share one deadline, NETWORK_SECONDS. A download also stops at
-      # ATTEMPT_SECONDS and a refresh at REFRESH_SECONDS, so two stalled refreshes and a stalled download still leave
-      # the retry part of the budget. With the install's own time the step ends, with its own error, inside
-      # timeout-minutes (scripts/test_unit_test_libreoffice_step.py runs every retry path against that).
       - name: Install LibreOffice
         if: ${{ matrix.shard == 'modules' }}
         timeout-minutes: 10
-        env:
-          ATTEMPT_SECONDS: '240'
-          REFRESH_SECONDS: '90'
-          NETWORK_SECONDS: '480'
-          KILL_AFTER_SECONDS: '10'
-        run: |
-          read -ra packages <<< "$LIBREOFFICE_PACKAGES"
-          # apt keeps the .debs it downloads in the restored cache directory, and installs from there.
-          archives=(-o "Dir::Cache::archives=$LIBREOFFICE_DEBS")
-          mkdir -p "$LIBREOFFICE_DEBS"
-          # Every package the install needs is in the cache (the same runner image): no network call at all. When one
-          # is missing, apt stops before dpkg runs, and the download below fetches only what the cache lacks.
-          if compgen -G "$LIBREOFFICE_DEBS/*.deb" >/dev/null \
-            && sudo apt-get install -y --no-install-recommends --no-download "${archives[@]}" "${packages[@]}"; then
-            echo "Installed LibreOffice from the cached packages"
-            exit 0
-          fi
-          deadline=$(( $(date +%s) + NETWORK_SECONDS ))
-          bounded() { # args: cap command...; the cap or what is left of the network deadline, whichever is less
-            local cap=$1 left=$(( deadline - $(date +%s) ))
-            shift
-            if (( left <= 0 )); then
-              echo "::error::The ${NETWORK_SECONDS}s apt network budget is spent"
-              return 1
-            fi
-            (( left < cap )) || left=$cap
-            sudo timeout --kill-after="$KILL_AFTER_SECONDS" "$left" "$@"
-          }
-          download() {
-            bounded "$ATTEMPT_SECONDS" apt-get install -y --no-install-recommends --download-only "${archives[@]}" \
-              -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${packages[@]}"
-          }
-          # A failed refresh does not end the step (the shell runs with -e): the download that follows decides.
-          # Every refresh and download draws on one deadline, so however many run, the network phase ends within
-          # NETWORK_SECONDS plus one KILL_AFTER_SECONDS grace; the rest of timeout-minutes is the install's.
-          refresh_lists() {
-            bounded "$REFRESH_SECONDS" apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
-              || echo "::warning::Refreshing the apt package lists failed or took too long"
-          }
-          has_lists() { apt-cache show "${packages[0]}" >/dev/null 2>&1; }
-          # Some runner images ship no package lists ("E: Unable to locate package"): the download cannot even start.
-          if ! has_lists; then
-            echo "::warning::The runner has no apt package lists; refreshing them"
-            refresh_lists
-          fi
-          if ! download; then
-            if grep -rqs 'mirror+file:/etc/apt/apt-mirrors.txt' /etc/apt/sources.list /etc/apt/sources.list.d/; then
-              echo "::warning::The LibreOffice download from the runner's apt mirror failed or took over ${ATTEMPT_SECONDS}s; retrying from archive.ubuntu.com"
-              printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
-                | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-              # Fresh lists from archive.ubuntu.com: the image's lists can name versions the archive has since
-              # replaced and no longer serves, and a retry on those lists would ask for the same missing files.
-              refresh_lists
-            else
-              # No mirror list to rewrite: the sources name their host directly, so the second attempt is a fresh list and a retry.
-              echo "::warning::The LibreOffice download failed or took over ${ATTEMPT_SECONDS}s; refreshing the lists and retrying"
-              refresh_lists
-            fi
-            if ! download; then
-              echo "::error::The LibreOffice download failed twice, or ran out of the ${NETWORK_SECONDS}s apt network budget"
-              exit 1
-            fi
-          fi
-          sudo apt-get install -y --no-install-recommends "${archives[@]}" "${packages[@]}"
-          # Drops the cached .debs of versions the lists no longer offer (an older image's), so the cache does not grow.
-          sudo apt-get autoclean "${archives[@]}" || echo "::warning::Pruning the cached LibreOffice packages failed"
-
-      - name: Save the LibreOffice packages
-        if: ${{ matrix.shard == 'modules' && github.event_name != 'pull_request' && steps.libreoffice-debs.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/apt-packages
         with:
-          path: ${{ env.LIBREOFFICE_DEBS }}/*.deb
-          key: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ steps.runner-image.outputs.version }}
+          name: libreoffice
+          packages: libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui
 
-      # The OCR route's real-tool suite (tests/unit/modules/ocr/real_tools) runs Tesseract on generated scans; the
-      # package lists are fresh from the LibreOffice step. OCRmyPDF comes from the hashed lock, with no Ghostscript.
+      # The OCR route's real-tool suite (tests/unit/modules/ocr/real_tools) runs Tesseract on generated scans.
+      # OCRmyPDF comes from the hashed lock, with no Ghostscript.
       # DejaVu Sans draws the Cyrillic scans of the script-routing cases. Hindi is read by Tesseract's Hindi model
       # (tesseract-ocr-hin); its scans are drawn in Noto Sans Devanagari, Tamil and Bengali (fonts-noto-core) with
       # Pillow's raqm layout, which loads FriBiDi (libfribidi0) at run time.
       - name: Install Tesseract
         if: ${{ matrix.shard == 'modules' }}
-        timeout-minutes: 5
-        run: |
-          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd \
-            tesseract-ocr-hin fonts-dejavu-core fonts-noto-core libfribidi0
+        timeout-minutes: 7
+        uses: ./.github/actions/apt-packages
+        with:
+          name: tesseract
+          packages: >-
+            tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-hin fonts-dejavu-core fonts-noto-core
+            libfribidi0
+          attempt-seconds: '90'
+          refresh-seconds: '60'
+          network-seconds: '300'
 
       # The default CPU OCR engine's models, pinned by sha256 (the script refuses a file that does not match), as the
       # image bakes them in.
@@ -951,13 +855,18 @@ jobs:
         with:
           python-version: '3.12'
 
-      # As in the modules shard; here the package lists are refreshed first (no LibreOffice step runs before).
+      # As in the modules shard.
       - name: Install Tesseract
-        timeout-minutes: 8
-        run: |
-          sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
-          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 tesseract-ocr tesseract-ocr-eng \
-            tesseract-ocr-osd tesseract-ocr-hin fonts-dejavu-core fonts-noto-core libfribidi0
+        timeout-minutes: 7
+        uses: ./.github/actions/apt-packages
+        with:
+          name: tesseract
+          packages: >-
+            tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-hin fonts-dejavu-core fonts-noto-core
+            libfribidi0
+          attempt-seconds: '90'
+          refresh-seconds: '60'
+          network-seconds: '300'
 
       - name: Fetch the OCR models
         timeout-minutes: 5

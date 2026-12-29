@@ -45,6 +45,10 @@ class _SyncPoint:
     async def update_sync_point(self, key: str, sync_point_data: dict[str, Any]) -> None:
         self.data[key] = dict(sync_point_data)
 
+    def full_sync_begins(self) -> None:
+        """The platform forgets what is not marked to be kept."""
+        self.data = {key: value for key, value in self.data.items() if value.get("keepOnFullSync")}
+
 
 def _odata(code: int) -> ODataError:
     e = ODataError()
@@ -203,6 +207,20 @@ async def test_a_lasting_refusal_withdraws_the_stored_members_at_the_bound_and_t
     world.c.notify_and_wait.assert_awaited_once()
     await world.sync()
     assert _written(world.proc, "g1")[-1] == [], "stays closed while the refusal lasts"
+    world.c.notify_and_wait.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_full_sync_goes_on_counting_and_does_not_tell_the_owner_again(world: Outlook | SharePoint) -> None:
+    await world.sync()
+    world.answer = _odata(403)
+    for _ in range(N):
+        world.c.user_sync_point.full_sync_begins()
+        await world.sync()
+    assert _written(world.proc, "g1") == [["ann@x.com"], []], "the third refusal in a row, each in a full sync"
+    for _ in range(N):
+        world.c.user_sync_point.full_sync_begins()
+        await world.sync()
     world.c.notify_and_wait.assert_awaited_once()
 
 

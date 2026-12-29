@@ -406,6 +406,15 @@ class TestSdkShapes:
 
         assert to_stream_error(_Exc("429"), connector="X").headers["Retry-After"] == "10"
 
+    def test_retry_after_is_read_off_a_graph_sdk_error(self) -> None:
+        """The Graph SDK (kiota) raises ``APIError``/``ODataError`` with the headers on ``response_headers``."""
+        from kiota_abstractions.api_error import APIError
+
+        error = APIError(message="throttled", response_status_code=429, response_headers={"Retry-After": "7"})
+
+        mapped = to_stream_error(error, connector="SharePoint")
+        assert (mapped.status_code, mapped.headers["Retry-After"]) == (429, "7")
+
 
 class TestInternalServiceError:
     """Our own storage service has no connector to reconnect."""

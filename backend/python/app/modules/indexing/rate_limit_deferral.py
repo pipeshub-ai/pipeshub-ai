@@ -28,6 +28,13 @@ if a record of the same connector finished indexing during the wait, the
 record is only waiting its turn, and its run of waits starts again
 (``new_run``). Only a record whose connector got nothing indexed for the whole
 allowance ends FAILED.
+
+A 429 the connector marks as settling (``SOURCE_WAIT_HEADER``) takes the same
+QUEUED wait, but it is not a rate limit: the record waits for something at the
+source to settle (a setting just changed). It says so in the connector's own
+words, is counted apart, and its run of waits is never started again: the
+day counts from the record's own first wait, whatever else of its connector is
+indexed meanwhile.
 """
 
 from __future__ import annotations
@@ -109,6 +116,15 @@ def rate_limit_retry_after(exc: BaseException) -> float | None:
             and cause.retry_after_seconds is not None
         ):
             return max(0.0, float(cause.retry_after_seconds))
+    return None
+
+
+def source_settling(exc: BaseException) -> str | None:
+    """What the record waits for, in the connector's words, when ``exc`` is a 429 that said the source is settling
+    (``SOURCE_WAIT_HEADER``); None for any other answer."""
+    for cause in _causes(exc):
+        if isinstance(cause, ApiCallError) and cause.settling:
+            return cause.source_reason or "The source is settling."
     return None
 
 

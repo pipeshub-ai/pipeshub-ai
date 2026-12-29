@@ -245,7 +245,8 @@ const ORG_CREATE_PATH = '/api/v1/org';
 
 /**
  * Names people give teams, collections, folders and files, and the searches for them. The sanitizer would store the
- * `>` of "Sales > EMEA" as `&gt;`, which the pages, showing names as text, then print.
+ * `>` of "Sales > EMEA" as `&gt;`, which the pages, showing names as text, then print, and drop what follows the `<` of
+ * "Orders < 50".
  */
 const NAME_FIELDS: readonly (readonly [RegExp, readonly string[]])[] = [
   [/^\/api\/v1\/teams(?:\/|$)/i, ['name', 'search']],
@@ -255,9 +256,13 @@ const NAME_FIELDS: readonly (readonly [RegExp, readonly string[]])[] = [
   ],
 ];
 
+/** A `<` that could open markup. Before a space, a digit, `=` or another `<` it is text to every HTML parser. */
+const MAY_OPEN_MARKUP = /<(?![ \d=<])/;
+
 /**
- * Puts back, in the sanitized copy, each name that holds no `<`. A tag, a comment or any other markup starts with `<`,
- * so such a name can hold none, whoever shows it; a name with `<` keeps its sanitized form. Runs after `validateNoXSS`.
+ * Puts back, in the sanitized copy, each name in which no `<` can open markup. A tag, a comment or any other markup
+ * starts with `<` and a letter, `/`, `!` or `?`, so such a name can hold none, whoever shows it; any other name keeps
+ * its sanitized form. Runs after `validateNoXSS`.
  */
 function keepNamesAsTyped<T extends object>(
   path: string,
@@ -269,7 +274,7 @@ function keepNamesAsTyped<T extends object>(
     const name: unknown = Object.prototype.hasOwnProperty.call(typed, field)
       ? typed[field]
       : undefined;
-    if (typeof name === 'string' && !name.includes('<')) {
+    if (typeof name === 'string' && !MAY_OPEN_MARKUP.test(name.trim())) {
       sanitized[field] = name.trim() as T[typeof field];
     }
   }

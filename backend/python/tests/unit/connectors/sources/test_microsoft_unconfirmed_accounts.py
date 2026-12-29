@@ -60,6 +60,10 @@ class _SyncPoint:
     async def update_sync_point(self, key: str, sync_point_data: dict[str, Any]) -> None:
         self.data[key] = dict(sync_point_data)
 
+    def full_sync_begins(self) -> None:
+        """The platform forgets what is not marked to be kept."""
+        self.data = {key: value for key, value in self.data.items() if value.get("keepOnFullSync")}
+
 
 def _odata(code: int) -> ODataError:
     e = ODataError()
@@ -321,6 +325,19 @@ async def test_an_account_no_read_confirms_loses_access_at_the_bound_and_the_own
     assert not _closing_notices(w)
     await w.sync()
     assert set(w.stored) == {"a"}  # "a" was read and found every time
+    assert len(_closing_notices(w)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_full_sync_goes_on_counting(world: Callable[[list[str]], World]) -> None:
+    w = world(["a", "x"])
+    w.status["x"] = _odata(403)
+    w.list(["a"], complete=False)
+    for _ in range(UNCONFIRMED_SYNCS_BEFORE_CLOSE):
+        assert "x" in w.stored
+        w.c.user_sync_point.full_sync_begins()
+        await w.sync()
+    assert set(w.stored) == {"a"}, "the third refusal in a row, each in a full sync"
     assert len(_closing_notices(w)) == 1
 
 

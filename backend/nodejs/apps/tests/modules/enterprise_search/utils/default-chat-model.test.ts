@@ -139,15 +139,15 @@ describe('enterprise_search/utils/default-chat-model', () => {
           llm({ modelKey: 'third', configuration: { model: 'c, d' } }),
         ],
       })
-      // The backend answers an unknown model with the first entry, wherever the default is.
-      const first = { query: 'hi', modelKey: 'multi', modelName: 'a', modelProvider: 'azureOpenAI' }
+      // The backend answers an unknown model with the default, wherever it is in the list.
+      const standIn = { query: 'hi', modelKey: 'main', modelName: 'gpt-4o', modelProvider: 'azureOpenAI' }
       const madeUp = { modelName: 'no-such-model', modelFriendlyName: 'No such', modelProvider: 'nobody' }
 
-      expect(await run({ query: 'hi', modelKey: 'gone', ...madeUp })).to.deep.equal(first)
-      expect(await run({ query: 'hi', ...madeUp })).to.deep.equal(first)
+      expect(await run({ query: 'hi', modelKey: 'gone', ...madeUp })).to.deep.equal(standIn)
+      expect(await run({ query: 'hi', ...madeUp })).to.deep.equal(standIn)
       // The key is right and only the name is not: that entry answers with its first model.
       expect(await run({ query: 'hi', modelKey: 'third', ...madeUp })).to.deep.equal({
-        ...first, modelKey: 'third', modelName: 'c',
+        query: 'hi', modelKey: 'third', modelName: 'c', modelProvider: 'azureOpenAI',
       })
       const own = { query: 'hi', modelKey: 'gone', modelAccountId: 'users/me/x' }
       expect(await run({ ...own })).to.deep.equal(own)

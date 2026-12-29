@@ -10,6 +10,7 @@ They cover:
 - sync and indexing filters, including changing them later;
 - rate limits, 5xx errors, timeouts, dropped connections, revoked tokens, store failures;
 - token handling, SSRF and download limits.
+- what earlier versions stored of other repositories' uploads, and how this one takes it back.
 
 A test fails when PipesHub and GitHub disagree, when a sync that did not work reports success, or when the connector uses something the simulator does not model. So a gap in the simulator can never pass for a working connector.
 
@@ -88,7 +89,9 @@ To use other servers, set `NEO4J_IT_URI`, `NEO4J_IT_PASSWORD`, `ARANGO_IT_URL` a
 | `/orgs/{org}/members` shows nothing to a non-member (concealed members only). `/orgs/{org}/outside_collaborators` needs an owner | GitHub docs | Medium |
 | `organizationVerifiedDomainEmails` only for an org owner, only with a verified domain | GitHub docs (quoted in `users.py`) | Medium |
 | `github.com/user-attachments/...` with an API token answers 404, even for a public repository. Without one it answers 302 to signed storage (public repository) | Live, demo-repository attachment: 302 anonymous, 404 with `Bearer` and with `token` | High for public. Private repositories not tested (token has no `repo` scope) |
-| Private-repository attachments: anonymous gets 404 | Assumption (GitHub restricts private uploads to signed-in users) | Low. Needs a live check |
+| Private-repository attachments: anonymous gets 404, a token whose account reads the repository gets the 302 | Live (2026-12-28): 8 of 8 uploads in private repositories | High |
+| The storage address a **file** redirects to is `objects.githubusercontent.com/github-production-repository-file-5c1aeb/<repository id>/<file id>`: the repository it was uploaded in. Switch `file_address_names_repository` | Live (2026-12-28): 4 of 4 files. Not documented by GitHub | High today, but it can change |
+| The storage address an **image** (or a video) redirects to is `github-production-user-asset-6210df.s3.amazonaws.com/<uploader's user id>/<image id>-<uuid>.<ext>`. Nothing in it, nor in `body_html`, says which repository it was uploaded in: `body_html` carries a signed address for every image the token's account can open, another repository's too | Live (2026-12-28): 5 of 5 images, one of them another repository's | High |
 | Contents API returns empty `content` and `encoding: none` for 1–100 MB files | OpenAPI description of repos/get-content | High |
 | Recursive tree truncates over 100,000 entries / 7 MB (`truncated: true`) | GitHub docs. Switch `tree_truncate_over` | High |
 | Compare: status `ahead`/`behind`/`diverged`, ≤300 files, ≤250 commits. Pure moves reported as `renamed` | GitHub docs. Switch `compare_detects_renames` | Medium (rename detection is similarity-based in reality) |

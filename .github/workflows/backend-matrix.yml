@@ -298,11 +298,16 @@ on:
       - 'backend/python/tests/unit/connectors/sources/localKB/push/fake_storage.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/image_harness.py'
       - 'backend/python/tests/unit/connectors/sources/test_connector_workflow_integration.py'
+      - 'backend/python/tests/unit/connectors/sources/test_salesforce_field_security.py'
+      - 'backend/python/tests/unit/connectors/sources/test_salesforce_files_follow_their_record.py'
+      - 'backend/python/tests/unit/connectors/sources/test_salesforce_private_files.py'
+      - 'backend/python/tests/unit/connectors/sources/test_salesforce_restored_items.py'
       - 'backend/python/tests/unit/connectors/attributes/cases.py'
       - 'backend/python/tests/unit/connectors/attributes/conformance.py'
       - 'backend/python/tests/unit/connectors/attributes/fakes.py'
       - 'backend/python/tests/unit/connectors/attributes/github_world.py'
       - 'backend/python/tests/unit/connectors/attributes/notion_world.py'
+      - 'backend/python/tests/unit/connectors/attributes/salesforce_world.py'
       - 'backend/python/tests/unit/connectors/attributes/zendesk_world.py'
       - 'backend/python/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py'
       - 'backend/python/tests/unit/services/graph_db/attr_rev_writers.py'
@@ -404,6 +409,11 @@ permissions:
 concurrency:
   group: backend-matrix-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
+
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   # Which suites below this pull request's changes can affect

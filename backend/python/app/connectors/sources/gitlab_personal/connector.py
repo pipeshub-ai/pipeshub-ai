@@ -289,6 +289,7 @@ class GitLabPersonalConnector(GitLabConnector):
     async def run_sync(self) -> None:
         """Sync GitLab content visible to the configured user. Groups inherit the app."""
         self.sync_problems = []
+        await self.bring_item_keys_in_line()
         await self.runtime.refresh_token_if_needed()
         self.logger.info("Starting GitLab Personal sync")
         self.sync_filters, self.indexing_filters = await load_connector_filters(

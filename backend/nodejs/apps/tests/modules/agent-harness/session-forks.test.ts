@@ -21,6 +21,7 @@ import { SessionWorkspaceKeys } from '../../../src/modules/agent-harness/applica
 import { WorkspaceService } from '../../../src/modules/agent-harness/application/workspace-service';
 import { FOREIGN_TURN_STUB } from '../../../src/modules/agent-harness/domain/session-audience';
 import {
+  foreignEarlier,
   forkTranscript,
   ForkSourceMessage,
 } from '../../../src/modules/agent-harness/domain/session-forks';
@@ -138,6 +139,24 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     const read = (senderId: string | null) => forkTranscript(answered(senderId), BOB, OWNER, new Set(['1']), undefined, 'agent-1')[1]!.fields.sourcesRead;
     expect(read(null)).to.deep.equal({ recordIds: ['rec-1'], complete: true });
     expect(read(BOB)).to.deep.equal(sourcesRead);
+  });
+
+  it('an own answer given the text of older ones says so in a copy only while the copy holds every answer before it', () => {
+    const older = { recordIds: ['rec-1'], readCut: true, olderText: true, complete: true } as const;
+    const alone = { recordIds: ['rec-1'], readCut: true, complete: true };
+    const given = (first: ForkSourceMessage, passing: string[] = []): unknown =>
+      forkTranscript(
+        [message('user_query', first.senderId, 'q1'), first, message('user_query', BOB, 'q2'), { ...message('bot_response', BOB, 'a2'), fields: { sourcesGiven: { ...older, recordIds: ['rec-1'] } } }],
+        BOB,
+        OWNER,
+        new Set(passing),
+      ).at(-1)?.fields.sourcesGiven;
+    expect(given(message('bot_response', BOB, 'a1')), 'his own').to.deep.equal(older);
+    expect(given(message('bot_response', OWNER, 'a1'), ['1']), "another person's, copied").to.deep.equal(older);
+    expect(given(message('bot_response', OWNER, 'a1')), "another person's, left out").to.deep.equal(alone);
+    // As it is stored once a deleted source emptied it.
+    const emptied = sourceMessage({ messageType: 'bot_response', senderId: BOB, content: '', sourceRemoved: true }, undefined);
+    expect(given(emptied), 'his own, emptied').to.deep.equal(alone);
   });
 
   it("a copy of another person's answer names the service agent its run read as, with what it read; the forker's own copy is as stored", () => {
@@ -288,6 +307,25 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     expect(listOf(BOB, '0', 'earlier:0')).to.deep.equal({ ...sourcesRead, recordIds: ['rec-A', 'rec-C', 'rec-F'], counted: ['rec-C'] });
     message.fields = { sourcesRead };
     expect(listOf(OWNER), 'her own').to.deep.equal(sourcesRead);
+  });
+
+  it('the earlier replies of another person are checked against what their label names beside their lists', () => {
+    const none = { recordIds: [], complete: true };
+    const message: ForkSourceMessage = {
+      messageType: 'bot_response',
+      senderId: OWNER,
+      content: 'Two.',
+      citations: [],
+      fields: { sourcesRead: { recordIds: ['rec-A'], complete: true, callsCounted: true }, sourcesGiven: none },
+      earlier: [{ type: 'text', content: 'One.' }, { type: 'user_input', content: 'And?' }],
+    };
+    const label = { complete: true, sources: ['rec-A', 'rec-L'].map((recordId) => ({ kind: 'indexed' as const, recordId })) };
+    const checked = (over: Partial<ForkSourceMessage>) =>
+      foreignEarlier([{ ...message, ...over }], BOB, OWNER).map((turn) =>
+        turn.label?.sources.map((source) => ('recordId' in source ? source.recordId : source.kind)),
+      );
+    expect(checked({})).to.deep.equal([['rec-A']]);
+    expect(checked({ label })).to.deep.equal([['rec-A', 'rec-L']]);
   });
 
   it('FK-2: every marker form gives its artifact and version, once', () => {

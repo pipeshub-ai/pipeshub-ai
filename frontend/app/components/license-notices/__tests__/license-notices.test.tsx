@@ -303,14 +303,14 @@ describe('LicenseBanners', () => {
         notice({ seatLimit: { seats, used: seats, over: 0, refuseFrom: null, refusing: false } });
       served.notice = full(10);
       const { container } = show(<LicenseBanners />);
-      expect(container.textContent).toContain('All 10 seats on your license are in use');
+      expect(container.textContent).toContain('All seats on your license (10) are in use');
       fireEvent.click(screen.getByLabelText('Dismiss'));
       expect(container.textContent).toBe('');
       cleanup();
       expect(show(<LicenseBanners />).container.textContent).toBe('');
       cleanup();
       served.notice = full(12);
-      expect(show(<LicenseBanners />).container.textContent).toContain('All 12 seats');
+      expect(show(<LicenseBanners />).container.textContent).toContain('All seats on your license (12)');
     });
   });
 });

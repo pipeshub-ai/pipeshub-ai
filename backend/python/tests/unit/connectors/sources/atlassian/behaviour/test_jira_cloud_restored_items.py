@@ -128,8 +128,13 @@ class TestJiraCloud(RestoredItemContract):
         assert source.trash.group_readers(LEVEL) == {ANA}
 
     async def test_a_pass_over_the_access_of_stored_issues_does_not_bring_it_back(self, source: _Jira) -> None:
-        """That pass applies no date filter, so what it finds may be left out of the sync."""
+        """That pass searches without the date filters, so what it finds may be left out of the sync."""
+        from app.connectors.core.registry.filters import FilterCollection
+
         await self.deleted_at_the_source(source)
+        written = source.connector._parse_jira_timestamp(WRITTEN)
+        source.connector.sync_filters = FilterCollection.from_dict({
+            "modified": {"operator": "is_after", "value": {"start": written + 1, "end": None}, "type": "datetime"}})
 
         async for records, _more, _last in source.connector._fetch_issues_batched(
             "ENG", "10000", [], None, None, is_new_project=True, stored_only=True,

@@ -181,8 +181,12 @@ class OpenAIResponses:
         if not any(m.role == "user" for m in messages):
             raise _openai_refusal(400, "input must hold a message", "invalid_input")
         offered = [t for t in body.get("tools") or [] if isinstance(t, dict) and t.get("name")]
+        # Structured output is named in ``text.format`` here (Chat Completions: ``response_format``).
+        fmt = (body.get("text") or {}).get("format") or {}
+        schema = fmt.get("schema") if fmt.get("type") == "json_schema" else None
         return WireRequest(self.name, str(body.get("model", "")), messages, [str(t["name"]) for t in offered],
-                           body.get("stream") is True, {str(t["name"]): t.get("parameters") or {} for t in offered})
+                           body.get("stream") is True, {str(t["name"]): t.get("parameters") or {} for t in offered},
+                           response_schema=schema if isinstance(schema, dict) else None)
 
     async def write(self, request: web.Request, asked: WireRequest, reply: ModelReply) -> web.StreamResponse:
         gateway = ResponsesRequest(model=asked.model, system=None, messages=(), tools=(), stream=asked.stream,

@@ -5243,7 +5243,8 @@
           "left": "正在處理以供搜尋 · 剩餘 {{n, number}} 個",
           "leftWithEta": "正在處理以供搜尋 · 剩餘 {{n, number}} 個 · {{eta}}",
           "inLine": "{{n, number}} 個項目正在等待處理以供搜尋。目前沒有項目正在索引。",
-          "inLineHelp": "索引工作由多個連接器共用，因此這些項目可能正在等待其他工作完成。"
+          "inLineHelp": "索引工作由多個連接器共用，因此這些項目可能正在等待其他工作完成。",
+          "onHold": "{{n, number}} 項正在等待。索引目前已暫停，稍後會自動繼續。"
         },
         "eta": {
           "underMinute": "不到一分鐘",
@@ -5297,7 +5298,8 @@
           "notIndexed": "未建立索引",
           "byType": "依類型",
           "showDetails": "顯示詳細資料",
-          "hideDetails": "隱藏詳細資料"
+          "hideDetails": "隱藏詳細資料",
+          "onHold": "等待中：索引已暫停"
         },
         "actions": {
           "syncNow": "立即同步",
@@ -5736,7 +5738,7 @@
         "requiredEnvPlaceholder": "新增環境變數名稱（例如 API_KEY）",
         "egressHosts": "存取的主機",
         "egressHostsPlaceholder": "新增主機（例如 api.example.com）",
-        "egressHostsHint": "其 MCP 執行器只能存取這些主機。變更後，所有人都會從此伺服器登出。",
+        "egressHostsHint": "其 MCP 執行器只能透過 HTTPS 存取這些主機。如果主機使用未加密的 HTTP，請以 http:// 開頭。變更後，所有人都會從此伺服器登出。",
         "defaultTokenEnvHint": "未列出變數時，權杖會以 {{name}} 傳給指令。",
         "url": "URL",
         "authMode": "驗證模式",
@@ -5874,6 +5876,7 @@
         },
         "saved": "工具核准已儲存",
         "saveError": "無法儲存工具核准",
+        "saveWaitForRules": "這些工具的規則仍在載入中，請稍後再試。",
         "kindSource": {
           "name": "依名稱歸類：伺服器沒有說明此工具的作用。",
           "none": "伺服器沒有說明此工具的作用，因此將其視為會變更資料。"

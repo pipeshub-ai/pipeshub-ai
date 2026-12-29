@@ -53,8 +53,14 @@ const answer = (over: Record<string, unknown> = {}): ReaderRow & Record<string, 
   }
 }
 
+/** The answers a test's page was read from, and their versions as the store gives them. */
+let stored: ReaderRow[] = []
+const listLabelledAnswers = async () =>
+  stored.flatMap((r) => (r.messageType === 'bot_response' || r.messageType === 'error' ? [{ seq: r.seq as number, labelVer: r.labelVer as string }] : []))
+
 /** What the page gives `userId` of the answer: that it is shown, or why not. */
 const seenBy = async (userId: string, said: { open?: string[]; published?: string[]; publishedUnread?: string[]; agents?: boolean }, row = answer(), before: ReaderRow[] = [], asked: object = question) => {
+  stored = [...before, row]
   const deps: Partial<VisibilityDeps> = {
     readable: async (_who, ids) => ({
       readable: new Set(said.open),
@@ -97,7 +103,7 @@ const LOST = 'no_longer_accessible'
 const UNCONFIRMED = 'access_check_unavailable'
 
 describe('a labelled answer made from a published record', () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: async () => [] } as never))
+  beforeEach(() => setConversationRepository({ listLabelledAnswers, listRedactedRecordIds: async () => [] } as never))
   afterEach(() => {
     setConversationRepository()
     resetVisibility()
@@ -112,7 +118,7 @@ describe('a labelled answer made from a published record', () => {
     const asked = { ...question, content: 'Slack thread context:\nBob: 40.\n\nCurrent slack message/query: And now?' }
     const open = { open: ['rec-1'] }
     const inChat = (metadata: object) =>
-      setConversationRepository({ listRedactedRecordIds: async () => [], findById: async (_id: string) => ({ _id, orgId: ORG, metadata }) } as never)
+      setConversationRepository({ listLabelledAnswers, listRedactedRecordIds: async () => [], findById: async (_id: string) => ({ _id, orgId: ORG, metadata }) } as never)
     inChat({})
     expect(await seenBy(OTHER, open)).to.equal('shown')
     expect(await seenBy(OTHER, open, answer(), [], asked)).to.not.equal('shown')

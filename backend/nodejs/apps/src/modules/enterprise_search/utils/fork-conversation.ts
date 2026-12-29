@@ -11,9 +11,11 @@ import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import {
   givenUnnamedWords,
+  namedByLabelAlone,
   parseSourcesGiven,
   sourcesOfCopy,
   recordsBehindText,
+  withoutOlderText,
 } from '../../agent-harness/domain/sources-given';
 import { CopyUncheckedError } from '../../agent-harness/domain/errors';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
@@ -59,6 +61,7 @@ import {
   type ToldAction,
 } from '../../agent-harness/domain/started-actions';
 import {
+  gaveNothing,
   messageActor,
   newReadable,
   othersFiltersFor,
@@ -633,8 +636,8 @@ const MARKED_CHANGED =
  *
  * A copied citation a redaction already marked is not found again by the deleted-record sweep, so the copied rows
  * lose the tool results the redaction removed from the original (`redactRecordText`'s rule): a row that cites or
- * read the record, and a row with no `sourcesRead`. The original's rows may have been read before the redaction
- * reached them. A row with no `sourcesRead` copied on an earlier page cannot be cleared here, so the fork fails.
+ * read the record, or names it in its label, and a row with no `sourcesRead`. The original's rows may have been read
+ * before the redaction reached them. A row with no `sourcesRead` copied on an earlier page cannot be cleared here, so the fork fails.
  */
 async function withCopiedCitations(
   messages: IMessage[],
@@ -672,7 +675,7 @@ async function withCopiedCitations(
   const cleared = messages.map((message) => {
     // A stored row may hold null where the type says absent.
     const unknownReads = (message.sourcesRead ?? null) === null;
-    const read = recordsBehindText(message);
+    const read = [...recordsBehindText(message), ...namedByLabelAlone(message)];
     const clear =
       (message.citations ?? []).some((link) => {
         const id = citationIdOf(link);
@@ -888,7 +891,7 @@ export async function copySessionUpToMessage(
     readCopied: new Set<string>(),
   };
   const told = new Map<string, ToldAction | undefined>();
-  const threads = new ThreadsLeftOut();
+  const threads = new RowsLeftOut();
   const append = async (kept: object[]): Promise<void> => {
     const rows = threads.toldBy(kept);
     if (rows.length === 0) return;
@@ -1300,13 +1303,16 @@ class QuestionsWithAnswers {
 /**
  * A row that came with what its thread says and is left out of a copy: the next row that is copied tells it in its
  * place, since a later answer may repeat it. Where the copy loses the words themselves, every answer copied after them
- * says that not all it was given is known.
+ * says that not all it was given is known. So does every answer copied after one left out whose text it was given
+ * (`withoutOlderText`). A stub in a row's place leaves nothing out: a Compare branch is read by its owner alone.
  */
-class ThreadsLeftOut {
+class RowsLeftOut {
   private readonly seqOf = new Map<string, number>();
   private open: number[] = [];
   /** The rows that hold the words, as stored, until one is copied with them. */
   private readonly words = new Set<number>();
+  /** The answers no copy was made of so far, in order; one that gave a later run nothing is not among them. */
+  private readonly answers = new Set<number>();
 
   /** The source's rows, in order, before any of them is copied. */
   read(rows: readonly MessageDto[]): void {
@@ -1314,6 +1320,7 @@ class ThreadsLeftOut {
       this.seqOf.set(row._id, row.seq);
       if (cameWithThreadText(row)) this.open.push(row.seq);
       if (holdsThreadText(row)) this.words.add(row.seq);
+      if (isAnswerRow(row) && !gaveNothing(row)) this.answers.add(row.seq);
     }
   }
 
@@ -1331,14 +1338,21 @@ class ThreadsLeftOut {
       this.open = this.open.filter((at) => at > seq);
       if (holdsThreadText(row)) this.words.delete(seq);
       const told = reached ? { ...row, carriedThread: true as const } : row;
-      const { messageType } = row as { messageType?: unknown };
-      return (messageType === 'bot_response' || messageType === 'error') &&
-        [...this.words].some((at) => at <= seq)
-        ? givenUnnamedWords(told)
-        : told;
+      this.answers.delete(seq);
+      if (!isAnswerRow(row)) return told;
+      const [firstLeft = Infinity] = this.answers;
+      const answer = firstLeft < seq ? withoutOlderText(told) : told;
+      return [...this.words].some((at) => at <= seq)
+        ? givenUnnamedWords(answer)
+        : answer;
     });
   }
 }
+
+const isAnswerRow = (row: object): boolean => {
+  const { messageType } = row as { messageType?: unknown };
+  return messageType === 'bot_response' || messageType === 'error';
+};
 
 /** A question that opens a turn: not the app's answer to a card, which carries one on. */
 const opensTurn = (row: ReaderRow): boolean =>
@@ -1383,16 +1397,18 @@ export const compareAskerOf = (
   // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
   rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId);
 
-/** `row` without its run's label where the steps of the row it stands for used what that does not name: the copy may have lost them. */
-const withoutShortLabel = (
+/**
+ * `row` with its run's label as one that is not whole where the steps of the row it stands for used what that does not
+ * name: the copy may have lost them. What the label names still counts.
+ */
+const withShortLabel = (
   row: MessageRow,
   stored: object | undefined,
 ): MessageRow => {
   if (stored !== undefined && !turnLabelMayLack(stored)) return row;
-  const { label: _label, ...dto } = row.dto as typeof row.dto & {
-    label?: unknown;
-  };
-  return { ...row, dto: dto as typeof row.dto };
+  const { label, ...dto } = row.dto as typeof row.dto & { label?: object };
+  const short = label ? { ...dto, label: { ...label, complete: false } } : dto;
+  return { ...row, dto: short as typeof row.dto };
 };
 
 /**
@@ -1602,11 +1618,11 @@ export async function createCompareBranch(
     );
     const rows = await copiesFor(
       source,
-      shown.map((row, i) => withoutShortLabel(row, thread[i]?.dto)),
+      shown.map((row, i) => withShortLabel(row, thread[i]?.dto)),
       compareCopyOf(ownerId, userId),
       thread,
     );
-    const threads = new ThreadsLeftOut();
+    const threads = new RowsLeftOut();
     threads.read(thread.map(({ dto }) => dto));
     const copied = threads.toldBy(
       rows,

@@ -173,6 +173,12 @@ export { workspacePagesElsewhere } from '@/app/(main)/workspace/sidebar/workspac
 // An org MCP server's panel: a tab and settings an edition adds (OSS: none)
 export { McpInstanceConfigExtras, useMcpInstanceAdminTab } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-instance-admin-extras';
 export type { McpInstanceAdminProps } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-instance-admin-extras';
+// An org MCP server's rules on its tools tab, and rules a person's own can only tighten
+// (OSS: no section, so the tab shows its own notice; no caps)
+export { McpOrgToolRulesSection } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-org-tool-rules-section';
+export type { McpOrgToolRulesSectionProps } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-org-tool-rules-section';
+export { useMcpToolRuleCaps } from '@/app/(main)/workspace/mcp-servers/tool-rule-caps';
+export type { McpToolRuleCaps } from '@/app/(main)/workspace/mcp-servers/tool-rule-caps';
 // An action the skills page adds beside its own, with its panel (OSS: none)
 export { useSkillsPageAction } from '@/app/(main)/workspace/skills/personal/components/skills-page-extras';
 // Why agents can't use an imported skill, in an edition's own words for its review states (OSS: the card's own)

@@ -67,6 +67,7 @@ async def _read(graph: object | None, org_id: str, pin: SkillPin) -> tuple[dict[
     """The pinned content's label and description."""
     from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md
     from app.agents.agent_loop.skills.bundle_source import GraphSkillSource
+    from app.agents.agent_loop.skills.labelled_manager import label_of_held_sources
     from app.agents.agent_loop.skills.provenance import UNKNOWN_LABEL, content_label
 
     if graph is None:
@@ -77,7 +78,10 @@ async def _read(graph: object | None, org_id: str, pin: SkillPin) -> tuple[dict[
     except Exception:
         # The bundle the engine mounts is this content; unread, it cannot show it holds nothing a run wrote.
         return dict(UNKNOWN_LABEL), ""
-    return content_label(skill.metadata), skill.metadata.description
+    label = content_label(skill.metadata)
+    if label is not None:
+        label = await label_of_held_sources(graph, label)  # type: ignore[arg-type]  # as for the source above
+    return label, skill.metadata.description
 
 
 async def mounted_skills(

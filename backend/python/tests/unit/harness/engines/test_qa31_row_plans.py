@@ -129,7 +129,12 @@ DEADLINE = _event("run.failed", errorType="deadline_exceeded")
             [PINNED, ASKED, _event("interaction.resolved", decision="denied")], "completed", 0,
             Outcome("durable", "engine:claude_code", True, "denied:user", 0),
         ),
-        # The sweeper ends the run at its deadline; the open approval is expired by the reading (Node's timeline).
+        # Node expired the approval of a chat's run, which then completed with the answer its turn had (ADR-RUN-06 D7).
+        (
+            [PINNED, ASKED, _event("interaction.resolved", decision="expired")], "completed", 0,
+            Outcome("durable", "engine:claude_code", True, "expired:answered", 0),
+        ),
+        # The sweeper ends a firing at its deadline; the open approval is expired by the reading (Node's timeline).
         ([PINNED, ASKED, DEADLINE], "failed", 0, Outcome("durable", "engine:claude_code", True, "expired:approval_expired", 0)),
         # Approved, yet nothing reached the SaaS: not a written outcome.
         (

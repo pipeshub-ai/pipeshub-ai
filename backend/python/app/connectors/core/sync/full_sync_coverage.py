@@ -40,6 +40,8 @@ class FullSyncCoverage:
     ``read_failed``: whether an error left part of the source unread. ``None``
     means ``not complete``. Set it when a quick sync is not ``complete`` by design
     (it reads a list of changes): such a run must not be shown as incomplete.
+    True in a ``complete`` full sync: what is stored of the unread part was noted as
+    kept, so the rest is unlinked, and the run is still not shown as a success.
     """
 
     complete: bool = True

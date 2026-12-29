@@ -6,12 +6,16 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from app.connectors.sources.gitlab.listing import UpdateOrderedListing, WholePages
+from app.connectors.sources.gitlab.listing import (
+    LeftWindow,
+    UpdateOrderedListing,
+    WholePages,
+)
 from app.sources.client.gitlab.gitlab import GitLabResponse
 
 
 def _item(item_id: int, updated: str) -> SimpleNamespace:
-    return SimpleNamespace(id=item_id, updated_at=updated)
+    return SimpleNamespace(id=item_id, iid=item_id + 500, updated_at=updated)
 
 
 def _iso(ms: int) -> str:
@@ -58,8 +62,8 @@ def _listing(ds_call: AsyncMock, page_size: int = 3) -> UpdateOrderedListing:
     return UpdateOrderedListing(runtime, page_size=page_size)
 
 
-async def _run(listing: UpdateOrderedListing) -> GitLabResponse:
-    return await listing.list(MagicMock(), project_id=1, updated_after=None, updated_before=None,
+async def _run(listing: UpdateOrderedListing, window_end: datetime | None = None) -> GitLabResponse:
+    return await listing.list(MagicMock(), project_id=1, updated_after=None, window_end=window_end,
                               created_after=None, created_before=None)
 
 
@@ -103,6 +107,30 @@ async def test_a_whole_page_in_one_millisecond() -> None:
     assert {i.id for i in res.data} == {*range(1, 8), 99}
     # Only that millisecond is read by offset, and its later pages are still asked for by number.
     assert [c["page"] for c in calls if "page" in c] == [2, 3]
+
+
+async def test_what_changed_after_the_end_of_the_window_comes_without_its_text() -> None:
+    items = [_item(n, _iso(1_000_000 + n * 10)) for n in range(1, 11)]
+    calls: list[dict] = []
+    res = await _run(_listing(_server(items, 100, calls)), datetime.fromtimestamp(1_000.060, tz=timezone.utc))
+    assert res.data[:6] == items[:6]        # the end itself is inside
+    assert res.data[6:] == [LeftWindow(n, n + 500, _iso(1_000_000 + n * 10)) for n in range(7, 11)]
+    assert not any(c["updated_before"] for c in calls)      # GitLab is never asked to leave them out
+
+
+async def test_an_item_that_leaves_the_window_while_it_is_listed_has_left() -> None:
+    items = [_item(n, _iso(1_000_000 + n * 10)) for n in range(1, 8)]
+    inner = _server(items, 100, [])
+
+    async def ds_call(method, **kw) -> object:
+        page = await inner(method, **kw)
+        items[0].updated_at = _iso(1_000_900)      # edited once its page was read: it comes again at the end
+        return page
+
+    seen_first = _item(1, items[0].updated_at)
+    res = await _run(_listing(AsyncMock(side_effect=ds_call)), datetime.fromtimestamp(1_000.500, tz=timezone.utc))
+    assert [i.id for i in res.data] == [2, 3, 4, 5, 6, 7, 1]
+    assert res.data[-1] == LeftWindow(1, 501, _iso(1_000_900)) and seen_first.updated_at == _iso(1_000_010)
 
 
 async def test_a_failed_page_says_so_and_keeps_what_was_read() -> None:
