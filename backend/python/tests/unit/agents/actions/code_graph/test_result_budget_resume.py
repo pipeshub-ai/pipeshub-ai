@@ -282,6 +282,7 @@ def test_the_last_neighbour_row_too_large_has_no_next() -> None:  # review R10
     page = {"neighbors": [{"line": 4, "signature": "x" * 40_000}], "offset": 4, "total": 5, "truncated": True}
     out = routes.fit_to_budget(page)
     assert out["neighbors"] == [] and out["truncated"] is True and "next" not in out
+    assert out["note"] == "Neighbour 5 of 5 is too large to return."
 
 
 def test_a_giant_non_ascii_line_shows_as_many_characters_as_the_note_says() -> None:  # review R05
@@ -333,3 +334,26 @@ def test_symbol_cut_shows_whole_lines_ending_where_next_starts() -> None:
     out = routes.fit_to_budget({"qualified_name": "q", "start_line": 10, "end_line": 1009, "code": code})
     assert out["end_line"] == _lines_shown(out)[-1]
     assert f"lines='{out['end_line'] + 1}-1009' and no qualified_name" in out["next"]
+
+
+# CodeRabbit review on the PR.
+
+def test_a_gap_longer_than_the_read_size_does_not_end_the_read() -> None:
+    record = _record([(1, 300), (1000, 1299)])  # 301-999 are in no span: more than the 600-line read size
+    seen = _follow(_whole_file(record), lambda span: _whole_file(record, span))
+    assert seen == [*range(1, 301), *range(1000, 1300)]
+
+
+def test_two_lists_over_the_cap_are_both_cut() -> None:
+    rows = [{"path": f"src/{'deep/' * 30}entry_{i}"} for i in range(200)]  # each list alone is over the cap
+    out = routes.fit_to_budget({"directories": rows, "files": [{**r, "size": 1} for r in rows]})
+    assert _size(out) <= CAP and out["truncated"] is True
+    assert out["omitted_for_size"]["files"] == 200 and 0 < out["omitted_for_size"]["directories"] < 200
+
+
+def test_a_cut_never_stops_on_a_blank_line() -> None:
+    # The MCP renderer drops a span's final newline, so a cut ending on a blank would hide that line.
+    code = "\n".join(f"{LINE} {n}" if n % 2 else "" for n in range(100, 1300))
+    out = routes.fit_to_budget({"qualified_name": "class:Big", "start_line": 100, "end_line": 1299, "code": code})
+    assert out["code"].split("\n")[-1] != ""
+    assert f"lines='{out['end_line'] + 1}-1299'" in out["next"]

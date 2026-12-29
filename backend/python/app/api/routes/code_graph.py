@@ -189,6 +189,9 @@ def _whole_lines(holder: dict[str, Any], build: Callable[[dict[str, Any]], dict[
                        start + k - 1, end, how)
 
     if k := _largest(clip, 1, len(lines), max_chars):
+        # A span's code may end with its last line's newline, which a renderer drops: never stop on a blank.
+        while 1 < k < len(lines) and not lines[k - 1]:
+            k -= 1
         return clip(k)
     first = lines[0]
 
@@ -235,10 +238,12 @@ def _fit_neighbours(out: dict[str, Any], rows: list[Any], max_chars: int) -> dic
     if n := _largest(take, 1, len(rows), max_chars):
         return take(n)
     # Not even one row fits: skip it, said so, rather than a `next` that returns this same page.
-    skip = (f"Neighbour {offset + 1} of {total} is too large to return. Continue with offset={offset + 1} "
-            "(same arguments) for the rest." if offset + 1 < total else "")
+    skip = f"Neighbour {offset + 1} of {total} is too large to return."
     empty = {k: v for k, v in take(0).items() if k != "next"}
-    return {**empty, "next": note} if (note := f"{skip} {rest}".strip()) else empty
+    if offset + 1 < total:
+        return {**empty, "next": f"{skip} Continue with offset={offset + 1} (same arguments) for the rest. {rest}".strip()}
+    # The last row: nothing to continue with (a `next` would read as more), but the answer says why it is empty.
+    return {**empty, "note": f"{empty.get('note') or ''} {skip}".strip(), **({"next": rest} if rest else {})}
 
 
 _PAGED = {"blocks": _fit_blocks, "neighbors": _fit_neighbours}
@@ -260,23 +265,29 @@ def fit_to_budget(result: dict[str, Any], max_chars: int = MAX_RESULT_CHARS) -> 
         end = out["end_line"] if isinstance(out.get("end_line"), int) else out["start_line"]
         if (fitted := _whole_lines(out, lambda symbol: symbol, end, max_chars, " and no qualified_name")) is not None:
             return fitted
-    lists = [k for k, v in out.items() if isinstance(v, list) and v]
+    lists = sorted((k for k, v in out.items() if isinstance(v, list) and v),
+                   key=lambda k: _size({k: out[k]}), reverse=True)
     if lists:
-        key = max(lists, key=lambda k: _size({k: out[k]}))
-        rows = list(out[key])
+        key = lists[0]
         paged = _PAGED.get(key)
-        fitted = paged(out, rows, max_chars) if paged else None
+        fitted = paged(out, list(out[key]), max_chars) if paged else None
         if fitted is not None and _size(fitted) <= max_chars:
             return fitted
         if paged:
             out.pop("next", None)  # written before the cut, it would skip the rows dropped
+        omitted: dict[str, int] = {}
+        # Largest list first; the next one is cut only when emptying this one is not enough.
+        for key in lists:
+            rows = list(out[key])
 
-        def take(n: int) -> dict[str, Any]:
-            return {**out, key: rows[:n], "truncated": True, "omitted_for_size": {key: len(rows) - n}}
+            def take(n: int, key: str = key, rows: list[Any] = rows, base: dict[str, Any] = out,
+                     done: dict[str, int] = omitted) -> dict[str, Any]:
+                return {**base, key: rows[:n], "truncated": True, "omitted_for_size": {**done, key: len(rows) - n}}
 
-        out = take(max(0, _largest(take, 0, len(rows), max_chars)))
-        if _size(out) <= max_chars:
-            return out
+            out = take(max(0, _largest(take, 0, len(rows), max_chars)))
+            omitted = out["omitted_for_size"]
+            if _size(out) <= max_chars:
+                return out
     strings = [k for k, v in out.items() if isinstance(v, str)]
     if strings:
         key = max(strings, key=lambda k: len(out[k]))
