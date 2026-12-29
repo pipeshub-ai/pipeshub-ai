@@ -147,19 +147,22 @@ _GROUPS_BELOW = f"""/* pipeshub:graph.record_query_groups */ WITH RECURSIVE g(id
     SELECT DISTINCT id FROM g"""
 
 # The connectors whose copy in kg is finished and of this code's shape, as the Knowledge Hub listing asks it (``kh_listing.head``); verified or not, since only the
-# structure is read here.
-_KG_COPIED = """/* pipeshub:kg.record_query_copied */ SELECT k.sk FROM unnest($2::text[]) AS q(id) JOIN kg.node_keys k ON k.org_id = $1 AND k.coll = 1 AND k.id = q.id
-    JOIN kg.projection_state s ON s.org_id = $1 AND s.app_sk = k.sk WHERE s.code_epoch = $3 AND s.backfill_cursor = 'done'"""
+# structure is read here. Every index of the copy starts with the organisation: each read of it asks for an order that only the index of its key gives (``sql_edges_at``).
+_KG_COPIED = """/* pipeshub:kg.record_query_copied */ SELECT k.sk FROM unnest($2::text[]) AS q(id)
+    CROSS JOIN LATERAL (SELECT n.sk FROM kg.node_keys n WHERE n.org_id = $1 AND n.coll = 1 AND n.id >= q.id AND n.id <= q.id ORDER BY n.id OFFSET 0) k
+    CROSS JOIN LATERAL (SELECT 1 FROM kg.projection_state s WHERE s.org_id = $1 AND s.app_sk = k.sk AND s.code_epoch = $3 AND s.backfill_cursor = 'done' OFFSET 0) s"""
 # The records of the connectors (index records_types), and those of no connector: a record copied before its connector was there has none. The copy leaves a type it refuses
 # empty: a connector with such a record is not read here at all (its ``code_epoch`` is 0), and of no connector they are among the rows, since only the document says the type.
-_KG_SEED = """/* pipeshub:kg.record_query_seed */ SELECT id FROM (
-    SELECT k.id FROM kg.records k WHERE k.org_id = $1 AND k.kind = 3 AND k.folder = ANY('{f,t}'::boolean[]) AND k.app_sk = ANY($2::bigint[])
-      AND ($3::text[] IS NULL OR k.record_type = ANY($3::text[])) AND NOT k.deleted AND NOT k.placeholder AND NOT k.alien
-    UNION ALL SELECT k.id FROM kg.records k WHERE k.org_id = $1 AND k.kind = 3 AND k.folder = ANY('{f,t}'::boolean[]) AND k.app_sk IS NULL
-      AND ($3::text[] IS NULL OR k.record_type = ANY($3::text[]) OR k.record_type IS NULL) AND NOT k.deleted AND NOT k.placeholder AND NOT k.alien) x LIMIT $4"""
+_KG_SEED = """/* pipeshub:kg.record_query_seed */ SELECT x.id FROM (VALUES (false), (true)) AS f(folder) CROSS JOIN LATERAL (
+    (SELECT r.id FROM unnest($2::bigint[]) AS a(sk) CROSS JOIN LATERAL (SELECT k.id FROM kg.records k WHERE k.org_id = $1 AND k.kind = 3 AND k.folder = f.folder AND k.app_sk = a.sk
+      AND ($3::text[] IS NULL OR k.record_type = ANY($3::text[])) AND NOT k.deleted AND NOT k.placeholder AND NOT k.alien ORDER BY k.record_type OFFSET 0) r)
+    UNION ALL (SELECT k.id FROM kg.records k WHERE k.org_id = $1 AND k.kind = 3 AND k.folder = f.folder AND k.app_sk IS NULL
+      AND ($3::text[] IS NULL OR k.record_type = ANY($3::text[]) OR k.record_type IS NULL) AND NOT k.deleted AND NOT k.placeholder AND NOT k.alien
+      ORDER BY k.app_sk, k.record_type OFFSET 0)) x LIMIT $4"""
 # The records whose changes the drain has not taken yet, under the connector they are in (and the one they left).
-_KG_WAITING = """/* pipeshub:kg.record_query_waiting */ SELECT substr(e, 3) AS id FROM kg.graph_changes c CROSS JOIN LATERAL unnest(c.ends) AS e
-    WHERE c.org_id = $1 AND c.app_id = ANY($2::text[]) AND e LIKE '3:%' LIMIT $3"""
+_KG_WAITING = """/* pipeshub:kg.record_query_waiting */ SELECT substr(e, 3) AS id FROM unnest($2::text[]) AS q(id) CROSS JOIN LATERAL (SELECT c.ends FROM kg.graph_changes c
+      WHERE c.org_id = $1 AND c.app_id >= q.id AND c.app_id <= q.id ORDER BY c.app_id OFFSET 0) w
+    CROSS JOIN LATERAL unnest(w.ends) AS e WHERE e LIKE '3:%' LIMIT $3"""
 
 # What a statement decides: each of the ids $2 by its key, or the organisation's records from the id $2 on, in the order of their key. Of those it reads $3 and gives the
 # last one back undecided (``more``): the next window starts with it.
