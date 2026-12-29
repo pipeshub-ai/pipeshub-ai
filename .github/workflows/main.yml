@@ -466,8 +466,9 @@ jobs:
             'python3 deployment/docker-compose/tests/pipeshub_backup_test.py'
           )
           pids=()
+          # bash makes a background job ignore Ctrl-C, which the day-2 tests send: env turns it back on.
           for i in "${!suites[@]}"; do
-            (began=$SECONDS; rc=0; ${suites[$i]} || rc=$?; echo "exit $rc after $((SECONDS - began))s"; exit "$rc") \
+            (began=$SECONDS; rc=0; env --default-signal=INT,QUIT ${suites[$i]} || rc=$?; echo "exit $rc after $((SECONDS - began))s"; exit "$rc") \
               >"$RUNNER_TEMP/suite-$i.log" 2>&1 &
             pids+=("$!")
           done
