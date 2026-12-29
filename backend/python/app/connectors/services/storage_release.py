@@ -491,14 +491,18 @@ class StorageReleaseReconciler:
                 if not mine or (org_id, connector_id) in known or since > now - GRACE_MS:
                     continue
                 if await delete_was_unconfirmed(self.config_service, org_id, connector_id):
+                    # ``known`` lacks an intent that could not be read; this read raises then, and the mark stays.
+                    if await read_pending_storage_release(self.config_service, org_id, connector_id) is not None:
+                        continue
                     # Only the mark as it was read: a newer request has one of its own.
                     with statement_limit(_CLEAR_MARK_SECONDS):
-                        await self.graph.update_node_fields_if_match(
+                        undone = await self.graph.update_node_fields_if_match(
                             connector_id, CollectionNames.APPS.value,
                             {"status": None, "updatedAtTimestamp": now},
                             {"status": APP_STATUS_DELETING, "updatedAtTimestamp": app.get("updatedAtTimestamp")},
                         )
-                    self.logger.warning("Unconfirmed delete undone | org=%s connector=%s", org_id, connector_id)
+                    if undone:
+                        self.logger.warning("Unconfirmed delete undone | org=%s connector=%s", org_id, connector_id)
                     continue
                 fields = {} if app.get("type") == Connectors.KNOWLEDGE_BASE.value else {
                     # Its request died before it told anybody, or could not say that it had marked it. An older mark was

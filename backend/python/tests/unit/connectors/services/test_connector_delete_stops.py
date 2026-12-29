@@ -712,3 +712,26 @@ async def test_undoing_an_unconfirmed_mark_twice_keeps_what_an_admin_did_in_betw
     world.app |= {"status": "IDLE", "isActive": False}
     await world.live()
     assert world.untouched() and world.app["isActive"] is False and world.app["status"] == "IDLE"
+
+
+async def test_an_accepted_delete_whose_record_cannot_be_read_for_a_moment_is_not_undone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed read passes for a missing record unless the caller asks for the error."""
+    world = install(World(), monkeypatch)
+    assert await world.ask(_allowed) is True
+    world.queue.clear()
+    world.now += 16 * MINUTE_MS
+    read = world.settings.get_config
+
+    async def failing(key: str, default: object = None, **options: object) -> object:
+        if not key.startswith(PENDING_DIRECTORY):
+            return await read(key, default, **options)
+        if options.get("raise_on_error"):
+            raise ConnectionError("no answer")
+        return default
+
+    world.settings.get_config = failing
+    await world.tick()
+    assert world.app["status"] == "DELETING"
+    world.settings.get_config = read
+    await world.live()
+    assert world.gone() and _ended_well(world) is None
