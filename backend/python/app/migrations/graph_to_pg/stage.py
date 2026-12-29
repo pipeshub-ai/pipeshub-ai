@@ -276,6 +276,9 @@ class GraphStage:
             report["ok"] = report["ok"] and access["over"] == 0 and access["under"] == 0 and (access["admitted"] > 0 or access["pairs"] == 0)
         if changed := await self._source_changed(progress):
             report = {**report, "ok": False, **changed}
+        if progress is not None and (refused := self._unaccepted(progress, accept)):
+            # The compare alone cannot tell: a grant refused beside a kept one of the same pair reads as collapsed.
+            report = {**report, "ok": False, "refused_unaccepted": refused}
         report["accepted_rows"] = len(accept)
         if progress is not None:
             progress["verify"] = {"ok": report["ok"], "unexplained": report["unexplained"], "accept_sha256": accept_digest(accept)}

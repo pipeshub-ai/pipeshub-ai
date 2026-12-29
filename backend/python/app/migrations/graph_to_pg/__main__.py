@@ -30,7 +30,8 @@ writes, when preflight reports ``derived_fields_pending``. ``bulk --offline`` ne
 checks it still is and has not restarted. ``--accept FILE`` is a JSON list of entries a report printed (``{"row", "diff", "digest"}``),
 each a difference reviewed (``refused_because`` and ``instead`` beside them are ignored) and accepted as not copied exactly; an entry covers that difference at that digest only.
 A missing row the access check reads is never accepted (an edge of ``authenticatedAs``, ``belongsTo``, ``inheritPermissions``, ``nodeRelations`` or
-``permission``; a node of ``groups``, ``recordGroups``, ``roles``, ``sourceAccounts`` or ``teams``): the report's ``instead`` says what to do. ``reset --yes`` ends
+``permission``; a node of ``groups``, ``recordGroups``, ``roles``, ``sourceAccounts`` or ``teams``): the report's ``instead`` says what to do. While ``bulk`` refused such a row, ``verify``
+ends not ok too (``refused_unaccepted``). ``reset --yes`` ends
 the copy's job and keeps what it wrote; ``reset --wipe-target`` also deletes every row of the org in the PostgreSQL graph, which the copy
 started empty: use it before the services run on PostgreSQL, since it deletes what they wrote there too.
 
