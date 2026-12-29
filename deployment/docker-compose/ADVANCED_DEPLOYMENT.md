@@ -1522,7 +1522,7 @@ it, or run more replicas of the app instead.
 
 What bounds many agents calling the `pipeshub_code_*` tools at once:
 
-- `/mcp` admits `MAX_REQUESTS_PER_MINUTE` (default 1000) requests a minute **per account**, shared by every
+- `/mcp` admits `MAX_REQUESTS_PER_MINUTE` (2000 under Compose when unset; 1000 when the app runs without it) requests a minute **per account**, shared by every
   agent signed in as that account, and counted in each Node process: N app replicas admit N times that.
   Past it the client gets `429` with `Retry-After`. Agents that run under one account share the budget, so
   give heavy automation its own account or raise the limit.
@@ -1530,8 +1530,9 @@ What bounds many agents calling the `pipeshub_code_*` tools at once:
   tool result is an error; its JSON holds `retry_after_s` only when the answer carried a `Retry-After` (a
   `503` from the query service does). A call that could not reach the query service, or timed out, has only
   `error`.
-- Tool calls run in the query service, so `QUERY_UVICORN_WORKERS` (above) sets how many run in parallel
-  on separate cores.
+- Tool calls run in the query service, so `QUERY_UVICORN_WORKERS` (above) sets how many worker processes run
+  them on separate cores. It is not a cap on concurrent calls: within a worker, calls overlap while they wait
+  on the graph.
 - Each query worker remembers, for at most 30 s (`CODE_REPO_CACHE_TTL_S` in the query service's own
   environment, which Compose does not forward; 0 turns it off, larger values read as 30), which code repositories a connector holds and whether a person may read a repository, so
   repeated calls do not list the organisation's repositories again. It is dropped as soon as a permission
