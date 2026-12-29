@@ -133,7 +133,9 @@ RUN mkdir -p /app/templates && cd src && find . \( -name '*.hbs' -o -path './plu
 # Stage 2: Frontend Build (Next.js in `frontend/`)
 # -----------------------------------------------------------------------------
 # Static export so the Node.js API can serve files from `backend/dist/public`.
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend-build
+# The files are the same for every architecture, so they are built once, on the builder's own: under emulation this
+# stage took an hour.
+FROM --platform=$BUILDPLATFORM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend-build
 WORKDIR /app/frontend
 
 COPY frontend/package*.json ./
