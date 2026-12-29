@@ -406,3 +406,18 @@ async def test_an_assigned_skill_the_agent_s_owner_cannot_see_is_still_refused(
         _ = await rig.claim()
 
     assert lost.value.missing == ("skill:not-the-owners",)
+
+
+@pytest.mark.parametrize("via", ["session", "pat", "oauth_app"])
+async def test_a_run_started_with_a_token_is_offered_no_skill_writing(monkeypatch: pytest.MonkeyPatch, via: str) -> None:
+    """The run knows how its caller signed in, not the token's scopes, so no token run writes skills."""
+    rig = await Rig.admitted(monkeypatch)
+    raw = dump_contract(rig.spec)
+    raw["extensions"]["x.pipeshub"]["via"] = via
+    rig.spec = validate_contract(RunSpec, raw)
+    runtime = await rig.claim()
+
+    wrote = await _call(runtime, "skill_manage", action="delete", name="no-such-skill")
+
+    assert ("Unknown tool" in wrote) == (via != "session")
+    assert "Search, never file." in await _call(runtime, "load_skill", name=SKILL)

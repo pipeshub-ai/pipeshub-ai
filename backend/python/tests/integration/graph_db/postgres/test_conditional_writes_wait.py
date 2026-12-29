@@ -24,6 +24,9 @@ if TYPE_CHECKING:
     from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
 
+pytestmark = pytest.mark.integration
+
+
 class Case(NamedTuple):
     collection: str
     stored: dict[str, Any]

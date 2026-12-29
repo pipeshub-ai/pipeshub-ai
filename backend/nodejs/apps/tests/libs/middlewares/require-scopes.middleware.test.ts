@@ -1,7 +1,10 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { requireScopes } from '../../../src/libs/middlewares/require-scopes.middleware'
+import {
+  requireScopes,
+  requireScopesOfFamily,
+} from '../../../src/libs/middlewares/require-scopes.middleware'
 import { ForbiddenError } from '../../../src/libs/errors/http.errors'
 import { OAuthScopeNames } from '../../../src/libs/enums/oauth-scopes.enum'
 
@@ -268,5 +271,33 @@ describe('requireScopes Middleware', () => {
         expect(next.firstCall.args).to.have.length(0)
       })
     })
+  })
+})
+
+describe('requireScopesOfFamily', () => {
+  const resync = {
+    collection: [OAuthScopeNames.KB_WRITE],
+    connector: [OAuthScopeNames.CONNECTOR_WRITE],
+  }
+  const oauth = (...scopes: string[]) =>
+    createMockRequest({ user: { isOAuth: true, oauthScopes: scopes } })
+
+  it('refuses kb:write on a connector, which is not a collection', () => {
+    expect(() => requireScopesOfFamily(oauth('kb:write'), false, resync))
+      .to.throw(ForbiddenError, 'Insufficient scope. Required: connector:write')
+  })
+
+  it('refuses connector:write on a collection', () => {
+    expect(() => requireScopesOfFamily(oauth('connector:write'), true, resync))
+      .to.throw(ForbiddenError, 'Insufficient scope. Required: kb:write')
+  })
+
+  it("admits the scope of the family the route reached", () => {
+    requireScopesOfFamily(oauth('kb:write'), true, resync)
+    requireScopesOfFamily(oauth('connector:write'), false, resync)
+  })
+
+  it('never restricts a session', () => {
+    requireScopesOfFamily(createMockRequest({ user: { userId: 'u' } }), false, resync)
   })
 })
