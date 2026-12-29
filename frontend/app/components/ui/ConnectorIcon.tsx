@@ -122,6 +122,7 @@ export type ConnectorType =
   | 'apollo'
   | 'zapmail'
   | 'clay'
+  | 'magic-hour'
   // Generic / Fallback
   | 'web'
   | 'api'
@@ -248,6 +249,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'apollo': { svg: svg('apollo'), fallback: 'search' },
   'zapmail': { svg: svg('zapmail'), fallback: 'mail', needDarkModeInvert: true },
   'clay': { svg: `${CONNECTOR_ICONS_BASE_PATH}/clay.png`, fallback: 'hub' },
+  'magic-hour': { svg: svg('magic-hour'), fallback: 'movie' },
   // Generic / Fallback
   'web': { svg: svg('web'), fallback: 'language' },
   // API toolsets (admin-uploaded OpenAPI specs)
