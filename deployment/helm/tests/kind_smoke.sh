@@ -103,8 +103,9 @@ ROLLOUT_SCALE_ARGS=(
   --set replicaCount=2 --set persistence.enabled=false
   --set resources.requests.cpu=200m --set sandbox.dind.resources.requests.cpu=100m
   # The chart rolls surge first (pipeshub-ai.appRollout), so a third app pod runs during the rollout. The runner has 16 GB:
-  # each app container is held to 3Gi (values-local.yaml allows 6Gi), so three pods and their 1Gi DinD sidecars stay inside it.
-  --set resources.requests.memory=512Mi --set resources.limits.memory=3Gi
+  # each app container is held to 4Gi (values-local.yaml allows 6Gi). A starting app passes 3Gi for a moment and was killed
+  # there; three pods at their peak together with the stores used 10.4 GB.
+  --set resources.requests.memory=512Mi --set resources.limits.memory=4Gi
 )
 if [[ "${SMOKE_ROLLOUT:-}" == "1" && "$KIND_NODES" -lt 2 ]]; then KIND_NODES=2; fi
 
@@ -195,6 +196,8 @@ if [[ -n "$CAPABILITIES" ]]; then
   CAPABILITY_ARGS=(--set-string "image.capabilities=${CAPABILITIES//,/\\,}")
   echo "${LOG_PREFIX}: image capabilities: ${CAPABILITIES}"
 fi
+# Every image with the label serves /_pipeshub/usage; without this a refused call would pass as an old image.
+if [[ -n "$CAPABILITIES" && "$CAPABILITIES" != none ]]; then SMOKE_REQUIRE_USAGE="${SMOKE_REQUIRE_USAGE:-1}"; fi
 
 # values-local.yaml is the preset the README gives for kind. The overrides only
 # supply secrets and trim CPU requests so every pod schedules on one 4-CPU node.
@@ -367,32 +370,27 @@ PY
   else
   # The default profile's sandbox runs in the app pod's DinD sidecar, reached only through docker-proxy.
   kubectl exec -i -n "$NAMESPACE" "$APP_POD" -c pipeshub-ai -- sh -c "$APP_PYTHON" <<'PY' || die "sandbox run_code via DinD and docker-proxy failed"
-import os
+import asyncio, os, sys
 os.environ.setdefault("DOCKER_HOST", "tcp://127.0.0.1:2375")
 import docker
-client = docker.from_env()
+sys.path.insert(0, "/app/python")
+from app.sandbox.manager import get_executor
+try:  # The app's own client, which sends its credential to docker-proxy.
+    from app.harness.sandbox.docker_client import proxied_docker_client as connect
+except ImportError:  # An image before 2.0: its docker-proxy asks for none.
+    connect = docker.from_env
+client = connect()
 image = os.environ["SANDBOX_DOCKER_IMAGE"]
-client.images.pull(image)
-# docker-proxy refuses a create without memory, CPU and process limits.
+# The app's own runner, as when a chat runs code: it pulls the image and starts the container docker-proxy has to admit.
+result = asyncio.run(get_executor().execute("print(1+1)", "python", timeout_seconds=300))
+if not result.success or result.stdout.strip() != "2":
+    raise SystemExit(f"run_code: exit {result.exit_code} {result.error or ''} {result.stdout}{result.stderr}")
+print(result.stdout)
 limits = {"mem_limit": 512 * 2**20, "nano_cpus": 500_000_000, "pids_limit": 256}
-# create/start/wait/logs, as the app does: containers.run() returns no output
-# unless the log driver is json-file or journald.
-container = client.containers.create(image, ["python", "-c", "print(1+1)"], network_mode="none", **limits)
-try:
-    container.start()
-    status = container.wait(timeout=120).get("StatusCode")
-    text = container.logs(stdout=True, stderr=True).decode(errors="replace")
-finally:
-    container.remove(force=True)
-if status != 0:
-    raise SystemExit(f"sandbox container exited {status}: {text}")
-if "2" not in text:
-    raise SystemExit(text)
-print(text)
 try:
     client.containers.create(image, ["true"], privileged=True, network_mode="none", **limits)
 except docker.errors.APIError as exc:
-    if exc.status_code != 403:
+    if exc.status_code != 403 or "privileged" not in str(exc.explanation):
         raise
 else:
     raise SystemExit("docker-proxy admitted a privileged container")
@@ -407,9 +405,11 @@ PY
     || die "docker-proxy /_pipeshub/usage did not report the dind sidecar"
 import json, os, time, urllib.error, urllib.request
 host = os.environ.get("DOCKER_HOST", "tcp://127.0.0.1:2375").replace("tcp://", "http://")
+token = os.environ.get("DOCKER_PROXY_TOKEN", "")
 def get(path):
+    asked = urllib.request.Request(host + path, headers={"Authorization": f"Bearer {token}"} if token else {})
     try:
-        with urllib.request.urlopen(host + path, timeout=10) as resp:
+        with urllib.request.urlopen(asked, timeout=10) as resp:
             return resp.status, json.load(resp)
     except urllib.error.HTTPError as exc:
         return exc.code, None
