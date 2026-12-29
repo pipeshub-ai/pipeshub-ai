@@ -5145,6 +5145,16 @@ if [[ -f "$ENV_FILE" ]] && ! $FLAG_STOP && ! $FLAG_UNINSTALL && ! $FLAG_DOCTOR; 
    [[ -z "${PIPESHUB_ENV_EXTRA:-}" || ! -f "${PIPESHUB_ENV_EXTRA}" ]] || load_env_file "$PIPESHUB_ENV_EXTRA" append)
 fi
 
+# Not where the tag names an image built here, which can be called anything.
+refuse_return_to_1x() {
+  local want="${CLI_VERSION:-${PIPESHUB_VERSION:-}}" here
+  here="$(_unquote "$(_saved_env_val IMAGE_TAG)")"
+  [[ "$want" =~ ^[01]\.[0-9] && -n "$here" && ! "$here" =~ ^[01]\.[0-9] ]] || return 0
+  ! $FLAG_BUILD && [[ "$(_unquote "$(_saved_env_val IMAGE_SOURCE)")" != local ]] || return 0
+  die "This install cannot go back from ${here} to ${want}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+}
+$FLAG_STOP || $FLAG_UNINSTALL || $FLAG_DOCTOR || refuse_return_to_1x
+
 update_release_files
 
 # ==============================================================================
@@ -8475,6 +8485,11 @@ upgrade_qdrant_storage_locked() {
     missing+=" qdrant/qdrant:v${step}"
   done
   [[ -z "$missing" ]] || die "The Qdrant upgrade needs images this host does not have$([[ "$do_pull" == true ]] && echo " and could not pull" || echo " (--no-pull)"):${missing}. docker pull them, or docker load them on an air-gapped host, and run install.sh again. Nothing was stopped or changed."
+  # 1.x ran Qdrant 1.15: from here on that install cannot go back (refuse_return_to_1x).
+  if (( from_minor == 15 )); then
+    warn "After this upgrade PipesHub cannot go back to 1.x without a backup of all its volumes and this folder from before it."
+    warn "If you have none, stop here (Ctrl-C) and make one: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+  fi
   # Sized and asked before anything is stopped: an operator who declines here leaves PipesHub running as it was.
   # (Sizing a running volume read-only is only an estimate of the copy, which is taken once it is stopped.)
   need="$(docker run --rm --network none -v "${volume}:/qdrant/storage:ro" --entrypoint du "qdrant/qdrant:v${from}" \

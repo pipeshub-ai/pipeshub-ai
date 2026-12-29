@@ -303,6 +303,11 @@ fi
 
 [[ "$TARGET" != "$CURRENT" ]] || die "already running ${CURRENT}; nothing to roll back to"
 
+# The Compose files of 1.x start its older Qdrant on the converted data with no check.
+if [[ "$TARGET" =~ ^[01]\.[0-9] && ! "$CURRENT" =~ ^[01]\.[0-9] ]]; then
+  die "cannot go back from ${CURRENT} to ${TARGET}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+fi
+
 # The repository this install runs (a private mirror, or a distribution's own images).
 _repo="$(env_val PIPESHUB_IMAGE || true)"
 IMAGE="${_repo:-pipeshubai/pipeshub-ai}:${TARGET}"

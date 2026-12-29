@@ -4620,6 +4620,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
           (walk) 2>&1; }
 
   out="$(run "" "")"
+  check "a volume from 1.x: says first that there is no way back without a backup" "$out" "cannot go back to 1.x without a backup"
   check_exact "an unrecorded volume walks from 1.15.5 through every minor" "$(tr '\n' ' ' <"$OPENED")" "1.15.5 1.16.3 1.17.1 1.18.3 1.19.2 1.20.2 "
   check_exact "and records the pinned release" "$(cat "$RECORD") $(cat "$ENV_FILE")" "1.20.2 QDRANT_STORAGE_VERSION=1.20.2"
 
@@ -4640,6 +4641,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   check_exact "missing images that can be pulled do not stop the walk" "$(tr '\n' ' ' <"$OPENED")" "1.17.1 1.18.3 1.19.2 1.20.2 "
 
   out="$(run 1.17.1 1.15.5)"
+  check_exact "one that 2.0 or later wrote: says nothing of it" "$(grep -c 'cannot go back to 1.x' <<<"$out")" 0
   check_exact "a rerun resumes from the volume's record, not .env" "$(tr '\n' ' ' <"$OPENED")" "1.17.1 1.18.3 1.19.2 1.20.2 "
 
   out="$(run "" 1.20.2)"

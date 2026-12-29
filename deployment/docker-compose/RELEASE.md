@@ -308,6 +308,9 @@ failed, restores `.env` and starts the version that ran before again.
 data, the older image may not understand it and the correct recovery is
 restoring a backup. The script says so before proceeding.
 
+**There is no rollback from 2.0 to 1.x.** 2.0 converts the search data, so `rollback.sh` and the installers refuse and
+point to the backup from before the upgrade: [Going back to 1.x](ADVANCED_DEPLOYMENT.md#going-back-to-1x).
+
 **A rollback keeps these Compose files** unless the install has the target
 release's files in `.pipeshub-releases/` (kept by an upgrade of a `curl` install).
 A target image older than the release
