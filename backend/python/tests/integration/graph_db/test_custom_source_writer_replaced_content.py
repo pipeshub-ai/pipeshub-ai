@@ -32,6 +32,7 @@ from app.modules.pipeline.stages.record_io import _is_current
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.services.graph_db.interface.graph_db_provider import REVISION_BOUND_FIELDS
+from app.services.messaging.config import StreamMessage
 from app.utils.user_errors import CONNECTOR_OFF
 from tests.integration.graph_db.replaced_content_contract import Run, deindex
 from tests.integration.graph_db.test_custom_source_stored_copy import _Index
@@ -367,7 +368,7 @@ async def test_no_write_shows_the_end_with_the_old_text_still_in_search(s: Sourc
 
 async def test_a_replaced_text_leaves_search_when_its_message_is_given_up(s: Source) -> None:  # noqa: F811
     key, indexing = await replaced(s)
-    message = SimpleNamespace(eventType="updateRecord", payload={"recordId": key, "orgId": s.org})
+    message = StreamMessage(eventType="updateRecord", payload={"recordId": key, "orgId": s.org})
     write, ends = s.provider.update_node_fields_if, []
 
     async def watched(*args: object, **kwargs: object) -> object:
@@ -462,7 +463,7 @@ async def test_the_end_of_an_earlier_text_says_nothing_about_the_next(s: Source,
                 with pytest.raises(IndexingError):  # the next recovery pass looks at the record again
                     await indexing.give_up()
             else:
-                message = SimpleNamespace(eventType="updateRecord", payload={"recordId": key, "orgId": s.org})
+                message = StreamMessage(eventType="updateRecord", payload={"recordId": key, "orgId": s.org})
                 await indexing.handler.on_message_abandoned(message, reason="tried too often", attempts=5)
 
     with patch.object(s.provider, "update_node_fields_if", meanwhile), for_org(s.org, job="replaced-content-test"):

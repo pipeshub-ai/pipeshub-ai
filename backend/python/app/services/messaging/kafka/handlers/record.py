@@ -839,6 +839,17 @@ class RecordEventHandler(BaseEventService):
                     await self._mark_parse_now(record_id, record, ParseNowStatus.FAILED, reason=stored_reason)
                 return
 
+            if message.superseded:
+                # The change that took the record over published its own event, or another run holds the record: that run
+                # ends it and keeps or clears the refresh request. Copies of the replaced text are left to the stranded sweep.
+                self.logger.log(
+                    logging.DEBUG if quiet else logging.INFO,
+                    "The run of record %s was superseded; status %s left to the run that follows",
+                    record_id,
+                    record.get("indexingStatus"),
+                )
+                return
+
             current_status = record.get("indexingStatus")
             # An in-flight record nobody holds: the delivery that was processing it ran out of attempts, nothing will
             # finish it, and the stale scan would hand it back with a fresh retry budget, for ever.

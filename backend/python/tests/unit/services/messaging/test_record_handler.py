@@ -925,8 +925,7 @@ class TestRequestCodeEdges:
         graph_provider.compare_and_set_indexing_status = AsyncMock(return_value=True)
         handler._RecordEventHandler__update_document_status = AsyncMock(return_value=record)
         handler._request_code_edge_build_if_repo_drained = AsyncMock()
-        message = MagicMock()
-        message.payload = {"recordId": "record-1"}
+        message = StreamMessage(eventType="newRecord", payload={"recordId": "record-1"})
 
         await handler.on_message_abandoned(message, reason="retries exhausted", attempts=3)
 
