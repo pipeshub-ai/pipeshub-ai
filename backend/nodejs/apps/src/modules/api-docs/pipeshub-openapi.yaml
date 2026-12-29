@@ -25700,7 +25700,7 @@ components:
       additionalProperties: false
       description: |
         Success response from getAIModelsProviders. Returns the stored models
-        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        bucket map. Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -25746,7 +25746,7 @@ components:
       description: |
         Success response from getModelsByType. Returns stored provider entries
         for a single model type bucket (not the flattened available-models shape).
-        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
+        Each entry's `configuration` includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved `identityForwarding*` settings (when stored). The service API key is never returned; a credential-bearing header template value reads as `****************`.
       required:
         - status
         - models
@@ -27075,7 +27075,7 @@ components:
         Provider-specific configuration stored on each AI model entry.
 
         **Read shape:** user-facing GET responses return only `model`,
-        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `authMethod`, and the
+        `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, `authMethod`, and the
         `identityForwarding*` settings (when stored). Values are copied as-is,
         except that the value of a credential-bearing header template (such as
         `Authorization`) is replaced by `****************`; send the placeholder
@@ -27223,6 +27223,12 @@ components:
             Provider rate limit for this model (beta, embedding models only). Returned by GET. On
             update, leave the key out to keep the stored value, or send `null` to clear it. A
             non-null value on any other model type is rejected with 400.
+        servedOnGpu:
+          type: boolean
+          description: |
+            The embedding server you run has a GPU: it gets larger batches, several at a time. Without it, a
+            server on a private address gets small batches, one at a time. Embedding models of Ollama,
+            LM Studio, LiteLLM proxy and OpenAI-compatible servers only. Returned by GET.
         identityForwardingEnabled:
           type: boolean
           description: Forward the caller's identity to the gateway. Written through the connection identity-forwarding route.
@@ -32611,7 +32617,7 @@ components:
 
         Each entry's `configuration` is cut down to the public allowlist
         (`model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`,
-        and the saved `identityForwarding*` settings), so provider credentials
+        `servedOnGpu`, and the saved `identityForwarding*` settings), so provider credentials
         such as API keys, and the identity forwarding service API key, are never
         returned here. A credential-bearing header template value reads as
         `****************`.
@@ -96915,7 +96921,7 @@ paths:
       summary: Get models by type
       description: |
         Get all configured models of a specific type (admin-only). Each entry's `configuration`
-        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
+        includes `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the
         saved `identityForwarding*` settings (when stored). Unless `reveal=true` is passed, the
         service API key is omitted and a credential-bearing header template value reads as
         `****************`. `message` is `Found {n} {modelType} models`, or
@@ -101296,7 +101302,7 @@ paths:
         as stored and without an envelope: `{}` when nothing has been
         configured, otherwise the model-type buckets plus `modelRoles`. Each
         entry's `configuration` includes `model`, `modelFriendlyName`,
-        `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the saved
+        `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the saved
         `identityForwarding*` settings (when stored). Provider credentials (API
         keys and the like) and the service API key are never returned; a
         credential-bearing header template value reads as `****************`.
@@ -101460,7 +101466,7 @@ paths:
         Retrieve all configured AI model provider entries grouped by model type
         (admin-only). Returns the stored KV shape under `models`, not the flattened
         list from getAvailableModelsByType. Each entry's `configuration` includes
-        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, and the
+        `model`, `modelFriendlyName`, `dimensions`, `defaultReasoningEffort`, `rateLimit`, `servedOnGpu`, and the
         saved `identityForwarding*` settings (when stored). The service API key is
         never returned; a credential-bearing header template value reads as
         `****************`.

@@ -581,17 +581,21 @@ def embedding_config_hash(embedding_configs: "list[dict[str, Any]] | None") -> s
 
 
 def embedding_client_key(embedding_configs: "list[dict[str, Any]] | None") -> str:
-    """The cache key of a built embedding client: ``embedding_config_hash`` plus whether the selected entry has a rate limit.
+    """The cache key of a built embedding client: ``embedding_config_hash`` plus whether the selected entry has a rate limit
+    and whether its server is marked as one with a GPU.
 
-    A configured limit decides whether the client is wrapped to charge a bucket and whether a private endpoint counts as
-    local, so a client cached before a limit was set must be built again. The limit's value is not part of the key (it is
-    applied to the registry without a rebuild), and an entry with no limit keeps the plain hash it always had.
+    Either decides whether the client is wrapped to charge a bucket and whether a private endpoint counts as
+    local, so a client cached before one was set must be built again. The limit's value is not part of the key (it is
+    applied to the registry without a rebuild), and an entry with neither keeps the plain hash it always had.
     """
     key = embedding_config_hash(embedding_configs)
     if not embedding_configs:
         return key
     entry = next((c for c in embedding_configs if c.get("isDefault", False)), embedding_configs[0])
-    return f"{key}:limited" if rate_limit_of(entry.get("configuration")) is not None else key
+    configuration = entry.get("configuration")
+    if rate_limit_of(configuration) is not None:
+        key += ":limited"
+    return f"{key}:gpu" if served_on_gpu(configuration) else key
 
 
 # The provider's own per-minute limits for an embedding model, from
