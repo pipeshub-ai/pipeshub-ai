@@ -26,3 +26,8 @@ export const connectionLimitOf = (user: unknown): ConnectionLimit | null => {
     records: idList(l.records),
   };
 };
+
+/** The reason Python gives for the same refusal (`connection_limit.CANNOT_ADD_SOURCE_MESSAGE`). */
+export const CANNOT_ADD_SOURCE_MESSAGE =
+  'This connected app is limited to some of your sources, so it cannot add a new one. ' +
+  'Add it in PipesHub, or use a token without a limit.';

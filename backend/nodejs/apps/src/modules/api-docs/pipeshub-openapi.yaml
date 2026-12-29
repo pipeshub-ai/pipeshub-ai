@@ -82958,7 +82958,10 @@ paths:
 
         **Admin Only:**
 
-        Requires organization admin privileges.
+        Requires organization admin privileges. A connected app (an OAuth app or a personal access
+        token) with a knowledge limit is refused with `403`, as `POST /connectors` refuses it: a
+        limit names only what exists. It is refused before Google or the configuration manager is
+        called, so nothing is stored, created or turned on.
       operationId: getTokenFromCode
       security:
         - bearerAuth: []
@@ -83061,7 +83064,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The caller is not an admin of this organization, or the OAuth token lacks the `connector:write` scope
+          description: |
+            The caller is not an admin of this organization, or the OAuth token lacks the `connector:write` scope,
+            or the caller is a connected app with a knowledge limit ("This connected app is limited to some of
+            your sources, so it cannot add a new one. Add it in PipesHub, or use a token without a limit.").
           content:
             application/json:
               schema:
