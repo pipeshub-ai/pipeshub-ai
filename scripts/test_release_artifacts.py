@@ -1012,7 +1012,8 @@ class Chart(Sandbox):
         required = (ROOT / ".github" / "required-checks.txt").read_text(encoding="utf-8").splitlines()
         job = jobs("main.yml")["connector-coverage"]
         self.assertIn(job["name"], required)
-        self.assertNotIn("if", job)
+        # Its only condition is the answer that it has not passed on the pull request yet (rerun-gate.yml).
+        self.assertEqual(job.get("if"), """${{ !contains(needs.rerun-gate.outputs.passed, '"connector-coverage"') }}""")
         self.assertTrue(any("scripts/run_script_tests.py" in step.get("run", "") for step in job["steps"]))
         message = release.unlisted_message(["templates/new.yaml"])
         self.assertIn(str(release.CHART_FILES), message)

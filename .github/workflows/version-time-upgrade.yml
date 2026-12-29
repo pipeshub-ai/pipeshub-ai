@@ -35,14 +35,23 @@ env:
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   upgrade:
     name: Version times across the previous release (${{ matrix.store }})
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"upgrade"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         store: [neo4j, arango, postgres]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['upgrade'] || fromJSON('[]') }}
     env:
       NEO4J_IT_URI: bolt://localhost:17687
       NEO4J_IT_PASSWORD: ensure-it-pass
