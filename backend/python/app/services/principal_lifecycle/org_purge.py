@@ -310,6 +310,7 @@ def org_keyed_directories() -> tuple[str, ...]:
         DIRECTORY as REDACTION_INTENTS,
     )
     from app.connectors.services.flat_storage_migration import PROGRESS_DIRECTORY
+    from app.connectors.services.owed_files import NOTICE_DIRECTORY, OWED_DIRECTORY
     from app.harness.credentials.vault import VAULT_ROOT
     from app.modules.attributes.catalog_store import V2_ROOT as ATTRIBUTE_CATALOG_ROOT
     from app.modules.attributes.coverage import COVERAGE_ROOT
@@ -322,7 +323,8 @@ def org_keyed_directories() -> tuple[str, ...]:
 
     return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY,
             f"{CATALOG_ROOT}/", f"{CHECKPOINT_ROOT}/", REDACTION_INTENTS, WATERMARK_DIRECTORY, f"{ATTRIBUTE_CATALOG_ROOT}/",
-            f"{COVERAGE_ROOT}/", f"{PROJECTOR_ROOT}/", f"{CONFIRMATIONS_PREFIX}/")
+            f"{COVERAGE_ROOT}/", f"{PROJECTOR_ROOT}/", f"{CONFIRMATIONS_PREFIX}/",
+            OWED_DIRECTORY, NOTICE_DIRECTORY)
 
 
 async def delete_org_global_keys(config_service: ConfigurationService, org_id: str) -> None:
@@ -330,7 +332,7 @@ async def delete_org_global_keys(config_service: ConfigurationService, org_id: s
     storage migration state, demo data choices, harness credentials, the record index's attribute catalog
     and backfill checkpoints, the record index projector's watermarks, the conversation redaction intents of deleted connectors,
     the memory index's projection watermarks,
-    the attribute catalog and coverage, the tool confirmations of the org's agents), and the epoch state and precision pins of the
+    the attribute catalog and coverage, the tool confirmations of the org's agents, the stored files still to be removed), and the epoch state and precision pins of the
     org's collections and its pins in shared collections (``<collection>/<org>``). Org ids are unique tokens, so a
     collection whose name carries the id is the org's."""
     for directory in org_keyed_directories():
