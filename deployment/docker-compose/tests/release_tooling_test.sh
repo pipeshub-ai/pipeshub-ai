@@ -135,6 +135,22 @@ if health_check "$MISSING"; then fail "rejects a truncated services map"; else p
 if health_check "$ALL_OK"; then pass "does not require embedding (slim downloads on first use)"; else fail "does not require embedding"; fi
 
 echo
+echo "== upgrade_smoke: the image that runs after the upgrade =="
+# The script's own case statement, for a target of 2.0.0.
+image_check() { # image_check <container image> -> 0 when it is the target
+  # shellcheck disable=SC2034  # read by the eval'd case
+  (TARGET_VERSION=2.0.0 got="$1"; log() { :; }; die() { exit 1; }
+   eval "$(sed -n '/^case "\$got" in$/,/^esac$/p' "$UPGRADE")")
+}
+digest="@sha256:$(printf '%064d' 0)"
+for image in r/app:2.0.0 "r/app:2.0.0$digest"; do
+  if image_check "$image"; then pass "accepts $image"; else fail "accepts $image"; fi
+done
+for image in r/app:1.3.0 "r/app:1.3.0$digest" r/app:12.0.0 "r/app:2.0.0-slim$digest" ""; do
+  if image_check "$image"; then fail "refuses '$image'"; else pass "refuses '$image'"; fi
+done
+
+echo
 echo "== rollback: target resolution =="
 RB="$TMP_ROOT/deploy"; mkdir -p "$RB"
 cp "$ROLLBACK" "$RB/rollback.sh"
