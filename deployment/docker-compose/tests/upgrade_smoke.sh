@@ -54,10 +54,13 @@ docker info >/dev/null 2>&1 || die "docker daemon is not running"
 
 # Same guards as the first-run smoke: without these the cleanup path would
 # uninstall the developer's real stack instead of this one.
-grep -q 'PIPESHUB_PROJECT' "$INNER_INSTALLER" \
-  || die "installer does not honour PIPESHUB_PROJECT; refusing to run"
-grep -Fq 'HEALTH_WAIT_SECS="${HEALTH_WAIT_SECS:-' "$INNER_INSTALLER" \
-  || die "installer HEALTH_WAIT_SECS is not overridable; refusing to run"
+check_installer() { # args: installer, whose it is
+  grep -q 'PIPESHUB_PROJECT' "$1" \
+    || die "the installer of $2 does not honour PIPESHUB_PROJECT; refusing to run"
+  grep -Fq 'HEALTH_WAIT_SECS="${HEALTH_WAIT_SECS:-' "$1" \
+    || die "HEALTH_WAIT_SECS is not overridable in the installer of $2; refusing to run"
+}
+check_installer "$INNER_INSTALLER" "this checkout"
 grep -q -- '--upgrade' "$INNER_INSTALLER" \
   || die "installer has no --upgrade flag; nothing to test"
 
@@ -145,6 +148,8 @@ trap cleanup EXIT
 git -c advice.detachedHead=false clone -q --depth 1 --branch "v${BASE_VERSION}" \
   https://github.com/pipeshub-ai/pipeshub-ai.git "$WORK/previous-release" \
   || die "could not fetch v${BASE_VERSION}, whose own installer installs it"
+# Checked before it is copied: cleanup runs whatever installer is in $WORK, and those before 0.7.0 always act on "pipeshub-ai".
+check_installer "$WORK/previous-release/deployment/docker-compose/install.sh" "v${BASE_VERSION}"
 cp -a "$WORK/previous-release/deployment/docker-compose/." "$WORK/"
 rm -rf "$WORK/previous-release"
 

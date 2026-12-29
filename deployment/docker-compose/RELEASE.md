@@ -242,10 +242,11 @@ only rolling tags such as `latest` and `slim` — that lookup fails with:
 could not resolve the newest published release; set PIPESHUB_BASE_VERSION
 ```
 
-Name the version to upgrade from explicitly in that case:
+Name the version to upgrade from explicitly in that case, 0.7.0 or newer (older
+installers ignore the test's own project name, so the test refuses them):
 
 ```bash
-PIPESHUB_BASE_VERSION=0.6.0 bash deployment/docker-compose/tests/upgrade_smoke.sh
+PIPESHUB_BASE_VERSION=1.3.0 bash deployment/docker-compose/tests/upgrade_smoke.sh
 ```
 
 or set `PIPESHUB_BASE_VERSION` on the workflow run. It is not needed once one
