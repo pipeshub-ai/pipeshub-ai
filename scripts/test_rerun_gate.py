@@ -69,6 +69,11 @@ class Decision(unittest.TestCase):
         self.assertEqual(rerun_gate.to_skip(jobs, {"check": True, "install": None}), ["check"])
         self.assertEqual(rerun_gate.to_skip(jobs, {"check": True, "install": False}), [], "GitHub would skip install with check")
 
+    def test_a_job_skipped_behind_a_failed_one_runs_with_all_it_needs(self) -> None:
+        jobs = {"lint": {}, "build": {}, "test": {"needs": ["lint", "build"]}, "deploy": {"needs": ["test", "build"]}}
+        self.assertEqual(rerun_gate.to_skip(jobs, {"lint": False, "build": True, "test": None, "deploy": None}), [])
+        self.assertEqual(rerun_gate.to_skip(jobs, {"lint": True, "build": True, "test": True, "deploy": None}), ["build", "lint", "test"])
+
     def test_a_job_the_new_commit_adds_runs_with_the_one_it_needs(self) -> None:
         results = rerun_gate.last_results(JOBS, [{"id": 1, "head_sha": "a"}], lambda _: [
             {"name": "Lint the code", "conclusion": "success"}, {"name": "coverage", "conclusion": "skipped"}])

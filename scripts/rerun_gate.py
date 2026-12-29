@@ -73,10 +73,15 @@ def _needs(job: dict) -> list[str]:
     return [needs] if isinstance(needs, str) else needs
 
 
+def _held_back(job_id: str, job: dict, results: dict[str, bool | None]) -> bool:
+    """Skipped by its own condition (a label, say), not because a job it needs did not pass."""
+    return results.get(job_id, False) is None and all(results.get(needed) for needed in _needs(job) if needed != GATE)
+
+
 def _cannot_do_without(job: dict, needed: dict, held_back: bool) -> bool:
     if needed.get("outputs") or any("actions/download-artifact@" in str(step.get("uses")) for step in job.get("steps") or []):
         return True
-    # GitHub skips a job together with one it needs. A job held back by its own condition (a label, say) is skipped anyway.
+    # GitHub skips a job together with one it needs. A job held back by its own condition is skipped anyway.
     return not held_back and not _STATUS_CHECK.search(str(job.get("if", "")))
 
 
@@ -86,7 +91,7 @@ def to_skip(jobs: dict[str, dict], results: dict[str, bool | None]) -> list[str]
     while todo:
         job_id = todo.pop()
         for needed in _needs(jobs[job_id]):
-            if needed in skip and _cannot_do_without(jobs[job_id], jobs[needed], results.get(job_id, False) is None):
+            if needed in skip and _cannot_do_without(jobs[job_id], jobs[needed], _held_back(job_id, jobs[job_id], results)):
                 skip.remove(needed)
                 todo.append(needed)
     return sorted(skip)
