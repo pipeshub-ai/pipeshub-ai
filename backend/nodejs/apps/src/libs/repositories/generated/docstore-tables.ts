@@ -319,6 +319,7 @@ export interface IdentityOrgs {
   updated_at: Date;
   deleted_at: Date | null;
   erase: unknown;
+  had_custom_source: Generated<boolean | null>;
 }
 
 export interface IdentitySessionFamilies {
@@ -340,6 +341,14 @@ export interface IdentitySlugCounters {
   org_id: string;
   kind: string;
   next_value: number;
+}
+
+export interface IdentityUsedAddresses {
+  org_id: string;
+  id: string;
+  address_hash: string;
+  created_at: Date;
+  updated_at: Date;
 }
 
 export interface IdentityUsedResetLinks {
@@ -435,6 +444,9 @@ export interface IdentityUsers {
   updated_at: Date;
   deleted_at: Date | null;
   purge: unknown;
+  push_hold: Generated<string | null>;
+  push_life: string | null;
+  push_closed_life: string | null;
 }
 
 export interface IntegrationsSlackThreads {
@@ -772,6 +784,7 @@ export interface DB {
   'identity.orgs': IdentityOrgs;
   'identity.session_families': IdentitySessionFamilies;
   'identity.slug_counters': IdentitySlugCounters;
+  'identity.used_addresses': IdentityUsedAddresses;
   'identity.used_reset_links': IdentityUsedResetLinks;
   'identity.user_activities': IdentityUserActivities;
   'identity.user_credentials': IdentityUserCredentials;

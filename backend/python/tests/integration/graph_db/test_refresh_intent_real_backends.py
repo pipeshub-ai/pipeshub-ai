@@ -183,11 +183,11 @@ async def test_a_twins_completion_leaves_a_queued_copy_that_holds_a_request_alon
     ref = await store.add("ref", status=COMPLETED, md5="m1", extractionStatus=COMPLETED)
     plain = await store.add("plain", status=QUEUED, md5="m1")
     held = await store.add("held", status=QUEUED, md5="m1", **ri.intent_fields("intent-3", 1))
-    assert await store.graph.update_queued_duplicates_status(ref, COMPLETED, f"v-{store.run}") == 1
+    assert await store.graph.update_queued_duplicates_status(ref, COMPLETED, f"v-{store.run}", run_md5="m1") == 1
     assert (await store.doc("plain"))["indexingStatus"] == COMPLETED
     left = await store.doc("held")
     assert left["indexingStatus"] == QUEUED and left[ri.ID_FIELD] == "intent-3"
-    assert await store.graph.update_queued_duplicates_status(ref, ProgressStatus.FAILED.value, None, reason="boom") == 0
+    assert await store.graph.update_queued_duplicates_status(ref, ProgressStatus.FAILED.value, None, reason="boom", run_md5="m1") == 0
     assert (await store.doc("held"))["indexingStatus"] == QUEUED
     assert plain and held
 

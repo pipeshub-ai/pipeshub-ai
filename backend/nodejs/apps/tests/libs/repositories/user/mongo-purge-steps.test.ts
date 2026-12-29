@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { Types } from 'mongoose';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
+import { stubHoldStore } from '../../../helpers/hold-store-stubs';
 import { MongoUserRepository } from '../../../../src/libs/repositories/user/mongo';
 
 const repo = new MongoUserRepository();
@@ -57,6 +58,7 @@ describe('MongoUserRepository: the purge steps of a removed account', () => {
   });
 
   it('hard-deletes only an account still removed at the same time', async () => {
+    stubHoldStore();
     const del = sinon.stub(Users, 'deleteOne');
     del.onFirstCall().resolves({ deletedCount: 1 } as never);
     del.onSecondCall().resolves({ deletedCount: 0 } as never);

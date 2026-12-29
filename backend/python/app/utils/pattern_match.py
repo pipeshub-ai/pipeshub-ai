@@ -2543,6 +2543,7 @@ async def merge_pattern_match_results(
         if not graph_rec:
             continue
         graph_rec = {**graph_rec}
+        graph_rec.pop("sourceAttributes", None)  # the run's journal keeps this copy
         if graph_rec.get("webUrl"):
             graph_rec["webUrl"] = substitute_user_email(
                 graph_rec["webUrl"], viewer_email, graph_rec.get("connectorName")

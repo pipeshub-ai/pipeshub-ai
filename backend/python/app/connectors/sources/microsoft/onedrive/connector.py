@@ -1379,7 +1379,9 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                         # The content write below stores the hash: stored here, a page read again because that write failed
                         # would see the new hash and leave the old text in search.
                         record = record.model_copy(update={"quick_xor_hash": None})
-                    await self.data_entities_processor.on_record_metadata_update(record)
+                    await self.data_entities_processor.on_record_metadata_update(
+                        record, content_follows=record_update.content_changed
+                    )
 
                 if record_update.permissions_changed:
                     self.logger.debug(f"Permissions changed for record: {record_update.record.record_name}")

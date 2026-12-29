@@ -431,8 +431,8 @@ describe('Storage Routes', () => {
 // 42 service-token /internal routes (incl. move-tree, connector delete, its
 // handover pair, missing, the three purges, the retire mark, the virtual-record document listing,
 // the flat-layout listing, the connector document listing, the six artifact-set routes and the ten paid-result routes, purge-cutoff, purge-batch and delete-if-match,
-// the uploads page and abandonUnstored among them) + updateAppConfig
-      expect(routes.length).to.equal(43)
+// the uploads page and abandonUnstored among them) + 3 signed-upload routes + the local upload link + updateAppConfig
+      expect(routes.length).to.equal(47)
     })
   })
 
@@ -449,13 +449,14 @@ describe('Storage Routes', () => {
       }
     })
 
-    it('exposes only /internal/* routes besides updateAppConfig', () => {
+    // The local upload link is the exception: its signed token is the credential (storage.ingest-uploads.http.test.ts).
+    it('exposes only /internal/* routes besides updateAppConfig and the signed upload link', () => {
       const router = createStorageRouter(container)
       const paths = (router as any).stack
         .filter((layer: any) => layer.route)
         .map((layer: any) => layer.route.path)
 
-      expect(paths.filter((p: string) => !p.startsWith('/internal/'))).to.deep.equal(['/updateAppConfig'])
+      expect(paths.filter((p: string) => !p.startsWith('/internal/'))).to.deep.equal(['/ingest-uploads/local', '/updateAppConfig'])
     })
 
     it('answers 404 for every removed user route, even ahead of an SPA fallback', async () => {

@@ -82,10 +82,9 @@ ENTITY_INDEX_SOURCES: dict[str, EntityIndexSource] = {
         EntityIndexSource(
             CollectionNames.USERS.value, "orgId", "fullName", name_fallback="email", blank_name_falls_back=True,
         ),
-        # Outsiders record_people named, projected as people the same way.
-        EntityIndexSource(
-            CollectionNames.PEOPLE.value, "orgId", "fullName", name_fallback="email", blank_name_falls_back=True,
-        ),
+        # Outsiders record_people named, projected as people. No fallback: a person without a name is not listed by
+        # address.
+        EntityIndexSource(CollectionNames.PEOPLE.value, "orgId", "fullName"),
         EntityIndexSource(
             CollectionNames.ORGS.value, "parentOrgId", "name", required_true=("isExternal",),
         ),

@@ -9,8 +9,10 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, cast
 
+from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import spawn_in_request
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.services.graph_db.common.push_door import door_value
 
 from ..errors import ViewerScopesUnavailable
 from ..ports import Principal
@@ -52,6 +54,18 @@ class GraphPrincipalView:
         granted = frozenset(i for ids in buckets for i in _strs(ids))
         # The access is handed back to `readable`, so the gate and the grants are read once per miss.
         return Principal(tokens, frozenset(_strs(ctx.get("gated_app_ids"))), granted, context=(user_key, ctx))
+
+    async def door(self, org_id: str, user_key: str) -> str:
+        try:
+            person = await self._provider.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True)
+            door = door_value(person)
+            if not door:
+                return ""
+            # An open node counts only if it is this organisation's node of that account: the store is asked, with the org.
+            member = await self._provider.get_user_by_user_id(person["userId"], raise_on_error=True, org_id=org_id) or {}
+        except Exception as exc:
+            raise ViewerScopesUnavailable("graph_error") from exc
+        return door if (member.get("id") or member.get("_key")) == user_key else ""
 
     async def readable(self, org_id: str, who: Principal, node_ids: frozenset[str]) -> frozenset[str]:
         if not node_ids:

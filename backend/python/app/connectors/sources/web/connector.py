@@ -3494,7 +3494,10 @@ class WebConnector(BaseConnector):
         record = record_update.record
         if record_update.metadata_changed:
             await self._store_with_retry(
-                lambda: self.data_entities_processor.on_record_metadata_update(record), f"the update of {record.weburl}"
+                lambda: self.data_entities_processor.on_record_metadata_update(
+                    record, content_follows=record_update.content_changed
+                ),
+                f"the update of {record.weburl}",
             )
         if record_update.content_changed:
             await self._store_with_retry(

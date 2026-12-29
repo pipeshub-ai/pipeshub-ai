@@ -101,8 +101,9 @@ class _DuplicateHandler:
         leases = RecordLeases()
         leases.bind(store)  # type: ignore[arg-type]
         self.ep, gp = _make_multi_collection_event_processor()
+        self.ep.processor.sink_orchestrator.blob_storage.get_record_from_storage = AsyncMock(return_value={"md5_hash": "abc"})
         gp.find_duplicate_records.return_value = [{
-            "_key": "twin", "connectorName": "GOOGLE_DRIVE", "virtualRecordId": "vr-1",
+            "_key": "twin", "connectorName": "GOOGLE_DRIVE", "virtualRecordId": "vr-1", "md5Checksum": "abc",
             "indexingStatus": ProgressStatus.COMPLETED.value, "extractionStatus": ProgressStatus.COMPLETED.value,
             "summaryDocumentId": "sum-1",
         }]

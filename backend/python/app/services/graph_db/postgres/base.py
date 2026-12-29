@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import msgspec
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import UNSEARCHABLE_STATUSES, CollectionNames
 from app.core.db.errors import DbTimeout, FailedTransaction, LockTimeout
 from app.core.db.uow import QUERY_LOG_SKIP
 from app.core.org_context import current_or_system, current_org_id, spawn_in_request
@@ -526,6 +526,9 @@ def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] |
         return None
     rec, conn, name, path, group, key, parent, thread = (f.get(k) if isinstance(f.get(k), str) else "" for k in (
         "recordId", "connectorId", "nameFolded", "filePath", "recordGroupId", "repoKey", "parentExternalGroupId", "threadId"))
+    status = f.get("indexingStatus")
+    if collection == "records" and 0 < len(conn) <= 200 and status in UNSEARCHABLE_STATUSES:     # graph_0056
+        return "records_by_status_page", (conn, status)
     if collection == "blocks" and 0 < len(rec) <= 200:
         return "blocks_by_record", (rec,)
     if collection == "blocks" and 0 < len(conn) <= 200 and 0 < len(name) <= 1000:

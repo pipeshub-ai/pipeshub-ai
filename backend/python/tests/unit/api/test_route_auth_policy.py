@@ -75,6 +75,8 @@ _ROUTERS = {
     ),
     "user_access": ("app.connectors.api.user_access_router", "user_access_router"),
     "citation_verification": ("app.api.routes.citation_verification", "router"),
+    "custom_source": ("app.connectors.sources.custom_source.router", "ingest_router"),
+    "custom_source_admin": ("app.connectors.sources.custom_source.admin_router", "router"),
 }
 
 # Router routes the middleware never authenticates (the main's EXCLUDE_PATHS), so a
@@ -164,6 +166,7 @@ _SERVICE_TOKEN_ROUTES = {
     ("parsing", "GET", "/api/v1/parse/providers"): {"document:parse"},
     ("extraction", "POST", "/api/v1/extract/classify"): {"document:classify"},
     ("entity", "PATCH", "/api/v1/entity/user/email"): {"entity:user:write"},
+    ("entity", "POST", "/api/v1/entity/internal/push-door/close"): {"push_door:close"},
     # Node user and org deletion (C-14): a deleted principal's personal toolset and MCP instances.
     ("entity", "POST", "/api/v1/entity/internal/personal-instances/erase"): {"principal:erase"},
     # Node's check of project files: takes away what a project doesn't give, never adds.

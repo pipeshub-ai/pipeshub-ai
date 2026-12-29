@@ -127,7 +127,7 @@ class AttributeCatalog:
         their grant source exists."""
         readable = set(readable_connectors)
         return [d for d in self.definitions.values()
-                if not d.fails_closed and (d.connector_id in readable or d.connector_id in (ANY_SOURCE, ORG_SCOPE))]
+                if d.askable and (d.connector_id in readable or d.connector_id in (ANY_SOURCE, ORG_SCOPE))]
 
     def search(self, text: str, readable_connectors: Iterable[str], *, limit: int = MAX_MATCHES) -> list[AttributeMatch]:
         query = _tokens(text)

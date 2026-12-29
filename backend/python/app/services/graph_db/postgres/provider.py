@@ -19,6 +19,7 @@ from app.services.graph_db.common.record_group_stamp import (
 )
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.postgres.base import NotImplementedInPostgres, PgBase
+from app.services.graph_db.postgres.change_log_head import read_change_log_head
 from app.services.graph_db.postgres.codegraph import CodeGraphMixin
 from app.services.graph_db.postgres.connector_declarations import (
     ConnectorDeclarationsMixin,
@@ -32,6 +33,7 @@ from app.services.graph_db.postgres.explorer import ExplorerMixin
 from app.services.graph_db.postgres.graph_import import GraphImportMixin
 from app.services.graph_db.postgres.hierarchy import HierarchyMixin, HubMixin
 from app.services.graph_db.postgres.identity import IdentityMixin
+from app.services.graph_db.postgres.ingest_rows import IngestSourceMixin
 from app.services.graph_db.postgres.kb import KbMixin
 from app.services.graph_db.postgres.kb_listings import KbListingsMixin
 from app.services.graph_db.postgres.kg.guard import instrument_writers
@@ -58,7 +60,7 @@ if TYPE_CHECKING:
 
 __all__ = ["NotImplementedInPostgres", "PostgresGraphProvider", "unimplemented"]
 
-_MIXINS = (CodeGraphMixin, RecordsMixin, LinkKeysMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, RecordIndexFeedMixin, ConnectorDeclarationsMixin, GraphImportMixin, CoreMixin)
+_MIXINS = (CodeGraphMixin, RecordsMixin, LinkKeysMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, RecordIndexFeedMixin, ConnectorDeclarationsMixin, IngestSourceMixin, GraphImportMixin, CoreMixin)
 for _m in _MIXINS:
     instrument_org_methods(_m)  # the interface does it for methods a subclass defines itself, not for inherited ones
     stamp_generic_record_group_writes(_m)  # a generic write that sets a record's recordGroupId stamps the group's repoKey
@@ -74,6 +76,9 @@ class PostgresGraphProvider(*_MIXINS, PgBase, IGraphDBProvider):
     kh_grants_per_connector = True      # a global listing's page reads its grants itself (from kg when it holds them current: ``kh_pages_read_grants``)
     kh_skip_rows = 1000      # a connector page's cost is its fixed part (state, access classes) more than its rows: read the rows before a numbered page in few reads
     kh_dates_non_numbers_as_zero = False      # the listing dates every row by kg.records created_ms / updated_ms (``listing_ts``): its own date first; no non-number is stored
+
+    async def change_log_head(self, org_id: str) -> int | None:
+        return await read_change_log_head(self, org_id)
 
     def serves(self, method: str) -> bool:
         """See :meth:`IGraphDBProvider.serves`: every method but the ones still stubbed or refused."""

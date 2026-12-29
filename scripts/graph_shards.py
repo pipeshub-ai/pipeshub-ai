@@ -25,15 +25,15 @@ from integration_discovery import discover
 
 PYTHON_ROOT = Path(__file__).resolve().parent.parent / "backend" / "python"
 
-SHARD_COUNT = 4
+SHARD_COUNT = 7
 
 # What makes a file a real-graph test: the integration suites' endpoints, the harness suites' (tests/support/it_backends.py)
 # and a connection through tests/integration/real_graph.py. backend/python/tests/cohesion/test_backend_matrix_graph_discovery.py
 # holds that every suite reading a graph endpoint is found by it, and tests/integration/store_lane.py runs the same set locally.
 GRAPH_NEEDS = r"NEO4J_IT_URI|ARANGO_IT_URL|NEO4J_TEST_URI|ARANGO_TEST_URL|tests\.integration\.real_graph"
 GRAPH_NOT = "ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET"
-# graph_to_pg: the copy into PostgreSQL needs both stores and switches ArangoDB to read-only mode; graph-migrate.yml runs it.
-# graph_permissions: its files need both stores of their own (KH_PERM_NEO4J_URI, KH_PERM_ARANGO_URL), which they wipe; permission-conformance.yml runs the folder.
+# graph_permissions reads KH_PERM_* stores and wipes them: permission-conformance.yml and graph-org-isolation.yml run it, and in a
+# graph job its cases could only skip. graph_to_pg: the copy into PostgreSQL needs both stores and switches ArangoDB to read-only mode; graph-migrate.yml runs it.
 GRAPH_EXCLUDED_DIRS = ("tests/integration/gitlab_simulated", "tests/integration/graph_db/postgres", "tests/integration/kh_browse_cost",
                        "tests/integration/graph_to_pg", "tests/integration/graph_permissions")
 
@@ -95,11 +95,87 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_record_filter_oracle_real_backends.py",  # 234 / 47 s in run 48955238205; stays here until #7904 is on main (shard 2 ran 31 min there, 886 s of it test_unplaced[3])
         # Moved out of the last shard, which took 33 to over 45 min on Neo4j and 30 to 37 min on ArangoDB while this one took 12 to 19 (seconds in run 52085109725).
         "tests/integration/graph_db/test_kh_connector_page_cursor_large_neo4j.py",  # 215 / - s, 11 s in another run
-        "tests/integration/graph_db/test_connector_walk_plans_real_neo4j.py",  # 168 / - s
         "tests/integration/graph_db/test_merge_people_real_backends.py",  # 107 / 7 s
         "tests/integration/graph_db/test_reindex_after_sync_real_backends.py",  # 102 / 83 s
         "tests/integration/graph_db/test_record_rows_hidden_volume_real_backends.py",  # 75 / 135 s
         "tests/integration/graph_db/test_record_diagnostics_schema_arango.py",  # - / 102 s
+    ),
+    # The files of 20 s and more that the last shard held: with the custom source suites it was cancelled at 45 min on both stores, after 82 % of its cases on Neo4j
+    # and 54 % on ArangoDB. Spread by each file's slowest time in runs 52233120941 and 52215006710 (Neo4j / ArangoDB seconds; a file not measured counted as 30), so that every
+    # shard has at most about 25 min of tests there. What is not named, the small files and any new one, runs in the last shard.
+    4: (
+        "tests/integration/graph_db/test_artifact_source_access_real_backends.py",  # 26 / 13
+        "tests/integration/graph_db/test_code_graph_real_backends.py",  # 26 / 10
+        "tests/integration/graph_db/test_connector_enumeration_memory.py",  # not measured
+        "tests/integration/graph_db/test_custom_source_derived_data.py",  # 36 / 18
+        "tests/integration/graph_db/test_custom_source_graph_writes.py",  # 30 / 15
+        "tests/integration/graph_db/test_custom_source_lost_event.py",  # 7 / 4
+        "tests/integration/graph_db/test_custom_source_writer_replaced_content.py",  # 12 / 22
+        "tests/integration/graph_db/test_deletion_log_real_backends.py",  # 21 / 6
+        "tests/integration/graph_db/test_finished_copy_of_other_content_real_backends.py",  # 490 / 780
+        "tests/integration/graph_db/test_named_entity_graph_contract.py",  # 20 / 14
+        "tests/integration/graph_db/test_neo4j_client_cyclic_garbage.py",  # 28 / -
+        "tests/integration/graph_db/test_permitted_entity_records_real_backends.py",  # 35 / 6
+        "tests/integration/graph_db/test_push_door_arango_schema.py",  # not measured
+        "tests/integration/graph_db/test_record_access_batch.py",  # 21 / 3
+        "tests/integration/graph_db/test_record_listing_keyset_real_backends.py",  # 23 / 30
+        "tests/integration/graph_db/test_record_write_timeout_retry_real_neo4j.py",  # 27 / -
+        "tests/integration/graph_db/test_search_under_filters_e2e_real_backends.py",  # 38 / 5
+        "tests/integration/graph_db/test_unindexed_people_real_backends.py",  # 30 / 7
+        "tests/integration/pg_fault/test_fault_recovery.py",  # not measured
+        "tests/integration/test_soft_delete_mail_attachments_e2e.py",  # 29 / 10
+    ),
+    5: (
+        "tests/integration/graph_db/test_arango_record_locks_at_commit_real_backend.py",  # - / 117
+        "tests/integration/graph_db/test_backend_env.py",  # not measured
+        "tests/integration/graph_db/test_code_graph_bounded_build_real_backends.py",  # 43 / 38
+        "tests/integration/graph_db/test_connector_off_twin_real_backends.py",  # 63 / 39
+        "tests/integration/graph_db/test_connector_walk_plans_real_neo4j.py",  # 272 / -
+        "tests/integration/graph_db/test_custom_source_doors.py",  # 77 / 86
+        "tests/integration/graph_db/test_custom_source_not_offered.py",  # not measured
+        "tests/integration/graph_db/test_custom_source_old_text.py",  # 54 / 95
+        "tests/integration/graph_db/test_custom_source_told_after_commit.py",  # 11 / 23
+        "tests/integration/graph_db/test_deleted_among_worlds_real_backends.py",  # 3 / 21
+        "tests/integration/graph_db/test_drupal_wiki_access_real_backends.py",  # 28 / 14
+        "tests/integration/graph_db/test_full_sync_unlink_real_backends.py",  # 44 / 18
+        "tests/integration/graph_db/test_index_diet_neo4j.py",  # 74 / -
+        "tests/integration/graph_db/test_ingest_rows_arango.py",  # - / 82
+        "tests/integration/graph_db/test_jira_restricted_comments_real_backends.py",  # 18 / 30
+        "tests/integration/graph_db/test_kb_push_real_backends.py",  # 15 / 60
+        "tests/integration/graph_db/test_record_diagnostics_conformance.py",  # 36 / 11
+        "tests/integration/graph_db/test_record_diagnostics_rewiden_arango.py",  # - / 99
+        "tests/integration/graph_db/test_record_diagnostics_steady_load_arango.py",  # - / 54
+        "tests/integration/graph_db/test_record_rows_access_paths_real_backends.py",  # 22 / 7
+        "tests/integration/graph_db/test_skill_candidate_org_scope_real_backends.py",  # 1 / 23
+        "tests/integration/graph_db/test_waiting_file_keeps_its_index_real_backends.py",  # not measured
+        "tests/integration/test_parent_lookup_index_e2e.py",  # not measured
+        "tests/integration/test_soft_delete_checklist_e2e.py",  # 64 / 29
+        "tests/integration/test_trash_purge_e2e.py",  # 67 / 54
+    ),
+    6: (
+        "tests/integration/graph_db/test_access_check_plan_neo4j_real_backends.py",  # 63 / -
+        "tests/integration/graph_db/test_arango_custom_source_problems.py",  # - / 31
+        "tests/integration/graph_db/test_changed_file_own_copy_real_backends.py",  # 116 / 139
+        "tests/integration/graph_db/test_cleanup_contract_real_backends.py",  # 75 / 30
+        "tests/integration/graph_db/test_confluence_cloud_recreated_account_real_backends.py",  # not measured
+        "tests/integration/graph_db/test_custom_source_locks.py",  # 30 / 21
+        "tests/integration/graph_db/test_custom_source_person_changes.py",  # not measured
+        "tests/integration/graph_db/test_custom_source_writer.py",  # 83 / 124
+        "tests/integration/graph_db/test_duplicate_promotion_before_enrichment_real_backends.py",  # 26 / 26
+        "tests/integration/graph_db/test_fresh_org_first_call_real_backends.py",  # 52 / 62
+        "tests/integration/graph_db/test_grant_writers_generated_real_backends.py",  # 31 / 38
+        "tests/integration/graph_db/test_grant_writers_one_connector_real_backends.py",  # 67 / 83
+        "tests/integration/graph_db/test_hard_delete_agent_real_backends.py",  # 7 / 27
+        "tests/integration/graph_db/test_jira_dc_restricted_comments_real_backends.py",  # 54 / 23
+        "tests/integration/graph_db/test_kb_push_images_real_backends.py",  # 22 / 39
+        "tests/integration/graph_db/test_licence_gate_write_real_backends.py",  # 72 / 62
+        "tests/integration/graph_db/test_link_order_real_backends.py",  # 30 / 26
+        "tests/integration/graph_db/test_record_diagnostics_schema_lock_arango.py",  # - / 41
+        "tests/integration/graph_db/test_record_query_real_backends.py",  # 64 / 35
+        "tests/integration/graph_db/test_source_version_time_real_backends.py",  # 21 / 8
+        "tests/integration/pg_fault/test_connection_loss.py",  # not measured
+        "tests/integration/test_dropped_copies_never_served_e2e.py",  # 87 / 71
+        "tests/integration/test_record_visibility_e2e.py",  # 28 / 24
     ),
 }
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum
 
+from app.config.constants.arangodb import CONNECTORS_WITH_STORED_ONLY_ATTRIBUTES
 from app.modules.attributes import keys
 from app.modules.attributes.canonical import canonical_keyword
 
@@ -267,6 +268,17 @@ class AttributeDefinition:
     def fails_closed(self) -> bool:
         """Values only a per-user grant or a per-row check may show: invisible to everyone until that exists."""
         return self.visibility is Visibility.RESTRICTED or self.row_only
+
+    @property
+    def askable(self) -> bool:
+        """Whether a person's question, list or suggestion may name the attribute. The attributes a custom source declares
+        are stored, but no question can be asked about them yet: they answer as attributes that do not exist."""
+        return not self.fails_closed and not self.stored_only
+
+    @property
+    def stored_only(self) -> bool:
+        """Kept on the record and given back to the source, and copied nowhere else: into no index and no shared content."""
+        return self.connector_name in CONNECTORS_WITH_STORED_ONLY_ATTRIBUTES
 
     def applies_to(self, context: ApplicabilityContext) -> bool:
         return not self.applicability or any(c.matches(context) for c in self.applicability)

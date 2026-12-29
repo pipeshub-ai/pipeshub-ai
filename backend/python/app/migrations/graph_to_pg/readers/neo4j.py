@@ -52,6 +52,7 @@ from app.services.graph_db.deletion_log import (
     DELETION_LOG_NEO4J_LABEL as DELETION_LOG_LABEL,
 )
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
+from app.services.graph_db.neo4j.ingest_rows import INGEST_LABELS
 from app.services.graph_db.neo4j.neo4j_client import TRANSACTION_TIMED_OUT
 from app.services.graph_db.neo4j.neo4j_provider import (
     SCHEMA_MIGRATION_LABEL,
@@ -78,6 +79,8 @@ NOT_GRAPH: dict[str, str] = {
     _DELETE_HANDLE: "ids a running connector delete must report (preflight refuses a copy while one exists)",
     "KhScope": "the browse's derived access scopes",
     "KhScopeMeta": "the stamp of the browse's derived access scopes",
+    # preflight refuses a copy while a custom source exists (stage.py), so what these hold then belongs to a removed one
+    **dict.fromkeys(INGEST_LABELS, "a custom source's own rows"),
 }
 
 _UNIQUE_IDS = ("SHOW CONSTRAINTS YIELD labelsOrTypes, properties, type, entityType WHERE entityType = 'NODE' AND properties = ['id'] "

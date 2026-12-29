@@ -1013,3 +1013,82 @@ async def test_a_record_written_by_the_version_before_is_given_back_the_same(bef
         assert (g.edge("permission", "users", "uk", coll, key) or {}).get("role") == "OWNER"
         assert (g.edge("permission", "users", "hk", coll, key) or {}).get("role") == before
     assert not _member(g, "hk") and kv.keys[KEY] == {}
+
+
+class _Closable(FakeGraph):
+    """With the two writes a removal makes of its own: closing custom sources fails ``busy`` times first."""
+
+    busy = 0
+    closed = 0
+
+    async def batch_upsert_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> bool:
+        for n in nodes:
+            self.docs.setdefault(collection, {}).setdefault(n["id"], {"_key": n["id"]}).update({k: v for k, v in n.items() if k != "id"})
+        return True
+
+    async def close_push_doors(self, org_id: str, user_ids: list[str]) -> int:
+        assert (org_id, user_ids) == (ORG, ["u1"])
+        if self.busy:
+            self.busy -= 1
+            raise TimeoutError("busy")
+        self.closed += 1
+        return 1
+
+
+async def _removed(busy: int, monkeypatch: pytest.MonkeyPatch) -> tuple[_Closable, FakeKv, AsyncMock]:
+    """The world after the event of a removal, delivered until it is through."""
+    g, kv = _Closable(), FakeKv({user_connections_path: {"token": "t"}})
+    made = _with_skill(_with_teams())
+    g.docs, g.edges, g.busy = made.docs, made.edges, busy
+    g.put("apps", "drive", orgId=ORG, type="Google Drive", scope="personal", createdBy="u1", isActive=True)
+    g.put("apps", "jira", orgId=ORG, type="Jira", scope="team", isActive=True)
+    producer = MagicMock(send_message=AsyncMock(return_value=True))
+    for step in ("notify_principals_changed", "stop_user_runs"):
+        monkeypatch.setattr(entity, step, AsyncMock())
+    svc = entity.EntityEventService(
+        logger=MagicMock(), graph_provider=g, app_container=MagicMock(config_service=lambda: kv, messaging_producer=producer),
+    )
+    for step in ("_unlink_source_accounts", "_remove_mcp_data", "_remove_personal_toolsets", "_remove_api_toolset_data", "_remove_personal_oauth_apps"):
+        setattr(svc, step, AsyncMock())
+    event = {"orgId": ORG, "userId": "u1", "email": "u1@test.local", "reason": "delete", "heirUserId": "admin1"}
+    for _ in range(busy):
+        with pytest.raises(TimeoutError, match="busy"):
+            await svc._handle_user_deleted(event)
+    assert await svc._handle_user_deleted(event) is True
+    return g, kv, producer.send_message
+
+
+user_connections_path = "/services/connectors/jira/users/u1"
+
+
+def _without_times(value: Any) -> Any:  # noqa: ANN401
+    if isinstance(value, dict):
+        return {k: _without_times(v) for k, v in value.items() if "imestamp" not in str(k) and k != "at"}
+    return [_without_times(v) for v in value] if isinstance(value, list) else value
+
+
+async def test_a_removal_repeated_because_closing_was_busy_ends_as_one_that_was_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    once, kv_once, told_once = await _removed(0, monkeypatch)
+    often, kv_often, told_often = await _removed(2, monkeypatch)
+    assert (once.closed, often.closed) == (1, 1)
+    assert _without_times(often.docs) == _without_times(once.docs)
+    assert _without_times(often.edges) == _without_times(once.edges)
+    assert once.docs["apps"]["kb-1"]["createdBy"] == "admin1", "nothing was handed over: the comparison says nothing"
+    assert user_connections_path not in kv_often.keys
+
+    def record(kv: FakeKv) -> Any:  # noqa: ANN401
+        found = _without_times(kv.keys[KEY])
+        return {**found, "items": sorted(found["items"], key=lambda i: (i["c"], i["id"]))}
+
+    assert record(kv_often) == record(kv_once)
+    # The connector is only asked to stop, by an event that finds it stopped the second time.
+    assert [c.kwargs["key"] for c in told_once.await_args_list] == ["drive"]
+    assert {c.kwargs["key"] for c in told_often.await_args_list} == {"drive"}
+    assert {c.kwargs["message"]["eventType"] for c in told_often.await_args_list} == {"appDisabled"}
+
+    # And a restore gives the same back.
+    for g, kv in ((once, kv_once), (often, kv_often)):
+        await give_back_handover(g, kv, ORG, "u1", "uk")
+    assert _without_times(often.docs) == _without_times(once.docs)
+    assert _without_times(often.edges) == _without_times(once.edges)
+    assert often.docs["apps"]["kb-1"]["createdBy"] == "u1"

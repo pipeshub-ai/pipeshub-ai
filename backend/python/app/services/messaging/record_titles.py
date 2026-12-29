@@ -34,6 +34,7 @@ def build_record_title_message(
     event_type: str,
     timestamp: int,
     attempt: int = 0,
+    group: bool = False,
 ) -> dict[str, Any]:
     message = {
         "eventType": EVENT_TYPE,
@@ -48,6 +49,8 @@ def build_record_title_message(
             "timestamp": timestamp,
         },
     }
+    if group:  # the id is a record group's: its own point goes, not a record's
+        message["payload"]["group"] = True
     if attempt:  # set only by the consumer, when it puts a failed event back on the topic
         message["payload"]["attempt"] = attempt
     return message

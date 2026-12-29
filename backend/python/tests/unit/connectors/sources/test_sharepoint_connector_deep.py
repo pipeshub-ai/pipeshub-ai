@@ -959,7 +959,7 @@ class TestHandleRecordUpdates:
             new_permissions=perms
         )
         await c._handle_record_updates(update)
-        dep.on_record_metadata_update.assert_called_once_with(record)
+        dep.on_record_metadata_update.assert_called_once_with(record, content_follows=False)
         dep.on_updated_record_permissions.assert_called_once()
 
     @pytest.mark.asyncio

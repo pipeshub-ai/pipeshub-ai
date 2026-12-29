@@ -466,7 +466,7 @@ class FakeRecordsDb:
             self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)
         return SavedRecords(saved=saved, quarantined=[]) if report else None
 
-    async def on_record_metadata_update(self, record: Record) -> None:
+    async def on_record_metadata_update(self, record: Record, *, content_follows: bool = False) -> None:
         self.metadata_updates.append(record)
         if record.external_record_id in (self.trash or {}):
             return  # a metadata update leaves a record in the trash

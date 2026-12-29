@@ -22,7 +22,10 @@ from app.modules.pipeline.stage import Deadline
 from app.modules.transformers.stored_write import RunSuperseded, mint_stored_write
 from app.modules.transformers.transformer import TransformContext
 from app.services.featureflag.platform_settings import artifact_settings
-from app.services.graph_db.common.record_visibility import is_live_record
+from app.services.graph_db.common.record_visibility import (
+    holds_replaced_text,
+    is_live_record,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 if TYPE_CHECKING:
@@ -42,7 +45,10 @@ NAMED_ENTITIES_SECTION = "named_entities"
 def _is_current(document: dict[str, Any] | None, rev: str) -> bool:
     """Whether a stage may work for this record: it is on the job's revision and not in the trash. A record in the trash is headed
     for the purge; one that is restored is indexed again, which claims its stages again."""
-    return document is not None and document.get("contentRev") == rev and is_live_record(document)
+    return (
+        document is not None and document.get("contentRev") == rev and is_live_record(document)
+        and not holds_replaced_text(document)
+    )
 
 
 class StoredRecordMissing(LookupError):
@@ -117,6 +123,9 @@ class RecordStageIO:
                 self._documents[record_id] = document
                 current.append(record_id)
         return current
+
+    async def _current(self, job: StageJob) -> list[dict[str, Any]]:
+        return [{**self._documents[i], "id": i} for i in await self.current_record_ids(job)]
 
     async def _document(self, record_id: str) -> dict[str, Any] | None:
         document = self._documents.get(record_id)

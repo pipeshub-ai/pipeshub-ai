@@ -255,7 +255,7 @@ def _stage(streams: int, refuse: int, monkeypatch: pytest.MonkeyPatch) -> tuple[
         return {}
     monkeypatch.setattr(stage_mod.PgGraphWriter, "write", write)
     monkeypatch.setattr(stage_mod.PgGraphReader, "census", census)
-    source = SimpleNamespace(code_path_scope_pending=AsyncMock(return_value=False))
+    source = SimpleNamespace(code_path_scope_pending=AsyncMock(return_value=False), get_nodes_by_filters=AsyncMock(return_value=[]))
     target = SimpleNamespace(get_all_orgs=AsyncMock(return_value=[{"_key": "o1"}]))
     db = SimpleNamespace(run=AsyncMock(return_value=[{"live": "o1"}]))
     jobs = _Jobs(written)

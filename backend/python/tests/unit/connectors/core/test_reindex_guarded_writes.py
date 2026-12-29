@@ -50,6 +50,11 @@ BLOCKS = "writes only the type and preview flag of a live record of its organiza
 ALLOWED: dict[str, str] = {
     "_write_access_limit": ADMIN,
     "_access_limit_refreshed": ADMIN,
+    # a custom source's start-up check and the restore command
+    "close_until_checked": SYNC_ONLY,
+    "reopen_after_check": SYNC_ONLY,
+    "close_for_resync": SYNC_ONLY,
+    "reopen_after_resync": SYNC_ONLY,
     "set_model_under_limit": LICENCE,
     "mark_records_as_blocks": BLOCKS,
     "_mark_queued_after_publish": NOT_ACCESS,

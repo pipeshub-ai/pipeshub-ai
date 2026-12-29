@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+import contextlib
+import logging
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from neo4j.exceptions import TransientError
 
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+    SavedIndexing,
+)
+from app.connectors.core.base.data_store import graph_data_store
 from app.connectors.sources.localKB.upload_grant import GrantedDocument
+from app.models.entities import FileRecord, Record
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
 
 UPLOADED = 1792090099000  # 2026-10-15 18:48:19 UTC
 FILE_MTIME = 1741000000000  # 2025-03-03 11:06:40 UTC
@@ -176,3 +185,141 @@ class TestNewVersionSize:
         stored.size_in_bytes = 4200
         await service.update_record("user1", "rec-1", {"recordName": "renamed"})
         assert stored.size_in_bytes == 4200
+
+
+class TestNewVersionWaitsForIndexing:
+    """A replaced file is put back in line by its own save, so a lost event is found and sent again."""
+
+    @staticmethod
+    async def _handed_over(service, status: str, digest: object = None) -> MagicMock:
+        stored = TestNewVersionStamp._editable(service)
+        stored.indexing_status = status
+        await service.update_record("user1", "rec-1", {}, file_metadata={"lastModified": UPLOADED, "sha256Hash": digest})
+        return stored
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", ["COMPLETED", "FAILED", "EMPTY", "FILE_TYPE_NOT_SUPPORTED", "QUEUED", "IN_PROGRESS", "AUTO_INDEX_OFF"])
+    async def test_the_status_it_was_read_with_is_never_saved_back(self, service, status: str) -> None:
+        stored = await self._handed_over(service, status)
+        assert (stored.indexing_status, stored.strand_republish) == ("NOT_STARTED", True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("digest", "revision"),
+        [("A" * 64, "a" * 16), (None, ""), ("", ""), ("a" * 16, ""), ("a" * 63, ""), ("g" * 64, ""), (7, "")],
+    )
+    async def test_the_save_gets_the_revision_of_the_new_bytes(self, service, digest: object, revision: str) -> None:
+        assert (await self._handed_over(service, "COMPLETED", digest))._replacing_content_rev == revision
+
+
+class TestTheStatusAReplacedFileKeeps:
+    @staticmethod
+    def _saved(status: str, held: str | None, new: str | None) -> tuple[SavedIndexing, FileRecord]:
+        doc, file_doc = _upload_dicts(UPLOADED)
+        doc |= {"connectorName": "KB", "indexingStatus": status, "externalRevisionId": "1", "mimeType": "text/plain"}
+        if held is not None:
+            doc["contentRev"] = held
+        record = FileRecord.from_arango_record(file_doc, doc)
+        record.external_revision_id, record.indexing_status, record._replacing_content_rev = "2", "NOT_STARTED", new
+        return DataSourceEntitiesProcessor._saved_indexing(record, Record.from_arango_base_record(doc), reindex_restored=False), record
+
+    @pytest.mark.parametrize(
+        ("status", "held", "new", "kept"),
+        [
+            ("COMPLETED", "a", "a", True),
+            ("COMPLETED", "a", "b", False),
+            ("COMPLETED", None, "", False),
+            ("COMPLETED", "", "", False),
+            ("COMPLETED", "a", None, False),
+            ("AUTO_INDEX_OFF", "a", "b", True),
+            ("AUTO_INDEX_OFF", None, "", True),
+            ("AUTO_INDEX_OFF", "a", None, False),
+            ("COMPLETED", None, "a", False),
+            ("FAILED", "a", "a", False),
+            ("EMPTY", "a", "a", False),
+            ("IN_PROGRESS", "a", "a", False),
+            ("NOT_STARTED", "a", "a", False),
+        ],
+    )
+    def test_one_held_back_or_indexed_from_these_bytes(self, status: str, held: str | None, new: str | None, *, kept: bool) -> None:
+        saved, _ = self._saved(status, held, new)
+        assert (saved.keeps, saved.status) == ((True, status) if kept else (False, "NOT_STARTED"))
+
+    @pytest.mark.parametrize(
+        ("status", "left"),
+        [
+            ("COMPLETED", {"indexingStatus", "md5Checksum", "parsingStatus", "extractionStatus", "processingStartedAt", "reason", "isVLMOcrProcessed"}),
+            ("AUTO_INDEX_OFF", {"indexingStatus"}),
+            ("FAILED", set()),
+        ],
+    )
+    def test_what_is_kept_is_left_out_of_the_write(self, status: str, left: set[str]) -> None:
+        _, record = self._saved(status, "a", "a")
+        everything = record.to_arango_base_record()
+        doc, _file_doc = _upload_dicts(UPLOADED)
+        stored = Record.from_arango_base_record({**doc, "connectorName": "KB", "indexingStatus": status, "contentRev": "a"})
+        record._left_as_stored = DataSourceEntitiesProcessor._left_by_a_replaced_file(record, stored)
+        assert set(everything) - set(record.to_arango_base_record()) == left
+
+
+class _Stop(Exception):
+    pass
+
+
+class TestASaveOfAReplacedFileThatIsRunAgain:
+    """Every attempt gets the same object. The store double raises a deadlock after the first attempt's write."""
+
+    @staticmethod
+    async def _written(rows: list[tuple[str, str] | None], new: str) -> list[dict]:
+        doc, file_doc = _upload_dicts(UPLOADED)
+        doc |= {"connectorName": "KB", "externalRevisionId": "1", "mimeType": "text/plain"}
+        read = [
+            Record.from_arango_base_record({**doc, "indexingStatus": row[0], "contentRev": row[1]}) if row else None for row in rows
+        ]
+        record = FileRecord.from_arango_record(file_doc, {**doc, "indexingStatus": "COMPLETED"})
+        record.external_revision_id, record.indexing_status, record._replacing_content_rev = "2", "NOT_STARTED", new
+        written: list[dict] = []
+
+        async def upsert(records: list[Record], **_kwargs: object) -> None:
+            written.append(records[0].to_arango_base_record())
+            if len(written) == len(rows):
+                raise _Stop
+            raise TransientError("Neo.TransientError.Transaction.DeadlockDetected: deadlock detected")
+
+        store = AsyncMock()
+        store.get_record_by_external_id.side_effect = lambda *_args, **_kwargs: read[len(written)]
+        store.get_record_by_key.return_value = None
+        store.batch_upsert_records.side_effect = upsert
+        processor = DataSourceEntitiesProcessor(logging.getLogger("test"), MagicMock(), AsyncMock())
+        processor.org_id = doc["orgId"]
+
+        @contextlib.asynccontextmanager
+        async def transaction(**_kwargs: object) -> AsyncIterator[AsyncMock]:
+            yield store
+
+        with (
+            patch.object(processor, "_sync_transaction", transaction),
+            patch.object(processor, "limit_if_licence_lapsed", AsyncMock()),
+            patch.object(graph_data_store, "_retry_delay", lambda _attempt: 0),
+            pytest.raises(_Stop),
+        ):
+            await processor.on_record_content_update(record)
+        return written
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("first", "new"), [(("COMPLETED", "a"), "a"), (("AUTO_INDEX_OFF", "a"), "b")], ids=["same-bytes", "held-back"],
+    )
+    @pytest.mark.parametrize(
+        "then", [("QUEUED", "a"), ("IN_PROGRESS", "c"), ("FAILED", "c"), ("COMPLETED", "c"), None], ids=str,
+    )
+    async def test_it_decides_from_the_row_of_the_second_attempt(self, first: tuple, new: str, then: tuple | None) -> None:
+        one, two = await self._written([first, then], new)
+        assert "indexingStatus" not in one
+        assert (two.get("indexingStatus"), two.get("md5Checksum", "left out")) == ("NOT_STARTED", None)
+
+    @pytest.mark.asyncio
+    async def test_what_the_second_attempt_keeps_is_left_out(self) -> None:
+        one, two = await self._written([("IN_PROGRESS", "a"), ("COMPLETED", "a")], "a")
+        assert one["indexingStatus"] == "NOT_STARTED"
+        assert not {"indexingStatus", "md5Checksum", "reason", "extractionStatus", "queuedAtTimestamp", "indexingAttempts"} & set(two)

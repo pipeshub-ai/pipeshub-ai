@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import aiohttp
 from neo4j import AsyncGraphDatabase
 
+from app.config.constants.arangodb import AccessLimit
 from app.core import org_context
 from app.core.org_context import OrgContext, for_org
 from tests.integration.graph_permissions.loaders import (
@@ -37,7 +38,7 @@ if TYPE_CHECKING:
     from .model import World
 
 KNOWN_RULES = (None, "OPEN", "STRICT", "RESTRICTED", "PARENT_AND_GRANT")
-KNOWN_LIMITS = (None, "CREATOR", "ORG")  # App.accessLimit as Arango's app schema takes it; it refuses any other value
+KNOWN_LIMITS = (None, *(limit.value for limit in AccessLimit))  # App.accessLimit as Arango's app schema takes it; it refuses any other value
 # The permission-type values Arango's edge schema accepts (schema/arango/edges.py); ANYONE is not one of them.
 ARANGO_GRANT_TYPES = {None, "USER", "GROUP", "DOMAIN", "TEAM", "ORG", "ROLE", "ORGANIZATION"}
 LoadFn = Callable[[list, list], Awaitable[None]]

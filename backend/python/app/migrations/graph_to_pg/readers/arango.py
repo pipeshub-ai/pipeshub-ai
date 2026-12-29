@@ -34,6 +34,7 @@ from app.services.graph_db.arango.arango_http_provider import (
 from app.services.graph_db.arango.connector_delete import DELETE_NOTES
 from app.services.graph_db.attr_rev import RECORD_VALUES
 from app.services.graph_db.deletion_log import DELETION_LOG
+from app.services.graph_db.ingest_rows import INGEST_COLLECTIONS
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 
 if TYPE_CHECKING:
@@ -43,6 +44,8 @@ if TYPE_CHECKING:
 _NODES = frozenset([*(n for n, _ in NODE_COLLECTIONS), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS])
 _EDGES = frozenset(n for n, _ in EDGE_COLLECTIONS)
 _NOT_COPIED = frozenset({DELETION_LOG, RECORD_VALUES})      # created on every install, empty until their release switch is on
+# The provider's own collections, not graph data: never copied. Preflight refuses a copy while a custom source exists (stage.py).
+NOT_GRAPH = frozenset(INGEST_COLLECTIONS)
 _PAGE = "FOR d IN @@c FILTER d._key > @after SORT d._key LIMIT @k RETURN d"
 _PAIRS = "FOR e IN @@c COLLECT f = e._from, t = e._to WITH COUNT INTO n FILTER n > 1 RETURN [f, t]"
 _OF_PAIRS = "FOR p IN @pairs FOR e IN @@c FILTER e._from == p[0] AND e._to == p[1] RETURN e"
@@ -67,8 +70,8 @@ class ArangoReader:
 
     async def streams(self) -> list[Stream]:
         names = await self._aql("FOR c IN COLLECTIONS() FILTER !STARTS_WITH(c.name, '_') RETURN c.name", {})
-        # Not graph data: a connector delete's own, made by the first one and empty when none is running (``preflight``).
-        names = [n for n in names if n != DELETE_NOTES]
+        # Not graph data: the custom sources' rows, and a connector delete's own, made by the first one and empty when none is running (``preflight``).
+        names = [n for n in names if n not in NOT_GRAPH and n != DELETE_NOTES]
         unknown = sorted(n for n in names if n not in _NODES and n not in _EDGES and n not in _NOT_COPIED)
         if unknown:
             raise UnknownShape(f"collections with no mapping to the PostgreSQL graph: {unknown}")
