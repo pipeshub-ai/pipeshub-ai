@@ -918,11 +918,29 @@ class PostgresRevision(Sandbox):
         self.assertIn("exists=false", self.outputs())
         self.assertEqual(self.lookup("echo 'UNAUTHORIZED' >&2; exit 1").returncode, 1)
 
+    def test_a_build_that_fails_under_emulation_is_tried_again(self) -> None:
+        script = step_script("release-publish.yml", "build-stores", "Build the PostgreSQL layers")
+        for failures, code in ((0, 0), (4, 0), (5, 1)):
+            with self.subTest(failures=failures):
+                count = self.dir / "count"
+                count.write_text("")
+                self.stub("docker", f'echo x >>{count}; [ "$(wc -l <{count})" -gt {failures} ]')
+                done = self.bash(script, PG_MAJOR="17")
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                self.assertEqual(done.stdout.count("::warning::"), failures)
+        build = {s.get("name"): s for s in jobs("release-publish.yml")["build-stores"]["steps"]}
+        push = build["Build and push the PostgreSQL candidate"]
+        self.assertEqual(build["Build the PostgreSQL layers"]["if"], push["if"])
+        self.assertIn(f"--platform {push['with']['platforms']} --build-arg PG_MAJOR=17 {push['with']['context']}", self.calls())
+
     def test_the_store_smoke_needs_a_migrated_database(self) -> None:
         smoke = COMPOSE_DIR / "tests" / "store_images_smoke.sh"
         for tables, code in (("42", 0), ("0", 1)):
             with self.subTest(tables=tables):
-                self.stub("docker", f'case "$*" in *" psql "*) echo {tables} ;; esac')
+                # Compose does not find a service whose profile is off, and pipeshub-migrate depends on postgres.
+                self.stub("docker", f"""case "$*" in
+                    *" psql "*) echo {tables} ;;
+                    *pipeshub-migrate) [ "$COMPOSE_PROFILES" = postgres,postgres-migrate ] || exit 1 ;; esac""")
                 done = self.bash(f"bash {smoke}", PG_CANDIDATE="r/postgres:x", MIGRATE_CANDIDATE="r/migrate:x")
                 self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         self.assertIn("run --rm --no-deps pipeshub-migrate", self.calls())
