@@ -1,5 +1,5 @@
 """What ``get_record_query_candidates`` and ``get_record_query_rows`` return,
-and what both providers share to build them; see ``docs/record-query.md``."""
+and what the providers share to build them; see ``docs/record-query.md``."""
 
 from __future__ import annotations
 

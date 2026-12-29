@@ -1,5 +1,5 @@
 {
- "_source": "median of 7 unit-test runs of 2026-12-27 (one on main, six pull requests): 52174152625, 52186564433, 52185372433, 52181036354, 52180014788, 52183085536, 52186284445; the 114 files added since: median of 4 pull request runs of 2026-12-28, each group's minutes brought to the speed of the files measured before: 52372350776, 52376700692, 52381506357, 52386349819",
+ "_source": "median of 7 unit-test runs of 2026-12-27 (one on main, six pull requests): 52174152625, 52186564433, 52185372433, 52181036354, 52180014788, 52183085536, 52186284445; the 114 files added since: median of 4 pull request runs of 2026-12-28, each group's minutes brought to the speed of the files measured before: 52372350776, 52376700692, 52381506357, 52386349819; test_postgres_record_query.py: unit-test run 52398121290, brought to that speed",
  "_units": "Minutes of test time per file, summed over xdist workers; a shard's wall clock is about its total / 4 plus setup and collection.",
  "files": {
   "tests/unit/agent_loop_lib/agent/test_agent_resume_and_records.py": 0.009,
@@ -5357,6 +5357,7 @@
   "tests/unit/services/graph_db/test_postgres_org_predicates.py": 0.208,
   "tests/unit/services/graph_db/test_postgres_property_sweep.py": 0.007,
   "tests/unit/services/graph_db/test_postgres_provider.py": 0.243,
+  "tests/unit/services/graph_db/test_postgres_record_query.py": 0.004,
   "tests/unit/services/graph_db/test_postgres_review_fixes.py": 0.02,
   "tests/unit/services/graph_db/test_postgres_scan_for_precision.py": 0.001,
   "tests/unit/services/graph_db/test_postgres_schema_enforcement.py": 0.205,

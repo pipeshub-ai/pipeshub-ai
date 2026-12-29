@@ -566,7 +566,8 @@ class IdentityMixin(PgBase):
                 mates = await tx.fetch("""/* pipeshub:graph.get_person_nodes_by_email */ SELECT coll, id AS node_id, doc FROM graph.nodes
                     WHERE org_id = $1 AND coll = ANY(ARRAY['users', 'person']) AND lower(doc->>'email') = ANY($2::text[]) AND doc->>'orgId' = $1""", org, emails)
             for r in mates:
-                found.setdefault((r["coll"], r["node_id"]), _doc(r["doc"]))
+                if ((d := _doc(r["doc"])).get(_ORG_FIELD) or org) == org:
+                    found.setdefault((r["coll"], r["node_id"]), d)
             return found
 
         # One snapshot for both reads: an email moving between them would join two people into one.

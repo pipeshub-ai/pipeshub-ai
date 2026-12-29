@@ -11485,7 +11485,9 @@ class IGraphDBProvider(ABC):
         yet (``record_query_rows.classification_pending``). The scan stops at
         ``scan_cap`` candidates and ``capped`` says more were left: a scope of
         exactly ``scan_cap`` is not capped, so a caller that rescans a capped
-        scan with a bigger cap never reads a whole scope twice. One query per call:
+        scan with a bigger cap never reads a whole scope twice. One query per call
+        (on PostgreSQL several, in one snapshot, and one whose ``timeout_seconds``
+        are nearly up between two of them stops there and is ``capped`` too):
         the keys come back ordered as entity candidates are (newest first,
         then id), each with the timestamp it is ordered by.
 

@@ -82,14 +82,21 @@ async def _backend(name: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         await provider.disconnect()
 
 
+@contextlib.asynccontextmanager
+async def named_entity_graph(backend: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[IGraphDBProvider, str, str]]:
+    """The provider, an org of its own and the backend's name; the org's documents are removed afterwards."""
+    org_id = f"org-ne-{uuid.uuid4().hex[:10]}"
+    async with _backend(backend, monkeypatch) as provider:
+        try:
+            yield provider, org_id, backend
+        finally:
+            await _cleanup(provider, org_id, backend)
+
+
 @pytest.fixture(params=["neo4j", "arango"])
 async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[IGraphDBProvider, str, str]]:
-    org_id = f"org-ne-{uuid.uuid4().hex[:10]}"
-    async with _backend(request.param, monkeypatch) as provider:
-        try:
-            yield provider, org_id, request.param
-        finally:
-            await _cleanup(provider, org_id, request.param)
+    async with named_entity_graph(request.param, monkeypatch) as world:
+        yield world
 
 
 async def _cleanup(provider: IGraphDBProvider, org_id: str, backend: str) -> None:
