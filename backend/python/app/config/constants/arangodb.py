@@ -52,6 +52,9 @@ class Connectors(Enum):
 
     KNOWLEDGE_BASE = "KB"
 
+    # A source an outside system pushes into. Its app document's ``type`` is "Custom Source".
+    CUSTOM_SOURCE = "CUSTOM SOURCE"
+
     CONFLUENCE = "CONFLUENCE"
     CONFLUENCE_DATA_CENTER = "CONFLUENCE DATA CENTER"
     CONFLUENCE_DATA_CENTER_PERSONAL = "CONFLUENCE DATA CENTER PERSONAL"
@@ -104,6 +107,10 @@ class Connectors(Enum):
     ATTACHMENTS = "ATTACHMENTS"
 
 
+#: Connectors whose own attributes are kept on the record and given back to the source, and copied nowhere else.
+CONNECTORS_WITH_STORED_ONLY_ATTRIBUTES = frozenset({Connectors.CUSTOM_SOURCE.value})
+
+
 class PermissionModel(Enum):
     """How a record derives its per-user visibility, declared on its container.
 
@@ -135,10 +142,12 @@ class AccessLimit(Enum):
     ``ORG``: every user of the App's org, whatever links exist. The App's
     ``permissionModel`` is written ``APP_LEVEL`` with it, so they read every
     record. Nothing in the product sets it.
+    ``NONE``: nobody, the creator included. A sync never lifts it.
     """
 
     CREATOR = "CREATOR"
     ORG = "ORG"
+    NONE = "NONE"
 
 
 class AccessRule(Enum):
@@ -360,9 +369,20 @@ class CollectionNames(Enum):
     # Agent -> Skill assignment edge (Agent Builder), mirrors AGENT_HAS_TOOLSET
     AGENT_HAS_SKILL = "agentHasSkill"
 
+    # Addresses a custom source lists that nobody was given an entry for (services/graph_db/push_rows.py). Not graph
+    # nodes; listed here so that every row, which carries orgId, goes with its org.
+    INGEST_WAITING = "ingestWaiting"
+
     # Knowledge publications (D21): container -publishedVia-> publication
     KNOWLEDGE_PUBLICATIONS = "knowledgePublications"
     PUBLISHED_VIA = "publishedVia"
+
+    # A custom source's own rows (services/graph_db/ingest_rows.py). Not graph nodes: no edge, never in
+    # NODE_COLLECTIONS. Listed here so that every row, which carries orgId, goes with its org.
+    INGEST_LEDGER = "ingestLedger"
+    INGEST_DETAILS = "ingestDetails"
+    INGEST_SESSIONS = "ingestSessions"
+    INGEST_UPLOADS = "ingestUploads"
 
 
 class QdrantCollectionNames(Enum):
@@ -699,6 +719,10 @@ class ProgressStatus(Enum):
     PASSWORD_PROTECTED = "PASSWORD_PROTECTED"
 
 
+# The statuses a record waits in for its indexing event: what `get_waiting_record_page` pages.
+WAITING_RECORD_STATUSES = (ProgressStatus.QUEUED.value, ProgressStatus.NOT_STARTED.value)
+
+
 # Where indexing leaves a record it has finished with: every status but the ones still waiting or running, and FAILED,
 # which the pipeline may take up again.
 INDEXING_SETTLED_STATUSES = [
@@ -713,6 +737,26 @@ INDEXING_SETTLED_STATUSES = [
         ProgressStatus.FAILED,
     )
 ]
+
+
+# Where indexing leaves a record whose content cannot be found in search; the statuses of the second list are found, not due,
+# or still being worked on. Every status is in one of the two (a test holds it).
+UNSEARCHABLE_STATUSES = (
+    ProgressStatus.FAILED.value,
+    ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value,
+    ProgressStatus.EMPTY.value,
+    ProgressStatus.ENABLE_MULTIMODAL_MODELS.value,
+    ProgressStatus.PASSWORD_PROTECTED.value,
+)
+SEARCHABLE_OR_PENDING_STATUSES = (
+    ProgressStatus.NOT_STARTED.value,
+    ProgressStatus.QUEUED.value,
+    ProgressStatus.IN_PROGRESS.value,
+    ProgressStatus.PAUSED.value,
+    ProgressStatus.COMPLETED.value,
+    ProgressStatus.SKIPPED.value,  # written to the parsing and extraction status only
+    ProgressStatus.AUTO_INDEX_OFF.value,  # switched off, or an entry sent without content
+)
 
 
 class DeleteSource(str, Enum):

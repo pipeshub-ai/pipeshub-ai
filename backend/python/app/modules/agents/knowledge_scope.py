@@ -37,6 +37,9 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     gated,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
+from app.connectors.sources.custom_source.model import (
+    is_custom_source as is_custom_source_app,
+)
 from app.core.org_context import org_of
 from app.modules.agents.capability_summary import PROJECT_FILES_KEY
 from app.modules.agents.qna.chat_state import (
@@ -49,6 +52,7 @@ from app.services.graph_db.common.app_visibility import (
     is_app_served,
     is_only_off,
 )
+from app.services.graph_db.common.push_door import is_custom_source
 from app.utils import error_class
 from app.utils.connector_instances import fetch_user_connector_instances
 from app.utils.user_lookup import get_caller_user, read_or_503
@@ -351,6 +355,12 @@ def _is_collection(entry: dict[str, Any]) -> bool:
     return str(entry.get("type") or "").strip().upper() == Connectors.KNOWLEDGE_BASE.value
 
 
+def open_to_everyone(app: dict[str, Any]) -> bool:
+    """Without a licence key, whether everyone in the org can already see all of this connector. A custom source is
+    never licence-gated (``gated``), yet what is read in it is decided per item."""
+    return not gated(app) and not is_custom_source_app(app)
+
+
 async def service_account_knowledge(
     graph_provider: IGraphDBProvider,
     agent_knowledge: Sequence[object],
@@ -371,7 +381,8 @@ async def service_account_knowledge(
     read. A failed connector lookup keeps no connector, and a source whose app
     could not be read is kept only if the lookup lists it as a team connector.
     Without a licence key, an unbound agent searches as its creator, so it keeps only the
-    connectors everyone in the org can already see (``permission_sync_gate``).
+    connectors everyone in the org can already see (``permission_sync_gate``). An unbound
+    agent keeps no custom source, licensed or not: who may read there is decided item by item.
     """
     knowledge = [k for k in agent_knowledge or [] if isinstance(k, dict)]
     team: set[str] = set()
@@ -384,7 +395,8 @@ async def service_account_knowledge(
             for i in instances
             if isinstance(i, dict) and i.get("scope") == ConnectorScope.TEAM.value and not _is_collection(i)
             and i.get("accessLimit") in (None, AccessLimit.ORG.value)
-            and not (open_only and gated(i))
+            and not (open_only and not open_to_everyone(i))
+            and not (not bound and is_custom_source_app(i))
         }
     kept = [
         k for k in knowledge
@@ -486,11 +498,12 @@ async def _refused_sources(
     graph_provider: IGraphDBProvider, knowledge_lists: Iterable[Sequence[object]], user_id: str, org_id: str, *, is_admin: bool,
     strict: bool = False,
 ) -> list[dict[str, Any]]:
-    """The knowledge sources whose connector is limited and does not admit the user; none for an admin. A failed lookup admits
-    nothing, or with ``strict`` is a 503 (a save must not read an outage as a refusal)."""
+    """The knowledge sources whose connector is limited, or is a custom source (its door), and does not admit the user; none
+    for an admin. A failed lookup admits nothing, or with ``strict`` is a 503 (a save must not read an outage as a refusal)."""
     if is_admin:
         return []
-    limited = [k for ks in knowledge_lists for k in ks or [] if isinstance(k, dict) and k.get("accessLimit") is not None]
+    limited = [k for ks in knowledge_lists for k in ks or []
+               if isinstance(k, dict) and (k.get("accessLimit") is not None or is_custom_source(k.get("type")))]
     if not limited:
         return []
     lookup = graph_provider.get_user_connector_instances(
@@ -577,7 +590,8 @@ async def sources_not_open_to(
     organization or that the caller cannot open; the two are never told apart. ``incoming`` is ``_parse_knowledge_sources``'
     output. What is already on the agent is left out: an editor can save an agent somebody else gave a source. A connector
     everyone may be given (team scope, no limit) only has to exist, connected or not; one that is being deleted no longer
-    does, and with ``needs_access`` the caller must have access to it as well. A failed read raises."""
+    does, and with ``needs_access`` the caller must have access to it as well. A custom source also has to be in the
+    caller's own connector list, whatever their role, because that list is where its door is. A failed read raises."""
     stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
     source_ids = {str(k["connectorId"]).strip() for k in stored} | set(incoming)
     on_agent = {str(k["connectorId"]).strip() for k in stored}
@@ -597,18 +611,23 @@ async def sources_not_open_to(
         if (_is_collection(a) or a.get("scope") == ConnectorScope.PERSONAL.value) and a.get("createdBy") not in (user_id, user_key)
     ]
     # Every added id gets the same two lookups, whether it exists or not.
-    not_listed = {
-        str(k["connectorId"]) for k in await _refused_sources(
-            graph_provider, [[{"connectorId": cid, "accessLimit": "asked"} for cid in added]],
-            user_id, org_id, is_admin=is_admin, strict=True,
-        )
+    rows = await read_or_503(graph_provider.get_user_connector_instances(
+        collection=CollectionNames.APPS.value, user_id=user_id, org_id=org_id, team_scope=ConnectorScope.TEAM.value,
+        personal_scope=ConnectorScope.PERSONAL.value, apply_access_limit=not is_admin, raise_on_error=True,
+    )) or [] if added else []
+    listed = {str(d.get("_key") or d.get("id")) for d in rows}
+    # A connector that is not in the list may still be given out if nothing restricts it (a collection shared with the
+    # caller is not in the list; check_access answers for it below). A limit restricts all but an administrator, a custom
+    # source's door everybody.
+    restricted = {
+        cid for cid, a in apps.items()
+        if cid not in listed and (is_custom_source(a.get("type")) or (not is_admin and a.get("accessLimit") is not None))
     }
     if needs_access:
         private += [cid for cid, a in apps.items() if _for_everybody(a)]
-    limited = {cid for cid in not_listed if apps.get(cid, {}).get("accessLimit") is not None}
     asked = [*added, *nodes]
     opens = (await graph_provider.check_access(user_key, org_id, node_ids=asked)).node_ids if asked else frozenset()
-    closed = limited | {cid for cid in private if cid not in opens}
+    closed = restricted | {cid for cid in private if cid not in opens}
     return [cid for cid in added if cid not in apps or cid in closed], [i for i in nodes if i not in opens]
 
 
@@ -661,7 +680,8 @@ async def agents_that_can_use(
     if app is None or state == "unknown":
         return list(agents)
     collection = _is_collection(app)
-    if is_team_connector(app) and app.get("accessLimit") in (None, AccessLimit.ORG.value):
+    # Nobody is let in while the limit is NONE, which a closed source has until its check or its resync is through.
+    if is_team_connector(app) and app.get("accessLimit") in (None, AccessLimit.ORG.value, AccessLimit.NONE.value):
         return list(agents)
     hidden = hides_who_can_use(app)
 

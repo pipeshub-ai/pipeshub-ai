@@ -14,6 +14,7 @@ import grpc
 import pytest
 
 import app.modules.retrieval.retrieval_service as mod
+from app.connectors.sources.custom_source import watch
 from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.retrieval_service import (
@@ -135,6 +136,8 @@ async def test_a_bad_request_is_not_retried_and_stays_a_server_error(service, mo
 async def test_a_filter_too_large_for_the_store_is_a_422_that_says_to_narrow_it(service, mock_vector_db_service, caplog) -> None:
     mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=FilterTooLarge("OpenSearch", 250_000, 200_000))
 
+    watch.reset()
+
     with caplog.at_level(logging.WARNING, logger="test"):
         result = await _search(service)
 
@@ -144,6 +147,7 @@ async def test_a_filter_too_large_for_the_store_is_a_422_that_says_to_narrow_it(
     assert mock_vector_db_service.query_nearest_points.await_count == 1
     line = logged_line(caplog.records, logging.WARNING, "search.filter_too_large")
     assert (line.store, line.values, line.cap) == ("OpenSearch", 250_000, 200_000)
+    assert watch.metrics_snapshot()[watch.FILTER_REFUSED] == [[[], 1.0]]
 
 
 async def test_with_the_record_scoped_default_a_filter_too_large_says_so_and_names_the_switch(
@@ -169,6 +173,7 @@ async def test_with_the_record_scoped_default_a_filter_too_large_says_so_and_nam
 async def test_a_filter_too_large_in_one_collection_refuses_the_search_rather_than_answering_without_it(
     service, mock_vector_db_service, monkeypatch, on, status,
 ) -> None:
+    watch.reset()
     monkeypatch.setattr(mod, "SEARCH_CONTAINER_FILTER", on)
     service.collection_registry.resolve_for_query = AsyncMock(return_value=["records", "slack_records"])
 
@@ -182,6 +187,7 @@ async def test_a_filter_too_large_in_one_collection_refuses_the_search_rather_th
     result = await _search(service)
 
     assert (result["status"], result["status_code"], result["searchResults"]) == (status.value, 422, [])
+    assert watch.metrics_snapshot()[watch.FILTER_REFUSED][0][1] >= 1
 
 
 @pytest.mark.parametrize(("code", "message"), [

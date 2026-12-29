@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from app.modules.retrieval.people_filter import _named_users
+from app.modules.retrieval.people_lookup import _entry
 from app.modules.retrieval.person_identity import (
     NOT_A_MEMBER,
     Viewer,
@@ -138,3 +139,15 @@ class TestNameRulesWithEmailsHidden:
         assert _named_users(self.rows, "zed@x.io", match_email=False) == []
         assert _named_users(self.rows, "zed", match_email=False) == []
         assert _named_users(self.rows, "dana", match_email=False) == self.rows
+
+
+@pytest.mark.parametrize("name", ["", "zed@else.com", "Zed <zed@else.com>"])
+def test_a_non_member_without_a_name_is_not_labelled_or_suggested_by_address(name: str) -> None:
+    node = {"id": "p1", "collection": "person", "name": name, "fullName": name, "email": "zed@else.com"}
+    assert "@" not in person_from_nodes([node]).label
+    assert _entry([node], set()) is None
+
+
+def test_a_member_without_a_name_is_still_suggested_by_address() -> None:
+    node = {"id": "u1", "collection": "users", "fullName": "", "email": "bob@x.io"}
+    assert _entry([node], set())["name"] == "bob@x.io"

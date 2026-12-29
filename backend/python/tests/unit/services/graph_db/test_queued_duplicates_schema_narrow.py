@@ -43,13 +43,13 @@ async def test_a_schema_refusal_in_either_write_is_raised_for_its_owner_to_run_a
     else:
         provider._promote_queued_copies.side_effect = refusal                    # type: ignore[attr-defined]
     with pytest.raises(RecordSchemaNarrowError):
-        await provider.update_queued_duplicates_status("ref", "COMPLETED", "v")
+        await provider.update_queued_duplicates_status("ref", "COMPLETED", "v", run_md5="m")
 
 
 async def test_the_token_follows_the_one_answer_the_payload_was_built_with(monkeypatch: pytest.MonkeyPatch) -> None:
     for owed in (True, False):
         provider, batch = _provider(owed=owed, monkeypatch=monkeypatch)
-        assert await provider.update_queued_duplicates_status("ref", "COMPLETED", "v") == 1
+        assert await provider.update_queued_duplicates_status("ref", "COMPLETED", "v", run_md5="m") == 1
         bookkeeping = batch.await_args.args[0][0]
         assert ("duplicateReconcileToken" in bookkeeping) is owed, bookkeeping
     assert provider.accepts_owed_copy_fields.await_count == 1                    # type: ignore[attr-defined]
@@ -58,7 +58,7 @@ async def test_the_token_follows_the_one_answer_the_payload_was_built_with(monke
 async def test_other_failures_still_answer_minus_one(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, batch = _provider(owed=True, monkeypatch=monkeypatch)
     batch.side_effect = RuntimeError("boom")
-    assert await provider.update_queued_duplicates_status("ref", "COMPLETED", "v") == -1
+    assert await provider.update_queued_duplicates_status("ref", "COMPLETED", "v", run_md5="m") == -1
 
 
 async def test_a_schema_read_that_throws_raises_and_is_not_remembered_as_narrow() -> None:

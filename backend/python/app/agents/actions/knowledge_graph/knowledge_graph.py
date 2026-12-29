@@ -721,8 +721,10 @@ class KnowledgeGraph:
                         )
                         if refused:
                             return True, outside_filters_message(state)
+                    # Nor may a service agent name one: whoever runs it reads the answer, on the agent's identity.
                     if (
-                        connection_sources_of(state.get("filters")) is not None
+                        state.get("service_agent")
+                        or connection_sources_of(state.get("filters")) is not None
                         or turn_people_clauses(state) is not None
                         or turn_dates_of(state) is not None
                     ):

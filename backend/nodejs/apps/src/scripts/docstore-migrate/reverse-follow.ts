@@ -19,6 +19,7 @@ import { MAPPINGS } from './mapping';
 import type { CollectionMapping } from './mapping/types';
 import {
   modelFor,
+  noteOldChangesSettled,
   relaxSlugIndexes,
   reverseCollection,
   reverseIds,
@@ -224,6 +225,7 @@ export async function reverseFollow(
     }
   };
   await relaxSlugIndexes(rt, o.log);
+  await noteOldChangesSettled(rt);
   try {
     while (!o.stop?.aborted) {
       // The cursor is a transaction id, not a log id: log ids are handed out when a row is inserted but become visible when its

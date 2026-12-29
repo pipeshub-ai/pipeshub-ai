@@ -126,7 +126,7 @@ UNION ALL SELECT 'gated', 'apps', id, NULL, 0 FROM ga
 UNION ALL SELECT 'link', to_coll, to_id, cid, n FROM lk
 ORDER BY kind, n, id""".replace("__APP_SERVED__", sql_app_served("a")).replace("__APP_OF_ORG__", access_sql.app_of_org("a", "$1")).replace(
     "__USER_OF_ORG__", "EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = (SELECT 'users'::text) AND u.id = $2 AND u.doc->>'orgId' = $1)").replace(
-    "__LINKS_COUNT__", access_sql.links_count("a", "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = (SELECT 'users'::text) AND u.id = $2)")).replace(
+    "__LINKS_COUNT__", access_sql.links_count("a", "$1", "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = (SELECT 'users'::text) AND u.id = $2)", "$2")).replace(
     "__ORG_LIMIT_ADMITS__", access_sql.org_limit_admits("a", "$1", "$2"))
 # Every arm needs the user's own row of this org (__USER_OF_ORG__: its orgId names the org), as ``kh_user_ok`` on ArangoDB and ``cypher_user_in_org``
 # on Neo4j: without it the user is no grantee, holds no link and gates nothing, so ``_gate_rows`` answers None. The edges and links above to an app

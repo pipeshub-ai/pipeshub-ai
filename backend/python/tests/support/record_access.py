@@ -168,6 +168,11 @@ class InMemoryRecordAccess:
         rows = [{"id": rid, **doc} for rid, doc in self.records.items() if {"id": rid, **doc}.get(field) in set(values)]
         return [{k: row.get(k) for k in return_fields} for row in rows] if return_fields else rows
 
+    async def get_document(self, document_key: str, collection: str, *_: object, **__: object) -> dict[str, Any] | None:
+        """A seeded record. The fake seeds no apps: a connector asked for is one the graph does not hold."""
+        found = self.records.get(document_key) if collection == "records" else None
+        return {"id": document_key, "_key": document_key, **found} if found is not None else None
+
     async def org_node_kinds(self, org_id: str, node_ids: list[str]) -> dict[str, str]:
         """The seeded records of ``org_id`` that are not in the trash (the fake seeds no record groups or apps)."""
         return {

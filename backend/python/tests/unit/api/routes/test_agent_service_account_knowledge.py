@@ -5,11 +5,16 @@ connector is refused, and a collection is refused unless it runs as a bound serv
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.sources.custom_source.model import SOURCE_TYPE
+from app.modules.agents.qna.chat_state import build_initial_state
 from tests.support.agent_routes import AGENTS, InMemoryGraph, as_user, make_client
+from tests.unit.api.routes.test_agent_chat_route import FakeLoop
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -111,6 +116,59 @@ class TestCreate:
         assert response.status_code == 400
         assert response.json()["detail"] == f"Invalid request: Knowledge source(s) not found: {source}."
         assert not graph.calls_to("begin_transaction")
+
+
+@pytest.mark.parametrize(
+    ("sources", "searched"),
+    [(["src"], []), ([], []), (["src", "s3"], ["s3"])],
+    ids=["only-the-custom-source", "no-knowledge", "custom-and-built-in"],
+)
+def test_an_unbound_agent_takes_no_custom_source_into_the_turn(
+    client, graph, monkeypatch, sources, searched,
+) -> None:
+    # What the tools may reach follows from these: no knowledge means they are not loaded, and a strict scope bounded
+    # to the kept sources holds the ones that are. Licensed, so that no other rule drops the source.
+    loop = FakeLoop()
+    monkeypatch.setattr("app.api.routes.agent.run_agent_loop_stream", loop)
+    monkeypatch.setattr(
+        "app.api.routes.agent.get_llm_for_chat",
+        AsyncMock(return_value=(object(), {"isMultimodal": False, "provider": "openai"}, {})),
+    )
+    monkeypatch.setattr("app.api.routes.agent._licensed_for_a_run", AsyncMock(return_value=True))
+    for key, kind in (("src", SOURCE_TYPE), ("s3", "S3")):
+        graph.add_node("apps", {"_key": key, "orgId": "org-1", "name": key, "type": kind, "scope": "team"})
+    graph.open_doors.add("u-alice")
+    _attach(graph, "sa", *sources)
+
+    response = client.post("/api/v1/agent/sa/chat/stream", headers=as_user("alice"), json={"query": "hi"})
+
+    assert response.status_code == 200, response.text
+    query = loop.calls[0]["query_info"]
+    assert [k["connectorId"] for k in query["knowledge"]] == searched
+    filters = query["filters"]
+    assert filters["strictScope"] is True
+    assert (filters["apps"], filters["allowedApps"], filters["kb"]) == (searched, searched, ["NO_KB_SELECTED"])
+    state = build_initial_state(
+        query, loop.calls[0]["user_info"], MagicMock(), logging.getLogger("t"), MagicMock(), graph, None,
+        MagicMock(), "m", "k", {"orgId": "org-1"}, has_sql_connector=False,
+    )
+    assert state["has_knowledge"] is bool(searched)
+
+
+@pytest.mark.parametrize("licensed", [True, False], ids=["licensed", "unlicensed"])
+def test_a_custom_source_is_refused_without_a_binding(client, graph, monkeypatch, licensed) -> None:
+    monkeypatch.setattr(
+        "app.modules.agents.service.agent_service.permission_sync_licensed", AsyncMock(return_value=licensed),
+    )
+    graph.open_doors.add("u-alice")  # alice can open the source, so what refuses it is the missing binding
+    graph.add_node("apps", {"_key": "src", "name": "CRM", "type": SOURCE_TYPE, "scope": "team", "orgId": "org-1",
+                            "createdBy": "u-alice"})
+    response = client.post("/api/v1/agent/create", headers=as_user("alice"), json={
+        "name": "Helpdesk", "isServiceAccount": True, "knowledge": _knowledge("src"),
+    })
+    assert response.status_code == 400
+    assert "only when it is bound to a service account" in response.json()["detail"]
+    assert not graph.calls_to("begin_transaction")
 
 
 class TestKnowledgeMustExist:

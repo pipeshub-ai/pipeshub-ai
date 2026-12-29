@@ -135,7 +135,7 @@ async def test_redelivery_keeps_the_delivery_id_kafka(kafka_available, topic, un
 def _completed_record(record_id: str) -> dict[str, Any]:
     """The record as the graph holds it: COMPLETED, and stamped by each COMPLETED write."""
     return {
-        "_key": record_id, "virtualRecordId": "vr1", "contentRev": "rev-1", "mimeType": "application/pdf",
+        "_key": record_id, "orgId": "org-1", "virtualRecordId": "vr1", "contentRev": "rev-1", "mimeType": "application/pdf",
         "indexingStatus": ProgressStatus.COMPLETED.value, "extractionStatus": ProgressStatus.COMPLETED.value,
         "lastIndexTimestamp": None,
     }
@@ -146,6 +146,7 @@ def _record_handler(record: dict[str, Any], redis_at: tuple[str, int]):  # noqa:
     handler = make_record_handler()
     gp = handler.event_processor.graph_provider
     gp.get_document = AsyncMock(side_effect=lambda *_a, **_k: dict(record))
+    gp.find_next_queued_duplicate = AsyncMock(return_value=None)  # no copy waits for this record
     gp.update_queued_duplicates_status = AsyncMock(return_value=0)
     handler.event_processor.processor.indexing_pipeline = AsyncMock()
     clients: dict[int, Redis] = {}
