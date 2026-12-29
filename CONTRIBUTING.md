@@ -422,8 +422,9 @@ secrets: it still runs only the helper tests, and a maintainer runs the suite on
 last commit it ran on is skipped; one that failed, was cancelled or has not run yet runs. The first job of every
 workflow (`rerun-gate`, `.github/workflows/rerun-gate.yml`) decides, and `scripts/test_rerun_gate.py` fails for a new
 workflow without it. A skipped check there means "passed on an earlier commit", not that this commit was tested: a push
-can break something that passed before. To run a workflow on the latest commit, use *Re-run all jobs* on its page in the
-Actions tab.
+can break something that passed before. To run a skipped workflow on the latest commit, open its run for that
+commit (the skipped check on the pull request links to it) and use *Re-run all jobs*. Re-running an older run tests the
+older commit again.
 
 **Which checks gate a merge.** The checks listed in `.github/required-checks.txt` (job check names, as branch
 protection matches them) gate a merge: they run on every pull request with no label and no path filter. The heavy `ci:` suites are advisory on a pull request, so
