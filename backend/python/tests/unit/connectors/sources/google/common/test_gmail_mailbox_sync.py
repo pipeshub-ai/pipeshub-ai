@@ -24,6 +24,7 @@ from app.connectors.sources.google.common.gmail_mailbox_sync import (
     RecordsIncomplete,
 )
 from app.connectors.sources.google.common.gmail_sync_health import GmailSyncHealth
+from tests.support.log_capture import assert_not_logged
 
 MAILBOX = "a@x.example"
 
@@ -215,12 +216,15 @@ async def test_an_interrupted_full_read_resumes_without_skipping() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_thread_is_read_on_the_next_sync() -> None:
+async def test_a_failed_thread_is_read_on_the_next_sync(caplog) -> None:
     gmail, store, point = mailbox_of(3), FakeStore(), FakeSyncPoint()
-    gmail.fail["threads.get:t1"] = [http_error(400, "invalidArgument")]
+    failure = http_error(400, "invalidArgument")
+    failure.uri = f"https://gmail.googleapis.com/gmail/v1/users/{MAILBOX}/threads/t1"
+    gmail.fail["threads.get:t1"] = [failure]
     health = GmailSyncHealth()
     await make(gmail, store, point, health).run()
     assert "m1" not in store.records and not health.complete
+    assert_not_logged(caplog.records, MAILBOX)
     assert point.data["k"]["retryThreads"] == ["t1"]
     await make(gmail, store, point).run()
     assert "m1" in store.records and point.data["k"]["retryThreads"] == []

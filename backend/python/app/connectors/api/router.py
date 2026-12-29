@@ -93,6 +93,16 @@ from app.api.middlewares.request_log import (
 from app.api.middlewares.token_policy import has_service_scope
 from app.api.record_parents import hide_record_parents_from_reader
 from app.api.request_body import read_json_object, text_field
+from app.api.scope_family import (
+    KB,
+    READ,
+    REINDEX,
+    app_family,
+    ids_outside_family,
+    origins_for_family,
+    refuse_node_outside_family,
+    refuse_uncovered_family,
+)
 from app.config import file_types
 from app.config.configuration_service import (
     NO_CHANGE,
@@ -134,7 +144,11 @@ from app.connectors.core.base.connector.connector_service import (
     dispose_connector,
     init_connector,
 )
-from app.connectors.core.base.connector.instance_lock import connector_init_lock
+from app.connectors.core.base.connector.instance_lock import (
+    connector_init_lock,
+    note_sign_in_change,
+    sign_in_changes,
+)
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
 from app.connectors.core.base.data_processor.permission_sync_gate import (
     PERSONAL_CAP_CHECK_FAILED,
@@ -2765,6 +2779,7 @@ async def _authorize_record_read(
             )
     await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
     await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
+    await refuse_node_outside_family(user, graph_provider, record_id, READ)
     _refuse_artifact_not_served(record)
     return record, version, org_id, user_id
 
@@ -2882,9 +2897,9 @@ async def record_download_link(
         if not _stored_kb_upload(record):
             return JSONResponse({"url": None}, headers=no_store)
         connector_instance = await get_document_or_503(graph_provider, record.connector_id, CollectionNames.APPS.value)
-        # As the stream: a connector not in memory must also be enabled (its lazy start refuses otherwise).
+        # As the stream: a link is never given where that would refuse.
         loaded = record.connector_id in getattr(request.app.container, "connectors_map", {})
-        refuse_connector_state(connector_instance, loaded=loaded)
+        _refuse_file_read(connector_instance, org_id, loaded=loaded)
 
         from app.modules.transformers.blob_storage import (
             BlobStorage,
@@ -3183,7 +3198,7 @@ async def _stage_states_of(graph_provider: IGraphDBProvider, record: object) -> 
     return [s.model_dump(mode="json", by_alias=True) for s in summaries]
 
 
-async def _refuse_connector_state_for_open(graph_provider: IGraphDBProvider, doc: dict[str, Any] | None) -> None:
+async def _refuse_connector_state_for_open(graph_provider: IGraphDBProvider, doc: dict[str, Any] | None, org_id: str) -> None:
     """The details call of a content open: the stream route's connector refusals, loaded or not.
 
     Only connector-sourced records are checked. Artifacts and storage-backed records are served
@@ -3196,7 +3211,7 @@ async def _refuse_connector_state_for_open(graph_provider: IGraphDBProvider, doc
     ):
         return
     connector_instance = await get_document_or_503(graph_provider, doc.get("connectorId"), CollectionNames.APPS.value)
-    refuse_connector_state(connector_instance)
+    _refuse_file_read(connector_instance, org_id)  # as the stream, so the two agree
 
 
 # Required and nullable in GetRecordByIdResponseSchema. Neo4j stores no null property, so a
@@ -3204,6 +3219,10 @@ async def _refuse_connector_state_for_open(graph_provider: IGraphDBProvider, doc
 RECORD_FIELDS_ANSWERED_AS_NULL = (
     "isVLMOcrProcessed", "mimeType", "sizeInBytes", "webUrl", "fileRecord", "mailRecord", "ticketRecord",
 )
+
+
+#: A record's details are read with either scope of its family: a collection's writer reads what it changes.
+_RECORD_DETAILS_SCOPES = {**READ, KB: (OAuthScopes.KB_READ.value, OAuthScopes.KB_WRITE.value)}
 
 
 # Node's record update (kb:write) reads the record here first.
@@ -3242,8 +3261,9 @@ async def get_record_by_id(
         )
         # A connected app's limit holds for a published record too: it names what the app may see.
         await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
+        await refuse_node_outside_family(request.state.user, graph_provider, record_id, _RECORD_DETAILS_SCOPES)
         if x_record_content_open == "1":
-            await _refuse_connector_state_for_open(graph_provider, doc)
+            await _refuse_connector_state_for_open(graph_provider, doc, org_id)
         if doc:
             # Admitted (a grant or a publication) and inside the connection's limit: a record opened while its version time is
             # still owed is read first by its connector's next run.
@@ -3315,6 +3335,7 @@ async def get_record_content(
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId")
         )
         await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
+        await refuse_node_outside_family(request.state.user, graph_provider, record_id, READ)
     except HTTPException:
         raise
     except PermissionVerificationUnavailableError as e:  # the access check could not be made: the record routes' 503
@@ -3537,6 +3558,9 @@ async def knowledge_graph_navigate(
             app_names={c.id: c.name for c in catalog.connectors},
             cursor=cursor,
             thread_within=inside_connection,
+            # The root lists collections and connectors together: a token whose scopes name one family is listed,
+            # paged and counted from that family's apps alone. Below the root every row is of the node's family.
+            origins=origins_for_family(request.state.user, READ) if node_id is None else None,
         )
     except (SecretUnavailable, HTTPException):  # HTTPException: ``inside_connection`` could not be answered
         raise
@@ -3553,10 +3577,14 @@ async def knowledge_graph_navigate(
             detail="Failed to navigate knowledge graph",
         ) from e
 
-    outside = await ids_outside_connection(
-        request, graph_provider, org_id, user_id,
-        [row.id for row in [*view.rows, *view.related, *view.breadcrumbs]],
-    )
+    if node_id and view.current is not None:
+        # Asked only of a node the caller could open: one they cannot answers as missing, whatever its family.
+        await refuse_node_outside_family(request.state.user, graph_provider, node_id, READ)
+    shown = [row.id for row in [*view.rows, *view.related, *view.breadcrumbs]]
+    outside = await ids_outside_connection(request, graph_provider, org_id, user_id, shown)
+    # The root lists collections and connectors together, and a record links to others of either: each row is shown only
+    # to a token whose scopes name its family.
+    outside |= await ids_outside_family(request.state.user, graph_provider, shown, READ)
     if outside:
         view.rows = [row for row in view.rows if row.id not in outside]
         view.related = [row for row in view.related if row.id not in outside]
@@ -3619,6 +3647,9 @@ async def _named_root_view(
         if (not node_types or node.node_type in node_types)
         and _in_range(node.created_at, created_at) and _in_range(node.updated_at, updated_at)
     ]
+    # Before paging, so the page, its total and has_next count only what a token of one family may see.
+    hidden = await ids_outside_family(request.state.user, graph_provider, [row.id for row in rows], READ)
+    rows = [row for row in rows if row.id not in hidden]
     start = (page - 1) * limit
     return NavigationView(
         current=None, breadcrumbs=[], rows=rows[start:start + limit], related=[],
@@ -3707,9 +3738,9 @@ async def knowledge_graph_lookup(
             detail="Failed to resolve identifiers",
         ) from e
 
-    outside = await ids_outside_connection(
-        request, graph_provider, org_id, user_id, [match.id for match in result.matches],
-    )
+    matched = [match.id for match in result.matches]
+    outside = await ids_outside_connection(request, graph_provider, org_id, user_id, matched)
+    outside |= await ids_outside_family(request.state.user, graph_provider, matched, READ)
     if outside:
         # Answers like a record the user cannot see: not-found and no-access stay alike.
         hidden = [match for match in result.matches if match.id in outside]
@@ -4144,6 +4175,7 @@ async def reindex_single_record(
         if result["success"]:
             # Only after the provider's access and disabled checks, so a caller
             # without access cannot learn from a 409 that the record exists.
+            await refuse_node_outside_family(request.state.user, graph_provider, record_id, REINDEX)
             await require_connector_not_locked_for_record(record_id, graph_provider)
             await edition_services.admit_reindex(request, record_id=record_id, depth=depth)
 
@@ -4245,6 +4277,7 @@ async def get_connector_stats_endpoint(
         await authorize_connector_stats(
             request, graph_provider, connector_registry, connector_id, org_id
         )
+        await refuse_node_outside_family(request.state.user, graph_provider, connector_id, READ)
 
         result = await connector_stats(graph_provider, org_id, connector_id, request.state.user.get("userId"))
         if result["success"]:
@@ -4271,6 +4304,7 @@ async def get_connector_progress_endpoint(
         await authorize_connector_stats(
             request, graph_provider, request.app.state.connector_registry, connector_id, org_id
         )
+        await refuse_node_outside_family(request.state.user, graph_provider, connector_id, READ)
         view = await build_progress_view(graph_provider, org_id, connector_id, detail=detail)
         if view is None:
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=f"Connector {connector_id} not found")
@@ -4325,6 +4359,7 @@ async def reindex_record_group(
             status_code, detail = provider_failure(result, "reindex these files")
             raise HTTPException(status_code=status_code, detail=detail)
 
+        await refuse_node_outside_family(request.state.user, graph_provider, record_group_id, REINDEX)
         await require_connector_not_locked_for_record_group(record_group_id, graph_provider)
 
         # Publish reindex event (router is responsible for event publishing)
@@ -4635,6 +4670,7 @@ async def reindex_connector(
                 status_code=409,
                 detail=f"The connector '{instance.get('name', connector_id)}' is currently disabled. Enable it and try again.",
             )
+        refuse_uncovered_family(request.state.user, app_family(instance), REINDEX)
 
         await edition_services.admit_reindex(request, connector_id=connector_id)
 
@@ -7446,6 +7482,7 @@ async def update_connector_instance_auth_config(
 
         # Cleanup existing connector instance if it exists (auth config changed)
         # User will need to toggle/enable again to re-initialize with new auth config
+        note_sign_in_change(connector_id)
         await evict_cached_connector(container, connector_id, logger)
 
         # Update instance status - mark as configured but not authenticated
@@ -8089,6 +8126,7 @@ async def update_connector_instance_config(
         if auth_credentials_changed:
             # Cleanup existing connector instance if it exists (auth config changed)
             # User will need to toggle/enable again to re-initialize with new auth config
+            note_sign_in_change(connector_id)
             await evict_cached_connector(container, connector_id, logger)
 
             # Update instance status - mark as configured but not authenticated
@@ -10033,6 +10071,20 @@ async def save_connector_instance_filters(
         ) from e
 
 
+def _org_of(connector_instance: dict[str, Any]) -> str | None:
+    """The organization a stored connector belongs to."""
+    return connector_instance.get("orgId")
+
+
+def _refuse_file_read(connector_instance: dict[str, Any] | None, org_id: str, *, loaded: bool = False) -> None:
+    """Refuse the file of a connector that is gone or another organization's (404), or being deleted (409); of one not
+    in memory, also one that is switched off."""
+    refuse_connector_state(connector_instance, loaded=loaded)
+    if _org_of(connector_instance) not in (None, "", org_id):
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
+    _check_connector_not_deleting(connector_instance)
+
+
 async def _get_streaming_connector(
     container: ConnectorAppContainer,
     connector_id: str,
@@ -10046,6 +10098,7 @@ async def _get_streaming_connector(
     logger: logging.Logger,
 ) -> BaseConnector:
     """Return a connector from memory, or lazy-initialize it when sync is enabled."""
+    _refuse_file_read(connector_instance, org_id, loaded=connector_id in getattr(container, "connectors_map", {}))
     connector_display_name = connector_instance.get("name", "connector")
     # Look up exclusively via connectors_map — the DI-provider key pattern
     # ({connector_id}_connector) is not used for the streaming paths.
@@ -10056,13 +10109,13 @@ async def _get_streaming_connector(
         _tag_instance_name(connector_obj, connector_display_name)
         return connector_obj
 
-    refuse_connector_state(connector_instance)
     connector_type = connector_instance.get("type", "")
 
     logger.info(
         "Connector %s not in memory — lazy-initializing for streaming",
         connector_id,
     )
+    # The caller has checked that the reader may open this file.
     connector_obj = await _ensure_connector_initialized(
         container=container,
         connector_id=connector_id,
@@ -10073,6 +10126,7 @@ async def _get_streaming_connector(
         org_id=org_id,
         is_admin=is_admin,
         logger=logger,
+        for_file_read=True,
     )
     if not connector_obj:
         raise HTTPException(
@@ -10197,6 +10251,7 @@ async def _ensure_connector_initialized(
     *,
     is_admin: bool,
     logger: logging.Logger,
+    for_file_read: bool = False,
 ) -> BaseConnector | None:
     """Return the live connector for ``connector_id``, building it at most once.
 
@@ -10220,7 +10275,15 @@ async def _ensure_connector_initialized(
             org_id=org_id,
             is_admin=is_admin,
             logger=logger,
+            for_file_read=for_file_read,
         )
+
+
+def _changed_while_loading() -> HTTPException:
+    return HTTPException(
+        status_code=HttpStatusCode.CONFLICT.value,
+        detail="This connector's settings changed while it was loading. Try again.",
+    )
 
 
 def _raise_setup_failure(
@@ -10257,6 +10320,7 @@ async def _build_and_store_connector(
     *,
     is_admin: bool,
     logger: logging.Logger,
+    for_file_read: bool = False,
 ) -> BaseConnector | None:
     """
     Ensure connector is initialized in container. If not, initialize it.
@@ -10274,6 +10338,8 @@ async def _build_and_store_connector(
         org_id: Organization ID
         is_admin: Whether user is admin
         logger: Logger instance
+        for_file_read: The connector is loaded to serve a file, so it must still be on when it is kept. (Turning it on
+            loads it while it is off.)
 
     Returns:
         BaseConnector instance if successful, None if Gmail/Drive (they use event-based init)
@@ -10293,6 +10359,7 @@ async def _build_and_store_connector(
 
     # Initialize connector
     logger.info(f"Initializing connector {connector_id} before use")
+    sign_ins_before = sign_in_changes(connector_id)
     try:
         # Create data_store manually using already-resolved graph_provider to avoid coroutine reuse
         connector_type = connector_type.replace(" ", "").lower()
@@ -10306,7 +10373,8 @@ async def _build_and_store_connector(
             )
         scope = connector_doc.get(ConnectorRequestKeys.SCOPE, ConnectorScope.PERSONAL.value)
         created_by = connector_doc.get("createdBy", "")
-        org_id = connector_doc.get("orgId") or org_id
+        caller_org_id = org_id
+        org_id = _org_of(connector_doc) or org_id
         connector_instance_name = connector_doc.get("name")
         config_service = resolve_config_service(container, org_id)
         data_store_provider = build_graph_data_store(logger, graph_provider, org_id)
@@ -10393,7 +10461,21 @@ async def _build_and_store_connector(
         if isinstance(connector.last_action_items, list):
             # The connection test found something for the admin before any sync has run.
             updates[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(connector.last_action_items)
+
+        async def refuse_changed() -> None:
+            # What dropped the connector meanwhile found nothing in memory to drop.
+            if for_file_read:
+                _refuse_file_read(await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value), caller_org_id)
+            if sign_in_changes(connector_id) != sign_ins_before:
+                raise _changed_while_loading()
+
+        revoked_at = connector_doc.get(CREDENTIALS_REVOKED_AT)
+        # In the write's own statement: a revocation, or a switch-off, that came since the first read is not written over.
+        conditions = [Cond(CREDENTIALS_REVOKED_AT, IS_NULL) if revoked_at is None else Cond(CREDENTIALS_REVOKED_AT, EQ, revoked_at)]
+        if for_file_read:
+            conditions.append(Cond("isActive", IS_TRUE))
         try:
+            await refuse_changed()
             recorded = await connector_registry.update_connector_instance(
                 connector_id=connector_id,
                 updates=updates,
@@ -10403,21 +10485,25 @@ async def _build_and_store_connector(
                 org_id=org_id,
                 is_admin=True,
                 raise_on_error=True,
+                conditions=conditions,
                 unset=(ConnectorStateKeys.SWITCH_OFF_NOTICE_PENDING_AT,),  # as the OAuth sign-in: no late notice of the old one
             )
-        except Exception:
+            if not recorded:
+                await refuse_changed()
+                current = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
+                if current and current.get(CREDENTIALS_REVOKED_AT) != revoked_at:
+                    raise _changed_while_loading()
+                logger.error("connector.init.state_not_recorded connector_id=%s", connector_id)
+                raise HTTPException(
+                    status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                    detail=action_failed("connect to this connector"),
+                )
+            await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
+            await refuse_changed()
+        except BaseException:  # a cancelled request too: nothing else holds the connector yet
             with contextlib.suppress(Exception):
                 await dispose_connector(connector)
-            raise  # a store failure, not the source's: answered below as any other
-        if not recorded:
-            with contextlib.suppress(Exception):
-                await dispose_connector(connector)
-            logger.error("connector.init.state_not_recorded connector_id=%s", connector_id)
-            raise HTTPException(
-                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                detail=action_failed("connect to this connector"),
-            )
-        await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
+            raise
 
         if not hasattr(container, 'connectors_map'):
             container.connectors_map = {}

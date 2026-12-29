@@ -872,7 +872,7 @@ class UsersSync:
                 except Exception as e:
                     self.logger.warning(
                         "Failed to migrate pseudo-group permissions for user %s: %s",
-                        user.email, e, exc_info=True,
+                        user.source_user_id, e, exc_info=True,
                     )
 
         # The row states the account itself, so a walk that missed other groups still decides it.

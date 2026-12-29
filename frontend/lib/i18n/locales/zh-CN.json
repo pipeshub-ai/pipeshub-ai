@@ -5216,6 +5216,7 @@
         "off": "已关闭。不会同步任何内容。",
         "queued": "正在等待空闲的同步名额",
         "notSyncedYet": "尚未同步",
+        "settingUp": "仍在设置中",
         "noSyncRecorded": "可搜索 · 历史记录将从下次同步开始",
         "upToDate": "已是最新",
         "upToDateAgo": "已是最新 · 同步于 {{time}}",
@@ -5242,7 +5243,8 @@
           "left": "正在处理以供搜索 · 剩余 {{n, number}} 项",
           "leftWithEta": "正在处理以供搜索 · 剩余 {{n, number}} 项 · {{eta}}",
           "inLine": "{{n, number}} 项正在等待处理以供搜索。目前没有项目正在索引。",
-          "inLineHelp": "索引任务由多个连接器共享，因此这些项目可能正在等待其他任务完成。"
+          "inLineHelp": "索引任务由多个连接器共享，因此这些项目可能正在等待其他任务完成。",
+          "onHold": "{{n, number}} 项正在等待。索引目前已暂停，稍后会自动继续。"
         },
         "eta": {
           "underMinute": "不到一分钟",
@@ -5296,7 +5298,8 @@
           "notIndexed": "未索引",
           "byType": "按类型",
           "showDetails": "显示详情",
-          "hideDetails": "隐藏详情"
+          "hideDetails": "隐藏详情",
+          "onHold": "等待中：索引已暂停"
         },
         "actions": {
           "syncNow": "立即同步",
@@ -5735,7 +5738,7 @@
         "requiredEnvPlaceholder": "添加环境变量名称（例如 API_KEY）",
         "egressHosts": "访问的主机",
         "egressHostsPlaceholder": "添加主机（例如 api.example.com）",
-        "egressHostsHint": "其 MCP 运行器只能访问这些主机。更改后，所有人都会从此服务器退出登录。",
+        "egressHostsHint": "其 MCP 运行器只能通过 HTTPS 访问这些主机。如果主机使用未加密的 HTTP，请以 http:// 开头。更改后，所有人都会从此服务器退出登录。",
         "defaultTokenEnvHint": "未列出变量时，令牌会以 {{name}} 传给命令。",
         "url": "URL",
         "authMode": "认证模式",

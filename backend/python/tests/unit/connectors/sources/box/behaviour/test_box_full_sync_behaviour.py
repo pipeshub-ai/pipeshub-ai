@@ -19,9 +19,15 @@ from box_behaviour_fakes import (
     FakeConfigService,
     ccg_config,
     ready_connector,
+    run_failed,
+    run_incomplete,
+    run_may_fail,
+    run_refused,
 )
+from box_walk_worlds import runner_graph, stored_outcome
 
-from app.config.constants.arangodb import MimeTypes
+from app.config.constants.arangodb import AppStatus, MimeTypes
+from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.box.connector import BoxConnector
 from app.connectors.sources.box.governor import SERVER_BACKOFF
 from app.models.permission import EntityType, PermissionType
@@ -605,6 +611,401 @@ class TestGroups:
         assert {"g-eng", "PUBLIC", "ORG_org-1"} <= set(db.user_groups)
 
 
+def teams(api: FakeBoxApi, db: FakeBoxRecordsDb, groups: int) -> None:
+    """``groups`` Box groups t-0.. with Alice and Bob as members, each the only way Bob reads one of Alice's files."""
+    for user_id, login in ((ALICE, ALICE_EMAIL), (BOB, BOB_EMAIL)):
+        api.add_user(user_id, login)
+        db.active_emails.add(login)
+    for g in range(groups):
+        api.add_group(f"t-{g}", f"Team {g}", (ALICE, BOB))
+        api.add_file(f"plan-{g}", f"plan{g}.pdf", ALICE)
+        api.collaborate(f"plan-{g}", f"t-{g}", kind="group")
+
+
+def team_files(db: FakeBoxRecordsDb, groups: int) -> set[str]:
+    return {f"plan-{g}" for g in range(groups)} & db.readable(BOB_EMAIL)
+
+
+async def platform_full_sync(connector: BoxConnector, checkpoints: FakeCheckpointStore, db: FakeBoxRecordsDb) -> str:
+    """A full sync as the platform runs one (prep deletes the sync points, the runner unlinks what it did not see).
+    How the platform stored its end."""
+    checkpoints.sync_points.clear()
+    graph = runner_graph(db)
+    await run_may_fail(run_sync_task(connector, CONNECTOR_ID, graph, logging.getLogger("test.box.runner"),
+                                     start_status=AppStatus.FULL_SYNCING.value))
+    return stored_outcome(graph)
+
+
+GROUPS_GONE = f"/services/connectors/{CONNECTOR_ID}/box_groups_gone"
+MARKS = f"/services/connectors/{CONNECTOR_ID}/box/marks"
+
+
+class TestGroupsKeptOnABadAnswer:
+    """A read that cannot map group members keeps the stored ones. When a group list suddenly leaves out many stored
+    groups, Box is asked for each: one it still answers for is kept with those members, and one it says is gone (404)
+    goes once the next list leaves it out too."""
+
+    @staticmethod
+    async def synced_teams(box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+                           groups: int) -> BoxConnector:
+        teams(box_api, db, groups)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert len(team_files(db, groups)) == groups
+        return connector
+
+    @pytest.mark.parametrize("full", [False, True], ids=["incremental", "full"])
+    async def test_a_failed_read_of_the_stored_users_keeps_every_groups_members(
+        self, box_api, db, checkpoints, full,
+    ) -> None:
+        teams(box_api, db, groups=3)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert team_files(db, 3) == {"plan-0", "plan-1", "plan-2"}
+        db.failing.add("get_all_app_users")                     # a soft read then answers no users, as the stores do
+
+        if full:
+            assert await platform_full_sync(connector, checkpoints, db) == "partial"
+            told = "\n".join(connector.run_state.problems)
+        else:
+            told = await run_incomplete(connector)
+
+        assert team_files(db, 3) == {"plan-0", "plan-1", "plan-2"}, "every member mapped to no one"
+        assert db.group_members["t-0"] == [ALICE_EMAIL, BOB_EMAIL]
+        assert "stored PipesHub users could not be read" in told
+
+        db.failing.discard("get_all_app_users")
+        await connector.run_sync()
+        assert team_files(db, 3) == {"plan-0", "plan-1", "plan-2"}
+
+    async def test_a_group_event_while_the_stored_users_cannot_be_read_keeps_the_members_and_waits(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        teams(box_api, db, groups=1)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        bob = {"type": "user", "id": BOB, "name": "Bob", "login": BOB_EMAIL}
+        box_api.add_event("GROUP_ADD_USER", bob, additional_details={"group_id": "t-0", "group_name": "Team 0"})
+        stored_users = db.get_all_app_users
+        reads: list[bool] = []
+
+        async def fails_after_the_group_sync(connector_id: str, *, raise_on_error: bool = False) -> list[Any]:
+            # The group sync's read answers; the event's, later in the run, fails.
+            reads.append(raise_on_error)
+            if len(reads) == 1:
+                return await stored_users(connector_id, raise_on_error=raise_on_error)
+            if raise_on_error:
+                raise RuntimeError("database unavailable (get_all_app_users)")
+            return []
+
+        db.get_all_app_users = fails_after_the_group_sync
+
+        await run_incomplete(connector)
+
+        assert db.group_members["t-0"] == [ALICE_EMAIL, BOB_EMAIL]
+        assert any(m.get("kind") == "group" for m in (checkpoints.kv.get(MARKS) or {}).get("marks") or [])
+
+        assert len(reads) >= 2
+        db.get_all_app_users = stored_users
+        await connector.run_sync()
+        assert not (checkpoints.kv.get(MARKS) or {}).get("marks")
+
+    async def test_a_group_list_that_leaves_out_most_stored_groups_deletes_none_until_the_next_agrees(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        teams(box_api, db, groups=10)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        listed = dict(box_api.groups)
+        box_api.groups = {"t-0": listed["t-0"]}
+
+        told = await run_incomplete(connector)
+
+        assert db.deleted_groups == [] and len(team_files(db, 10)) == 10
+        assert "no longer shows 9 of the 12 stored groups" in told
+
+        await connector.run_sync()                              # the same answer again: Box means it
+
+        assert sorted(db.deleted_groups) == sorted(f"t-{g}" for g in range(1, 10))
+        assert team_files(db, 10) == {"plan-0"}
+
+    async def test_a_group_list_whole_again_keeps_every_group_and_ends_the_hold(self, box_api, db, checkpoints) -> None:
+        teams(box_api, db, groups=10)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        listed = dict(box_api.groups)
+        box_api.groups = {"t-0": listed["t-0"]}
+        await run_incomplete(connector)
+        box_api.groups = listed
+
+        await connector.run_sync()
+
+        assert db.deleted_groups == [] and len(team_files(db, 10)) == 10
+        assert GROUPS_GONE not in checkpoints.kv
+
+    async def test_each_group_waits_for_its_own_second_list(self, box_api, db, checkpoints) -> None:
+        connector = await self.synced_teams(box_api, db, checkpoints, 10)
+        for g in range(2, 10):
+            del box_api.groups[f"t-{g}"]
+        await run_incomplete(connector)
+        assert db.deleted_groups == []
+        del box_api.groups["t-1"]
+
+        told = await run_incomplete(connector)
+
+        assert sorted(db.deleted_groups) == [f"t-{g}" for g in range(2, 10)]
+        assert "t-1" in db.user_groups and "no longer shows 1 of the 12 stored groups" in told
+
+    @pytest.mark.parametrize(("groups", "gone"), [(3, 3), (40, 11)], ids=["3-of-5", "11-of-42"])
+    async def test_more_groups_gone_than_a_quarter_wait_a_run(self, box_api, db, checkpoints, groups, gone) -> None:
+        """The two groups that stand for everyone (public, the whole company) are stored too."""
+        connector = await self.synced_teams(box_api, db, checkpoints, groups)
+        assert len(db.user_groups) == groups + 2
+        missing = sorted(f"t-{g}" for g in range(groups - gone, groups))
+        for group_id in missing:
+            del box_api.groups[group_id]
+
+        await run_incomplete(connector)
+        assert db.deleted_groups == []
+
+        await connector.run_sync()
+        assert sorted(db.deleted_groups) == missing
+
+    async def test_a_short_list_box_repeats_deletes_no_group_box_still_answers_for(self, box_api, db, checkpoints) -> None:
+        connector = await self.synced_teams(box_api, db, checkpoints, 10)
+        box_api.unlisted_groups = {f"t-{g}" for g in range(1, 10)}
+
+        told = [await run_incomplete(connector) for _ in range(3)]
+
+        assert db.deleted_groups == [] and len(team_files(db, 10)) == 10
+        assert told == [told[0]] * 3 and "no longer shows 9 of the 12 stored groups" in told[0]
+
+        box_api.unlisted_groups = set()
+        await connector.run_sync()
+        assert GROUPS_GONE not in checkpoints.kv
+
+    async def test_two_short_lists_that_leave_out_as_many_groups_confirm_nothing(self, box_api, db, checkpoints) -> None:
+        """Box answers 404 for the members of each group it leaves out, as it may for one the app cannot see."""
+        connector = await self.synced_teams(box_api, db, checkpoints, 10)
+        first, second = {"t-1", "t-2", "t-3", "t-4"}, {"t-5", "t-6", "t-7", "t-8"}
+
+        for hidden in (first, second, first, second):
+            box_api.faults.clear()
+            box_api.unlisted_groups = hidden
+            for group_id in hidden:
+                box_api.fail("GET", f"/2.0/groups/{group_id}/memberships", 404, times=9)
+            await run_incomplete(connector)
+
+        assert db.deleted_groups == [] and len(team_files(db, 10)) == 10
+
+    @pytest.mark.parametrize("logged", [False, True], ids=["no-event", "deletion-event"])
+    async def test_a_group_deleted_in_box_while_the_list_flaps_stops_granting(
+        self, box_api, db, checkpoints, logged,
+    ) -> None:
+        connector = await self.synced_teams(box_api, db, checkpoints, 10)
+        del box_api.groups["t-9"]
+        if logged:
+            box_api.add_event("GROUP_DELETION", {"type": "group", "id": "t-9", "name": "Team 9"},
+                              additional_details={"group_id": "t-9", "group_name": "Team 9"})
+        deleted = []
+        for hidden in ({"t-1", "t-2", "t-3"}, {"t-4", "t-5", "t-6"}, {"t-1", "t-2", "t-3"}):
+            box_api.unlisted_groups = hidden
+            await run_incomplete(connector)
+            deleted.append(list(db.deleted_groups))
+
+        assert deleted == ([["t-9"]] * 3 if logged else [[], ["t-9"], ["t-9"]])
+        assert team_files(db, 10) == {f"plan-{g}" for g in range(9)}
+
+    async def test_a_member_removed_from_a_held_group_loses_access_in_the_same_run(self, box_api, db, checkpoints) -> None:
+        connector = await self.synced_teams(box_api, db, checkpoints, 10)
+        box_api.unlisted_groups = {f"t-{g}" for g in range(1, 10)}
+        box_api.memberships["t-5"].remove(BOB)
+
+        await run_incomplete(connector)
+
+        assert db.group_members["t-5"] == [ALICE_EMAIL]
+        assert team_files(db, 10) == {f"plan-{g}" for g in range(10) if g != 5}
+
+    @pytest.mark.parametrize(("status", "times"), [(503, SERVER_TRIES), (403, 1)], ids=["unavailable", "refused"])
+    async def test_a_held_group_whose_members_cannot_be_read_keeps_them(
+        self, box_api, db, checkpoints, status, times,
+    ) -> None:
+        """A refusal says the app may not see the group, not that Box no longer has it."""
+        connector = await self.synced_teams(box_api, db, checkpoints, 10)
+        for g in range(1, 10):
+            del box_api.groups[f"t-{g}"]
+        await run_incomplete(connector)
+        box_api.fail("GET", "/2.0/groups/t-5/memberships", status, times=times)
+
+        told = await run_incomplete(connector)
+
+        assert "t-5" not in db.deleted_groups and len(db.deleted_groups) == 8
+        assert "plan-5" in team_files(db, 10) and db.group_members["t-5"] == [ALICE_EMAIL, BOB_EMAIL]
+        assert "no longer shows 1 of the 12 stored groups" in told
+
+    async def test_groups_kept_unread_leave_the_licences_access_limit_in_place(self, box_api, db, checkpoints) -> None:
+        """Most groups are missing from Box's list, and Box shows none of their members: they keep those stored before the
+        limit, so the full sync that would lift it leaves it, and nobody comes in by a group that was not read."""
+        connector = await self.synced_teams(box_api, db, checkpoints, 10)
+        db.access_limit = "CREATOR"
+        for g in range(1, 10):
+            del box_api.groups[f"t-{g}"]
+            box_api.fail("GET", f"/2.0/groups/t-{g}/memberships", 403, times=100)
+
+        assert await platform_full_sync(connector, checkpoints, db) == "partial"
+
+        assert db.group_members["t-5"] == [ALICE_EMAIL, BOB_EMAIL] and connector.kept_unread_access is True
+
+    async def test_a_sign_in_refused_while_missing_groups_are_asked_for_ends_the_questions(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        connector = await self.synced_teams(box_api, db, checkpoints, 10)
+        box_api.unlisted_groups = {f"t-{g}" for g in range(1, 10)}
+        box_api.refuse_app_from("GET", "/2.0/groups/t-1/memberships")
+        before = len(box_api.requests)
+
+        await run_refused(connector)
+
+        asked = {r.path.split("/")[3] for r in box_api.requests[before:] if r.path.endswith("/memberships")}
+        assert asked == {"t-0", "t-1"}
+        assert db.deleted_groups == [] and len(team_files(db, 10)) == 10
+
+    async def test_a_group_deleted_and_one_of_the_same_name_settle_by_id(self, box_api, db, checkpoints) -> None:
+        connector = await self.synced_teams(box_api, db, checkpoints, 10)
+        for g in range(1, 5):
+            del box_api.groups[f"t-{g}"]
+        box_api.add_group("t-1b", "Team 1", (ALICE, BOB))
+
+        await run_incomplete(connector)
+        assert db.deleted_groups == []
+
+        await connector.run_sync()
+        assert sorted(db.deleted_groups) == ["t-1", "t-2", "t-3", "t-4"]
+        assert db.group_members["t-1b"] == [ALICE_EMAIL, BOB_EMAIL]
+
+    @pytest.mark.parametrize("full", [False, True], ids=["incremental", "full"])
+    async def test_a_failed_read_of_the_stored_groups_keeps_every_group_and_the_hold(
+        self, box_api, db, checkpoints, full,
+    ) -> None:
+        """The stores answer a failed read with no groups unless asked to raise: none then looks missing."""
+        connector = await self.synced_teams(box_api, db, checkpoints, 10)
+        box_api.unlisted_groups = {f"t-{g}" for g in range(1, 10)}
+        await run_incomplete(connector)
+        held = dict(checkpoints.kv[GROUPS_GONE])
+        db.failing.add("get_all_user_groups")
+
+        if full:
+            assert await platform_full_sync(connector, checkpoints, db) == "partial"
+            told = "\n".join(connector.run_state.problems)
+        else:
+            told = await run_incomplete(connector)
+
+        assert "could not be compared with Box's group list" in told
+        assert db.deleted_groups == [] and len(team_files(db, 10)) == 10
+        assert db.group_members["t-5"] == [ALICE_EMAIL, BOB_EMAIL]
+        assert checkpoints.kv[GROUPS_GONE] == held
+
+    @pytest.mark.parametrize("failure", ["member-list", "stored-users"])
+    async def test_a_member_removed_while_a_read_fails_goes_on_the_next_good_run(
+        self, box_api, db, checkpoints, failure,
+    ) -> None:
+        connector = await self.synced_teams(box_api, db, checkpoints, 1)
+        box_api.memberships["t-0"].remove(BOB)
+        if failure == "member-list":
+            box_api.fail("GET", "/2.0/groups/t-0/memberships", 503, times=2 * SERVER_TRIES)
+        else:
+            db.failing.add("get_all_app_users")
+
+        for _ in range(2):
+            await run_incomplete(connector)
+        assert team_files(db, 1) == {"plan-0"}
+        db.failing.clear()
+
+        await connector.run_sync()
+        assert team_files(db, 1) == set()
+
+    async def test_a_deleted_group_whose_stored_copy_cannot_be_looked_up_waits_for_the_next_run(
+        self, box_api, db, checkpoints, caplog,
+    ) -> None:
+        """Box deletes t-0 after this run listed its groups: only the event says so."""
+        connector = await self.synced_teams(box_api, db, checkpoints, 1)
+        box_api.add_event("GROUP_DELETION", {"type": "group", "id": "t-0", "name": "Team 0"},
+                          additional_details={"group_id": "t-0", "group_name": "Team 0"})
+        box_api.flip("/2.0/events", None, lambda: box_api.groups.pop("t-0"))
+        db.failing.add("get_user_group_by_external_id")
+
+        await connector.run_sync()
+
+        assert db.deleted_groups == [] and team_files(db, 1) == {"plan-0"}
+        assert [m["id"] for m in checkpoints.kv[MARKS]["marks"]] == ["t-0"]
+        db.failing.clear()
+        box_api.add_group("t-0", "Team 0", (ALICE, BOB))
+        box_api.flip("/2.0/events", None, lambda: box_api.groups.pop("t-0"))
+        await connector.run_sync()
+        assert db.deleted_groups == ["t-0"] and team_files(db, 1) == set()
+
+    async def test_a_changed_group_whose_stored_copy_cannot_be_looked_up_waits_for_the_next_run(
+        self, box_api, db, checkpoints,
+    ) -> None:
+        """Bob leaves t-0 after this run read its members: only the event says so. Taken as not stored, the group would be
+        written again without its name."""
+        connector = await self.synced_teams(box_api, db, checkpoints, 1)
+        box_api.add_event("GROUP_REMOVE_USER", {"type": "user", "id": BOB, "login": BOB_EMAIL},
+                          additional_details={"group_id": "t-0", "group_name": "Team 0"})
+        box_api.flip("/2.0/events", None, lambda: box_api.memberships["t-0"].remove(BOB))
+        db.failing.add("get_user_group_by_external_id")
+
+        await connector.run_sync()
+
+        assert team_files(db, 1) == {"plan-0"}
+        assert [m["id"] for m in checkpoints.kv[MARKS]["marks"]] == ["t-0"]
+        db.failing.clear()
+        await connector.run_sync()
+        assert team_files(db, 1) == set() and MARKS not in checkpoints.kv
+        assert db.user_groups["t-0"].name == "Team 0"
+
+    async def test_a_full_sync_holding_groups_keeps_them_through_its_unlink(self, box_api, db, checkpoints) -> None:
+        teams(box_api, db, groups=10)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        box_api.groups = {"t-0": box_api.groups["t-0"]}
+
+        assert await platform_full_sync(connector, checkpoints, db) == "partial"
+
+        assert db.deleted_groups == [] and len(team_files(db, 10)) == 10
+        assert set(db.user_groups) >= {f"t-{g}" for g in range(10)}
+
+    async def test_a_store_that_cannot_say_what_was_held_deletes_no_group(self, box_api, db, checkpoints) -> None:
+        teams(box_api, db, groups=10)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        box_api.groups = {"t-0": box_api.groups["t-0"]}
+        read = connector.config_service.get_config
+
+        async def get_config(path: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if path.endswith("/box_groups_gone"):
+                raise RuntimeError("store unavailable")
+            return await read(path, *args, **kwargs)
+
+        connector.config_service.get_config = get_config
+
+        for _ in range(2):
+            assert "could not be compared with Box's group list" in await run_incomplete(connector)
+
+        assert db.deleted_groups == [] and len(team_files(db, 10)) == 10
+
+    async def test_a_few_groups_gone_are_deleted_at_once(self, box_api, db, checkpoints) -> None:
+        teams(box_api, db, groups=10)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        for g in ("t-8", "t-9", "t-7"):
+            del box_api.groups[g]
+
+        await connector.run_sync()
+
+        assert sorted(db.deleted_groups) == ["t-7", "t-8", "t-9"]
+
+
 class TestEventStreamAnchor:
     async def test_a_full_sync_saves_the_stream_position_it_started_from(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
@@ -643,9 +1044,9 @@ class TestEventStreamAnchor:
         connector = await ready_connector(db, checkpoints)
 
         with caplog.at_level(logging.ERROR, logger="test.box"):
-            await connector.run_sync()
+            told = await run_failed(connector)
 
-        assert "'Manage users' scope" in caplog.text
+        assert "'Manage users' scope" in caplog.text and "'Manage users' scope" in told
         assert checkpoints.cursor() is None
 
         await connector.run_sync()

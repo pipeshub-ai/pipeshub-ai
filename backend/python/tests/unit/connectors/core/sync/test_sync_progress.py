@@ -29,7 +29,7 @@ from app.connectors.core.sync.progress_view import (
     _live_run,
     build_progress_view,
 )
-from app.connectors.core.sync.sync_errors import classify_sync_error
+from app.connectors.core.sync.sync_errors import SyncErrorCode, classify_sync_error
 from app.connectors.core.sync.sync_progress import (
     SYNC_RUNS_KEPT,
     ChangeKind,
@@ -225,6 +225,12 @@ def test_a_connector_that_must_be_reconnected_says_so(message: str) -> None:
     assert classify_sync_error(ReconnectRequiredError(message))["code"] == "auth"
 
 
+def test_a_code_the_error_states_itself_is_taken() -> None:
+    """The connector that raised it knows more than its name says ("incomplete", here)."""
+    error = type("DriveSyncIncomplete", (Exception,), {"sync_error_code": SyncErrorCode.PERMISSION})("turn on the scope")
+    assert classify_sync_error(error) == {"code": "permission", "detail": "turn on the scope"}
+
+
 def test_a_wrapped_error_is_classified_by_its_cause() -> None:
     try:
         try:
@@ -337,6 +343,60 @@ async def test_the_view_measures_the_speed_from_the_first_finish_the_store_repor
     indexing = (await build_progress_view(gp, "o1", "c-speed"))["indexing"]
     assert indexing["indexedRecently"] == 120
     assert 590 <= indexing["etaSeconds"] <= 600
+
+
+async def test_the_view_says_at_once_when_indexing_is_on_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    gp = _graph_provider({"id": "c-hold", "status": "IDLE"})
+    gp.has_records_indexed_since = AsyncMock(return_value=True)
+    gp.count_connector_records_by_status = AsyncMock(return_value={"QUEUED": 3})
+    gp.count_records_indexed_since = AsyncMock(return_value=(0, None))
+    held = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.connectors.core.sync.progress_view.work_held", held)
+
+    assert (await build_progress_view(gp, "o1", "c-hold"))["indexing"]["onHold"] is True
+    held.assert_awaited_once_with("o1", "c-hold", models=True)
+    held.return_value = False
+    assert (await build_progress_view(gp, "o1", "c-hold"))["indexing"]["onHold"] is False, "not read from the cached counts"
+
+
+async def test_a_hold_that_cannot_be_asked_about_does_not_fail_the_view(monkeypatch: pytest.MonkeyPatch) -> None:
+    gp = _graph_provider({"id": "c-hold-error", "status": "IDLE"})
+    gp.has_records_indexed_since = AsyncMock(return_value=True)
+    gp.count_connector_records_by_status = AsyncMock(return_value={"QUEUED": 3})
+    gp.count_records_indexed_since = AsyncMock(return_value=(0, None))
+    monkeypatch.setattr(
+        "app.connectors.core.sync.progress_view.work_held", AsyncMock(side_effect=RuntimeError("plug-in broke"))
+    )
+
+    indexing = (await build_progress_view(gp, "o1", "c-hold-error"))["indexing"]
+
+    assert indexing["onHold"] is False
+    assert indexing["waiting"] == 3
+
+
+async def test_a_hold_check_that_stalls_does_not_hold_up_the_view(monkeypatch: pytest.MonkeyPatch) -> None:
+    gp = _graph_provider({"id": "c-hold-stall", "status": "IDLE"})
+    gp.has_records_indexed_since = AsyncMock(return_value=True)
+    gp.count_connector_records_by_status = AsyncMock(return_value={"QUEUED": 3})
+    gp.count_records_indexed_since = AsyncMock(return_value=(0, None))
+    cancelled = asyncio.Event()
+
+    async def never_answers(*_args: object, **_kwargs: object) -> bool:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+        return True
+
+    monkeypatch.setattr("app.connectors.core.sync.progress_view.work_held", never_answers)
+    monkeypatch.setattr("app.connectors.core.sync.progress_view._ON_HOLD_TIMEOUT_S", 0.01)
+
+    # The outer limit only turns a missing deadline into a failure instead of a hung run.
+    view = await asyncio.wait_for(build_progress_view(gp, "o1", "c-hold-stall"), 30)
+
+    assert view["indexing"]["onHold"] is False
+    assert view["indexing"]["waiting"] == 3
+    assert cancelled.is_set()
 
 
 def test_queued_work_with_nothing_moving_is_waiting_in_line() -> None:

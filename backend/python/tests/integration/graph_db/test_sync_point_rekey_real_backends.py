@@ -33,6 +33,7 @@ from tests.integration.graph_db.sync_point_contract import (
     assert_a_full_sync_prep_keeps_a_lasting_sync_point,
     assert_a_null_clears_a_sync_point_field,
     assert_a_repository_a_released_version_refused_for_its_size_is_listed_as_owed,
+    assert_every_kind_of_note_is_stored,
     assert_exactly_one_concurrent_creator_wins,
 )
 from tests.integration.real_graph import (
@@ -40,6 +41,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.neo4j_values import refused_by_neo4j
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -152,6 +154,34 @@ async def test_rb3_a_field_written_as_none_reads_back_absent(graph: tuple[IGraph
             await assert_a_null_clears_a_sync_point_field(provider, key)
         finally:
             await provider.remove_sync_point(key, SYNC_POINTS)
+
+
+async def test_every_kind_of_note_a_connector_keeps_is_stored(graph: tuple[IGraphDBProvider, str]) -> None:
+    provider, run = graph
+    with for_org(f"{run}-org", job="test"):
+        await assert_every_kind_of_note_is_stored(provider, f"{run}-org/noted")
+
+
+@pytest.mark.parametrize("graph", ["neo4j"], indirect=True)
+async def test_neo4j_refuses_what_the_unit_tests_stand_ins_refuse(graph: tuple[IGraphDBProvider, str]) -> None:
+    provider, run = graph
+    key, wrong = f"{run}-org/values", []
+    values = [1, 1.5, "a", True, None, [], [1, 2], [1, 2.5], ["a", "b"], [True, False], ("a",), [1, "a"], [1, None], [None], ["a", None],
+              [1, True], {"a": 1}, {}, [[1]], [{"a": 1}]]
+    with for_org(f"{run}-org", job="test"):
+        try:
+            for value in values:
+                try:
+                    await provider.upsert_sync_point(key, {"value": value}, SYNC_POINTS)
+                    refused = False
+                except Exception as exc:
+                    assert "propert" in str(exc).lower(), exc  # it is the value that was refused
+                    refused = True
+                if refused is not (refused_by_neo4j(value) is not None):
+                    wrong.append((value, refused))
+        finally:
+            await provider.remove_sync_point(key, SYNC_POINTS)
+    assert not wrong, f"(value, whether Neo4j refused it): {wrong}"
 
 
 async def test_of_concurrent_first_claims_of_a_sync_point_exactly_one_creates_it(graph: tuple[IGraphDBProvider, str]) -> None:

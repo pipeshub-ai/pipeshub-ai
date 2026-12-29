@@ -424,6 +424,19 @@ class TestHttpxSuccessFilter:
         assert "SECRET" not in record.msg
         assert record.msg.endswith('"HTTP/1.1 401 Unauthorized"')
 
+    @pytest.mark.parametrize("rendered", [False, True])
+    @pytest.mark.parametrize("address", ["ana@acme.example", "ana%40acme.example"])
+    def test_a_kept_line_hides_the_email_address_in_its_path(self, address: str, rendered: bool) -> None:
+        record = _httpx_record(403)
+        url = httpx.URL(f"https://graph.example/v1.0/users/{address}/mailFolders?$top=5")
+        record.args = ("GET", url, "HTTP/1.1", 403, "Forbidden")
+        if rendered:
+            record.msg, record.args = record.getMessage(), None
+        assert self.filter.filter(record) is True
+        assert record.getMessage() == (
+            'HTTP Request: GET https://graph.example/v1.0/users/[REDACTED]/mailFolders "HTTP/1.1 403 Forbidden"'
+        )
+
     # Flaky: httpx sometimes emits the pre-filter URL so SECRET leaks into
     # captured messages (CI: 1 fail / 53325 pass). Skip until the filter is
     # applied at the logger, not only on this test's handler.
