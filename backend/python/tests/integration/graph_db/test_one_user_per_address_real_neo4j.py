@@ -73,7 +73,10 @@ class World:
 
     async def waits_for_a_lock(self, writer: asyncio.Task) -> None:
         for _ in range(300):
-            rows = await self.graph.client.execute_query("SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' RETURN count(*) AS waiting")
+            rows = await self.graph.client.execute_query(      # a writer of this world only: other tests share the server
+                "SHOW TRANSACTIONS YIELD status, parameters WHERE status STARTS WITH 'Blocked' AND parameters.org_id = $org RETURN count(*) AS waiting",
+                {"org": self.org},
+            )
             if rows[0]["waiting"]:
                 return
             assert not writer.done(), "it wrote the address without waiting for the other writer of it"
@@ -156,3 +159,17 @@ async def test_two_connectors_writing_users_of_one_address_write_one_user(w: Wor
     await other
 
     assert await w.users() == [(False, 2)]
+
+
+@pytest.mark.parametrize("bootstrap", [True, False], ids=["a first request", "the event"])
+async def test_a_user_is_written_on_the_one_connection_its_writer_holds(w: World, monkeypatch: pytest.MonkeyPatch, bootstrap: bool) -> None:
+    """A pool of one: the check of the unique id, asked once per process, must not wait for a second connection."""
+    monkeypatch.setenv("NEO4J_MAX_CONNECTION_POOL_SIZE", "1")
+    alone = Neo4jProvider(logger=logger, config_service=MagicMock())
+    assert await alone.connect()
+    try:
+        monkeypatch.setattr(w.events, "graph_provider", alone)
+        assert await w.events._handle_user_added({"orgId": w.org, "userId": PERSON, "email": DOM, "fullName": "Dom"}, bootstrap=bootstrap)
+    finally:
+        await alone.disconnect()
+    assert await w.users() == [(True, 0)]

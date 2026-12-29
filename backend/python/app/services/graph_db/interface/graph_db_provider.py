@@ -8,11 +8,20 @@ All methods support optional transaction parameter for atomic operations.
 """
 
 import asyncio
+import contextlib
 import re
 import time
 import unicodedata
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -7239,6 +7248,12 @@ class IGraphDBProvider(ABC):
         return await unseen_records_to_keep(self, connector_id, record_ids, unseen, transaction)
 
     # ==================== Batch/Bulk Operations ====================
+
+    @contextlib.asynccontextmanager
+    async def user_email_unit(self, org_id: str, email: str) -> AsyncIterator[str | None]:
+        """A transaction in which a user of ``email`` in the org is looked up and written without racing a connector's user write.
+        Only Neo4j takes one (an address lock); the others run without a transaction, as before."""
+        yield None
 
     @abstractmethod
     async def batch_upsert_app_users(

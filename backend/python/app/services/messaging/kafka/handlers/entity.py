@@ -704,7 +704,8 @@ class EntityEventService(BaseEventService):
 
                 if bootstrap:
                     if org.get("isActive") is False or not await self.graph_provider.create_node_if_absent(
-                        user_key, CollectionNames.USERS.value, {k: v for k, v in user_data.items() if k != "id"}, **tx
+                        user_key, CollectionNames.USERS.value, {k: v for k, v in user_data.items() if k != "id"},
+                        transaction=txn,
                     ):
                         return False
                 else:

@@ -7511,7 +7511,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         """See :meth:`IGraphDBProvider.create_node_if_absent`."""
         label = collection_to_label(collection)
         self.validator.validate_node(collection, {**node, "id": key})
-        await self._require_unique_id(label)
+        await self._require_unique_id(label, transaction)
         props = self._arango_to_neo4j_node({**node, "id": key}, collection)
         props.pop("_key", None)
         # The conversion copies a `_key` in `node` into `id`; the requested key is the one created.
@@ -7548,11 +7548,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             raise
         return bool(rows and rows[0].get("created"))
 
-    async def _require_unique_id(self, label: str) -> None:
+    async def _require_unique_id(self, label: str, transaction: str | None = None) -> None:
         """Refuse to create-if-absent on a label without its unique id constraint.
 
         MERGE alone does not stop two concurrent creates of one key; the constraint does. ensure_schema
-        only logs a constraint it could not create, so it is checked here, once per label and process.
+        only logs a constraint it could not create, so it is checked here, once per label and process. In the
+        caller's ``transaction``, which may hold the last free connection of the pool.
         """
         if label in self._unique_id_verified:
             return
@@ -7561,6 +7562,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             "WHERE $label IN labelsOrTypes AND properties = ['id'] AND type CONTAINS 'UNIQUENESS' "
             "RETURN count(*) AS found",
             {"label": label},
+            txn_id=transaction,
         )
         if not rows or not rows[0]["found"]:
             raise RuntimeError(f"the unique constraint on {label}.id is missing")
@@ -14056,7 +14058,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         """Holds each address until ``transaction`` ends: the next writer of a user of it waits here, and then finds this one's. The lock is the
         one on the unique id of a user node that this statement makes and takes away again, so nobody ever reads it. In one order, so two
         writers of overlapping sets never wait in a cycle. ``only_new``: the addresses without a user, so that a sync whose people are all
-        there holds nobody up."""
+        there holds nobody up. Where each statement commits alone (NEO4J_EXPLICIT_TRANSACTIONS=false) the lock ends with this one."""
         await self.client.execute_query(
             """
             MATCH (u:User {orgId: $org_id})

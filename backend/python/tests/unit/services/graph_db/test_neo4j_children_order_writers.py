@@ -43,6 +43,7 @@ UNTOUCHED = {
     "_move_stub_edges_query": "a user stub's edges, to the user that replaces it",
     "_record_group_link_cypher": "the builder of link_record_to_group, whose statement keeps the tree state",
     "_replace_edges_to_cypher": "the builder of replace_edges_to, which refuses hierarchy and inherit edges",
+    "_lock_user_emails": "a user node with nothing but an id, made and deleted in one statement: the lock on an address",
     "_require_unique_id": "a schema constraint",
     "_stash_connector_delete_handles": "the delete handle nodes of a connector",
     "add_taxonomy_aliases": "taxonomy nodes",
