@@ -736,17 +736,10 @@ class RunStream implements StreamHandle {
         event.runId === this.request.run.runId &&
         TERMINAL_EVENTS.has(event.type),
     );
-    if (
-      this.live !== null &&
-      this.answerHidden === false &&
-      this.requestOver &&
-      !this.requestJudged &&
-      !ended
-    ) {
-      await this.lookAtRequest(this.live);
-      await this.passes();
-    }
-    await this.ownAnswerHidden(ended);
+    if (this.live !== null && !ended && !this.held)
+      await this.judgeRequest(this.live);
+    // A read that is held shows nothing: the one made after it asks.
+    if (ended || !this.held) await this.ownAnswerHidden(ended);
     if (this.silent && !this.held && !this.foldedHidden) {
       this.foldedHidden = true;
       await this.refoldHidden();
@@ -757,6 +750,27 @@ class RunStream implements StreamHandle {
     await this.decideArtifacts(events);
     await this.decideMeasurementFrames(events);
     return events;
+  }
+
+  /**
+   * The chat's verdict on the answer of a job's request that has ended, for a read that sends something of the job:
+   * without one an open stream waits, and a read from the start is held.
+   */
+  private async judgeRequest(live: LiveSources): Promise<void> {
+    if (!this.requestOver || this.requestJudged) return;
+    if (this.opened) {
+      await this.lookAtRequest(live);
+      await this.passes();
+      return;
+    }
+    try {
+      await this.ownAnswerHidden(false, true);
+    } catch (error) {
+      this.journalUnread(error);
+      this.lacksVerdict = true;
+      live.doubt();
+      this.held = live.held;
+    }
   }
 
   /** What was projected before the answer was hidden is in no frame after it: the last one repeats the whole answer. */

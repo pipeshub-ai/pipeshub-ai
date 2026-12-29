@@ -1980,9 +1980,9 @@ describe('agent-harness projection: RunStreamService', () => {
         const run = { ...world.run, status: 'running', parent: { runId: REQUEST, invocationId: 't1.0', depth: 1 } } as HarnessRun;
         // The service took its reader as it was made.
         const service = world.anotherNode();
-        const watch = (over: Partial<HarnessRun> = {}) => {
+        const watch = (over: Partial<HarnessRun> = {}, lastEventId?: string) => {
           const sink = new Sink();
-          const handle = service.open({ run: { ...run, ...over }, audience: 'owner', title: 'job' }, sink);
+          const handle = service.open({ run: { ...run, ...over }, audience: 'owner', title: 'job', ...(lastEventId !== undefined && { lastEventId }) }, sink);
           sinks.push(handle);
           return { sink, handle };
         };
@@ -2188,6 +2188,28 @@ describe('agent-harness projection: RunStreamService', () => {
           await later(90_000);
           expect(text(sink.frames())).to.equal(isShown ? 'You get 25 days of paid leave a year.' : '');
           expect(sink.body.includes(JSON.stringify([TAKE_BACK]))).to.equal(!isShown);
+        });
+      }
+
+      for (const missing of ['neither check answers', "the chat can't check its answer"] as const) {
+        it(`its request has ended and ${missing}: a page opened or reconnected then shows nothing until that is over, then all of the job`, async () => {
+          const { world, watch } = jobOf();
+          const { sink: first } = watch();
+          world.commit(READ);
+          await later(100);
+          const lastEventId = parseSse(first.body).at(-1)!.id!;
+          world.commit(10);
+          await speaks(world);
+          request = { ...request!, status: 'completed' };
+          isUnconfirmed = true;
+          if (missing === 'neither check answers') world.openNow.callsFake(() => new Promise(() => undefined));
+          const opened = [watch(), watch({}, lastEventId)];
+          await later(20_000);
+          for (const { sink } of opened) expect(sink.body).to.not.match(WORDS);
+          isUnconfirmed = false;
+          world.openNow.callsFake(({ recordIds }) => Promise.resolve(saidOf(recordIds, recordIds)));
+          await later(90_000);
+          for (const { sink } of opened) expect(text(sink.frames())).to.equal('You get 25 days of paid leave a year.');
         });
       }
 
