@@ -817,6 +817,10 @@ export const configurationSchema = z.object({
     rateLimit: rateLimitSchema.describe(
       'Provider rate limit for this embedding model',
     ),
+    servedOnGpu: z
+      .boolean()
+      .optional()
+      .describe('The embedding server the admin runs has a GPU'),
     encode_kwargs: z
       .record(z.string(), z.any())
       .optional()

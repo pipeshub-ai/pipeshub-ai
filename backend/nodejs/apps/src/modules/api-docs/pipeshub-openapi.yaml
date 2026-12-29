@@ -27227,8 +27227,8 @@ components:
           type: boolean
           description: |
             The embedding server you run has a GPU: it gets larger batches, several at a time. Without it, a
-            server on a private address gets small batches, one at a time. Embedding models of Ollama,
-            LM Studio, LiteLLM proxy and OpenAI-compatible servers only. Returned by GET.
+            server on a private address gets small batches, one at a time, unless the model has a `rateLimit`.
+            Embedding models of Ollama, LM Studio, LiteLLM proxy and OpenAI-compatible servers only. Returned by GET.
         identityForwardingEnabled:
           type: boolean
           description: Forward the caller's identity to the gateway. Written through the connection identity-forwarding route.

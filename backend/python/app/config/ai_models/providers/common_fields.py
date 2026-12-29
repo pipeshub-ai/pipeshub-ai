@@ -125,7 +125,8 @@ SERVED_ON_GPU = AIModelField(
     default_value=False,
     description=(
         "Turn on if this server has a GPU. PipesHub then sends it larger batches, several at a time. "
-        "When off, a server on a private address gets small batches, one at a time, to suit a CPU."
+        "When off, a server on a private address gets small batches, one at a time, to suit a CPU, "
+        "unless the model has a rate limit."
     ),
 )
 
