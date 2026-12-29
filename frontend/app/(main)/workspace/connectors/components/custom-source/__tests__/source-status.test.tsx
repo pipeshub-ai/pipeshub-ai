@@ -97,6 +97,20 @@ describe('SourceStatus', () => {
     expect(await screen.findByText('Indexing is falling behind: 5000 records are waiting.')).toBeTruthy();
   });
 
+  it('says that indexing is paused, not that it falls behind', async () => {
+    answers({ progress: indexing({ waiting: 7, waitingInLine: true, onHold: true }) });
+    renderWithCache(<SourceStatus sourceId="src-1" />);
+    expect(await screen.findByText(/7 waiting\. Indexing is paused/)).toBeTruthy();
+    expect(screen.queryByText(/falling behind/)).toBeNull();
+  });
+
+  it('says nothing of a pause when nothing waits', async () => {
+    answers({ progress: indexing({ onHold: true }) });
+    renderWithCache(<SourceStatus sourceId="src-1" />);
+    expect(await screen.findByTestId('custom-source-count-items')).toBeTruthy();
+    expect(screen.queryByText(/paused/)).toBeNull();
+  });
+
   it('shows a failed read, not zeros', async () => {
     http.get.mockRejectedValue(refused(500));
     renderWithCache(<SourceStatus sourceId="src-1" />);
@@ -112,6 +126,7 @@ describe('isFallingBehind', () => {
     ['work is under way with no estimate', indexing({ waiting: 10, inProgress: 2 }), false],
     ['the estimate is over an hour', indexing({ waiting: 10, etaSeconds: 3601, perMinute: 1 }), true],
     ['things wait and nothing moves', indexing({ waiting: 10 }), true],
+    ['indexing is paused', indexing({ waiting: 10, etaSeconds: 3601, onHold: true }), false],
     ['there is no answer', undefined, false],
   ])('when %s', (_name, value, behind) => {
     expect(isFallingBehind(value)).toBe(behind);

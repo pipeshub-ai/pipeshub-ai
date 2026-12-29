@@ -21,7 +21,8 @@ export const STATUS_POLL_MS = 15_000;
 export const BEHIND_AFTER_SECONDS = 60 * 60;
 
 export function isFallingBehind(indexing: IndexingProgress | undefined): boolean {
-  if (!indexing || indexing.waiting <= 0) return false;
+  // Paused is not slow: the card says so instead.
+  if (!indexing || indexing.waiting <= 0 || indexing.onHold) return false;
   if (indexing.etaSeconds !== null && indexing.etaSeconds > BEHIND_AFTER_SECONDS) return true;
   return indexing.inProgress === 0 && indexing.perMinute === 0;
 }
@@ -47,6 +48,7 @@ export function SourceStatus({ sourceId }: { sourceId: string }) {
   const rest = figures ? figures[0][1] - figures.slice(1).reduce((sum, [, n]) => sum + n, 0) : 0;
   if (figures && rest > 0) figures.push(['notIndexed', rest]);
   const indexing = progress.data?.indexing;
+  const backlog = indexing ? indexing.waiting + indexing.inProgress : 0;
 
   return (
     <SettingsSection title={t('workspace.customSources.status.title')}>
@@ -72,6 +74,14 @@ export function SourceStatus({ sourceId }: { sourceId: string }) {
             <Text size="2" role="status" style={{ color: 'var(--gray-11)' }}>
               {t('workspace.customSources.status.nothingYet')}
             </Text>
+          ) : null}
+          {indexing?.onHold && backlog > 0 ? (
+            <Callout.Root color="gray" size="1" role="status">
+              <Callout.Icon>
+                <MaterialIcon name="pause_circle" size={16} />
+              </Callout.Icon>
+              <Callout.Text>{t('workspace.connectors.progress.indexing.onHold', { n: backlog })}</Callout.Text>
+            </Callout.Root>
           ) : null}
           {isFallingBehind(indexing) ? (
             <Callout.Root color="amber" size="1" role="status">
