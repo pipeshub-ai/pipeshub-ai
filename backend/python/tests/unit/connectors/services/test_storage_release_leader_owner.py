@@ -1,8 +1,9 @@
 """A restarted connectors process takes back the reconciler's leader lease at once.
 
 Each process used to take a new random owner, and a killed process never releases its lease, so the
-restarted one skipped every tick, without a word, until the dead owner's 30 minute TTL ran out: a
-delete left unfinished waited that much longer.
+restarted one skipped every tick, without a word, until the dead owner's TTL ran out: a delete left
+unfinished waited that much longer. Where the owner is a new one (another host, several workers) the
+TTL is what it waits, so it is short and the loop renews it.
 """
 
 import asyncio
@@ -99,3 +100,78 @@ async def test_a_wait_for_the_lease_is_logged_once_not_every_tick() -> None:
     assert waits[0].args[1] == storage_release.LEASE_TTL_SECONDS
     # Deletes without an intent are looked for at the first tick that leads, not again right after it.
     assert searched == [True, True, True, False]
+
+
+class _Loop:
+    """The loop on a real lock in a fake Redis, with a round of the caller's choice."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, tick: object, *, ttl: float = 1, renew: float = 0.2) -> None:
+        self.redis = fakeredis.FakeRedis(decode_responses=True)
+        monkeypatch.delenv("REDIS_MODE", raising=False)
+        monkeypatch.setattr(storage_release, "LEASE_TTL_SECONDS", ttl)
+        monkeypatch.setattr(storage_release, "RENEW_SECONDS", renew)
+        monkeypatch.setattr(storage_release, "send_owed_files", AsyncMock())
+        monkeypatch.setattr(storage_release.MessagingUtils, "_get_redis_config", AsyncMock(return_value={}))
+        monkeypatch.setattr(VectorMembershipBackfillLeaderLock, "_client", self._client())
+        monkeypatch.setattr(storage_release, "StorageReleaseReconciler", lambda *, lock, **_kw: MagicMock(tick=lambda **_k: tick(lock)))
+
+    def _client(self) -> object:
+        redis = self.redis
+
+        async def client(lock: VectorMembershipBackfillLeaderLock) -> object:
+            lock._redis = redis
+            return redis
+        return client
+
+    def start(self) -> asyncio.Task:
+        async def sleep(seconds: float) -> None:
+            await asyncio.sleep(0 if seconds == storage_release.STARTUP_GRACE_SECONDS else 60)
+        return asyncio.create_task(storage_release.run_storage_release_loop(MagicMock(), MagicMock(), sleep=sleep))
+
+
+def test_a_leader_that_died_holds_the_work_up_for_two_minutes_at_most() -> None:
+    """The next process looks two minutes after its start: by then the lease of the one that died is over."""
+    assert storage_release.LEASE_TTL_SECONDS <= storage_release.STARTUP_GRACE_SECONDS
+    assert storage_release.LEASE_TTL_SECONDS >= 3 * storage_release.RENEW_SECONDS      # two lost renewals lose nothing
+
+
+@pytest.mark.asyncio
+async def test_a_round_longer_than_the_lease_keeps_it_and_the_loops_end_gives_it_back(monkeypatch) -> None:
+    leads, go_on = asyncio.Event(), asyncio.Event()
+
+    async def tick(lock: VectorMembershipBackfillLeaderLock) -> str:
+        assert await lock.try_acquire()
+        leads.set()
+        await go_on.wait()
+        return "idle"
+    loop = _Loop(monkeypatch, tick)
+    task = loop.start()
+    await asyncio.wait_for(leads.wait(), 5)
+    owner = await loop.redis.get(storage_release.LEADER_KEY)
+    await asyncio.sleep(1.6)      # past the lease's 1 s
+    assert await loop.redis.get(storage_release.LEADER_KEY) == owner
+    other = VectorMembershipBackfillLeaderLock(logging.getLogger("test"), MagicMock(), "other", ttl_seconds=1, key=storage_release.LEADER_KEY)
+    assert not await other.try_acquire()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await other.try_acquire()
+    await asyncio.sleep(0.5)      # nothing renews for the loop that ended
+    assert await loop.redis.get(storage_release.LEADER_KEY) == "other"
+
+
+@pytest.mark.asyncio
+async def test_a_process_that_does_not_lead_never_touches_the_leaders_lease(monkeypatch) -> None:
+    async def tick(lock: VectorMembershipBackfillLeaderLock) -> str:
+        return "idle" if await lock.try_acquire() else "not_leader"
+    loop = _Loop(monkeypatch, tick, renew=0.05)
+    await loop.redis.set(storage_release.LEADER_KEY, "leader", px=600)
+    task = loop.start()
+    await asyncio.sleep(0.3)
+    assert await loop.redis.get(storage_release.LEADER_KEY) == "leader"
+    await asyncio.sleep(0.5)
+    assert await loop.redis.get(storage_release.LEADER_KEY) is None      # ran out: the other loop did not renew it
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
