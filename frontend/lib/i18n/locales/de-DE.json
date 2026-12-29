@@ -5806,6 +5806,7 @@
         },
         "saved": "Tool-Freigaben gespeichert",
         "saveError": "Die Tool-Freigaben konnten nicht gespeichert werden",
+        "saveWaitForRules": "Die Regeln für diese Tools werden noch geladen. Versuchen Sie es gleich noch einmal.",
         "kindSource": {
           "name": "Nach dem Namen eingeordnet: Der Server gibt nicht an, was dieses Tool tut.",
           "none": "Der Server gibt nicht an, was dieses Tool tut, daher gilt es als datenändernd."

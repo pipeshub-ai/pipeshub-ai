@@ -6072,6 +6072,7 @@
         },
         "saved": "Schvalování nástrojů bylo uloženo",
         "saveError": "Schvalování nástrojů se nepodařilo uložit",
+        "saveWaitForRules": "Pravidla pro tyto nástroje se ještě načítají. Zkuste to za chvíli znovu.",
         "kindSource": {
           "name": "Zařazeno podle názvu: server neuvádí, co tento nástroj dělá.",
           "none": "Server neuvádí, co tento nástroj dělá, proto se považuje za nástroj měnící data."
