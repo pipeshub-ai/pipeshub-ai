@@ -172,11 +172,13 @@ async function endsSession(response: Response, refused: RefusalReader | null): P
   }
   const ends = response.status === 401 || (typeof error?.code === 'string' && error.code.startsWith('HTTP_'));
   if (ends && error) {
+    // The session has ended whatever the reader did: thrown on, this would read as no answer and keep it. A
+    // rejection is caught without waiting for the reader, which would hold the refresh lock.
+    const failed = (readerError: unknown) => console.error('[session] the refusal reader failed', readerError);
     try {
-      refused?.(error);
+      void Promise.resolve(refused?.(error)).catch(failed);
     } catch (readerError) {
-      // The session has ended whatever the reader did: thrown on, this would read as no answer and keep it.
-      console.error('[session] the refusal reader failed', readerError);
+      failed(readerError);
     }
   }
   return ends;
@@ -323,7 +325,7 @@ export type EditionRefreshKeeper = (refreshToken: string) => void | Promise<void
 /** The server's own words for ending the session. */
 export type RefreshRefusal = { code?: unknown; message?: unknown; reasonCode?: unknown };
 
-type RefusalReader = (refusal: RefreshRefusal) => void;
+type RefusalReader = (refusal: RefreshRefusal) => void | Promise<void>;
 
 let editionRefusalReader: RefusalReader | null = null;
 let editionRefreshCredential: EditionRefreshCredential | null = null;
@@ -347,6 +349,7 @@ export function installEditionRefreshCredential(
 
 /** The edition's refresh: its headers are read under the lock, so they carry the replacement the last refresh kept. */
 async function editionRefresh(credential: EditionRefreshCredential): Promise<AccessTokenAnswer> {
+  const changes = sessionChanges;
   let headers: Record<string, string> | null;
   try {
     headers = await credential();
@@ -356,7 +359,10 @@ async function editionRefresh(credential: EditionRefreshCredential): Promise<Acc
   if (!headers) return { outcome: 'refused' };
   // Credentials too: an edition whose headers ask for the cookie (naming the org, `x-pipeshub-session-org`) is
   // answered from it, and the from-source split is another origin.
-  const answer = await postRefresh({ credentials: 'include', headers }, keepEditionToken, editionRefusalReader);
+  // A sign-out or a sign-in since the headers were asked for: a refusal of them is not the current session's.
+  const reader = editionRefusalReader;
+  const refused: RefusalReader | null = reader && ((refusal) => (changes === sessionChanges ? reader(refusal) : undefined));
+  const answer = await postRefresh({ credentials: 'include', headers }, keepEditionToken, refused);
   if (answer.outcome === 'issued' && answer.refreshToken) await keepEditionToken(answer.refreshToken);
   return answer;
 }

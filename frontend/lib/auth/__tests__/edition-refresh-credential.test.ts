@@ -13,7 +13,8 @@ vi.mock('@/lib/electron', () => ({
   getElectronApiBaseUrl: () => 'http://server.test',
 }));
 
-const { installEditionRefreshCredential, keepRefreshToken, requestAccessToken } = await import('@/lib/auth/session-credential');
+const { abandonSessionRequests, installEditionRefreshCredential, keepRefreshToken, requestAccessToken } =
+  await import('@/lib/auth/session-credential');
 
 const fetchMock = vi.fn<typeof fetch>();
 const sent = (i = 0) => fetchMock.mock.calls[i]![1] as RequestInit & { headers: Record<string, string> };
@@ -84,6 +85,36 @@ describe('edition refresh credential', () => {
     });
     expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
     expect(logged).toHaveBeenCalledExactlyOnceWith(expect.any(String), failure);
+  });
+
+  it('logs a reader that rejects, without waiting for it', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const failure = new Error('reader failed');
+    vi.stubGlobal('fetch', fetchMock.mockResolvedValue(jsonResponse(401, { error: { code: 'HTTP_UNAUTHORIZED' } })));
+    let reject: (reason: Error) => void = () => undefined;
+    installEditionRefreshCredential(
+      () => ({ Authorization: 'Bearer workspace-refresh' }),
+      null,
+      () => new Promise<void>((_, fail) => (reject = fail)),
+    );
+    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
+    reject(failure);
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledExactlyOnceWith(expect.any(String), failure));
+  });
+
+  it('says nothing to the reader when the session changed while the headers were being read', async () => {
+    const refused = vi.fn();
+    vi.stubGlobal('fetch', fetchMock.mockResolvedValue(jsonResponse(401, { error: { code: 'HTTP_UNAUTHORIZED' } })));
+    installEditionRefreshCredential(
+      async () => {
+        abandonSessionRequests();
+        return { Authorization: 'Bearer earlier-session' };
+      },
+      null,
+      refused,
+    );
+    expect(await requestAccessToken()).toEqual({ outcome: 'refused' });
+    expect(refused).not.toHaveBeenCalled();
   });
 
   it('says nothing to the reader when a token the page was handed is refused', async () => {
