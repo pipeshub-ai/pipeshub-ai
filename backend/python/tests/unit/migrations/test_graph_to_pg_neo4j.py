@@ -284,7 +284,7 @@ def test_every_node_the_neo4j_code_creates_is_found_by_id_or_read_another_way_on
     from app.services.graph_db.neo4j import neo4j_provider
     text = "".join(p.read_text() for p in [*Path(neo4j_provider.__file__).parent.glob("*.py"), Path(graph_ops.__file__)])
     text = re.sub(r"\{\w*Neo4jLabel\.\w+\.value\}", "{label}", text)
-    created = set(re.findall(r"(?:MERGE|CREATE) \(\w*:(\{?\w+\}?) \{+(\w+):", text))
+    created = set(re.findall(r"(?:MERGE|CREATE) \(\w*:(\w+|\{[^{}]*\}) \{+(\w+):", text))
     assert {("{label}", "id"), ("App", "id"), ("{LINK_KEY_LABEL}", "id")} <= created      # the scan reads the statements
     assert {(label, key) for label, key in created if key != "id"} == {
         ("{label}", "syncPointKey"),                                        # read by that key (_NODE_ID)
