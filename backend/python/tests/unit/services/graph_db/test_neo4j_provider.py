@@ -5690,10 +5690,33 @@ class TestPersonMigrationAndReaper:
         p.client = AsyncMock()
         return p
 
-    def test_the_reaper_s_horizon_is_the_transaction_timeout_when_one_is_set(self, mocked, monkeypatch) -> None:
+    @pytest.mark.parametrize(("limit", "env", "want"), [
+        (120.0, None, 120_000), (60.0, None, 60_000), (900.0, None, 120_000), (900.0, "300", 300_000), (120.0, "600", 120_000), (900.0, "0", 120_000),
+    ])
+    def test_the_reaper_s_horizon_is_a_grace_no_longer_than_a_transaction_can_last(self, mocked, monkeypatch, limit, env, want) -> None:
+        """A longer limit for one write does not keep a stale flagged membership that much longer."""
+        mocked.client._transaction_timeout = limit
+        if env is None:
+            monkeypatch.delenv("NEO4J_REAP_HORIZON_SECONDS", raising=False)
+        else:
+            monkeypatch.setenv("NEO4J_REAP_HORIZON_SECONDS", env)
+        assert mocked._reap_horizon_ms() == want
+
+    @pytest.mark.parametrize(("oldest", "waits"), [
+        (None, 120_000), (30_000, 120_000), (500_000, 500_001), (2_000_000, 900_000), (RuntimeError("no such command"), 900_000),
+    ], ids=["none is open", "a young one", "one open at the mark", "one without a limit", "the server cannot say"])
+    async def test_a_mark_an_open_transaction_is_older_than_is_not_swept(self, mocked, monkeypatch, oldest, waits) -> None:
+        monkeypatch.delenv("NEO4J_REAP_HORIZON_SECONDS", raising=False)
+        mocked.client._transaction_timeout = 900.0
+        mocked.client.execute_query.side_effect = [oldest if isinstance(oldest, Exception) else [{"oldest": oldest}]]
+        assert await mocked._reap_cutoff_ms(10_000_000) == 10_000_000 - waits
+        assert "txn_id" not in mocked.client.execute_query.await_args.kwargs      # a refusal inside the caller's transaction would end it
+
+    async def test_where_no_transaction_outlasts_the_horizon_the_server_is_not_asked(self, mocked, monkeypatch) -> None:
+        monkeypatch.delenv("NEO4J_REAP_HORIZON_SECONDS", raising=False)
         mocked.client._transaction_timeout = 120.0
-        monkeypatch.setenv("NEO4J_REAP_HORIZON_SECONDS", "5")
-        assert mocked._reap_horizon_ms() == 120_000
+        assert await mocked._reap_cutoff_ms(10_000_000) == 10_000_000 - 120_000
+        mocked.client.execute_query.assert_not_awaited()
 
     @pytest.mark.parametrize(("env", "want"), [(None, 600_000), ("30", 30_000), ("0", 0)])
     def test_without_a_transaction_timeout_the_reaper_s_horizon_is_the_grace_setting(self, mocked, monkeypatch, env, want) -> None:
