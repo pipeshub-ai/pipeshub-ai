@@ -122,6 +122,10 @@ import {
   Event,
 } from '../services/entity_event.service';
 import { integerCheck } from '../../../libs/utils/zod-formats';
+import {
+  CANNOT_ADD_SOURCE_MESSAGE,
+  connectionLimitOf,
+} from '../../../libs/utils/connection-limit';
 import { ConnectorId, ConnectorIdToNameMap } from '../../../libs/types/connector.types';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import {
@@ -1616,6 +1620,18 @@ export function createConnectorRouter(
     '/getTokenFromCode',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
+    // Creates or turns on the connector, like POST /connectors: a token with a knowledge limit may not.
+    (
+      req: AuthenticatedUserRequest,
+      _res: Response,
+      next: NextFunction,
+    ): void => {
+      next(
+        connectionLimitOf(req.user) === null
+          ? undefined
+          : new ForbiddenError(CANNOT_ADD_SOURCE_MESSAGE),
+      );
+    },
     userAdminCheck,
     async (
       req: AuthenticatedUserRequest,
