@@ -37,7 +37,7 @@ HEAVY_JOBS = {"integration-tests.yml": "Integration Tests (", "helm-chart.yml": 
 COMPARE_LIMIT = 300
 #: Only runs created this close to our own came from the same push; a label added later starts its own.
 SAME_PUSH = timedelta(seconds=15)
-#: The push's runs do not all appear at once, so they are listed again after these many seconds.
+#: The runs of one push do not all appear at once, so they are listed again after these many seconds.
 PASSES = (0, 10, 20)
 
 Run = dict[str, Any]
