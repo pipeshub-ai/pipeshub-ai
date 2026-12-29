@@ -186,7 +186,7 @@ The app candidate must carry the release's `org.opencontainers.image.version`
 label and, in `ai.pipeshub.capabilities`, everything the chart's default
 `image.capabilities` lists.
 
-Each image is scanned on both architectures. PostgreSQL and migrate are also
+Each image is scanned on both architectures, as soon as it is built. PostgreSQL and migrate are also
 started and migrated on both (`tests/store_images_smoke.sh`).
 
 ```bash

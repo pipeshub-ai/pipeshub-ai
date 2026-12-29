@@ -125,10 +125,10 @@ jobs:
             docker build --build-arg PG_MAJOR=$m -t "pmcompose/postgres:$m-pmc" deployment/docker-compose/postgres
           done
 
-      # The scan of release-publish.yml, which otherwise first sees this image while a release is being made
+      # The scan of release-scan.yml, which otherwise first sees this image while a release is being made
       - name: No critical vulnerability that has a fix (the release's scan)
         run: |
-          trivy="$(sed -nE 's/^ *TRIVY_IMAGE: *//p' .github/workflows/release-publish.yml)"
+          trivy="$(sed -nE 's/^ *TRIVY_IMAGE: *//p' .github/workflows/release-scan.yml)"
           for m in 17 18; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$trivy" image --no-progress --exit-code 1 \
               --severity CRITICAL --ignore-unfixed --scanners vuln "pmcompose/postgres:$m-pmc"

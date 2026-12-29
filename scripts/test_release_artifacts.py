@@ -54,6 +54,9 @@ def need(tool: str | None, what: str) -> None:
         raise unittest.SkipTest(f"needs {what}")
 
 
+SCANS = ("scan", "scan-sandbox", "scan-stores")
+
+
 def jobs(workflow: str) -> dict[str, Any]:
     return yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8"))["jobs"]
 
@@ -347,11 +350,16 @@ class NothingUnsignedMovesLatest(Sandbox):
         for repo in ("pipeshub-ai", "pipeshub-sandbox", "pipeshub-migrate"):
             self.assertIn((f"pipeshubai/{repo}", ""), signed)
         self.assertLessEqual({("pipeshubai/postgres", "17-"), ("pipeshubai/postgres", "18-")}, signed)
-        matrix = release_jobs["scan"]["strategy"]["matrix"]
-        self.assertEqual(sorted(matrix["arch"]), ["amd64", "arm64"])
-        self.assertLessEqual({"app", "app-slim", "sandbox", "migrate", "postgres-18", "postgres-17"}, set(matrix["ref"]))
+        self.assertEqual(sorted(jobs("release-scan.yml")["scan"]["strategy"]["matrix"]["arch"]), ["amd64", "arm64"])
+        # Each build is scanned as soon as it ends, and every image it makes is on its scan's list.
+        for scan, build, images in (("scan", "build", {"app", "app-slim"}), ("scan-sandbox", "build-sandbox", {"sandbox"}),
+                                    ("scan-stores", "build-stores", {"migrate", "postgres-18", "postgres-17"})):
+            self.assertEqual(release_jobs[scan]["uses"], "./.github/workflows/release-scan.yml")
+            self.assertEqual(release_jobs[scan]["needs"], build)
+            self.assertNotIn("if", release_jobs[scan])
+            self.assertEqual(set(json.loads(release_jobs[scan]["with"]["images"])), images)
         for job in ("sign", "promote"):
-            self.assertLessEqual({"preflight", "verify", "verify-stores", "security", "scan"},
+            self.assertLessEqual({"preflight", "verify", "verify-stores", "security", *SCANS},
                                  set(release_jobs[job]["needs"]), job)
 
 
@@ -415,7 +423,7 @@ esac""")
         release_jobs = jobs("release-publish.yml")
         promote = release_jobs["promote"]
         self.assertNotIn("if", promote)
-        self.assertLessEqual({"preflight", "verify", "verify-stores", "security", "scan", "sign"}, set(promote["needs"]))
+        self.assertLessEqual({"preflight", "verify", "verify-stores", "security", *SCANS, "sign"}, set(promote["needs"]))
         conditions = {s.get("name"): s.get("if") for s in promote["steps"]}
         self.assertEqual(conditions["Every image of a stable release was signed"],
                          "needs.resolve.outputs.promote == 'true' && !contains(needs.resolve.outputs.version, '-')")
@@ -742,7 +750,7 @@ class Digests(Sandbox):
             self.assertEqual(self.recorded(job, NAME="app", REPOSITORY="r/app", DIGEST="", REUSED="").returncode, 1)
 
     def test_no_later_job_reads_a_candidate_tag(self) -> None:
-        for name, job in jobs("release-publish.yml").items():
+        for name, job in (jobs("release-publish.yml") | {"scan": jobs("release-scan.yml")["scan"]}).items():
             if name in ("verify-stores", "scan", "sign", "promote"):
                 text = yaml.safe_dump([s for s in job["steps"] if s.get("name") != "Remove candidate tags"])
                 self.assertNotIn("outputs.candidate", text, name)
