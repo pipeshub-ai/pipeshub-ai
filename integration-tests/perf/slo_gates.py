@@ -92,7 +92,7 @@ SLO_GATES: tuple[Row, ...] = (
     Gate("#17", "sandbox", "cold_ms", "p95", 5000.0, 2000.0, note="tier 1 (runc)"),
     Reason("#18", "P5 code-mode RPC", "No code-mode gateway RPC exists to aggregate through; "
            "test_code_mode_rpc.py is not built"),
-    # PF-14 (C7.11): speed.yml (harness)'s soak job, 24 h at 60% of the capacity model's N = 16 (harness_profiles).
+    # PF-14 (C7.11): perf-harness.yml's soak job, 24 h at 60% of the capacity model's N = 16 (harness_profiles).
     Gate("#19", "soak", "orphan_runs", "max", 0.0, 0.0, unit="runs", note="runs not ended once the load stopped"),
     Gate("#19", "soak", "ownerless_leases", "max", 0.0, 0.0, unit="runs",
          note="worker-owned runs whose lease nobody holds, two lease lengths after the load"),

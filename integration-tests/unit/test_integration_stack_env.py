@@ -66,9 +66,10 @@ def test_a_workflow_that_starts_the_app_makes_its_own_key(workflow: Path) -> Non
     repository secret that held one stopped the workflows that used it."""
     text = workflow.read_text(encoding="utf-8")
     assert "secrets.SECRET_KEY" not in text
-    if not re.search(r"docker-compose\.integration\.(neo4j|arango)\.yml", text):
-        return
-    for name, job in yaml.safe_load(text)["jobs"].items():
+    whole = yaml.safe_load(text)
+    for name, job in whole["jobs"].items():
+        if not re.search(r"docker-compose\.integration\.(neo4j|arango)\.yml", f"{whole.get('env')}{job}"):
+            continue
         runs = [str(step.get("run", "")) for step in job.get("steps", [])]
         starts = [i for i, run in enumerate(runs) if re.search(r"docker compose .*\b(build|up)\b", run)]
         makes = [i for i, run in enumerate(runs)

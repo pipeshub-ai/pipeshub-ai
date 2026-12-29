@@ -25,7 +25,7 @@ GATE_RUNS: dict[str, str] = {
     "tests/unit/harness/engines/test_pf03_resume_e2e.py": "PF-03 resume benchmark (bench_harness.py --profile resume)",
     "tests/unit/harness_core/workspace/sync/test_perf.py": "PF-2 workspace-sync benchmark (quiet host, WALLCLOCK-1)",
     "tests/unit/harness/engines/test_dp8_engine_latency.py": "DP8 engine latency on the real binaries (quiet host, R23-PERF)",
-    "tests/unit/harness/sandbox_broker/test_qa22_sandbox_start.py": "SLO #17 gate (bench_harness.py --profile sandbox, speed.yml (harness))",
+    "tests/unit/harness/sandbox_broker/test_qa22_sandbox_start.py": "SLO #17 gate (bench_harness.py --profile sandbox, perf-harness.yml)",
     "tests/unit/harness/perf/test_pf05_tool_gateway_overhead.py": "PF-05 gate (bench_harness.py --profile tool-gateway)",
     "tests/unit/harness/perf/test_pf07_model_gateway_ttft.py": "PF-07 gate (bench_harness.py --profile model-gateway)",
     "tests/perf/test_git_fetch_under_memory_max.py": "The memory gate (git-mode-memory.yml: nightly and on a change to the git source)",

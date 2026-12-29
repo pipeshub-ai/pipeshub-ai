@@ -823,7 +823,7 @@
     "backend/python/tests/unit/harness/perf/test_wp77_startup_heap_frozen.py",
     "backend/python/tests/unit/harness/engines/test_dp8_engine_latency.py"
    ],
-   "evidence": "SLO #16-#17, WP-77, WP-88; speed.yml (harness) runs every rig profile",
+   "evidence": "SLO #16-#17, WP-77, WP-88; perf-harness.yml runs every rig profile",
    "lanes": [
     "unit",
     "perf",

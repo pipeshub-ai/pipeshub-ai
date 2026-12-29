@@ -29,8 +29,8 @@ class SpeedWorkflowTest(unittest.TestCase):
         self.assertEqual(timers, {entry["cron"] for entry in on["schedule"]})
         self.assertEqual(choices, set(on["workflow_dispatch"]["inputs"]["run"]["options"]))
 
-    def test_it_never_runs_on_a_pull_request(self) -> None:
-        self.assertEqual(set(WORKFLOW[True]), {"schedule", "workflow_dispatch", "release"})
+    def test_it_never_runs_on_a_pull_request_or_a_release(self) -> None:
+        self.assertEqual(set(WORKFLOW[True]), {"schedule", "workflow_dispatch"})
 
 
 if __name__ == "__main__":

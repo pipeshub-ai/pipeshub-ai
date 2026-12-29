@@ -44,7 +44,7 @@ class BasePins(Sandbox):
                         self.assertRegex(line, r"^\w+=(ghcr\.io/pipeshub-ai|pipeshubai)/pipeshub-ai-base@sha256:", path.name)
                         self.assertIn(line.split("@")[1], pins["digests"].values(), path.name)
         self.assertLessEqual({"e2e-smoke.yml", "integration-tests.yml", "arm64-smoke.yml", "helm-chart.yml",
-                              "speed.yml"}, seen)
+                              "perf-harness.yml"}, seen)
 
     def test_a_digest_change_is_in_the_path_filters(self) -> None:
         for name in ("arm64-smoke.yml", "sdk-tests.yml", "helm-chart.yml"):

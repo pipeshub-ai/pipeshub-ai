@@ -31,7 +31,7 @@ anything when pushed past its limits (the stress run).
 | `../../.github/workflows/speed.yml` (`query`) | Runs the query benchmark every week on the CI stack. |
 | `../../.github/workflows/speed.yml` (`load`) | Runs the sustained-load test every week on the CI stack. |
 | `../../.github/workflows/speed.yml` (`scale`) | Runs the scale run monthly; stress and soak on request. |
-| `../../.github/workflows/speed.yml` (`harness`) | Runs the harness overhead benchmark every week on the `eval` stack. |
+| `../../.github/workflows/perf-harness.yml` | Runs the harness overhead benchmark every week on the `eval` stack. |
 
 It lives in `integration-tests/` rather than `loadtest/` because it drives the
 same API the integration tests do. It reuses their knowledge-base client

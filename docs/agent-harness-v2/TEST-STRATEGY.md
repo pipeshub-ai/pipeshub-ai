@@ -951,7 +951,7 @@ recorded and scripted runs (`tests/harness_replay/`), with zero tolerance:
 | **PR backend** | existing path filters | `backend-matrix.yml` (extended with `suite: harness-*`) | real-adapter port contracts per backend | < 12 min/job |
 | **Merge to `main`** | push to `main` | `harness-integration.yml` | + Kafka, full L3, full Playwright `harness` | < 45 min |
 | **Nightly** | 18:30 UTC (with `integration-tests.yml`) | `harness-fault.yml`, `integration-tests.yml` harness shard, `backend-matrix.yml` schedule | pairwise matrix, full fault catalog × brokers, partitions/outages/skew, security E2E, IDOR matrix, schemathesis, Hypothesis/fast-check `nightly` profile + differential on Mongo, knowledge-mount 2×3, gVisor kind job, Electron smoke | < 3 h wall (parallel) |
-| **Weekly** | Sun | `mutation-weekly` job in `harness-fault.yml`; `speed.yml` (`harness`) | mutmut/Stryker, 6 h soak, perf baselines compare | scheduled |
+| **Weekly** | Sun | `mutation-weekly` job in `harness-fault.yml`; `perf-harness.yml` | mutmut/Stryker, 6 h soak, perf baselines compare | scheduled |
 | **Release candidate** | release branch / tag | `release-publish.yml` gate job → reusable workflows | full cartesian matrix, fault ×100, upgrade/rolling/rollback, backup/restore, 24 h soak, Helm managed-like, per-profile smokes incl. arm64 and laptop limits, macOS checklist | blocking |
 
 ### 10.2 Flake policy and ownership
