@@ -1,5 +1,6 @@
 """Unit tests for vector-store cleanup and reindex jobs."""
 
+import asyncio
 import logging
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -266,7 +267,7 @@ async def test_reindex_pages_and_sets_vector_db_only():
         )
 
     processor.reindex_existing_records.assert_awaited_once_with(
-        [rec1, rec2], vector_db_only=True
+        [rec1, rec2], vector_db_only=True, unconfirmed=set()
     )
     assert JOB_LOCK_KEY not in redis.store
 
@@ -324,7 +325,7 @@ async def test_reindex_leaves_never_indexed_parked_records_alone() -> None:
         )
 
     processor.reindex_existing_records.assert_awaited_once_with(
-        [parked_indexed, pending], vector_db_only=True
+        [parked_indexed, pending], vector_db_only=True, unconfirmed=set()
     )
     graph.reset_indexing_status_for_connector.assert_awaited_once_with(
         "app-1",
@@ -368,14 +369,13 @@ async def test_reindex_marks_parked_records_queued_before_it_sends_them(
     off, queued = ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
     names = {"QUEUED": queued, "OFF": off}
     stored = {"r1": off, "r5": off}
+    stamps: dict[str, int] = {}
     sent_while: dict[str, str] = {}
 
-    async def compare_and_set(ids: list[str], expected: str, new: str) -> list[str]:
-        if any(names[n] == new for n in write_errors):
+    async def write_if_match(_collection: str, rows: list[tuple[str, dict, dict]]) -> list[str]:
+        if any(names[n] == rows[0][1]["indexingStatus"] for n in write_errors):
             raise ConnectionError("store down")
-        changed = [i for i in ids if stored.get(i) == expected]
-        stored.update(dict.fromkeys(changed, new))
-        return changed
+        return _apply_if_match(stored, stamps, rows)
 
     async def reindex(records: list, **_: object) -> list[str]:
         sent_while.update({r.id: stored[r.id] for r in records if r.id in stored})
@@ -400,8 +400,8 @@ async def test_reindex_marks_parked_records_queued_before_it_sends_them(
 
     graph.get_existing_keys = existing
     graph.get_document = AsyncMock(return_value={"indexingStatus": off, "hasIndexedCopy": True})
+    graph.update_nodes_fields_if_match = write_if_match
     data_store = AsyncMock()
-    data_store.compare_and_set_indexing_status = compare_and_set
     processor = AsyncMock()
     processor.reindex_existing_records = reindex
 
@@ -429,24 +429,117 @@ async def test_reindex_marks_parked_records_queued_before_it_sends_them(
     assert JOB_LOCK_KEY not in redis.store
 
 
+def _apply_if_match(statuses: dict[str, str], stamps: dict[str, int], rows: list[tuple[str, dict, dict]]) -> list[str]:
+    """``update_nodes_fields_if_match`` over two dicts: status and queue time per record id."""
+    changed = []
+    for record_id, updates, expected in rows:
+        held = {"indexingStatus": statuses.get(record_id), "queuedAtTimestamp": stamps.get(record_id)}
+        if any(held[field] != value for field, value in expected.items()):
+            continue
+        statuses[record_id] = updates["indexingStatus"]
+        if "queuedAtTimestamp" in updates:
+            stamps[record_id] = updates["queuedAtTimestamp"]
+        changed.append(record_id)
+    return changed
+
+
+def _parked(record_id: str) -> MagicMock:
+    return MagicMock(id=record_id, is_internal=False, indexing_status=ProgressStatus.AUTO_INDEX_OFF.value)
+
+
+def _parked_graph(statuses: dict[str, str], stamps: dict[str, int]) -> AsyncMock:
+    graph = AsyncMock()
+    graph.get_document = AsyncMock(return_value={"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value})
+    graph.get_existing_keys = AsyncMock(side_effect=lambda _collection, ids: set(ids))
+    graph.update_nodes_fields_if_match = AsyncMock(
+        side_effect=lambda _collection, rows: _apply_if_match(statuses, stamps, rows)
+    )
+    return graph
+
+
 @pytest.mark.asyncio
 async def test_reindex_parks_records_again_when_the_publish_raises() -> None:
     from app.connectors.services import vector_store_rebuild as rebuild
 
-    off, queued = ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
-    data_store = AsyncMock()
-    data_store.compare_and_set_indexing_status = AsyncMock(return_value=["r1"])
+    off = ProgressStatus.AUTO_INDEX_OFF.value
+    statuses, stamps = {"r1": off}, {}
     processor = AsyncMock()
     processor.reindex_existing_records = AsyncMock(side_effect=ConnectionError("broker down"))
-    graph = AsyncMock()
-    graph.get_existing_keys = AsyncMock(return_value={"r1"})
 
     with pytest.raises(ConnectionError):
         await rebuild._reindex_page(
-            processor, graph, data_store, MagicMock(), [MagicMock(id="r1", is_internal=False, indexing_status=off)],
+            processor, _parked_graph(statuses, stamps), AsyncMock(), MagicMock(), [_parked("r1")],
         )
 
-    data_store.compare_and_set_indexing_status.assert_awaited_with(["r1"], queued, off)
+    assert statuses == {"r1": off}
+
+
+@pytest.mark.asyncio
+async def test_reindex_keeps_records_queued_when_the_send_outcome_is_unknown() -> None:
+    """An event that may have reached the broker keeps the busy state; a definitely unsent one is parked."""
+    from app.connectors.services import vector_store_rebuild as rebuild
+
+    off, queued = ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
+    statuses, stamps = {"r1": off, "r2": off}, {}
+
+    async def reindex(_records: list, *, unconfirmed: set[str], **_: object) -> list[str]:
+        unconfirmed.add("r1")
+        return []
+
+    processor = AsyncMock()
+    processor.reindex_existing_records = reindex
+
+    failed = await rebuild._reindex_page(
+        processor, _parked_graph(statuses, stamps), AsyncMock(), MagicMock(), [_parked("r1"), _parked("r2")],
+    )
+
+    assert statuses == {"r1": queued, "r2": off}
+    assert failed == ["r1", "r2"]
+
+
+@pytest.mark.asyncio
+async def test_reindex_keeps_records_queued_when_cancelled_during_the_send() -> None:
+    from app.connectors.services import vector_store_rebuild as rebuild
+
+    off, queued = ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
+    statuses, stamps = {"r1": off}, {}
+    processor = AsyncMock()
+    processor.reindex_existing_records = AsyncMock(side_effect=asyncio.CancelledError())
+
+    with pytest.raises(asyncio.CancelledError):
+        await rebuild._reindex_page(
+            processor, _parked_graph(statuses, stamps), AsyncMock(), MagicMock(), [_parked("r1")],
+        )
+
+    assert statuses == {"r1": queued}
+
+
+@pytest.mark.asyncio
+async def test_reindex_does_not_park_a_record_another_request_queued() -> None:
+    """The claim fails after landing, and a single-record reindex queues r1 before the rollback."""
+    from app.connectors.services import vector_store_rebuild as rebuild
+
+    off, queued = ProgressStatus.AUTO_INDEX_OFF.value, ProgressStatus.QUEUED.value
+    statuses, stamps = {"r1": off, "r2": off}, {}
+    graph = _parked_graph(statuses, stamps)
+    calls = 0
+
+    def write(_collection: str, rows: list[tuple[str, dict, dict]]) -> list[str]:
+        nonlocal calls
+        calls += 1
+        applied = _apply_if_match(statuses, stamps, rows)
+        if calls == 1:
+            stamps["r1"] += 5  # the other request's QUEUED, with its own queue time
+            raise ConnectionError("reply lost")
+        return applied
+
+    graph.update_nodes_fields_if_match = AsyncMock(side_effect=write)
+    processor = AsyncMock()
+
+    await rebuild._reindex_page(processor, graph, AsyncMock(), MagicMock(), [_parked("r1"), _parked("r2")])
+
+    assert statuses == {"r1": queued, "r2": off}
+    processor.reindex_existing_records.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -478,7 +571,7 @@ async def test_reindex_goes_on_past_a_parked_record_it_cannot_read() -> None:
             lock=lock, redis=redis, apps=[("org-1", "app-1")],
         )
 
-    processor.reindex_existing_records.assert_awaited_once_with([other], vector_db_only=True)
+    processor.reindex_existing_records.assert_awaited_once_with([other], vector_db_only=True, unconfirmed=set())
 
 
 @pytest.mark.asyncio
