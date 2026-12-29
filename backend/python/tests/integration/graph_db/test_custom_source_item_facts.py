@@ -82,7 +82,7 @@ async def _links(source: Source, name: str) -> set[tuple[str, str]]:
 
 
 async def _found(source: Source, who: str, *where: dict) -> Sequence[str]:
-    """The record query as the agent's tool runs it for one person; PostgreSQL has none (see the module's callers)."""
+    """The record query as the agent's tool runs it for one person."""
     world = source.world
     context = EntityAccessContext(
         org_id=world.org, user_key=world.people[who][0], app_level_app_ids=frozenset(),
@@ -99,10 +99,6 @@ async def _indexed(source: Source, *names: str) -> None:
     """The record query reads indexed records only; no indexing service runs here."""
     for name in names:
         assert await source.world.provider.update_node(_id(source, name), C.RECORDS.value, {"indexingStatus": "COMPLETED"})
-
-
-def _queries(source: Source) -> bool:
-    return not type(source.world.provider).__name__.startswith("Postgres")
 
 
 async def test_a_ticket_holds_what_a_connector_s_ticket_holds_and_none_of_it_gives_access(source: Source) -> None:
@@ -126,16 +122,15 @@ async def test_a_ticket_holds_what_a_connector_s_ticket_holds_and_none_of_it_giv
         ("AUTHORED_BY", "ann@x.io"), ("ASSIGNED_TO", "bob@x.io"), ("INVOLVED_IN", "cat@x.io")}
     # Being named gives nothing.
     assert await world.readers(key) == {"ann"}
-    if _queries(source):
-        await _indexed(source, "t-1")
-        wanted = [
-            {"field": "record_type", "in": ["ticket"]}, {"field": "priority", "in": ["HIGH"]},
-            {"field": "due", "from": "2026-03-05", "to": "2026-03-05"},
-            {"person": {"role": "assignee", "ids": [world.people["bob"][0]]}},
-            {"person": {"role": "author", "ids": [world.people["ann"][0]]}},
-        ]
-        assert await _found(source, "ann", *wanted) == [key]
-        assert await _found(source, "bob", *wanted) == []
+    await _indexed(source, "t-1")
+    wanted = [
+        {"field": "record_type", "in": ["ticket"]}, {"field": "priority", "in": ["HIGH"]},
+        {"field": "due", "from": "2026-03-05", "to": "2026-03-05"},
+        {"person": {"role": "assignee", "ids": [world.people["bob"][0]]}},
+        {"person": {"role": "author", "ids": [world.people["ann"][0]]}},
+    ]
+    assert await _found(source, "ann", *wanted) == [key]
+    assert await _found(source, "bob", *wanted) == []
     problems = await source.send("GET", "/problems")
     assert problems.status_code == 200 and "t-1" not in problems.text, problems.text
 
@@ -209,12 +204,11 @@ async def test_a_link_shows_its_target_only_to_who_can_read_it(source: Source) -
     await _push(source, _item("t-1", 1, "ann", links=[{"type": "blocks", "id": "secret"}, {"type": "blocks", "id": "open"}]))
     world = source.world
     assert await world.readers(_id(source, "secret")) == {"bob"}
-    if _queries(source):
-        # Every end is indexed, so that only access can empty an answer.
-        await _indexed(source, "open", "secret", "t-1")
-        linked = {"linked_to": {"ids": [_id(source, "secret")]}}
-        assert await _found(source, "ann", linked) == []
-        assert await _found(source, "ann", {"linked_to": {"ids": [_id(source, "open")]}}) == [_id(source, "t-1")]
+    # Every end is indexed, so that only access can empty an answer.
+    await _indexed(source, "open", "secret", "t-1")
+    linked = {"linked_to": {"ids": [_id(source, "secret")]}}
+    assert await _found(source, "ann", linked) == []
+    assert await _found(source, "ann", {"linked_to": {"ids": [_id(source, "open")]}}) == [_id(source, "t-1")]
 
 
 async def test_an_address_links_only_a_built_in_record_of_the_same_organization(source: Source) -> None:

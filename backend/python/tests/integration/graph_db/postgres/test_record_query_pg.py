@@ -427,6 +427,16 @@ async def test_a_container_key_the_vetted_page_refuses_is_read_all_the_same(s: S
     assert await s.scan(Pushdown(containers=[[wide]])) == ["r1"]
 
 
+async def test_a_page_that_ends_with_a_key_the_vetted_page_refuses_is_followed_by_the_rest(s: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page goes on after the last id of the one before it, and the function takes no longer one than ``KEY_MAX``."""
+    monkeypatch.setattr(pg, "PAGE", 2)
+    longest, longer = [f"{i}{'r' * (pg.KEY_MAX - 1)}" for i in range(5)], [f"{i}{'r' * pg.KEY_MAX}" for i in range(5)]
+    for group, ids in (("fits", longest), ("does-not", longer)):
+        await s.nodes("recordGroups", {"id": group, "connectorId": "app-a"})
+        await s.nodes("records", *({"id": i, "connectorId": "app-a", "recordGroupId": group} for i in ids))
+        assert await s.scan(Pushdown(containers=[[group]])) == ids, group
+
+
 async def test_the_pages_of_a_container_and_the_levels_of_a_walk_end_with_the_time_and_say_so(s: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     """Either takes many statements, of which each may run for 5 seconds. What is read once the time is up is one window, and a cut answer holds no record that is no match."""
     await s.nodes("recordGroups", {"id": "team", "connectorId": "app-a"})

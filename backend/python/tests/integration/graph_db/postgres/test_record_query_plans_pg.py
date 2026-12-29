@@ -59,11 +59,17 @@ async def test_every_read_is_by_a_key(s: Store, monkeypatch: pytest.MonkeyPatch)
         reads = [n for n in _nodes(json.loads(raw[0])[0]["Plan"]) if n["Node Type"] in ("Seq Scan", "Bitmap Heap Scan", "Index Scan", "Index Only Scan")]
         assert bool(reads) is ("record_query_seed_groups" not in name), name      # the page of a container is a function's (graph_0044), which plans its own read
         for read in reads:
-            bound = read.get("Index Cond", "")
-            by_a_key = re.search(r"\b(?:id|from_id|to_id)(?:\)::text)? (?:=|>=|>) ", bound)
-            # Bounded by an index of their own: the records not classified yet and, in the typed copy, a connector's records, an organisation's connectors and its waiting changes.
-            own = "nodes_record_unclassified" in read.get("Index Name", "") or read.get("Relation Name", "").startswith(("records", "projection_state", "graph_changes", "node_keys"))
-            assert read["Node Type"].startswith("Index") and (by_a_key or own), f"{name}\n{json.dumps(read, indent=1)}"
+            assert _by_a_key(read), f"{name}\n{json.dumps(read, indent=1)}"
+
+
+@pytest.mark.parametrize("read", ["graph.nodes WHERE org_id = $1 AND coll = 'records'", "graph.edges WHERE org_id = $1 AND coll = 'nodeRelations'", "kg.records WHERE org_id = $1",
+                                  "kg.graph_changes WHERE org_id = $1", "kg.projection_state WHERE org_id = $1", "kg.node_keys WHERE org_id = $1"],
+                         ids=["nodes", "edges", "records", "graph_changes", "projection_state", "node_keys"])
+async def test_a_read_of_all_an_organisation_has_is_no_read_by_a_key(s: Store, read: str) -> None:  # noqa: F811
+    """What the test above looks for is seen by it: these take an index too, by the organisation alone."""
+    (raw,) = await s.graph._q(lambda tx: tx.fetch(f"EXPLAIN (FORMAT JSON) SELECT 1 FROM {read}", s.org), None, custom_plan=True, settings=pg._BY_KEY)
+    reads = [n for n in _nodes(json.loads(raw[0])[0]["Plan"]) if "Index Name" in n]
+    assert reads and not any(_by_a_key(n) for n in reads), raw[0]
 
 
 @pytest.mark.pg_table_lock  # DROP INDEX, rolled back
@@ -94,6 +100,19 @@ async def test_a_page_of_one_status_cannot_take_the_index_of_the_records_not_cla
     finally:
         await con.close()
     assert "Index Name" in plan and "unclassified" not in plan, plan
+
+
+# What bounds a read of the typed copy: an organisation's connectors are read by their kind of node, and the state of a connector's copy, its records and its waiting changes by
+# the connector.
+_TYPED_KEYS = {"node_keys": "coll", "projection_state": "app_sk", "records": "app_sk", "graph_changes": "app_id"}
+
+
+def _by_a_key(read: dict[str, Any]) -> bool:
+    """Whether an index gives just the rows of the key that is asked for: a node, an end of an edge, or what ``_TYPED_KEYS`` names."""
+    if "nodes_record_unclassified" in read.get("Index Name", ""):       # an index of the records not classified yet, which holds no others
+        return True
+    key = _TYPED_KEYS.get(read.get("Relation Name", ""), "id|from_id|to_id")
+    return read["Node Type"].startswith("Index") and re.search(rf"\b(?:{key})(?:\)::text)? (?:=|>=|>|IS NULL)", read.get("Index Cond", "")) is not None
 
 
 def _nodes(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:

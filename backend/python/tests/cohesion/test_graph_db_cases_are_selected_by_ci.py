@@ -49,7 +49,6 @@ NOT_SELECTED: dict[str, str] = {
     "test_custom_source_writer.py::test_new_content_waits_while_the_change_log_is_long_and_growing": _OFFLINE,
     "test_custom_source_writer.py::test_removals_get_the_next_turn_before_writes_that_waited_longer": _OFFLINE,
     "test_deletion_log_real_backends.py::test_the_logged_collections_are_the_subjects_of_the_record_index": _OFFLINE,
-    "test_record_query_attributes_real_backends.py::test_postgres_refuses_the_record_query_as_a_whole": _OFFLINE,
     "test_stored_row_equality.py::test_the_scenarios_cover_the_states_the_classifier_distinguishes": _OFFLINE,
     "test_linear_label_groups_real_backends.py[postgres]": _NO_JOB,
     "test_confluence_cloud_recreated_account_real_backends.py": "no job yet: neither its ids nor its name say neo4j",

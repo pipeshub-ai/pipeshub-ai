@@ -4,8 +4,8 @@ Write side, on Neo4j, ArangoDB and PostgreSQL: ``DataSourceEntitiesProcessor.set
 state in one conditional batch, writes only the states that changed (each one moves the record's ``attrRev``, so the
 record index sees it), and never writes another connector's record.
 
-Engine side, on Neo4j and ArangoDB (the stores that serve the record query): rows carry the state, and a query that does
-not name ``content_state`` leaves archived records out, its line counting only those the asker can open.
+Engine side, on the same three: rows carry the state, and a query that does not name ``content_state`` leaves archived
+records out, its line counting only those the asker can open.
 
 Environment: as ``test_claim_writes_real_backends.py`` and ``test_record_query_real_backends.py``.
 """
@@ -106,7 +106,7 @@ async def test_a_resynced_record_keeps_its_state(graph) -> None:
 
 
 @pytest.fixture
-def world(seeded: Graph) -> Graph:  # noqa: F811 - the record query suite's seeded graph, on Neo4j and ArangoDB
+def world(seeded: Graph) -> Graph:  # noqa: F811 - the record query suite's seeded graph, on each store
     return seeded
 
 

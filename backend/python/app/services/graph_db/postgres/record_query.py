@@ -539,8 +539,8 @@ class RecordQueryMixin(PgBase):
         return sorted({r["id"] for r in rows}) if len(rows) <= SEED_MAX else None
 
     async def _group_ids(self, tx: Tx, groups: list[str], stop_at: float | None) -> list[str] | None:
-        """The records of the containers, page by page; None when there are more than ``SEED_MAX`` or than time allows. A part of them is no start: a record it lacks would be
-        missing from the answer without a word, where the scan of the organisation's records says how far it came."""
+        """The records of the containers, page by page; None when there are more than ``SEED_MAX`` or than time allows, or a key is longer than a page takes. A part of them is no
+        start: a record it lacks would be missing from the answer without a word, where the scan of the organisation's records says how far it came."""
         if any(not 0 < len(g) <= KEY_MAX for g in groups):
             return None
         found: set[str] = set()
@@ -554,7 +554,7 @@ class RecordQueryMixin(PgBase):
             if len(found) > SEED_MAX:
                 return None
             after = {g: ids[-1] for g, ids in pages.items() if len(ids) == PAGE}      # in the function's order, which is the database's and not Python's
-            if after and _over(stop_at):
+            if after and (_over(stop_at) or any(len(i) > KEY_MAX for i in after.values())):
                 return None
         return sorted(found)
 

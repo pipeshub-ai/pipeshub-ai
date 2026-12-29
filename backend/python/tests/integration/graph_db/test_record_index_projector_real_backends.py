@@ -3,8 +3,7 @@
 - A round of the service loop, run in a fresh context as its detached task is, projects every record of the org and writes
   its resolved values back: each org's work runs bound to that org, which PostgreSQL needs to read or write any row.
 - The core fields the projector reads (the record node and its type node, by key), for a record of every type with a type
-  node and for a file, which has none: the values its type node holds on every store, and the record query's on the
-  stores that serve the record query rows.
+  node and for a file, which has none: the values its type node holds, and the record query's.
 
 Environment: NEO4J_IT_URI/NEO4J_IT_PASSWORD, ARANGO_IT_URL/ARANGO_IT_PASSWORD, PG_CORE_URL (scripts/prepare_pg_test_db.sh).
 """
@@ -116,8 +115,8 @@ def _base(org: str, key: str) -> dict[str, Any]:
 
 
 #: One record of every type with a type node, and a file, which has none: (builder, the core fields only its type node
-#: gives). The expected values are checked on every store, so a type the projector stops mapping, or a field it stops
-#: reading, fails on PostgreSQL too, where there are no record query rows to compare with.
+#: gives). The expected values are checked beside the record query's, so a type the projector stops mapping, or a field it
+#: stops reading, fails even when the record query does the same.
 _TYPED: dict[str, tuple[Any, dict[str, Any]]] = {
     "ticket": (lambda b: TicketRecord(**b, record_type=RecordType.TICKET, priority="HIGH", status="DONE", labels=["a"],
                                       components=["api"], fix_versions=["1.2"], due_date=1_767_000_000_000,
@@ -157,9 +156,8 @@ async def test_the_core_fields_the_projector_reads_are_those_of_the_record_query
     ours = core_row(node, type_nodes[0] if type_nodes else None)
     for name, value in expected.items():
         assert field_value(ours, name) == value, name
-    if provider.serves("get_record_query_rows"):
-        theirs = (await provider.get_record_query_rows(
-            org, admitted=AdmittedIds.for_system_job(org, [key]), pushdown=Pushdown(),
-        ))[0]
-        for f in CORE_FIELDS:
-            assert field_value(ours, f.name) == field_value(theirs, f.name), f.name
+    theirs = (await provider.get_record_query_rows(
+        org, admitted=AdmittedIds.for_system_job(org, [key]), pushdown=Pushdown(),
+    ))[0]
+    for f in CORE_FIELDS:
+        assert field_value(ours, f.name) == field_value(theirs, f.name), f.name
