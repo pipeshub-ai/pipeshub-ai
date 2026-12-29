@@ -17,6 +17,23 @@ export const MAX_FILE_SIZE_LIMIT_MB = 1024;
 export type DurableDefaultChoice = 'adopted' | 'kept' | 'dismissed';
 export type DurableDefaultNotice = 'pending' | DurableDefaultChoice;
 
+/** The switches of one janitor task, as the settings endpoint shows them. */
+export interface TaskSwitches {
+  enabled?: boolean;
+  dryRun?: boolean;
+}
+
+/**
+ * The retention windows and janitor task switches as the settings endpoint shows them, defaults filled in. A save
+ * replaces the stored value as a whole, so an edit sends back all of it (whatever else is in it) with its own fields
+ * changed.
+ */
+export interface DataRetentionPayload {
+  chatRetentionDays?: number;
+  tasks?: Record<string, TaskSwitches>;
+  [key: string]: unknown;
+}
+
 /** Shape returned by the settings endpoint */
 export interface PlatformSettingsPayload {
   fileUploadMaxSizeBytes: number;
@@ -27,6 +44,8 @@ export interface PlatformSettingsPayload {
   notices?: { durableAgentDefault?: DurableDefaultNotice };
   /** English language name agents answer in; '' leaves agents to their own prompt. Absent on older servers. */
   responseLanguage?: string;
+  /** Absent on older servers. */
+  dataRetention?: DataRetentionPayload;
 }
 
 /** What a save sends: only what changed. A flag set to its release default follows that default again. */
@@ -36,6 +55,8 @@ export interface PlatformSettingsChanges {
   notices?: { durableAgentDefault: DurableDefaultChoice };
   /** '' clears the language. */
   responseLanguage?: string;
+  /** The whole value, never a part of it: a save replaces what is stored (see DataRetentionPayload). */
+  dataRetention?: DataRetentionPayload;
   /** What the page showed for each setting sent (UX2): the server refuses a save over someone else's newer choice. */
   expected?: { featureFlags?: Record<string, boolean>; fileUploadMaxSizeBytes?: number; responseLanguage?: string };
 }
