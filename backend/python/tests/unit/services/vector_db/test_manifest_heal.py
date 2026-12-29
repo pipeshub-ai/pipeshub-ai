@@ -776,6 +776,27 @@ class TestCommandEntry:
         assert (configured.model, configured.provider, configured.multimodal) == (M3, None, False)
         assert built.await_args.args[1] is None
 
+    async def test_the_embedder_is_the_one_start_up_reads_with_no_org_bound(self, monkeypatch) -> None:
+        # A build may keep the AI models per org, and refuse to read them with none bound, as the heal and the command run.
+        from app import edition_services
+        from app.services.vector_db import manifest_repair
+
+        entry = {"provider": "openAICompatible", "isDefault": True, "configuration": {"model": M3}}
+        monkeypatch.setattr(edition_services, "startup_embedding_configs", AsyncMock(return_value=[entry]))
+        built = AsyncMock(return_value=type("Client", (), {"model_name": M3})())
+        monkeypatch.setattr("app.utils.llm.build_embeddings", built)
+        config = MagicMock()
+        config.get_config = AsyncMock(side_effect=AssertionError("the org's own document is not read"))
+        assert (await manifest_repair.configured_embedder(config)).model == M3
+        assert built.await_args.args[1] is entry
+
+    async def test_settings_that_cannot_be_read_are_not_taken_for_none_saved(self, monkeypatch) -> None:
+        from app.services.vector_db import manifest_repair
+
+        monkeypatch.setattr("app.utils.llm.build_embeddings", AsyncMock(side_effect=AssertionError("nothing is built")))
+        with pytest.raises(RuntimeError, match="KV store unreachable"):
+            await manifest_repair.configured_embedder(_make_config_service(down=True))
+
 
 class TestRepairCommand:
     @pytest.fixture(autouse=True)
