@@ -1,6 +1,9 @@
 """A folder's children are listed in full, or the listing says it was not."""
 
+import ast
+import inspect
 import logging
+from types import ModuleType
 
 import httplib2
 import pytest
@@ -9,6 +12,8 @@ from googleapiclient.errors import HttpError
 from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleDriveError,
 )
+from app.connectors.sources.google.drive.individual import connector as individual
+from app.connectors.sources.google.drive.team import connector as team
 from app.connectors.sources.google.drive.utils.drive_pagination import DrivePageWalk
 from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     build_tracked_folder_ids,
@@ -104,3 +109,27 @@ async def test_a_partial_subfolder_page_fails_the_expansion(page: object) -> Non
 
     with pytest.raises(GoogleDriveError):
         await build_tracked_folder_ids(["pick"], provider, logging.getLogger(__name__))
+
+
+@pytest.mark.parametrize(
+    ("module", "others"),
+    [
+        # A full sync's walks keep no page token when they fail; a shortcut's failure is owed by _materialize_shortcuts.
+        (individual, {"_sync_shared_with_me", "_sync_tracked_folders_in_drive", "_materialize_shortcuts"}),
+        (team, {"_expand_shared_folders", "_materialize_shortcuts"}),
+    ],
+    ids=["personal", "Workspace"],
+)
+def test_a_feed_lists_a_folder_in_one_place(module: ModuleType, others: set[str]) -> None:
+    """A listing that fails in a feed must keep no later change waiting, which `_list_below` sees to."""
+    callers = set()
+
+    def visit(node: ast.AST, method: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inside = method or (child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else "")
+            if isinstance(child, ast.Name) and child.id == "fetch_folder_children":
+                callers.add(inside)
+            visit(child, inside)
+
+    visit(ast.parse(inspect.getsource(module)), "")
+    assert callers == {"_list_below", *others}

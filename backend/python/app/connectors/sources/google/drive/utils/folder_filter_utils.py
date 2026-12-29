@@ -9,6 +9,7 @@ in which `fields` mask they request. Both are parameters here.
 
 import asyncio
 from collections.abc import Iterable
+from http.client import HTTPException as HttpClientError
 from logging import Logger
 from typing import (
     AsyncGenerator,
@@ -22,8 +23,9 @@ from typing import (
 )
 
 from googleapiclient.errors import HttpError
+from httplib2 import HttpLib2Error
 
-from app.config.constants.arangodb import MimeTypes
+from app.config.constants.arangodb import FOLDER_MIME_TYPES, MimeTypes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -59,6 +61,8 @@ ANCESTOR_FETCH_CONCURRENCY = 5
 # (even on cyclic source data). If a sweep ever exceeds this many distinct ancestors,
 # something is wrong.
 PLACEHOLDER_SWEEP_SAFETY_MAX = 10000
+# Google allows 100 levels of folders.
+MAX_FOLDER_DEPTH = 100
 
 # 403 reasons that mean this user genuinely may not see the item. Anything else,
 # including a 403 with no reason or one not listed here, must not be read as
@@ -606,6 +610,7 @@ async def build_tracked_folder_ids(
     *,
     already_expanded: Optional[set] = None,
     drive_id_by_folder: Optional[Dict[str, Optional[str]]] = None,
+    failed: dict[str, Exception] | None = None,
 ) -> FolderScopeExpansion:
     """
     Walk down from the given folder IDs, collecting every descendant subfolder the
@@ -615,6 +620,9 @@ async def build_tracked_folder_ids(
     being descended into: listing it would return zero children and wrongly bank the
     subtree below it as empty. `already_expanded` names folders some earlier walk
     already descended into, so a multi-user caller can skip re-walking them.
+
+    `failed` takes the folders whose listing failed, with the reason: they count as `blocked`, and the
+    walk goes on after a refusal. Without it the failure is raised.
     """
     expanded_elsewhere = already_expanded or set()
     tracked: set = set(frontier_folder_ids)
@@ -643,13 +651,22 @@ async def build_tracked_folder_ids(
             )
 
             data_source = await get_data_source()
-            response = await data_source.files_list(**list_params) or {}
-            # A subfolder a partial page leaves out is never listed, so its files would
-            # look deleted to a full sync that otherwise finished.
-            if not isinstance(response, dict) or response.get("incompleteSearch") is True:
-                raise GoogleDriveError(
-                    "Google Drive could not list every subfolder of the selected folders"
-                )
+            try:
+                response = await data_source.files_list(**list_params) or {}
+                # A subfolder a partial page leaves out is never listed, so its files would
+                # look deleted to a full sync that otherwise finished.
+                if not isinstance(response, dict) or response.get("incompleteSearch") is True:
+                    raise GoogleDriveError(
+                        "Google Drive could not list every subfolder of the selected folders"
+                    )
+            except LISTING_ERRORS as e:
+                if failed is None:
+                    raise
+                failed.update(dict.fromkeys(batch, e))
+                if not is_listing_refusal(e):      # an outage or a rate limit: the next query fails too, after a wait
+                    failed.update(dict.fromkeys(queue, e))
+                    queue = []
+                break
 
             for subfolder in response.get("files", []):
                 subfolder_id = subfolder.get("id")
@@ -674,11 +691,109 @@ async def build_tracked_folder_ids(
 
             page_token = response.get("nextPageToken")
             if not page_token:
+                expanded |= set(batch)
                 break
 
-        expanded |= set(batch)
+    return FolderScopeExpansion(tracked=tracked, expanded=expanded, blocked=blocked | set(failed or ()))
 
-    return FolderScopeExpansion(tracked=tracked, expanded=expanded, blocked=blocked)
+
+# How a folder's listing fails. A sign-in that fails is none of these: it ends the run.
+LISTING_ERRORS = (HttpError, GoogleDriveError, OSError, HttpLib2Error, HttpClientError)
+
+
+def is_listing_refusal(error: Exception) -> bool:
+    """Google answered that this user may not see the folder, as opposed to not answering now."""
+    return isinstance(error, HttpError) and (
+        error.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(error)
+    )
+
+
+class UnlistedScope:
+    """The selection in a run in which a folder of it could not be listed.
+
+    What lies below such a folder is not known in full, which is no reason to end the run or to take anything for
+    deselected. The subfolders stored below it stay in the selection, and a changed item whose folder is not known is
+    placed by reading the folders above it by id. A stored subfolder that changed is placed that way too: it may have left.
+    """
+
+    def __init__(self) -> None:
+        self.failed: set[str] = set()      # folders of the selection that nobody could list in this run
+        self._unproven: set[str] = set()   # in the selection as stored, or as read by id: no listing named them
+        self._parents: dict[str, str | None] = {}
+
+    async def keep_stored(
+        self, failed: Iterable[str], tracked: set, processor: DataSourceEntitiesProcessor, connector_id: str
+    ) -> None:
+        self.failed = set(failed)
+        self._unproven = await _stored_folders_below(self.failed, processor, connector_id) - tracked
+        tracked |= self._unproven
+
+    def proves(self, item: dict, tracked: Optional[set]) -> bool:
+        """Whether the selection as listed has the item: no folder has to be read to place it."""
+        return item["id"] not in self._unproven and pass_folder_filter(item, tracked)
+
+    def add_listed(self, folder_id: str, items: list[dict], tracked: Optional[set]) -> None:
+        """Folders a listing below a folder of the selection named, which the walk of the selection may not have reached."""
+        if self.failed and tracked and folder_id in tracked:
+            tracked |= {i["id"] for i in items if i.get("mimeType") == MimeTypes.GOOGLE_DRIVE_FOLDER.value}
+
+    async def contains(
+        self, item: dict, tracked: Optional[set], get_data_source: DriveDataSourceProvider, logger: Logger
+    ) -> bool | None:
+        """`pass_folder_filter`, or None when a folder above the item could not be read, so that nobody can tell."""
+        file_id = item["id"]
+        if not self.failed or not tracked or (file_id in tracked and file_id not in self._unproven):
+            return pass_folder_filter(item, tracked)
+        if not (parents := item.get("parents")):      # not shown to this user, which says nothing about where it is
+            return None if file_id in tracked else False
+        above: list[str] = []
+        folder_id: str | None = parents[0]
+        while folder_id and folder_id not in tracked:
+            if folder_id in above or len(above) > MAX_FOLDER_DEPTH:
+                return None
+            above.append(folder_id)
+            if folder_id not in self._parents:
+                try:
+                    source = await get_data_source()
+                    folder = await source.files_get(
+                        fileId=folder_id, supportsAllDrives=True, fields="driveId,ownedByMe,parents"
+                    ) or {}
+                except LISTING_ERRORS as e:
+                    logger.warning(f"Where a changed item lies could not be read ({type(e).__name__}); it is read again next run")
+                    return None
+                if not folder.get("parents") and not (folder.get("ownedByMe") or folder.get("driveId") == folder_id):
+                    return None      # the folder above is not shown to this user
+                self._parents[folder_id] = (folder.get("parents") or [None])[0]
+            folder_id = self._parents[folder_id]
+        if folder_id is None:
+            return False
+        if item.get("mimeType") == MimeTypes.GOOGLE_DRIVE_FOLDER.value:
+            above.append(file_id)
+        tracked.update(above)
+        self._unproven.update(above)
+        return True
+
+    async def forget(
+        self, folder_id: str, tracked: Optional[set], processor: DataSourceEntitiesProcessor, connector_id: str
+    ) -> None:
+        """A folder kept in the selection has left it, and what is stored below it with it."""
+        if folder_id in self._unproven:
+            left = self._unproven & ({folder_id} | await _stored_folders_below({folder_id}, processor, connector_id))
+            self._unproven -= left
+            tracked -= left
+
+
+async def _stored_folders_below(
+    folder_ids: Iterable[str], processor: DataSourceEntitiesProcessor, connector_id: str
+) -> set[str]:
+    below: set[str] = set()
+    pending = list(folder_ids)
+    while pending:
+        for record in await processor.get_records_by_parent(connector_id, pending.pop()):
+            if record.mime_type in FOLDER_MIME_TYPES and record.external_record_id not in below:
+                below.add(record.external_record_id)
+                pending.append(record.external_record_id)
+    return below
 
 
 async def fetch_folder_children(
@@ -690,6 +805,7 @@ async def fetch_folder_children(
     drive_scoped: bool = True,
     folder_drive_id: Optional[str] = None,
     walk: Optional[DrivePageWalk] = None,
+    unlisted: Optional[set[str]] = None,
 ) -> AsyncGenerator[List[dict], None]:
     """
     Recursively fetch all descendants (files and folders) of a folder that
@@ -711,6 +827,9 @@ async def fetch_folder_children(
     corpora=drive requires membership, while the user corpus still resolves children
     of a folder the caller holds an individual grant on. `folder_drive_id` names the
     folder's shared drive when the caller already knows it, so no lookup is made.
+
+    `unlisted` holds, at any moment, the folders not listed in full yet: what a
+    caller whose walk failed still has to list.
     """
     # Resolve driveId once so shared-drive subtrees use corpora=drive.
     root_drive_id: Optional[str] = folder_drive_id
@@ -739,6 +858,8 @@ async def fetch_folder_children(
     while queue:
         batch, queue, drive_id = _take_same_drive_batch(queue, drive_ids)
         query = f"trashed=false and ({_parents_clause(batch)})"
+        if unlisted is not None:
+            unlisted.update(batch)
 
         page_token = None
         while True:
@@ -764,6 +885,8 @@ async def fetch_folder_children(
                     continue
                 if child.get("mimeType") == folder_mime:
                     queue.append(child_id)
+                    if unlisted is not None:
+                        unlisted.add(child_id)
                     drive_ids[child_id] = drive_id
                 children_batch.append(child)
 
@@ -773,6 +896,8 @@ async def fetch_folder_children(
             page_token = response.get("nextPageToken")
             if not page_token:
                 break
+        if unlisted is not None:
+            unlisted.difference_update(batch)
 
 
 async def settle_ancestor_level(

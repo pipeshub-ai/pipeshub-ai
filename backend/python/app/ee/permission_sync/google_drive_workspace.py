@@ -1466,6 +1466,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         open it (`_drop_grants_of_people_who_cannot_open`). An item whose check fails is listed with the other parked
         items and asked about again on later runs, for all its holders and groups (`_recheck_parked_holders`), so the
         retry needs neither this user still synced nor still in the groups; the others, and the change, go on.
+        In a shared drive only the stored items below that are filed elsewhere are asked about: the folder came into the
+        drive with them, and Drive may name the folder alone.
 
         Without ``ask_place`` only the grant goes: the caller checks a shared drive item's place without this user
         (`_place_is_settled_without_the_reporter`)."""
@@ -1490,9 +1492,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             await self._park_undecided_removal(
                 self._undecided_key(user, item_drive_id), f"{record.external_record_id}:{item_drive_id}"
             )
-        if drive_id:
-            return
-        items, pending, seen = [record], [record.external_record_id], set()
+        items = [] if drive_id else [record]
+        pending, seen = [record.external_record_id], set()
         while pending and record.mime_type in FOLDER_MIME_TYPES:
             parent_id = pending.pop()
             if parent_id in seen:
@@ -1502,6 +1503,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             for child in await self.data_entities_processor.get_records_by_parent(
                 self.connector_id, parent_id, visibility=RecordVisibility.ALL
             ):
+                if drive_id and child.external_record_group_id == drive_id:
+                    continue
                 if child.mime_type in FOLDER_MIME_TYPES:
                     pending.append(child.external_record_id)
                 items.append(child)
@@ -2519,6 +2522,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                 failure.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(failure)
             )):
                 raise failure
+            if failure and is_permission_denied_403(failure):
+                self._read_item_again(file_id)  # a list named it to them, so the refusal may not last
             return None
         self._read_item_again(file_id)
         on = {**{k: v for k, v in metadata.items() if k != "parents"}, READ_BY_ID: True, NOT_SHOWN: True}
