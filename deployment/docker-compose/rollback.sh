@@ -224,7 +224,9 @@ finish_cut_swap() { # args: install-folder
       fi || die "Could not put ${dir}/${file} back; it is in ${from}."
     done
     if [[ ${#files[@]} -gt 0 ]]; then
-      [[ ! -f "$from/.pipeshub-files.cksum" ]] || cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      # Without them here, the ones in place are of the removed files and would call the old ones edited.
+      if [[ -f "$from/.pipeshub-files.cksum" ]]; then cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      else rm -f "${dir:?}/.pipeshub-files.cksum"; fi
       if [[ "$old" == previous ]]; then rm -f "$dir/.pipeshub-release"; else printf '%s\n' "$old" >"$dir/.pipeshub-release"; fi
     fi
     rm -f "$journal"
@@ -475,6 +477,14 @@ use_files() { # args: kept-folder
   done < <(cd "$1" && find . -type f)
 }
 
+# Puts back the files that were here. Without checksums among them, the target's would call them edited.
+put_back() {
+  local status=0
+  use_files "$REPLACED" || status=1
+  [[ -f "$REPLACED/.pipeshub-files.cksum" ]] || rm -f "${SCRIPT_DIR:?}/.pipeshub-files.cksum"
+  return "$status"
+}
+
 # The installers source .env: a line read two ways stops this before a file is replaced.
 if grep -q PIPESHUB_CHECK_ENV "$SCRIPT_DIR/install.sh" 2>/dev/null; then
   PIPESHUB_CHECK_ENV="$ENV_FILE" bash "$SCRIPT_DIR/install.sh" </dev/null || die "nothing was changed; correct ${ENV_FILE} first"
@@ -504,13 +514,14 @@ begin_swap "$SCRIPT_DIR" "$_old" "${REPLACED##*/}" "${_mark##*/}" .env.before-ro
 settled() { rm -f "$SCRIPT_DIR/.pipeshub-swap" "$_mark"; }
 
 if [[ -n "$KEPT" ]]; then
-  use_files "$KEPT" || { use_files "$REPLACED" || true; settled; rm -f "${ENV_FILE}.before-rollback"
+  use_files "$KEPT" || { put_back || true; settled; rm -f "${ENV_FILE}.before-rollback"
     die "could not put the files of ${TARGET} in place; the earlier ones are back"; }
+  [[ -f "$KEPT/.pipeshub-files.cksum" ]] || rm -f "$SCRIPT_DIR/.pipeshub-files.cksum"
   printf 'v%s\n' "${TARGET%-slim}" >"$RELEASE_MARKER"
 fi
 _new_env="$(env_lines 'assigns == "IMAGE_TAG" { print "IMAGE_TAG=" tag; found = 1; next } { print } END { if (!found) print "IMAGE_TAG=" tag }' "$TARGET")"
 printf '%s\n' "$_new_env" | write_env_file "$ENV_FILE" || {
-  [[ -z "$REPLACED" ]] || use_files "$REPLACED" || true
+  [[ -z "$REPLACED" ]] || put_back || true
   [[ -z "$CURRENT_FILES" ]] || printf '%s\n' "$CURRENT_FILES" >"$RELEASE_MARKER"
   settled; die "cannot write ${ENV_FILE}; nothing was changed"; }
 log "set IMAGE_TAG=${TARGET} (previous .env saved as ${ENV_FILE}.before-rollback)"
@@ -519,7 +530,7 @@ log "re-running the installer's upgrade path"
 # PIPESHUB_REQUIRE_HEALTHY: without it the installer also ends with 0 when the app never becomes healthy.
 if ! (cd "$SCRIPT_DIR" && PIPESHUB_KEEP_FILES=1 PIPESHUB_REQUIRE_HEALTHY=1 PIPESHUB_STARTED_MARK="$_mark" bash ./install.sh --yes --upgrade); then
   if [[ -n "$REPLACED" ]]; then
-    use_files "$REPLACED" || log "could not put every file back; they are in ${REPLACED}"
+    put_back || log "could not put every file back; they are in ${REPLACED}"
     [[ -z "$CURRENT_FILES" ]] || printf '%s\n' "$CURRENT_FILES" >"$RELEASE_MARKER"
   fi
   restore_env
