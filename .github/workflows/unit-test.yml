@@ -64,6 +64,8 @@ on:
       - 'deployment/process_monitor.sh'
       - 'deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml'
       - 'scripts/pr_changes.py'
+      # Cases the Node and Python places tests both run.
+      - 'contracts/custom-source/**'
       - 'scripts/extra-connector-roots.txt'
       - '.github/actions/pr-changes/**'
       - '.github/workflows/unit-test.yml'
@@ -288,7 +290,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, messaging, connectors-core, sharepoint, agents, pipeline, services, gateway, governor, modules, modules-b, harness, harness-core, harness-contracts, core]
+        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, box, messaging, connectors-core, sharepoint, sharepoint-access, agents, pipeline, services, gateway, governor, modules, modules-b, harness, harness-core, harness-contracts, core]
 
     steps:
       - name: Checkout code
@@ -644,6 +646,13 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: backend/python
         run: pytest tests/cohesion tests/contracts -m "not docker and not slow" -v
+
+      # The two files of the custom source end-to-end suite that need no running PipesHub. Its live scenarios
+      # (test_live_*.py) run by hand: see the suite's README.
+      - name: Run the custom source client and check tests
+        if: ${{ !cancelled() }}
+        working-directory: backend/python
+        run: pytest tests/e2e/custom_source/test_client.py tests/e2e/custom_source/test_checks_bite.py --address standin -v
 
   # backend/python/tests/integration holds 24 files and only the three under
   # redis_cluster were run by any workflow. Despite the name most need no

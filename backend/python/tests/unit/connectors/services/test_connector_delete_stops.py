@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.connectors.services import connector_delete_request
 from app.connectors.services.storage_release import (
     ASKED,
     DELETE_BEGUN,
@@ -15,6 +16,7 @@ from app.connectors.services.storage_release import (
     PUT_BACK,
     ROWS_GONE,
     StorageReleaseIntentError,
+    note_unconfirmed_delete,
     record_pending_storage_release,
 )
 from tests.support.connector_delete_world import (
@@ -29,7 +31,7 @@ from tests.support.connector_delete_world import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
 NOT_REMOVED = "Sales could not be removed"
 # To its owner and the people it is shared with. The route sends it when the request is sure, else the delete run does.
@@ -644,3 +646,92 @@ async def test_a_second_request_is_refused_while_the_first_one_runs(monkeypatch:
     world = install(World(), monkeypatch)
     assert [await world.ask(), await world.ask()] == [True, False]
     assert len(world.owed()) == 1
+
+
+async def _allowed() -> None:
+    """The last look at who uses the connector finds nobody."""
+
+
+async def _refused() -> None:
+    raise ValueError("an agent was given it")
+
+
+@pytest.mark.parametrize("recheck", [_allowed, _refused])
+async def test_a_request_with_a_last_check_deletes_only_what_that_check_allowed_wherever_it_stops(
+    recheck: Callable[[], Awaitable[None]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def life(world: World) -> None:
+        install(world, monkeypatch)
+        try:
+            with contextlib.suppress(ValueError):
+                await world.ask(recheck)
+            await world.live()
+        except Killed:
+            await world.restart()
+            await world.live()
+
+    calm = World()
+    await life(calm)
+    for n, step in enumerate(calm.steps, start=1):
+        world = World(die_before=n)
+        await life(world)
+        confirmed = recheck is _allowed and n > calm.steps.index("settings: storageRelease") + 1
+        assert world.gone() if confirmed else world.untouched() and world.told == [], f"{n}: {step}"
+        assert _ended_well(world) is None
+    assert calm.gone() is (recheck is _allowed)
+
+
+async def test_what_a_refused_request_left_does_not_undo_a_newer_accepted_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first request's clean-up lands, but its answers are lost; the second marks the connector and is accepted meanwhile."""
+    monkeypatch.setattr(connector_delete_request, "_CLEAR_RETRY_SECONDS", ())
+    world = install(World(), monkeypatch)
+    clear = world.graph.update_node_fields_if_match
+
+    async def cleared_then_marked_again(*args: object) -> bool:
+        await clear(*args)
+        world.graph.update_node_fields_if_match = clear
+        world.now += 1
+        assert await world.ask(_allowed) is True
+        world.now += 1
+        raise ConnectionError("no answer")
+
+    world.graph.update_node_fields_if_match = cleared_then_marked_again
+    with pytest.raises(connector_delete_request.ConnectorLeftMarkedError):
+        await world.ask(_refused)
+    await world.live()
+    assert world.gone() and _ended_well(world) is None
+
+
+async def test_undoing_an_unconfirmed_mark_twice_keeps_what_an_admin_did_in_between(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process stops right after the mark is cleared; an admin turns the connector off before the next search."""
+    world = install(World(), monkeypatch)
+    await note_unconfirmed_delete(world.settings, ORG, CONNECTOR)
+    world.app |= {"status": "DELETING", "updatedAtTimestamp": world.now - 16 * MINUTE_MS}
+    await world.tick()
+    assert world.untouched() and world.app["isActive"] is True
+    world.app |= {"status": "IDLE", "isActive": False}
+    await world.live()
+    assert world.untouched() and world.app["isActive"] is False and world.app["status"] == "IDLE"
+
+
+async def test_an_accepted_delete_whose_record_cannot_be_read_for_a_moment_is_not_undone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed read passes for a missing record unless the caller asks for the error."""
+    world = install(World(), monkeypatch)
+    assert await world.ask(_allowed) is True
+    world.queue.clear()
+    world.now += 16 * MINUTE_MS
+    read = world.settings.get_config
+
+    async def failing(key: str, default: object = None, **options: object) -> object:
+        if not key.startswith(PENDING_DIRECTORY):
+            return await read(key, default, **options)
+        if options.get("raise_on_error"):
+            raise ConnectionError("no answer")
+        return default
+
+    world.settings.get_config = failing
+    await world.tick()
+    assert world.app["status"] == "DELETING"
+    world.settings.get_config = read
+    await world.live()
+    assert world.gone() and _ended_well(world) is None

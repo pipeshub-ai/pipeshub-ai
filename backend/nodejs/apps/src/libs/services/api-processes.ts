@@ -180,9 +180,11 @@ const repeatReload = async (
  * the route would refuse: the others see every repeat come from one address, and anyone could use up its request limit.
  * When another could not do it the caller gets an error, and this one keeps its settings until the reload is asked again.
  */
-export const reloadInOtherProcesses =
-  (verify: (token: string) => Promise<unknown>): RequestHandler =>
-  (req, _res, next) => {
+export const reloadInOtherProcesses = (
+  verify: (token: string) => Promise<unknown>,
+): RequestHandler =>
+  // Named, so that the order of the app's middleware can be checked.
+  function reloadOtherApiProcesses(req, _res, next): void {
     if (
       !isOneOfSeveral() ||
       req.method !== 'POST' ||

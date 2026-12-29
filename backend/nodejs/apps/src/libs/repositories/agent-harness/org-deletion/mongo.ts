@@ -38,18 +38,6 @@ export async function earliestActiveAdmin(
   return admin === null ? null : String(admin._id);
 }
 
-/** A member's account turned off (deactivation) or back on; the sessions it issued end by the activity recorded first. */
-export async function setAccountDisabled(
-  orgId: string,
-  userId: string,
-  disabled: boolean,
-): Promise<void> {
-  await Users.updateOne(
-    { _id: new Types.ObjectId(userId), orgId: new Types.ObjectId(orgId) },
-    { $set: { isDisabled: disabled } },
-  );
-}
-
 /**
  * A user's own live conversations. In `tx`, a share that commits after this read conflicts with the transaction's write
  * to the same conversation, and the transaction runs again.

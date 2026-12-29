@@ -7,6 +7,7 @@ import { expect } from 'chai';
 import type { OrgDeletionData } from '../../../../src/libs/repositories/agent-harness/org-deletion';
 import type { Tx } from '../../../../src/libs/repositories/uow';
 import { getUserRepository, type UserDto } from '../../../../src/libs/repositories/user';
+import { getUsedAddressRepository } from '../../../../src/libs/repositories/used-address';
 import { createPrincipalErasureJobs } from '../../../../src/libs/repositories/agent-harness/principal-erasure';
 import { createErasureJobStore } from '../../../../src/libs/repositories/agent-harness/session-erasure';
 import { PrincipalDeletionService } from '../../../../src/modules/user_management/services/principal-deletion.service';
@@ -95,9 +96,11 @@ export function describeOrgDeletionDataContract(name: string, create: () => Prom
     it('OD-6: turning an account off and on', async () => {
       const org = await w.org();
       const member = await w.user(org, { fullName: 'Mia', email: 'mia@acme.test' });
-      await w.data.setAccountDisabled(org, member, true);
+      const users = getUserRepository();
+      expect(await w.as(org, () => users.suspend(org, member))).to.equal(true);
       expect(await w.isDisabled(org, member)).to.equal(true);
-      await w.data.setAccountDisabled(org, member, false);
+      expect(await w.as(org, async () => users.noteClosed(org, await users.prepareReturn(org, [member])))).to.equal(true);
+      expect(await w.as(org, () => users.reinstate(org, member))).to.equal(true);
       expect(await w.isDisabled(org, member)).to.equal(false);
     });
 
@@ -125,7 +128,7 @@ export function describeOrgDeletionDataContract(name: string, create: () => Prom
         };
         /** The person shares the private chat by name, as a request of its own does. */
         const share = () => w.share(org, own, reader);
-        return { org, admin, leaving, reader, own, share, handOver, untouched, handedOver };
+        return { org, admin, leaving, reader, own, account, share, handOver, untouched, handedOver };
       };
 
       /** The service with a queue of chats to erase that is down: the last write but one of a hand-over fails. */
@@ -156,6 +159,30 @@ export function describeOrgDeletionDataContract(name: string, create: () => Prom
         await a.untouched();
         expect((await a.handOver())?._id).to.equal(a.leaving);
         await a.handedOver();
+      });
+
+      it('OD-8b: a hand-over that fails remembers no address as given up; tried again it does', async () => {
+        const a = await seed();
+        const { email } = (await a.account())!;
+        const used = () => w.as(a.org, () => getUsedAddressRepository().usedAmong(a.org, [email]));
+        expect(await a.handOver(failing()).then(() => null, (error: unknown) => error)).to.be.instanceOf(Error);
+        expect(await used()).to.deep.equal([]);
+        expect((await a.handOver())?._id).to.equal(a.leaving);
+        expect(await used()).to.deep.equal([email]);
+      });
+
+      it('OD-8c: a person removed by a hand-over comes back only after the graph was closed for them', async () => {
+        const a = await seed();
+        const users = getUserRepository();
+        const { email } = (await a.account())!;
+        const back = () => w.as(a.org, () => users.restoreByEmails(a.org, [email]));
+        expect((await a.handOver())?._id).to.equal(a.leaving);
+        expect(await back()).to.deep.equal([]);
+        const due = await w.as(a.org, () => users.prepareReturn(a.org, [a.leaving]));
+        expect(due.map((d) => d.id)).to.deep.equal([a.leaving]);
+        expect(await back()).to.deep.equal([]);
+        expect(await w.as(a.org, () => users.noteClosed(a.org, due))).to.equal(true);
+        expect((await back()).map((u) => u._id)).to.deep.equal([a.leaving]);
       });
 
       it('OD-9: a person made an admin during the delete keeps the account and every chat', async () => {

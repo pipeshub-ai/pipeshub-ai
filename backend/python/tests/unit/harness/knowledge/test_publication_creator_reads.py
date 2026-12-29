@@ -9,6 +9,7 @@ import pytest
 
 from app.harness.knowledge.directory import PublicationStoreError
 from app.harness.knowledge.service import Container, KnowledgePublications
+from app.services.graph_db.common.record_visibility import INDEXED_REVISION
 from harness_core.knowledge.memory import InMemoryPublicationDirectory
 from harness_core.knowledge.publications import Audience, Principal, PublicationDraft
 from tests.support.record_access import InMemoryRecordAccess
@@ -97,3 +98,19 @@ async def test_a_creator_who_could_not_be_read_is_not_one_who_is_gone() -> None:
     with pytest.raises(PublicationStoreError):
         await service.read_decisions("reader", ORG, ["r1"], own=set())
     assert await service.read_decisions("reader", ORG, ["r1", "r2"], own={"r2"}) == {"r2": "own"}
+
+
+async def test_a_pushed_item_is_searched_under_the_copy_its_checked_revision_names() -> None:
+    """Its new copy lands between the listing of the container and the check of the stored revision."""
+    row = {
+        "id": "r1", "connectorName": "Custom Source", "externalRevisionId": "2", INDEXED_REVISION: "2", "virtualRecordId": "v-new",
+    }
+
+    async def rows(_collection: str, _field: str, ids: list[str], *, return_fields: list[str], **_kw: object) -> list[dict]:
+        return [{name: row[name] for name in return_fields}] if "r1" in ids else []
+
+    graph = AsyncMock()
+    graph.get_document.return_value = {"_key": "app-1", "type": "Custom Source"}
+    graph.get_nodes_by_field_in.side_effect = rows
+    service = KnowledgePublications(graph, None, directory=InMemoryPublicationDirectory())
+    assert await service._current(Container("apps/app-1", "apps", "app-1", "app-1"), {"v-old": "r1"}) == {"v-new": "r1"}

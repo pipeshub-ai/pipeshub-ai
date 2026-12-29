@@ -5324,6 +5324,15 @@ class TestSystemFilesAreNotStored:
         assert self._stored_names(tx_store) == ["~$x"]
 
     @pytest.mark.asyncio
+    async def test_metadata_update_of_existing_records_only_adds_nothing(self) -> None:
+        proc, tx_store = self._proc_and_store()
+
+        await proc.on_record_metadata_update(_make_record(record_name="Report.docx"), existing_only=True)
+
+        tx_store.batch_upsert_records.assert_not_awaited()
+        proc.messaging_producer.send_messages.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_metadata_update_of_a_lock_file_writes_nothing(self) -> None:
         proc, tx_store = self._proc_and_store()
 
@@ -5854,6 +5863,27 @@ class TestOnRecordMetadataUpdateAndDelete:
         assert written.indexing_status == ProgressStatus.COMPLETED.value
         assert written.storage_document_id == "live-doc"
         proc.messaging_producer.send_message.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_metadata_update_of_existing_records_only_keeps_the_stored_checksum(self) -> None:
+        """The caller's checksum is from before an indexing run stored a new one."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        existing = _make_record(external_revision_id="rev-1")
+        existing.md5_hash = "from-indexing"
+        existing.size_in_bytes = 200
+        existing.indexing_status = ProgressStatus.COMPLETED.value
+        tx_store.get_record_by_external_id.return_value = existing
+
+        record = _make_record(external_revision_id="rev-1")
+        record.md5_hash = "read-before-indexing"
+        record.size_in_bytes = 100
+
+        await proc.on_record_metadata_update(record, existing_only=True)
+
+        written = tx_store.batch_upsert_records.await_args.args[0][0]
+        assert (written.md5_hash, written.size_in_bytes) == ("from-indexing", 200)
 
     @pytest.mark.asyncio
     async def test_metadata_update_keeps_caller_supplied_md5(self):
@@ -6689,6 +6719,7 @@ def _make_code_record(
     rec.virtual_record_id = None
     rec.origin = OriginTypes.CONNECTOR.value
     rec.to_kafka_record = MagicMock(return_value={"id": record_id})
+    rec.take_from_stored = lambda name, value: setattr(rec, name, value)
     return rec
 
 
@@ -7880,9 +7911,12 @@ class TestProcessRecordCompletedReindex:
             record_name="doc",
             mime_type="text/plain",
             file_path=None,
+            md5_hash=None,
         )
         tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
         record = MagicMock()
+        record.md5_hash = None
+        record.take_from_stored = lambda name, value: setattr(record, name, value)
         # Same type and path as the stored row: only the revision decides here.
         record.mime_type = "text/plain"
         record.file_path = None
@@ -8350,6 +8384,7 @@ class TestOnRecordsMovedDuplicateGuard:
         tx_store.get_edges_from_node.assert_awaited_once_with(
             f"{CollectionNames.RECORDS.value}/rec-duplicate",
             CollectionNames.NODE_RELATIONS.value,
+            raise_on_error=True,
         )
         tx_store.create_record_relation.assert_any_await(
             "rec-original", "child-1", RecordRelations.PARENT_CHILD.value
@@ -8359,6 +8394,52 @@ class TestOnRecordsMovedDuplicateGuard:
         )
         # The duplicate must still be retired, same as before.
         tx_store.delete_record_by_key.assert_awaited_once_with("rec-duplicate")
+
+    async def test_a_failed_read_of_the_duplicates_children_retires_nothing(self) -> None:
+        """Read as empty, the failure would delete the duplicate and the edges to its children with it."""
+        tx_store = _make_tx_store()
+        old_record = _make_old_record(record_id="rec-original")
+        interloper = _make_old_record(record_id="rec-duplicate")
+        new_record = _make_code_record(record_id="fresh-uuid")
+        proc = self._setup(tx_store, old_record, interloper)
+
+        async def edges_from(node_id, collection, *, raise_on_error=False) -> list[dict]:
+            if raise_on_error:
+                raise RuntimeError("read failed")
+            return []
+
+        tx_store.get_edges_from_node = AsyncMock(side_effect=edges_from)
+
+        with pytest.raises(RuntimeError, match="read failed"):
+            await proc.on_records_moved([("/ns/-/blob/HEAD/src/old.py", new_record, [])])
+
+        tx_store.delete_record_by_key.assert_not_awaited()
+
+    async def test_a_failed_read_of_the_duplicates_inheritors_writes_no_edge(self) -> None:
+        """Both edge sets are read before any edge is written: a failed second read leaves no
+        child attached to the moving record whose move then does not happen."""
+        tx_store = _make_tx_store()
+        old_record = _make_old_record(record_id="rec-original")
+        interloper = _make_old_record(record_id="rec-duplicate")
+        new_record = _make_code_record(record_id="fresh-uuid")
+        proc = self._setup(tx_store, old_record, interloper)
+        tx_store.get_edges_from_node = AsyncMock(return_value=[{
+            "relationshipType": RecordRelations.PARENT_CHILD.value,
+            "_to": f"{CollectionNames.RECORDS.value}/child-1",
+        }])
+
+        async def edges_to(node_id, collection, *, raise_on_error=False) -> list[dict]:
+            if raise_on_error:
+                raise RuntimeError("read failed")
+            return []
+
+        tx_store.get_edges_to_node = AsyncMock(side_effect=edges_to)
+
+        with pytest.raises(RuntimeError, match="read failed"):
+            await proc.on_records_moved([("/ns/-/blob/HEAD/src/old.py", new_record, [])])
+
+        assert not any(c.args[:2] == ("rec-original", "child-1") for c in tx_store.create_record_relation.await_args_list)
+        tx_store.delete_record_by_key.assert_not_awaited()
 
     async def test_records_inheriting_from_the_duplicate_inherit_from_the_survivor(self) -> None:
         """Search reaches a record by walking INHERIT_PERMISSIONS up to its group.
@@ -10190,6 +10271,10 @@ class TestMovesAgainstTheTransactionCache:
                     return row
             return None
 
+        async def get_records_by_connector_external_ids(connector_id, external_ids, transaction=None, visibility=None) -> dict:
+            found = {e: await get_record_by_external_id(connector_id, e) for e in external_ids}
+            return {e: row for e, row in found.items() if row is not None}
+
         async def batch_upsert_records(records, transaction=None, release_trashed_external_ids=False):
             for r in records:
                 row = graph.rows.get(r.id) or SimpleNamespace(id=r.id, connector_id=r.connector_id)
@@ -10201,6 +10286,7 @@ class TestMovesAgainstTheTransactionCache:
                 graph.rows.pop(key, None)
 
         graph.get_record_by_external_id = get_record_by_external_id
+        graph.get_records_by_connector_external_ids = get_records_by_connector_external_ids
         graph.batch_upsert_records = batch_upsert_records
         graph.delete_nodes = delete_nodes
         graph.get_edges_from_node = AsyncMock(return_value=[])

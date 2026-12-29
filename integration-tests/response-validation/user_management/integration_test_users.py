@@ -34,8 +34,8 @@ Routes covered:
 
 Skipped (non-JSON or destructive / special-purpose):
   PUT    /api/v1/users/:id/unblock        — requires a blocked user
-  POST   /api/v1/users/bulk/invite        — requires SMTP config
-  POST   /api/v1/users/:id/resend-invite  — requires SMTP config
+  POST   /api/v1/users/bulk/invite        — requires SMTP config and an embedding model
+  POST   /api/v1/users/:id/resend-invite  — requires SMTP config and an embedding model
   GET    /api/v1/users/email/exists        — internal scoped-token endpoint
   GET    /api/v1/users/internal/:id        — internal scoped-token endpoint
   GET    /api/v1/users/internal/admin-users — internal scoped-token endpoint
@@ -1948,19 +1948,22 @@ class TestGetUsersByIds(UsersTestBase):
 class TestBulkInvite(UsersTestBase):
     """POST /api/v1/users/bulk/invite and /bulk/invite/upload.
 
-    The bulk-invite routes are gated by an smtpConfigCheck middleware, so the
-    class depends on the shared ``smtp_configured`` fixture (response-validation
-    conftest), which configures SMTP from the SMTP_* env and skips when it is
-    unset — so local runs without a mail server stay green (export the vars,
-    Mailpit is easiest, to exercise it).
+    The bulk-invite routes are gated by an smtpConfigCheck middleware and, right
+    after it, by a check that an embedding model was chosen, so the class depends
+    on the shared ``smtp_configured`` fixture (response-validation conftest),
+    which configures SMTP from the SMTP_* env and skips when it is unset — so
+    local runs without a mail server stay green (export the vars, Mailpit is
+    easiest, to exercise it) — and on the session ``embedding_model_configured``
+    fixture (same conftest), which makes sure an embedding model exists and
+    needs no LLM credentials.
 
     Recipients use the reserved example.com domain so a real relay accepts the
     submission without generating deliverable mail.
     """
 
     @pytest.fixture(autouse=True)
-    def _require_smtp(self, smtp_configured: None) -> None:
-        """Gate every test in this class on the global SMTP setup fixture."""
+    def _require_setup(self, smtp_configured: None, embedding_model_configured: None) -> None:
+        """Gate every test in this class on the global SMTP and embedding-model setup fixtures."""
 
     @staticmethod
     def _unique_email() -> str:

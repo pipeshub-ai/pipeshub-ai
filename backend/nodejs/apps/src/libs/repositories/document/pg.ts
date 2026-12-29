@@ -784,18 +784,24 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
     });
   }
 
-  async removeUnstored(id: string, vendor: StorageVendor): Promise<void> {
+  async removeUnstored(
+    id: string,
+    vendor: StorageVendor,
+    holdLease?: string,
+  ): Promise<boolean> {
     const oid = oidOf(id);
     const col = VENDOR_COLUMN[vendor];
-    if (!oid || !col) return;
-    await inUnit(undefined, { write: true }, async (k) => {
-      await k.query(
+    if (!oid || !col) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      const r = await k.query(
         fill(
-          `/* pipeshub:content.document_remove_unstored */ DELETE FROM content.documents WHERE org_id = $1 AND id = $2 AND @{A} IS NULL`,
+          `/* pipeshub:content.document_remove_unstored */ DELETE FROM content.documents
+          WHERE org_id = $1 AND id = $2 AND @{A} IS NULL AND ($3::text IS NULL OR upload_lease_token = $3)`,
           { A: col },
         ),
-        [k.orgId, oid],
+        [k.orgId, oid, holdLease ?? null],
       );
+      return r.rowCount === 1;
     });
   }
 

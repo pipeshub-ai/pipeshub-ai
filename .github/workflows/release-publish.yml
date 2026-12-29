@@ -229,7 +229,9 @@ jobs:
   build:
     name: Build ${{ matrix.variant }}
     needs: [resolve, preflight]
-    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb
+    # spot=false, here and in the other builds: a spot machine can be taken away part way through (it was, 109 minutes into
+    # v2.0.0-rc.2), and running the job again needs the reviewers again.
+    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb/spot=false
     environment: dockerhub-publish
     strategy:
       fail-fast: false
@@ -335,7 +337,7 @@ jobs:
   build-sandbox:
     name: Build sandbox
     needs: [resolve, preflight]
-    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb
+    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb/spot=false
     environment: dockerhub-publish
     steps:
       - name: Checkout
@@ -393,7 +395,7 @@ jobs:
   build-stores:
     name: Build ${{ matrix.image }}
     needs: [resolve, preflight]
-    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb
+    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb/spot=false
     environment: dockerhub-publish
     strategy:
       fail-fast: false
@@ -461,6 +463,21 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           tags: |
             ${{ env.MIGRATE_IMAGE }}:${{ needs.resolve.outputs.candidate }}
+
+      # arm64 is emulated here, and now and then apt fails under QEMU with "getline (12: Cannot allocate memory)". Each try
+      # keeps the layers of the one before, and the next step pushes them from the same builder.
+      - name: Build the PostgreSQL layers
+        if: matrix.pg_major && steps.published.outputs.exists == 'false'
+        env:
+          PG_MAJOR: ${{ matrix.pg_major }}
+        run: |
+          for try in 1 2 3 4 5; do
+            if docker buildx build --platform linux/amd64,linux/arm64 --build-arg "PG_MAJOR=${PG_MAJOR}" deployment/docker-compose/postgres; then
+              exit 0
+            fi
+            echo "::warning::try ${try} to build the PostgreSQL ${PG_MAJOR} image failed"
+          done
+          exit 1
 
       - name: Build and push the PostgreSQL candidate
         id: postgres

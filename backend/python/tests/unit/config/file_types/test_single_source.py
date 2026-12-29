@@ -38,6 +38,7 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "agents/mcp/logo.py": (1, _IMAGES),
     "api/routes/speech.py": (1, _MEDIA),
     "connectors/api/router.py": (2, "preview and conversion choices of the stream route"),
+    "connectors/sources/custom_source/stream.py": (1, "endings of a media type that is text, such as application/ld+json"),
     "connectors/sources/github_teams/comments.py": (1, _IMAGES),
     "connectors/sources/gitlab/attachments.py": (1, _IMAGES),
     "connectors/sources/gitlab/constants.py": (1, _IMAGES),

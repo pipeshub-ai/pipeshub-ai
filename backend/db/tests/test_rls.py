@@ -56,11 +56,13 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
         stored |= {f"content.{t}": "org" for t in ("documents", "projects", "project_members", "prompts")}
         stored |= {f"identity.{t}": "org" for t in ("orgs", "users", "user_groups", "user_group_members", "org_auth_config", "user_activities", "used_reset_links", "org_logos", "user_pictures", "slug_counters", "user_credentials", "session_families")}
         stored["identity.org_slugs"] = "global"                                                                  # identity_0008
+        stored["identity.used_addresses"] = "org"                                                                # identity_0014
         stored |= {f"oauth.{t}": "org" for t in ("apps", "access_tokens", "refresh_tokens", "authorization_codes", "device_authorizations", "service_account_delegations", "delegation_events", "agent_registrations", "agent_call_events")}
         stored |= {"integrations.slack_threads": "org", "integrations.slack_user_links": "org"}
         stored |= {f"kg.{t}": "org" for t in ("node_keys", "records", "links", "scope_members", "principal_closure", "scope_classes", "class_literals", "graph_changes", "projection_state", "restamp_queue", "scopes", "counts", "analyze_requests")}
         stored |= {f"platform.{t}": "org" for t in ("notifications", "mail_log", "connectors_config", "outbox", "docstore_changes", "docstore_keymap")}
         stored |= {"platform.docstore_keymap_deployment": "internal", "platform.docstore_refused": "internal"}
+        stored |= {f"ingest.{t}": "org" for t in ("ingest_details", "ingest_ledger", "ingest_sessions", "ingest_uploads", "ingest_waiting")}      # ingest_0001, ingest_0002
         stored |= {"migration.graph_capture": "org",                                                             # migration_0001
                    **{f"migration.{t}": "internal" for t in ("capture_control", "capture_heartbeat", "capture_marker", "capture_cursor")}}
         stored |= {"migration.graph_rollback_log": "org", "migration.rollback_control": "internal"}             # migration_0002

@@ -722,6 +722,10 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/modules/agents/service/builders.py", "batch_create_edges"): "agent, toolset, tool, server, knowledge and skill links",
     ("app/modules/code_graph/block_projection.py", "delete_edges_touching_nodes"): "edges of code blocks, not records",
     ("app/modules/code_graph/edge_builder.py", "delete_edges_by_source_keys"): "code-block relations, not the hierarchy",
+    # called by GraphTransactionStore.drop_derived_data, which the store classifies as harmless
+    ("app/modules/indexing/derived_data.py", "delete_edges_by_source_keys"): (
+        "topics, categories, departments, languages and names read out of a replaced text: no hierarchy, group, inherit or grant edge"
+    ),
     ("app/api/routes/agent.py", "batch_create_edges"): "agent, toolset, tool and knowledge-link edges, and an agent's own permission edges",
     ("app/api/routes/chatbot.py", "batch_create_edges"): "permission and is-of-type edges of conversation attachments and conversations: no connector, never stamped",
     ("app/api/routes/chatbot.py", "batch_delete_edges"): "permission edges of conversations, as above",

@@ -99,7 +99,9 @@ def committer(
         _resync_membership_after_write=AsyncMock(),
         purge_record_vectors=AsyncMock(),
     )
-    orchestrator = SimpleNamespace(graph_provider=graph, vector_store=vs, blob_storage=MagicMock())
+    orchestrator = SimpleNamespace(graph_provider=graph, vector_store=vs, blob_storage=SimpleNamespace(
+        get_record_from_storage=AsyncMock(return_value={"md5_hash": "m"}),  # the new copy is of the bytes the records name
+    ))
     swap = SwapCommitter(orchestrator)  # type: ignore[arg-type]
     swap._release_unheld = AsyncMock()  # type: ignore[method-assign]
     return swap, vs

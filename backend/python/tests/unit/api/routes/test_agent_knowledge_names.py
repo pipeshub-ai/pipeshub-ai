@@ -252,6 +252,15 @@ async def test_one_lookup_covers_every_agent_and_asks_under_the_limit() -> None:
     assert second[0]["name"] == second[0]["displayName"] == "lim-no"
 
 
+async def test_a_custom_source_is_named_only_to_whom_the_connector_list_shows_it_whatever_its_limit() -> None:
+    graph = AsyncMock()
+    graph.get_user_connector_instances.return_value = []          # their door is closed: the list leaves the source out
+    knowledge = [{"connectorId": "src", "name": "Secret", "type": "Custom Source", "accessLimit": None,
+                  "filters": {"nodes": [{"id": "r", "name": "A file"}]}}]
+    await hide_names_the_viewer_cannot_open(graph, [knowledge], "u-1", "org-1", is_admin=False)
+    assert knowledge[0]["name"] == "src" and "A file" not in str(knowledge)
+
+
 @pytest.mark.parametrize("failure", [RuntimeError("graph down"), None])
 async def test_a_failed_lookup_hides_every_limited_name(failure: Exception | None) -> None:
     graph = AsyncMock()

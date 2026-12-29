@@ -3,6 +3,7 @@ import { getCredentialRepository } from '../../../../src/libs/repositories/crede
 import { onPlatformEvent } from '../../../../src/libs/platform-events';
 import 'reflect-metadata';
 import { MongoActivityRepository } from '../../../../src/libs/repositories/activity/mongo';
+import { stubHoldStore } from '../../../helpers/hold-store-stubs';
 import { createMockQuery } from '../../../helpers/mock-mongo';
 import { expect } from 'chai';
 import { DEFAULT_BRAND, setBrandResolver } from '../../../../src/libs/branding';
@@ -2167,6 +2168,7 @@ describe('UserAccountController', () => {
   });
 
   describe('correctEmailFromToken', () => {
+    beforeEach(() => void stubHoldStore());
     const correct = (claims: Record<string, unknown>, target: Record<string, unknown>, trusted = true) =>
       (controller as any).correctEmailFromToken(claims, target, 'test', trusted);
 
@@ -2196,15 +2198,15 @@ describe('UserAccountController', () => {
 
     it('should update email on target with _id and update DB', async () => {
       const boundOrg: Array<string | undefined> = [];
-      sinon.stub(Users, 'updateOne').callsFake((() => {
+      sinon.stub(Users, 'findOneAndUpdate').callsFake((() => {
         boundOrg.push(getCurrentOrgId());
-        return Promise.resolve({});
+        return Promise.resolve({ _id: 'user-id' });
       }) as any);
 
       const target = { _id: 'user-id', orgId: 'org-1', email: 'upn@test.com' };
       await correct({ email: 'mail@test.com', preferred_username: 'UPN@test.com' }, target);
       expect(target.email).to.equal('mail@test.com');
-      expect((Users.updateOne as sinon.SinonStub).calledOnce).to.be.true;
+      expect((Users.findOneAndUpdate as sinon.SinonStub).calledOnce).to.be.true;
       // the sign-in has none bound yet: the account is written as its own org
       expect(boundOrg).to.deep.equal(['org-1']);
     });
@@ -4425,6 +4427,10 @@ describe('UserAccountController', () => {
   });
 
   describe('validateEmailChange', () => {
+    let hold: ReturnType<typeof stubHoldStore>;
+    beforeEach(() => {
+      hold = stubHoldStore();
+    });
     const verifiedUser = { _id: 'u1', orgId: 'org1', fullName: 'Ada Lovelace', email: 'new@example.com' }
     beforeEach(() => {
       sinon.stub(controller as any, 'syncVerifiedEmailToGraph').resolves()
@@ -4475,6 +4481,7 @@ describe('UserAccountController', () => {
     })
 
     it('does not sync the graph when Mongo has no user for the token', async () => {
+      hold.holdRow.resolves(null)
       sinon.stub(Users, 'findOne').resolves(null)
       sinon.stub(Users, 'findOneAndUpdate').resolves(null)
 
@@ -4563,6 +4570,7 @@ describe('UserAccountController', () => {
   });
 
   describe('syncVerifiedEmailToGraph', () => {
+    beforeEach(() => void stubHoldStore());
     const sync = () => (controller as any).syncVerifiedEmailToGraph('u1', 'org1', 'new@email.com') as Promise<void>
 
     it('PATCHes the connectors service with only the email, signed as an entity:user:write token', async () => {

@@ -146,7 +146,7 @@ async def test_a_finished_record_promotes_the_duplicates_of_its_parser_and_leave
     ref = await finished_reference(provider, run, **known("inproc:txt@1", vrid=f"{run}-v", at=500))
     await queue_three(provider, run)
 
-    promoted = await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v")
+    promoted = await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v", run_md5="mm")
 
     assert promoted == 2
     for name in ("q1", "q3"):
@@ -165,7 +165,7 @@ async def test_an_adopted_identity_stays_adopted_through_a_promotion(world) -> N
     ref = await finished_reference(provider, run, **known("inproc:txt@1", vrid=f"{run}-v", at=500, source=pi.SOURCE_ADOPTED))
     await put(provider, f"{run}-q1", name="q1.txt", mime="text/plain", extension="txt")
 
-    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v") == 1
+    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v", run_md5="mm") == 1
 
     assert (await provider.get_document(f"{run}-q1", RECORDS))[pi.IDENTITY_SOURCE_FIELD] == pi.SOURCE_ADOPTED
 
@@ -175,7 +175,7 @@ async def test_a_reference_with_no_known_identity_promotes_every_duplicate_and_w
     ref = await finished_reference(provider, run)
     await queue_three(provider, run)
 
-    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v") == 3
+    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v", run_md5="mm") == 3
 
     for name in ("q1", "q2", "q3"):
         assert (await provider.get_document(f"{run}-{name}", RECORDS)).get(pi.IDENTITY_FIELD) is None
@@ -187,7 +187,7 @@ async def test_with_the_flag_off_every_duplicate_is_promoted_and_no_field_is_wri
     ref = await finished_reference(provider, run, **known("inproc:txt@1", vrid=f"{run}-v", at=500))
     await queue_three(provider, run)
 
-    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v") == 3
+    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v", run_md5="mm") == 3
 
     for name in ("q1", "q2", "q3"):
         assert (await provider.get_document(f"{run}-{name}", RECORDS)).get(pi.IDENTITY_FIELD) is None
@@ -198,7 +198,7 @@ async def test_a_failure_is_propagated_to_every_queued_duplicate_whatever_its_pa
     ref = await finished_reference(provider, run, **known("inproc:txt@1", vrid=f"{run}-v", at=500))
     await queue_three(provider, run)
 
-    assert await provider.update_queued_duplicates_status(ref, "FAILED", f"{run}-v", reason="boom") == 3
+    assert await provider.update_queued_duplicates_status(ref, "FAILED", f"{run}-v", reason="boom", run_md5="mm") == 3
 
 
 async def _queue_json_and_csv_readers(provider: IGraphDBProvider, run: str) -> None:
@@ -211,7 +211,7 @@ async def test_a_service_copy_promotes_only_the_duplicate_the_service_reads_as_j
     monkeypatch.setenv("USE_PARSING_SERVICE", "true")
     ref = await finished_reference(provider, run, **known("svc:json@1", vrid=f"{run}-v", at=500))
     await _queue_json_and_csv_readers(provider, run)
-    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v") == 1
+    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v", run_md5="mm") == 1
     assert (await provider.get_document(f"{run}-q1", RECORDS))["indexingStatus"] == "COMPLETED"
     assert (await provider.get_document(f"{run}-q2", RECORDS))["indexingStatus"] == "QUEUED"
 
@@ -221,7 +221,7 @@ async def test_an_in_process_copy_promotes_both_csv_readers(world: tuple, monkey
     monkeypatch.setenv("USE_PARSING_SERVICE", "false")
     ref = await finished_reference(provider, run, **known("inproc:csv@1", vrid=f"{run}-v", at=500))
     await _queue_json_and_csv_readers(provider, run)
-    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v") == 2
+    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v", run_md5="mm") == 2
 
 
 async def test_a_flip_to_the_other_pipeline_leaves_the_duplicate_queued_not_wrongly_promoted(world: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -229,7 +229,7 @@ async def test_a_flip_to_the_other_pipeline_leaves_the_duplicate_queued_not_wron
     monkeypatch.setenv("USE_PARSING_SERVICE", "false")
     ref = await finished_reference(provider, run, **known("svc:json@1", vrid=f"{run}-v", at=500))
     await _queue_json_and_csv_readers(provider, run)
-    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v") == 0
+    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v", run_md5="mm") == 0
     for q in ("q1", "q2"):
         assert (await provider.get_document(f"{run}-{q}", RECORDS))["indexingStatus"] == "QUEUED"
 
@@ -238,11 +238,11 @@ async def test_a_source_that_moved_to_another_copy_leaves_every_duplicate_queued
     provider, run = world
     ref = await finished_reference(provider, run, **known("inproc:txt@1", vrid=f"{run}-v", at=500))
     await put(provider, f"{run}-q1", name="q1.txt", mime="text/plain", extension="txt")
-    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-written-elsewhere") == 0
+    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-written-elsewhere", run_md5="mm") == 0
     d = await provider.get_document(f"{run}-q1", RECORDS)
     assert d["indexingStatus"] == "QUEUED" and d.get("virtualRecordId") != f"{run}-written-elsewhere"
     # the legitimate promotion with the source's own copy still works afterwards
-    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v") == 1
+    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v", run_md5="mm") == 1
 
 
 async def test_a_queued_duplicate_nothing_tracked_reads_stays_queued(world: tuple) -> None:
@@ -250,7 +250,7 @@ async def test_a_queued_duplicate_nothing_tracked_reads_stays_queued(world: tupl
     provider, run = world
     ref = await finished_reference(provider, run, **known("inproc:txt@1", vrid=f"{run}-v", at=500))
     await put(provider, f"{run}-q1", name="q1.py", mime="text/plain", extension="py")
-    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v") == 0
+    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v", run_md5="mm") == 0
     assert (await provider.get_document(f"{run}-q1", RECORDS))["indexingStatus"] == "QUEUED"
 
 
@@ -261,5 +261,5 @@ async def test_a_copy_an_untracked_parser_built_promotes_no_tracked_duplicate(wo
     assert identity == "inproc:untracked.code@1"
     ref = await finished_reference(provider, run, **known(identity, vrid=f"{run}-v", at=500))
     await put(provider, f"{run}-q1", name="q1.txt", mime="text/plain", extension="txt")
-    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v") == 0
+    assert await provider.update_queued_duplicates_status(ref, "COMPLETED", f"{run}-v", run_md5="mm") == 0
     assert (await provider.get_document(f"{run}-q1", RECORDS))["indexingStatus"] == "QUEUED"

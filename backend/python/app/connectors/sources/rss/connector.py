@@ -34,6 +34,7 @@ from app.connectors.sources.web.address_guard import create_guarded_session
 from app.connectors.sources.web.fetch_strategy import (
     FetchResponse,
     fetch_url_with_fallback,
+    is_unsafe_address_refusal,
     refusal_reason,
 )
 from app.config.constants.http_status_code import HttpStatusCode
@@ -98,6 +99,10 @@ MAX_FEED_PAGES = 10
 
 class FeedUnreadableError(Exception):
     """A configured feed could not be fetched or parsed; the message says why."""
+
+
+class AddressRefusedError(HTTPException):
+    """The article was not requested: its link, or a redirect from it, is not an allowed address."""
 
 
 class RSSApp(App):
@@ -210,6 +215,8 @@ class RSSConnector(BaseConnector):
 
         # Tracking state
         self.processed_urls: Set[str] = set()
+        # Entry ids whose article did not load for another feed, by the feed their record is from.
+        self._ids_left_for_owner: dict[str, str] = {}
         # (site, reason) -> new articles saved without their page's text that the owner is not told of yet.
         self._unread_pages: Counter[tuple[str, str]] = Counter()
         # Record id at the source -> (site, reason), for batches whose save did not finish: which are stored is not known yet.
@@ -405,6 +412,7 @@ class RSSConnector(BaseConnector):
         # The instance outlives a sync (scheduled syncs reuse it), so a set left
         # from the last run would skip every entry and no change would be indexed.
         self.processed_urls.clear()
+        self._ids_left_for_owner.clear()
 
         if self.scope == ConnectorScope.TEAM.value:
             await self.data_entities_processor.ensure_team_app_edge(
@@ -628,7 +636,9 @@ class RSSConnector(BaseConnector):
         for entry in feed.entries[: self.max_articles_per_feed]:
             try:
                 page_problems: list[str] = []
-                result = await self._process_entry(entry, feed_url, page_problems=page_problems)
+                result = await self._process_entry(
+                    entry, feed_url, retitled, page_problems=page_problems
+                )
                 if result:
                     records_batch.append(result)
                     processed_count += 1
@@ -660,10 +670,14 @@ class RSSConnector(BaseConnector):
             )
 
         # on_new_records rewrites an existing record only when its revision (the
-        # text's hash) changes, so a new title or link on unchanged text is saved here.
+        # text's hash) changes, so a new title or link on unchanged text is saved here,
+        # as is feed metadata for an entry whose article page did not load.
         for record in retitled:
             try:
-                await self.data_entities_processor.on_record_metadata_update(record)
+                # A record purged since it was read is not written back.
+                await self.data_entities_processor.on_record_metadata_update(
+                    record, existing_only=True
+                )
             except Exception as e:
                 log_skipped_part(
                     self.logger, e, f"❌ Error updating the title of '{record.record_name}': {e}"
@@ -798,7 +812,8 @@ class RSSConnector(BaseConnector):
         return True
 
     async def _process_entry(
-        self, entry: Dict, feed_url: str, *, page_problems: list[str] | None = None
+        self, entry: Dict, feed_url: str, metadata_updates: list[FileRecord] | None = None,
+        *, page_problems: list[str] | None = None,
     ) -> Optional[Tuple[FileRecord, List[Permission]]]:
         """
         Process a single feed entry: extract metadata, optionally crawl full content,
@@ -807,16 +822,20 @@ class RSSConnector(BaseConnector):
         Args:
             entry: A parsed feed entry from feedparser
             feed_url: The parent feed URL (used as external_record_group_id)
+            metadata_updates: Receives the record of a synced entry whose article
+                did not load but whose feed metadata changed
             page_problems: Gets the reason when the article's page could not be read
 
         Returns:
-            Tuple of (FileRecord, permissions) or None on failure
+            Tuple of (FileRecord, permissions), or None when there is nothing to sync
         """
         if not self._entry_guid(entry):
             return None
         # Many entries can share one link (a podcast's show page), so the id is the key.
         entry_key = self._entry_external_id(entry, feed_url)
         if entry_key in self.processed_urls:
+            return None
+        if self._ids_left_for_owner.get(entry_key, feed_url) != feed_url:
             return None
         self.processed_urls.add(entry_key)
         article_url = self._article_link(entry)
@@ -834,6 +853,8 @@ class RSSConnector(BaseConnector):
         )
         timestamp = get_epoch_timestamp_in_ms()
 
+        content_text: str | None = None
+        link_refused = False
         try:
             # A synced article whose page does not load this time keeps its stored
             # text; only a new one falls back to the feed's summary.
@@ -841,14 +862,38 @@ class RSSConnector(BaseConnector):
                 entry, article_url, raise_on_error=stored is not None, problems=page_problems
             )
         except HTTPException as e:
+            link_refused = isinstance(e, AddressRefusedError)
             self.logger.warning(
                 f"⚠️ Keeping the stored copy of '{title}': its article {redact_url(article_url)} "
                 f"did not load ({e.status_code})"
             )
-            return None
 
-        content_bytes = content_text.encode("utf-8")
-        content_md5_hash = hashlib.md5(content_bytes, usedforsecurity=False).hexdigest()
+        if content_text is None:
+            revision_id = stored.external_revision_id
+            md5_hash = stored.md5_hash
+            size_in_bytes = stored.size_in_bytes
+            # The whole record is written back, so a date the feed does not give keeps the
+            # stored one.
+            published_at = self._own_feed_timestamp(entry, "published_parsed")
+            updated_at = self._own_feed_timestamp(entry, "updated_parsed")
+            # A crawl fills a missing update date from the publication date. Where the stored
+            # dates are equal it was filled that way, so it moves with the publication date;
+            # a different stored update date is kept.
+            if updated_at is None and stored.source_updated_at == stored.source_created_at:
+                updated_at = published_at
+            # Compared with None: 0 (1 January 1970) is a date.
+            source_created_at = stored.source_created_at if published_at is None else published_at
+            source_updated_at = stored.source_updated_at if updated_at is None else updated_at
+            # The record view opens this link in the reader's browser, so one the crawler
+            # may not request does not replace the stored one.
+            if link_refused:
+                article_url = stored.weburl
+        else:
+            content_bytes = content_text.encode("utf-8")
+            revision_id = md5_hash = hashlib.md5(content_bytes, usedforsecurity=False).hexdigest()
+            size_in_bytes = len(content_bytes)
+            source_created_at = timestamp if source_created_at is None else source_created_at
+            source_updated_at = timestamp if source_updated_at is None else source_updated_at
 
         # Create FileRecord
         record_id = str(uuid.uuid4())
@@ -858,7 +903,7 @@ class RSSConnector(BaseConnector):
             record_type=RecordType.FILE,
             record_group_type=RecordGroupType.RSS_FEED,
             external_record_id=guid,
-            external_revision_id=content_md5_hash,
+            external_revision_id=revision_id,
             external_record_group_id=feed_url,
             version=0,
             origin=OriginTypes.CONNECTOR.value,
@@ -866,23 +911,45 @@ class RSSConnector(BaseConnector):
             connector_id=self.connector_id,
             created_at=timestamp,
             updated_at=timestamp,
-            source_created_at=source_created_at or timestamp,
-            source_updated_at=source_updated_at or timestamp,
+            source_created_at=source_created_at,
+            source_updated_at=source_updated_at,
             weburl=article_url or feed_url,
-            size_in_bytes=len(content_bytes),
+            size_in_bytes=size_in_bytes,
             is_file=True,
             extension=ExtensionTypes.TXT.value,
             path=urlparse(article_url).path or "/" if article_url else "/",
             mime_type=MimeTypes.PLAIN_TEXT.value,
-            md5_hash=content_md5_hash,
+            md5_hash=md5_hash,
             preview_renderable=True,
         )
         if self.indexing_filters.is_enabled(IndexingFilterKey.ENABLE_MANUAL_SYNC, default=False):
             file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
+        if content_text is None:
+            # Kept out of on_new_records, which can queue a re-index (a new title with
+            # a dot reads as a new file type) that would find no article to read.
+            # An id that is a URL or URN is shared by every feed of the connector; only the
+            # feed the record was synced from may change it without reading its article.
+            if stored.external_record_group_id != feed_url:
+                # Left for the record's own feed alone, which may come later in this sync.
+                self.processed_urls.discard(entry_key)
+                self._ids_left_for_owner[entry_key] = stored.external_record_group_id
+            elif metadata_updates is not None and self._feed_metadata_changed(file_record, stored):
+                metadata_updates.append(file_record)
+            return None
+
         permissions = self._create_rss_permissions()
 
         return file_record, permissions
+
+    @staticmethod
+    def _feed_metadata_changed(record: FileRecord, stored: Record) -> bool:
+        return (
+            record.record_name != stored.record_name
+            or record.weburl != stored.weburl
+            or record.source_created_at != stored.source_created_at
+            or record.source_updated_at != stored.source_updated_at
+        )
 
     @staticmethod
     def _article_link(entry: dict) -> str:
@@ -952,7 +1019,10 @@ class RSSConnector(BaseConnector):
                 self.logger.debug(f"⚠️ HTTP {status} for article: {redact_url(url)}")
                 note((refusal_reason(result) or f"HTTP {status}") if result else "no response")
                 if raise_on_error:
-                    raise self._source_fetch_error(result)
+                    error = self._source_fetch_error(result)
+                    if result and is_unsafe_address_refusal(result):
+                        raise AddressRefusedError(error.status_code, error.detail, error.headers)
+                    raise error
                 return ""
 
             # Header casing varies across fetch strategies (aiohttp preserves case,
@@ -1017,6 +1087,11 @@ class RSSConnector(BaseConnector):
             return parsed.netloc or url
         except Exception:
             return url
+
+    def _own_feed_timestamp(self, entry: dict, key: str) -> Optional[int]:
+        """The date in ``entry[key]`` alone: feedparser's ``get("updated_parsed")``
+        answers the publication date when the entry has no update date."""
+        return self._parse_feed_timestamp(entry[key]) if key in entry else None
 
     def _parse_feed_timestamp(self, time_struct) -> Optional[int]:
         """Convert a feedparser time.struct_time to epoch timestamp in milliseconds."""
@@ -1237,6 +1312,7 @@ class RSSConnector(BaseConnector):
             await self.session.close()
             self.session = None
         self.processed_urls.clear()
+        self._ids_left_for_owner.clear()
         self.logger.info("✅ RSS connector cleanup completed")
 
     async def reindex_records(self, record_results: list[Record]) -> None:

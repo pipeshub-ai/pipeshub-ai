@@ -11,6 +11,13 @@
  */
 import type { ProjectMemberRole } from '../../../modules/projects/types/project.interfaces';
 import type { Tx } from '../uow';
+import type {
+  AccountToClose,
+  AddressHolder,
+  ChangedAccount,
+} from './push-hold';
+
+export type { AccountToClose } from './push-hold';
 
 export type UserRole = 'admin' | 'member';
 
@@ -348,6 +355,8 @@ export interface UserRepository {
       heirProjectRoles?: HeirProjectRole[];
       /** Stored as `purge.deleteData`, with or without an heir. */
       deleteData?: boolean;
+      /** Undoes an account this request made: its address is not remembered as used. */
+      undoCreate?: boolean;
     },
     tx?: Tx,
   ): Promise<UserDto | null>;
@@ -367,7 +376,8 @@ export interface UserRepository {
   /**
    * Brings removed accounts at these addresses back as members, clearing `deletedAt`; returns every live account at
    * them, restored now or already live. `purge` stays, with `restoredAt`, until `setOpenRestore` clears it. An account
-   * whose erasure has started stays removed.
+   * whose erasure has started stays removed, and so does a person the graph is not closed for (`prepareReturn`, `noteClosed`;
+   * the close step is `services/account-return.service.ts`).
    */
   restoreByEmails(orgId: string, emails: string[], tx?: Tx): Promise<UserDto[]>;
   /** Writes what is still to be given back to the person restored at `restoredAt` (null: nothing), while that restore is open. */
@@ -406,6 +416,67 @@ export interface UserRepository {
     restoredAt: number,
     role: HeirProjectRole,
   ): Promise<void>;
+  /**
+   * First step of bringing back people who were removed or suspended: makes every lesser hold full with a new life, and names the accounts the
+   * graph is still to be closed for. An account that is to be looked up stays so, and is closed too: nothing shows that it was never on.
+   */
+  prepareReturn(orgId: string, ids: string[]): Promise<AccountToClose[]>;
+  /**
+   * Second step, after the graph was closed for them; false when one of them came back, was erased or was removed again
+   * since it was named.
+   */
+  noteClosed(orgId: string, accounts: AccountToClose[]): Promise<boolean>;
+  /** Switches a live person's account off, on hold with a new life; false when there is none that is on. */
+  suspend(orgId: string, id: string): Promise<boolean>;
+  /**
+   * Switches a person's account on, and looks its address up where that is still to be done. False until the graph is closed for it
+   * (`noteClosed`).
+   */
+  reinstate(orgId: string, id: string): Promise<boolean>;
+  /** The people who have these addresses now, switched off or not; an address nobody has is left out. */
+  findHolders(orgId: string, addresses: string[]): Promise<AddressHolder[]>;
+  /** Those of the addresses that somebody gave up or was removed with and that are not noted as used yet, also ones stored with blank characters around them. */
+  givenUpAmong(orgId: string, addresses: string[]): Promise<string[]>;
+  /**
+   * At every start and every hour: the holds that a release without holds did not write. PostgreSQL does this with a trigger. Returns the accounts it looked at.
+   */
+  settleOlderWrites(orgId: string): Promise<number>;
+  /**
+   * People who are on though the graph was not closed for their last life: an older release brought them back. In id order, after
+   * `after`. None on PostgreSQL, which refuses such a row.
+   */
+  backWithoutClose(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<AccountToClose[]>;
+  /**
+   * Accounts an older release removed, switched off or brought back, as the holds have to be after that: on hold, with a life the graph
+   * was not closed for and the address noted. The state is read after the write: `on` (to be closed next), `off` (closed at the return),
+   * `gone` (no such person), `changing` (written by somebody else meanwhile: ask again). Repeatable. PostgreSQL: never asked.
+   */
+  holdChanged(orgId: string, ids: string[]): Promise<ChangedAccount[]>;
+  /** After the graph was closed for them; leaves out who was removed again since they were named. Returns how many it noted. */
+  noteClosedAfterReturn(
+    orgId: string,
+    accounts: AccountToClose[],
+  ): Promise<number>;
+  /**
+   * An administrator's confirmation: lifts a full hold, in one write that also requires the account to be a live,
+   * switched-on person with this address and this life (null: it has none), and the graph to be closed for that life. False when any of
+   * that does not hold.
+   */
+  liftHold(
+    orgId: string,
+    id: string,
+    address: string,
+    life: string | null,
+  ): Promise<boolean>;
+  /**
+   * Looks up the addresses of the accounts whose hold is `unchecked`: used before makes it full, else it is lifted. One
+   * that is switched off was never on: it is looked up when it is switched on.
+   */
+  settleHolds(orgId: string, ids: string[], tx?: Tx): Promise<void>;
   /** Stamps `deletedAt = at` on removed accounts removed before it was stored; number stamped (at most `limit`). */
   stampDeletedAt(orgId: string, at: Date, limit: number): Promise<number>;
   /**
@@ -472,11 +543,16 @@ export interface UserRepository {
   /** Hard delete, to undo a create that did not finish. */
   deleteById(id: string): Promise<void>;
   /** Hard delete of a removed account, to undo a create that did not finish; false when it was brought back meanwhile. */
-  deleteRemoved(orgId: string, id: string): Promise<boolean>;
+  deleteRemoved(
+    orgId: string,
+    id: string,
+    opts?: { undoCreate?: boolean },
+  ): Promise<boolean>;
   listRemovedIdsByEmail(orgId: string, email: string): Promise<string[]>;
   /**
    * Gives a removed account another address, so its own is free for a new account while the removed one waits for its
    * purge. Null, and nothing written, when the account is live again or no longer holds `email` at the write.
+   * `email` is remembered as used, so a new account there is on hold for custom sources until an admin confirms it.
    */
   releaseRemovedAddress(
     orgId: string,
@@ -485,16 +561,22 @@ export interface UserRepository {
     replacement: string,
     tx?: Tx,
   ): Promise<UserDto | null>;
-  /** Switch sample accounts at this domain on or off, except the caller's own. */
+  /** Switch sample accounts at this domain on or off, except the caller's own; never on past a suspension. */
   setDisabledByEmailDomain(
     orgId: string,
     domain: string,
     exceptId: string | undefined,
     disabled: boolean,
   ): Promise<number>;
-  /** Disables every live account of the organisation that is enabled (its deletion); the ids it disabled, sorted. */
+  /**
+   * Disables every live account of the organisation that is enabled (its deletion); the ids it disabled, sorted.
+   * On MongoDB this puts no hold on them: to switch off a person who may come back, use `suspend`.
+   */
   disableEnabledAccounts(orgId: string): Promise<string[]>;
-  /** Sets the disabled flag of these live accounts of the organisation; how many changed. */
+  /**
+   * Sets the disabled flag of these live accounts of the organisation; how many changed. Never switches on past a suspension.
+   * On MongoDB switching off this way puts no hold on them: to switch a person off use `suspend`, and `reinstate` for the way back.
+   */
   setAccountsDisabled(
     orgId: string,
     ids: string[],

@@ -184,6 +184,16 @@ class ConfigEnvTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(entries(env, name), [{"name": name, "value": value}])
 
+    def test_one_write_into_neo4j_may_last_as_long_as_with_compose(self) -> None:
+        name, setting = "NEO4J_TRANSACTION_TIMEOUT", "config.neo4jTransactionTimeout"
+        compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["pipeshub-ai"]["environment"]
+        self.assertIn(f"{name}=${{{name}:-900}}", compose)
+        for args, expected in (((), ["900"]), (("--set", f"{setting}=0"), ["0"]), (("--set-string", f"{setting}="), []),
+                               (("--set", f"{setting}=null"), []),
+                               (("--set", f"extraEnv[0].name={name}", "--set-string", "extraEnv[0].value=300"), ["300"])):
+            with self.subTest(args):
+                self.assertEqual([e.get("value") for e in entries(app_env(*args), name)], expected)
+
     def test_the_reranker_key_stays_out_of_the_parsing_pods(self) -> None:
         rendered = helm("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log", *KEY_SECRET)
         docs = [d for d in yaml.safe_load_all(rendered) if d]

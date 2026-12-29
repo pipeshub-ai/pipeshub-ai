@@ -8,7 +8,7 @@ import {
   OrgAuthConfig,
 } from '../../../modules/auth/schema/orgAuthConfiguration.schema';
 import { UserCredentials } from '../../../modules/auth/schema/userCredentials.schema';
-import { BadRequestError } from '../../errors/http.errors';
+import { BadRequestError, NotFoundError } from '../../errors/http.errors';
 import { Logger } from '../../services/logger.service';
 import { sessionOf } from '../mongo';
 import { isDuplicateKeyError } from '../../utils/mongo.utils';
@@ -173,6 +173,26 @@ export class MongoOrgRepository implements OrgRepository {
     return dto(org);
   }
 
+  async noteCustomSource(orgId: string): Promise<void> {
+    const { matchedCount } = await Org.updateOne(
+      { _id: orgId },
+      { $set: { hadCustomSource: true } },
+    );
+    if (matchedCount === 0) throw new NotFoundError('Organisation not found');
+  }
+
+  async forgetNoCustomSource(orgId: string): Promise<void> {
+    await Org.updateOne(
+      { _id: orgId, hadCustomSource: false },
+      { $unset: { hadCustomSource: '' } },
+    );
+  }
+
+  async hadCustomSource(orgId: string): Promise<boolean | null> {
+    const org = await Org.findById(orgId, 'hadCustomSource').lean();
+    return org?.hadCustomSource ?? null;
+  }
+
   async softDelete(
     orgId: string,
     opts: { deletedByUser?: string } = {},
@@ -205,6 +225,7 @@ export class MongoOrgRepository implements OrgRepository {
       _id: input.ids.orgId,
       isDeleted: true,
       pendingCreate: true,
+      hadCustomSource: false,
     });
     const adminUser = new Users({
       _id: input.ids.adminUserId,

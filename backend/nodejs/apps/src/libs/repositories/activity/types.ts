@@ -49,6 +49,17 @@ export interface ActivityAgeRow {
   userId?: string;
   activityType: string;
   isDeleted: boolean;
+  /** An older release's account change that no pass has looked at: it stays. */
+  unsettled?: boolean;
+}
+
+/** An account that an older release removed, switched off or back on; the entry is stored before the account changes. */
+export interface AccountChange {
+  id: string;
+  userId?: string;
+  /** Back on: restored or switched on. */
+  back: boolean;
+  at: Date;
 }
 
 /** A person and an activity type. */
@@ -81,7 +92,7 @@ export interface ActivityRepository {
     userIds: string[],
     since: Date,
   ): Promise<ActivityDto[]>;
-  /** Removes every entry of this person in the organisation (their account is being erased); number removed. */
+  /** Removes the entries of this person in the organisation (their account is being erased), an `AccountChange` excepted; number removed. */
   deleteForUser(orgId: string, userId: string): Promise<number>;
   /**
    * One organisation's session-ending entries created at or after `since`, the newest per person, `limit` people per page in id
@@ -124,4 +135,14 @@ export interface ActivityRepository {
    * removed there (its erase keeps it) and a read across organisations needs a vetted function.
    */
   nextVanishedOrgId(after: string | null): Promise<string | null>;
+  /** The first organisation after `after` (null: from the start) with an `AccountChange` to look at. PostgreSQL: none, a trigger writes those holds. */
+  nextOrgWithChanges(after: string | null): Promise<string | null>;
+  /** The organisation's changes to look at, in id order after `after`. */
+  openChanges(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<AccountChange[]>;
+  /** The holds for these changes are written. */
+  noteChangesSettled(orgId: string, ids: readonly string[]): Promise<void>;
 }

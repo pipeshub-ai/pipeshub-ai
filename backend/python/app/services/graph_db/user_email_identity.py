@@ -156,8 +156,11 @@ async def is_account_node(provider: IGraphDBProvider, org_id: str, node: dict, t
     """Whether a graph user is, or was, someone's account, and so is never handed to another account of its address.
 
     A connector's stub never carries these marks. Nodes older than all of them still hold the membership of the
-    org's "All" team that every account gets.
+    org's "All" team that every account gets. A grant that a custom source gave by address is such a mark too: only an
+    account's node gets one, and it is not for whoever has the address next.
     """
+    from app.services.graph_db.push_rows import push_rows_for
+
     key, user_id = graph_user_key(node), str(node.get("userId") or "")
     if not key or not user_id:
         return False
@@ -168,10 +171,12 @@ async def is_account_node(provider: IGraphDBProvider, org_id: str, node: dict, t
         or key == login_user_key(org_id, user_id)
     ):
         return True
-    return await provider.get_edge(
+    if await provider.get_edge(
         key, CollectionNames.USERS.value, f"all_{org_id}", CollectionNames.TEAMS.value,
         CollectionNames.PERMISSION.value, transaction, raise_on_error=True,
-    ) is not None
+    ) is not None:
+        return True
+    return bool(await push_rows_for(provider).page_grants(org_id, CollectionNames.USERS.value, key, "", 1, tx=transaction))
 
 
 async def split_stub_peers(
@@ -190,6 +195,17 @@ async def split_stub_peers(
         else:
             stubs.append(key)
     return stubs, released
+
+
+async def lock_stub(provider: IGraphDBProvider, org_id: str, stub_key: str, transaction: str) -> None:
+    """Locks a stub that is about to be merged away and refuses it when a custom source has given it a grant since it was
+    chosen: the grant would be lost, and its push was answered as applied. Asked again, the stub counts as an account."""
+    from app.services.graph_db.push_rows import push_rows_for
+
+    users = CollectionNames.USERS.value
+    await provider.lock_nodes(users, [stub_key], transaction)
+    if await push_rows_for(provider).page_grants(org_id, users, stub_key, "", 1, tx=transaction):
+        raise RuntimeError("A user node got a grant while it was being merged; nothing was changed")
 
 
 async def release_addresses(

@@ -81,6 +81,11 @@ class TestHandler:
     """Driven through the real event processor and Markdown processor: the record
     is deleted while it is parsed, so the processor's own read finds it gone."""
 
+    @pytest.fixture(autouse=True)
+    def _guard_has_warned(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The guard warns once per process where no lease manager is bound, as in a test: it says nothing about the run."""
+        monkeypatch.setattr("app.modules.indexing.vrid_guard._warned_local", True)
+
     async def _index(self, parse_fails_with: Exception | None = None) -> tuple[logging.Logger, MagicMock, MagicMock]:
         # A real logger: lines written through log_failure/log_event never reach a mock's .error/.warning.
         logger = logging.getLogger("test.p6.record_deleted")

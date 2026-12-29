@@ -206,6 +206,32 @@ class TestKeySchema:
         assert cache._kb_key("org-a", KB) != cache._kb_key("org-b", KB)
 
 
+class TestLargeLists:
+    """One person's list over the limit is computed each time: it would hold tens of megabytes per person."""
+
+    async def test_one_persons_large_list_is_not_stored(self, monkeypatch) -> None:
+        monkeypatch.setattr(AccessibleRecordsCache, "MAX_CACHED_PER_PERSON", 3)
+        cache = _cache(FakeRedis())
+        calls: list = []
+        large = {f"vr-{i}": f"rec-{i}" for i in range(4)}
+        for _ in range(2):
+            assert await cache.get_or_compute_user_connector(ORG, KB, "u1", _loader(large, calls)) == large
+        assert len(calls) == 2
+        assert await cache.peek_user_connector(ORG, KB, "u1") is None
+
+    async def test_a_list_at_the_limit_and_a_shared_map_are_stored(self, monkeypatch) -> None:
+        monkeypatch.setattr(AccessibleRecordsCache, "MAX_CACHED_PER_PERSON", 3)
+        cache = _cache(FakeRedis())
+        calls: list = []
+        at_limit = {f"vr-{i}": f"rec-{i}" for i in range(3)}
+        large = {f"vr-{i}": f"rec-{i}" for i in range(4)}
+        for _ in range(2):
+            await cache.get_or_compute_user_connector(ORG, KB, "u1", _loader(at_limit, calls))
+            # One copy serves the whole org, and uncached it would queue every search behind one another.
+            await cache.get_or_compute_kb(ORG, KB, _loader(large, calls))
+        assert len(calls) == 2
+
+
 class TestReadThrough:
     async def test_miss_then_hit(self) -> None:
         redis = FakeRedis()

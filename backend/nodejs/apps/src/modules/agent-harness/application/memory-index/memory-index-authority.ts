@@ -23,7 +23,7 @@ export interface MemoryIndexAuthorityDeps {
     'byContentKeys' | 'contentKeysOf' | 'partitionsAfter' | 'orgs'
   >;
   conversations: Pick<ConversationRepository, 'currentPartVersions'>;
-  feed: Pick<MemoryIndexFeed, 'seq' | 'since'>;
+  feed: Pick<MemoryIndexFeed, 'seq' | 'since' | 'orgs'>;
   /** Of these authors, the erased ones; throws when it cannot tell. */
   erasedAuthors: (
     orgId: string,
@@ -170,8 +170,15 @@ export class MemoryIndexAuthority {
       .map(([key]) => key);
   }
 
-  /** The orgs the parts registry holds contents of: the projector's reconcile round. */
-  orgs(): Promise<string[]> {
-    return this.deps.registry.orgs();
+  /**
+   * The orgs the projector's round covers: those the parts registry holds contents of, and those the feed ever marked a
+   * change for. An org whose last conversation went is only in the feed, and its points still have to go.
+   */
+  async orgs(): Promise<string[]> {
+    const [held, marked] = await Promise.all([
+      this.deps.registry.orgs(),
+      this.deps.feed.orgs(),
+    ]);
+    return [...new Set([...held, ...marked])].sort();
   }
 }

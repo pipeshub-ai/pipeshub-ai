@@ -277,7 +277,7 @@ async def classify(
             return _unavailable_response(LLMUnavailableError(str(exc), sent=False), _usage_of(trace))
         except ExtractionLLMError as exc:
             # The model answered but produced nothing usable for this document: retried a few times, unless the
-            # code says the provider's content filter refused it.
+            # code says the provider refused it for its content or its size.
             return JSONResponse(
                 status_code=status.HTTP_424_FAILED_DEPENDENCY,
                 content=ClassifyResponse(

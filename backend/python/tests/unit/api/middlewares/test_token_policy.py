@@ -29,6 +29,8 @@ class TestAcceptedServiceScopes:
                 "conversation:permissions",
                 # Node's erasure job (E7): a deleted conversation's artifacts.
                 "conversation:erase",
+                # Node asks for the custom source grants of a removed or changed account to be closed.
+                "push_door:close",
                 # "Continue privately" (SS3): artifact copies into the forker's conversation.
                 "conversation:fork",
                 # Node's agent-erasure sweeper (H5): whether an agent's delete committed.
