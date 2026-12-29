@@ -10,7 +10,8 @@
 # every upgrade — and reach every customer at once.
 #
 # What this does:
-#   1. installs PIPESHUB_BASE_VERSION (default: latest published release)
+#   1. installs PIPESHUB_BASE_VERSION (default: latest published release) with
+#      that release's own installer and Compose files, fetched by its tag
 #   2. seeds it through the running API — an org, an admin, a knowledge base
 #      record — so there is real data in Mongo and the graph
 #   3. captures a fingerprint of that data
@@ -138,12 +139,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cp "$COMPOSE_FILE_SRC" "$WORK/docker-compose.yml"
-cp "$INNER_INSTALLER"  "$WORK/install.sh"
-chmod +x "$WORK/install.sh"
-# And the files a real install downloads beside them, as the first-run smoke stages them.
-eval "$(sed -n '/^stage_install_downloads() {/,/^}/p' "$SCRIPT_DIR/published_hub_smoke.sh")"
-stage_install_downloads "$COMPOSE_DIR/../../install.sh" "$COMPOSE_DIR" "$COMPOSE_FILE_SRC" "$WORK" || exit 1
+# The previous release, with the installer and Compose files it shipped, as its users have it. Today's installer is no stand-in:
+# it gives the app store logins of its own, and 1.3.0 cannot start on ArangoDB with one.
+curl -fsSL --max-time 300 "https://github.com/pipeshub-ai/pipeshub-ai/archive/refs/tags/v${BASE_VERSION}.tar.gz" \
+  | tar -xz --strip-components=3 -C "$WORK" "pipeshub-ai-${BASE_VERSION}/deployment/docker-compose" \
+  || die "could not download v${BASE_VERSION}, whose own installer installs it"
 
 log "deploy=${DEPLOY_TYPE} graph=${PIPESHUB_GRAPH_DB:-default} project=${PROJECT} port=${PORT}"
 log "upgrade path: ${BASE_VERSION}${SUFFIX} -> ${TARGET_VERSION}"
@@ -227,6 +227,12 @@ log "seeded: $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); prin
 
 # ── 3. upgrade in place ──────────────────────────────────────────────────────
 step "3/5  upgrade to ${TARGET_VERSION}"
+
+# The files a real upgrade downloads over the old ones, as the first-run smoke stages them.
+cp "$COMPOSE_FILE_SRC" "$WORK/docker-compose.yml"
+cp "$INNER_INSTALLER"  "$WORK/install.sh"
+eval "$(sed -n '/^stage_install_downloads() {/,/^}/p' "$SCRIPT_DIR/published_hub_smoke.sh")"
+stage_install_downloads "$COMPOSE_DIR/../../install.sh" "$COMPOSE_DIR" "$COMPOSE_FILE_SRC" "$WORK" || exit 1
 
 # Pin the target in .env rather than passing --version, so the test does not
 # depend on how the installer under test resolves that flag. This is also what

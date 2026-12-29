@@ -216,13 +216,14 @@ image with `install.sh --yes`, waits for the app to report healthy, confirms the
 running container is the expected image and has not crash-looped, and checks the
 host can reach the health endpoint.
 
-**Upgrade smoke** (`tests/upgrade_smoke.sh`) installs the previous release,
-creates an organisation, an admin and two knowledge bases through the API,
-upgrades in place, then checks the stack returns healthy, the admin can still
-sign in, and the knowledge bases are still there. It also asserts that
-`SECRET_KEY`, `MONGO_PASSWORD`, `REDIS_PASSWORD` and `QDRANT_API_KEY` are
-unchanged — an upgrade that regenerates them leaves every encrypted value in the
-database unreadable, which looks like data loss and passes a health check.
+**Upgrade smoke** (`tests/upgrade_smoke.sh`) installs the previous release with
+that release's own installer and Compose files, creates an organisation, an
+admin and two knowledge bases through the API, upgrades in place, then checks
+the stack returns healthy, the admin can still sign in, and the knowledge bases
+are still there. It also asserts that `SECRET_KEY`, `MONGO_PASSWORD`,
+`REDIS_PASSWORD` and `QDRANT_API_KEY` are unchanged — an upgrade that
+regenerates them leaves every encrypted value in the database unreadable, which
+looks like data loss and passes a health check.
 
 Seeding goes through the API rather than writing to the databases, so the test
 exercises the same path a user does and does not break every time a migration
