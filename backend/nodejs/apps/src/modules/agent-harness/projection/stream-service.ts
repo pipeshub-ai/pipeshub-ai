@@ -587,7 +587,7 @@ class RunStream implements StreamHandle {
   /**
    * While no check can say what is open, nothing more of the running answer is sent: what comes waits here, in order,
    * for one that can, for a source lost, for more than may wait, or for the run's end, which is looked for meanwhile,
-   * as is the card a stream ends at that can't show it.
+   * as is the card a stream ends at that can't show it, and a job's request, whose own look stands behind this wait.
    */
   private async passes(): Promise<void> {
     const { live } = this;
@@ -614,10 +614,27 @@ class RunStream implements StreamHandle {
     };
     const watch = this.deps.tail.watch(orgId, runId, look);
     look();
+    let looked: Promise<void> = Promise.resolve();
+    const requestClock =
+      childOf(this.request.run) === null || this.requestJudged
+        ? null
+        : watchRequestAgain(
+            (step) => {
+              looked = step();
+            },
+            async () => {
+              const isJudged = await this.lookAtRequest(live);
+              if (this.answerHidden === true) live.leaveOut();
+              return isJudged;
+            },
+          );
     try {
       await open;
     } finally {
       watch.close();
+      if (requestClock !== null) clearInterval(requestClock);
+      // Its verdict is never set after a later one.
+      await looked;
     }
   }
 
@@ -847,7 +864,6 @@ class RunStream implements StreamHandle {
     for (const event of events) {
       if (event.runId !== runId) continue;
       const read = this.ownerReads.add([event], runId);
-      live.bringsNow(broughtInRun(event));
       batch.add(event, this.watchReads(live, event, runId));
       if (event.data?.['asAgent'] === true) live.readAsAgent(read);
       if (reread) named.push(...read);
@@ -953,12 +969,13 @@ class RunStream implements StreamHandle {
     return this.requestJudged;
   }
 
-  /** What an event says `runId` read, as its actor or as a service agent. Whether something of it is new. */
+  /** What an event says `runId` read, as its actor or as a service agent, or was sent. Whether it read something new. */
   private watchReads(
     live: LiveSources,
     event: JournalEvent,
     runId: string,
   ): boolean {
+    live.bringsNow(broughtInRun(event));
     const isNew = live.watch(readByActor(event, runId));
     return live.watchAsAgent(readAsAgentBy(event, runId)) || isNew;
   }

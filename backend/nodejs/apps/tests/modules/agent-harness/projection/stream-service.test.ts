@@ -2112,6 +2112,38 @@ describe('agent-harness projection: RunStreamService', () => {
         });
       }
 
+      it('a file sent to its request that a service agent had read, closed since: all shown of the job goes', async () => {
+        const { world, watch } = jobOf();
+        const base = { ...world.journal.events[0]!, streamId: REQUEST, runId: REQUEST };
+        world.visible.push({ ...base, seq: 2, type: CITATIONS, data: { callId: 'c', asAgent: true, knownRecordIds: ['rec-sent'] } });
+        const { sink } = watch();
+        world.commit(READ);
+        await later(100);
+        await speaks(world);
+        closed = ['rec-sent'];
+        await later(5100);
+        expect(sink.body).to.match(WORDS).and.to.not.include(JSON.stringify([TAKE_BACK]));
+        world.visible.push({ ...base, seq: 3, type: 'input.queued', data: { messageSeq: 3, attachments: [{ recordId: 'rec-sent' }] } });
+        await later(10_100);
+        expect(sink.body).to.include(JSON.stringify([TAKE_BACK]));
+      });
+
+      it('its request ends hidden while no check answers for the job: all shown of it goes within one interval', async () => {
+        const { world, watch } = jobOf();
+        const { sink } = watch();
+        world.commit(READ);
+        await later(100);
+        await speaks(world);
+        expect(sink.body).to.match(WORDS);
+        world.openNow.returns(new Promise(() => undefined));
+        await later(20_000);
+        answerShown = false;
+        request = { ...request!, status: 'completed' };
+        expect(sink.body).to.not.include(JSON.stringify([TAKE_BACK]));
+        await later(5100);
+        expect(sink.body.split(JSON.stringify([TAKE_BACK]))).to.have.length(2);
+      });
+
       it('its request is gone: nothing of the job, whether that was so when it was opened or came later', async () => {
         const { world, watch } = jobOf();
         const before = watch();
