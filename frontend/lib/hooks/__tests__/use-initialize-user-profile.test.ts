@@ -5,8 +5,9 @@ const get = vi.fn();
 vi.mock('@/lib/api', () => ({ apiClient: { get: (...args: unknown[]) => get(...args) } }));
 let tokenUserId: string | null = 'u1';
 vi.mock('@/lib/utils/jwt', () => ({ getUserIdFromToken: () => tokenUserId }));
+let avatarGate: Promise<null> | null = null;
 vi.mock('@/app/(main)/workspace/profile/api', () => ({
-  ProfileApi: { getAvatar: () => Promise.resolve(null) },
+  ProfileApi: { getAvatar: () => avatarGate ?? Promise.resolve(null) },
 }));
 
 import { useInitializeUserProfile } from '../use-initialize-user-profile';
@@ -29,6 +30,7 @@ async function resolvedIsAdmin() {
 
 beforeEach(() => {
   get.mockReset();
+  avatarGate = null;
   tokenUserId = 'u1';
   useUserStore.getState().clearProfile();
 });
@@ -164,5 +166,39 @@ describe('useInitializeUserProfile designation', () => {
     await resolvedIsAdmin();
     const saved = JSON.parse(localStorage.getItem('user-profile-storage') ?? '{}');
     expect(saved.state?.profile?.designation).toBe('Engineer');
+  });
+});
+
+describe('useInitializeUserProfile personal instructions', () => {
+  it('keeps the instructions saved while the read was on its way, not the older answer', async () => {
+    useUserStore.getState().setProfile({
+      userId: 'u1', firstName: null, lastName: null, fullName: 'A', email: 'a@example.com', isAdmin: null,
+      avatarUrl: null, hasLoggedIn: true, personalInstructions: 'Old text',
+    } as never);
+    answer({ role: 'member', personalInstructions: 'Old text' }, [{ type: 'everyone' }]);
+    let release: (value: null) => void = () => {};
+    avatarGate = new Promise<null>((resolve) => { release = resolve; });
+    const { result } = renderHook(() => useInitializeUserProfile());
+    let done: Promise<void> = Promise.resolve();
+    await act(async () => {
+      done = result.current.initialize(true);
+      await Promise.resolve();
+    });
+    // The person saves new instructions while the avatar is still loading.
+    act(() => useUserStore.getState().updateProfile({ personalInstructions: 'New text' }));
+    await act(async () => {
+      release(null);
+      await done;
+    });
+    expect(useUserStore.getState().profile?.personalInstructions).toBe('New text');
+  });
+
+  it('takes the account\'s text when nothing was saved meanwhile', async () => {
+    answer({ role: 'member', personalInstructions: 'From the account' }, [{ type: 'everyone' }]);
+    expect(await resolvedIsAdmin()).toBe(false);
+    expect(useUserStore.getState().profile?.personalInstructions).toBe('From the account');
+    answer({ role: 'member' }, [{ type: 'everyone' }]);
+    await resolvedIsAdmin();
+    expect(useUserStore.getState().profile?.personalInstructions).toBeNull();
   });
 });

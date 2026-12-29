@@ -78,6 +78,9 @@ export function useInitializeUserProfile() {
 
         // Capture userId at the start of this async chain to detect staleness
         const capturedUserId = userId;
+        // What the profile held for the instructions when this read began: a save made while it is on its way is
+        // newer than what the read returns, and its text is kept.
+        const instructionsAtStart = useUserStore.getState().profile?.personalInstructions;
 
         // ── Parallel: profile + display picture (JWT-scoped GET /users/dp). The groups only where the profile does not
         // say the role: every page load asked for them for nothing.
@@ -171,7 +174,12 @@ export function useInitializeUserProfile() {
           hasLoggedIn: user?.hasLoggedIn ?? false,
           designation: user ? (user.designation ?? null) : undefined,
           language: user ? (user.language ?? null) : undefined,
-          personalInstructions: user ? (user.personalInstructions ?? null) : undefined,
+          personalInstructions:
+            useUserStore.getState().profile?.personalInstructions !== instructionsAtStart
+              ? useUserStore.getState().profile?.personalInstructions
+              : user
+                ? (user.personalInstructions ?? null)
+                : undefined,
         };
 
         setProfile({ ...resolvedProfile, avatarUrl });
