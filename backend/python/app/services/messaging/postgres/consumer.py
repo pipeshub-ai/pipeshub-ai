@@ -73,7 +73,11 @@ from app.services.messaging.consumer_concurrency import (
     requeue_after_productive_cut,
     work_key,
 )
-from app.services.messaging.disposition import describe_message, notify_abandoned
+from app.services.messaging.disposition import (
+    describe_message,
+    keep_stale_delete,
+    notify_abandoned,
+)
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
@@ -1029,6 +1033,12 @@ class PgMessagingConsumer(IMessagingConsumer):
                     return True, False, None, ""
                 except EnvelopeRejected as e:
                     timing.note(reason="envelope_rejected", code=e.reason, **e.facts())
+                    try:
+                        await keep_stale_delete(self.disposition_sink, d.topic, raw, e)
+                    except Exception as failed:
+                        if _database_unavailable(failed):
+                            raise                    # the outage, not the message: handed back below
+                        return False, False, None, f"stale delete could not be saved: {type(failed).__name__}"
                     stale = await self._read_stale_for_sink(d, raw) if e.reason == "stale" else None
                     return False, True, stale, f"envelope rejected: {e.reason}"
                 if parsed is None:
