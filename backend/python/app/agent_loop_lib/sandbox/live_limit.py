@@ -50,7 +50,7 @@ from app.agent_loop_lib.sandbox.live_settings import MAX_MEMORY_OVERCOMMIT, Live
 from app.core.org_context import spawn_detached
 from app.services.resource_governor.lane_ledger import pid_alive
 from app.services.resource_governor.shared_slots import sandbox_state_directory
-from app.utils.error_class import error_text
+from app.utils.error_class import error_text, log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -608,9 +608,9 @@ class LiveLimit:
         while True:
             try:
                 await self._tick()
-            except Exception:
+            except Exception as exc:
                 # Nothing restarts the sampler, and an ended one would leave the limit where it was without a word.
-                logger.warning("sandbox live limit: sampler step failed", exc_info=True)
+                log_failure(logger, "sandbox.live_limit.sampler_step_failed", exc, include_error_text=False)
                 await asyncio.sleep(self._settings.interval_s)
 
     async def _tick(self) -> None:

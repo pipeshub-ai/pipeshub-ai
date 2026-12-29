@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import time
 from dataclasses import replace
@@ -16,6 +17,8 @@ from app.agent_loop_lib.sandbox.host_reading import LiveMode
 from app.agent_loop_lib.sandbox.live_limit import LiveLimit
 from app.agent_loop_lib.sandbox.live_settings import LiveSettings
 from app.services.resource_governor.shared_slots import LocalTaggedSlots
+from tests.support.eventually import until
+from tests.support.log_capture import failure_line
 from tests.support.settle import settle
 
 from .live_fakes import FakeClock, FakeGovernor, FakeReader, capacity, sample
@@ -303,14 +306,12 @@ class TestSamplerTask:
         monkeypatch.setattr(live, "view", view)
         live.start()
         try:
-            for _ in range(500):
-                if len(views) > 1:
-                    break
-                await asyncio.sleep(0.01)
+            assert await until(lambda: len(views) > 1)
         finally:
             await live.stop()
-        assert len(views) > 1
-        assert "sampler step failed" in caplog.text
+        failure_line(
+            caplog.records, "sandbox.live_limit.sampler_step_failed", "internal", logging.ERROR,
+        )
 
     async def test_a_rise_lets_a_local_waiter_in_without_polling(self, tmp_path: Path) -> None:
         clock = FakeClock()
