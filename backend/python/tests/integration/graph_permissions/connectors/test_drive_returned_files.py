@@ -947,6 +947,173 @@ async def test_a_folder_filed_nowhere_that_leaves_the_selection_goes_with_its_fi
         assert await sim.wrong(["beside"]) == [], step
 
 
+def _first_read(sim: Sim, monkeypatch: pytest.MonkeyPatch, first: str) -> None:
+    in_batches = sim.connector._process_users_in_batches
+    sim.connector.max_concurrent_batches = 1
+
+    async def ordered(users: list) -> None:
+        await in_batches(sorted(users, key=lambda u: u.email != first))
+
+    monkeypatch.setattr(sim.connector, "_process_users_in_batches", ordered)
+
+
+async def _selected_and_closed(sim: Sim, *selected: str) -> None:
+    """A file in the selected folder `selected`, beside it the limited folder `closed`, which is not selected."""
+    world = sim.world
+    world.limited_folders_keep_members_out = True
+    sim.config["filters"] = {"sync": {"values": {"folder_ids": {
+        "operator": "in", "type": "list", "value": ["selected", *selected]}}}}
+    own(sim, {ALICE: "organizer", BOB: "reader"}, files=0)
+    for folder, parent in (("above", OWN), ("selected", "above"), ("outer", OWN), ("closed", "outer")):
+        world.folder(folder, folder, parent=parent)
+    world.files["closed"].meta["inheritedPermissionsDisabled"] = True
+    world.add_item("beside", "beside.txt", parent="selected")
+
+
+@pytest.mark.parametrize("first", [BOB, ALICE])
+@pytest.mark.parametrize("share", ["group", "user"])
+async def test_a_file_that_leaves_the_selection_goes_whichever_feed_is_read_first(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, share: str, first: str,
+) -> None:
+    """Bob loses the file with the move, so his feed takes it out of its stored folder; Alice's names its new one."""
+    await _selected_and_closed(sim)
+    sim.world.add_group("team@example.com", [CAROL])
+    address = "team@example.com" if share == "group" else CAROL
+    sim.world.add_item("x", "x.txt", parent="selected", perms=[{"type": share, "emailAddress": address, "role": "reader"}])
+    await sim.sync()
+    assert await sim.opens(CAROL, "x") and await sim.opens(BOB, "x"), await _stored(sim, "x")
+    _first_read(sim, monkeypatch, first)
+    sim.world.move("x", "closed")
+    for step in ("sync", "sync", "full_resync"):
+        await run(sim, step)
+        assert in_connector_trash(await sim.record("x")), f"after {step}: {await _stored(sim, 'x')}"
+        assert not any([await sim.opens(p, "x") for p in PEOPLE]), step
+        assert await sim.wrong(["beside"]) == [], step
+
+
+def _removals(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The records a run takes away, also those a later entry of the same run brings back."""
+    remove, removed = sim.processor.on_record_deleted, []
+
+    async def on_record_deleted(record_id: str, *args: object, **kwargs: object) -> object:
+        removed.append(record_id)
+        return await remove(record_id, *args, **kwargs)
+
+    monkeypatch.setattr(sim.processor, "on_record_deleted", on_record_deleted)
+    return removed
+
+
+async def _filed_nowhere(sim: Sim, file_id: str) -> None:
+    record = await sim.record(file_id)
+    with sim.bound():
+        assert await sim.processor.forget_record_place(record)
+    assert (await sim.record(file_id)).parent_external_record_id is None
+
+
+@pytest.mark.parametrize("what", ["a folder above the selected one", "a folder with a selected one below it"])
+async def test_a_folder_filed_nowhere_stays_for_the_selected_one_below_it(sim: Sim, what: str) -> None:
+    world, below = sim.world, what.endswith("below it")
+    await _selected_and_closed(sim, "also")
+    world.folder("dir", "dir", parent="selected")
+    world.folder("also", "also", parent="dir")
+    world.add_item("inside", "inside.txt", parent="also")
+    await sim.sync()
+    folder = "dir" if below else "above"
+    if await sim.record(folder) is None:
+        pytest.fail(f"{folder} is not stored")
+    if below:
+        await _filed_nowhere(sim, folder)
+        world.move("dir", "outer")
+    else:
+        world.rename("above", "renamed")
+    for step in ("sync", "sync", "full_resync"):
+        await run(sim, step)
+        assert not in_connector_trash(await sim.record("inside")), f"after {step}: {await _stored(sim, folder, 'also', 'inside')}"
+        assert await sim.wrong(["beside", "inside"]) == [], step
+
+
+async def test_a_file_filed_nowhere_waits_while_its_new_folder_cannot_be_read(sim: Sim) -> None:
+    await _selected_and_closed(sim)
+    sim.world.add_item("x", "x.txt", parent="selected")
+    await sim.sync()
+    await _filed_nowhere(sim, "x")
+    sim.world.move("x", "closed")
+    sim.http.fail("GET", "/drive/v3/files/closed", 503, "backendError")
+    await sim.sync()
+    assert not in_connector_trash(await sim.record("x")), await _stored(sim, "x")
+    sim.http.clear_faults()
+    await sim.sync()
+    assert in_connector_trash(await sim.record("x")), await _stored(sim, "x")
+
+
+async def test_a_file_filed_nowhere_that_is_back_in_the_selection_stays(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The entry that names the other folder was read before the file came back."""
+    world = sim.world
+    await _selected_and_closed(sim)
+    world.add_item("x", "x.txt", parent="selected")
+    await sim.sync()
+    await _filed_nowhere(sim, "x")
+    world.move("x", "closed")
+    scope, back = sim.connector._apply_folder_scope_to_change, []
+
+    async def comes_back(metadata: dict, *args: object, **kwargs: object) -> list[dict]:
+        if metadata["id"] == "x" and not back:
+            assert metadata["parents"] == ["closed"]
+            world.move("x", "selected")
+            back.append("x")
+        return await scope(metadata, *args, **kwargs)
+
+    monkeypatch.setattr(sim.connector, "_apply_folder_scope_to_change", comes_back)
+    removed = _removals(sim, monkeypatch)
+    for step in ("sync", "sync", "full_resync"):
+        await run(sim, step)
+        assert back and removed == [], f"after {step}: {await _stored(sim, 'x')}"
+        assert await sim.wrong(["x", "beside"]) == [], step
+
+
+async def test_a_file_filed_nowhere_stays_while_nobody_is_shown_its_folder(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its entry then names no folder, which says nothing about where it lies."""
+    world = sim.world
+    await _selected_and_closed(sim)
+    world.add_item("x", "x.txt", parent="selected")
+    await sim.sync()
+    await _filed_nowhere(sim, "x")
+    world.rename("x", "renamed.txt")
+    shown, removed = world._for_viewer, _removals(sim, monkeypatch)
+
+    def no_folder(state: object, email: str) -> dict:
+        meta = shown(state, email)
+        return {k: v for k, v in meta.items() if k != "parents"} if meta.get("id") == "x" else meta
+
+    monkeypatch.setattr(world, "_for_viewer", no_folder)
+    await sim.sync()
+    assert removed == [] and not in_connector_trash(await sim.record("x")), await _stored(sim, "x")
+    monkeypatch.setattr(world, "_for_viewer", shown)
+    world.rename("x", "again.txt")
+    await sim.sync()
+    assert await sim.wrong(["x"]) == [], await _stored(sim, "x")
+
+
+async def test_a_file_at_the_root_of_a_selected_drive_stays(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
+    own(sim, {ALICE: "organizer", BOB: "reader"}, files=0)
+    sim.config["filters"] = {"sync": {"values": {"folder_ids": {"operator": "in", "type": "list", "value": [OWN]}}}}
+    sim.world.add_item("x", "x.txt", parent=OWN)
+    await sim.sync()
+    assert await sim.opens(BOB, "x"), await _stored(sim, "x")
+    await _filed_nowhere_at_root(sim, "x")
+    sim.world.rename("x", "renamed.txt")
+    removed = _removals(sim, monkeypatch)
+    for step in ("sync", "sync", "full_resync"):
+        await run(sim, step)
+        assert removed == [] and await sim.wrong(["x"]) == [], f"after {step}: {await _stored(sim, 'x')}"
+
+
+async def _filed_nowhere_at_root(sim: Sim, file_id: str) -> None:
+    with sim.bound():
+        assert await sim.processor.forget_record_place(await sim.record(file_id))
+    assert not await sim.opens(BOB, file_id)
+
+
 async def test_an_older_entry_of_a_change_feed_brings_no_removed_file_back(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
     """Bob's entry is read before the file goes and written after the others' feeds took it away; then he leaves the
     drive, so that his feed corrects nothing."""
@@ -1087,6 +1254,37 @@ async def test_a_file_that_waits_and_is_still_to_be_filed_comes_back(sim: Sim) -
     sim.http.clear_faults()
     await sim.sync()
     assert await sim.opens(ALICE, "x") and await sim.wrong(["x"]) == []
+
+
+async def test_a_file_removed_here_after_refusals_is_back_once_drive_answers(sim: Sim) -> None:
+    """Carol loses it while Drive can't be asked, so whether anyone else opens it stays open for five runs. The refusals
+    that follow remove it here, and are more than an item we never stored gets."""
+    world = sim.world
+    world.add_group("team@example.com", [CAROL])
+    own(sim, {ALICE: "reader", BOB: "reader"}, files=0)
+    world.folder("dir", "Dir", parent=OWN)
+    world.folder("sub", "Sub", parent=OWN)
+    world.add_item("x", "x.txt", parent="sub", perms=[{"type": "group", "role": "reader", "emailAddress": "team@example.com", "id": "p-team"}])
+    await sim.sync()
+    assert await sim.wrong() == [] and await sim.opens(CAROL, "x")
+    world._mutate("x", lambda: (world.files["x"].perms.clear(), world._bump("x")))
+    world.move("x", "dir")
+    sim.http.fail("GET", "/drive/v3/files/x(/permissions)?", 503, "backendError")
+    for _ in range(team_connector.MAX_UNRECOGNISED_403_RUNS):
+        await sim.sync()
+    sim.http.clear_faults()
+    sim.http.fail("GET", "/drive/v3/files/x", 403, "insufficientFilePermissions")
+    failed = []
+    for _ in range(team_connector.MAX_UNRECOGNISED_403_RUNS + 3):
+        await sim.sync()
+        failed.append(sim.incomplete)
+        assert not any([await sim.opens(person, "x") for person in PEOPLE])
+    assert failed[-4:] == [False] * 4, f"asked for on, but no failure of the run any more: {failed}"
+    assert in_connector_trash(await sim.record("x"))
+    del world.drives[OWN]["members"][BOB]
+    sim.http.clear_faults()
+    await sim.sync()
+    assert [p for p in PEOPLE if await sim.opens(p, "x")] == [ALICE] and await sim.wrong() == []
 
 
 async def test_files_that_wait_hold_nothing_else_up(sim: Sim, monkeypatch: pytest.MonkeyPatch) -> None:
