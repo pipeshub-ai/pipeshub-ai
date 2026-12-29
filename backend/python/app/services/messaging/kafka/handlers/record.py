@@ -2479,6 +2479,7 @@ class RecordEventHandler(BaseEventService):
         # deadline, so every exit from here must publish one — a failure
         # included — rather than let the job time out with no explanation.
         check_only = bool((payload or {}).get("checkOnly"))
+        refused: Exception | None = None
         try:
             if check_only:
                 await self._check_managed_collections()
@@ -2491,10 +2492,12 @@ class RecordEventHandler(BaseEventService):
             )
             if not check_only:
                 raise
-            # Answered: a redelivery would only write over the phase of a later cleanup.
-            self.logger.error("The search index cannot be dropped: %s", error_text(exc), exc_info=True)
+            refused = exc
         else:
             await mark_cleanup_phase(self.config_service, PHASE_CHECKED if check_only else PHASE_READY, logger=self.logger)
+        if refused is not None:
+            # Answered: a redelivery would only write over the phase of a later cleanup.
+            self.logger.error("The search index cannot be dropped: %s", error_text(refused), exc_info=refused)
         yield PipelineEvent(
             event=IndexingEvent.PARSING_COMPLETE,
             data=PipelineEventData(record_id="delete_vector_collection"),
