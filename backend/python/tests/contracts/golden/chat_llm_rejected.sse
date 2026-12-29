@@ -1,5 +1,5 @@
 event: RUN_STARTED
-data: {"type": "RUN_STARTED", "threadId": "conv-golden", "runId": "uuid-1"}
+data: {"type": "RUN_STARTED", "threadId": "conv-golden", "runId": "uuid-1", "sourcesRead": {"recordIds": ["rec-refund"], "complete": true}}
 
 event: STATE_SNAPSHOT
 data: {"type": "STATE_SNAPSHOT", "runId": "uuid-1", "snapshot": {"run_id": "uuid-1", "agent_id": "uuid-2", "trace_id": "uuid-3", "parent_run_id": null, "role_name": "pipeshub-agent", "status": "starting", "current_turn": 0, "current_tool": null, "current_child_run_id": null, "hil_request_id": null, "goal_description": "What is the refund policy?", "started_at": "<timestamp>", "updated_at": "<timestamp>"}}
