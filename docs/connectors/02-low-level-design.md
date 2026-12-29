@@ -388,6 +388,12 @@ Keep memory bounded: process page by page, write batch by batch, and do not hold
 
 `run_sync_task` runs `run_sync()` and takes an optional `on_finished` hook. The hook is for the code that starts the run, not for connectors. It is awaited once, after the run ends and before `_finalize` writes IDLE, releases the lease and reissues a pending resync, so all three see what the hook records. It receives `None` after a run that succeeded. Otherwise it receives the skip code, `"sync failed"`, or why a stopped run stopped: `"lease_lost"`, `"requested"`, `"shutdown"` or `"cancelled"`. An exception the hook raises is logged (`sync_step.failed`, step `completion_hook`) and the run still ends. A hook that is cancelled is not logged: `_finalize` still runs, then the cancellation reaches the caller.
 
+### Progress answer
+
+`build_progress_view` (`connectors/core/sync/progress_view.py`) answers what one connector is doing, for its card and panel: the running sync's snapshot, the run history and counts of records not yet searchable.
+
+`indexing.onHold` says that indexing is paused for the connector by a `work_hold` plug-in (`services/messaging/work_hold.py`). `_on_hold` asks on every request, outside the cache that holds the counts, with a short deadline of its own. If the plug-in raises or does not answer in time, the field is `false` and the rest of the answer is returned, so `false` does not prove that nothing is held.
+
 ### Resuming connectors at boot
 
 The boot resume has two phases (`connectors_main.py`). Phase A, `_build_connectors`, builds every enabled connector unstarted into `connectors_map` and makes no call to the claim store. The consumers and the drain start right after it, so they never wait for the store, whatever it is doing. Phase B, `_resume_phase`, runs detached behind them: for each connector it asks `ResumeClaim` (`app/connectors/core/sync/resume_claim.py`) whether this process starts its sync, owed rows first (an interrupted run, then webhook connectors, then the rest), at most 32 connectors between claim and finish.

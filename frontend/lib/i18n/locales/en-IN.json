@@ -5154,7 +5154,8 @@
           "left": "Making searchable · {{n, number}} left",
           "leftWithEta": "Making searchable · {{n, number}} left · {{eta}}",
           "inLine": "{{n, number}} waiting to be made searchable. None are being indexed right now.",
-          "inLineHelp": "Indexing is shared with other connectors, so these items may be waiting behind other work."
+          "inLineHelp": "Indexing is shared with other connectors, so these items may be waiting behind other work.",
+          "onHold": "{{n, number}} waiting. Indexing is paused right now and continues by itself later."
         },
         "eta": {
           "underMinute": "less than a minute",
@@ -5208,7 +5209,8 @@
           "notIndexed": "Not indexed",
           "byType": "By type",
           "showDetails": "Show details",
-          "hideDetails": "Hide details"
+          "hideDetails": "Hide details",
+          "onHold": "Waiting: indexing is paused"
         },
         "actions": {
           "syncNow": "Sync now",
@@ -5790,6 +5792,7 @@
         },
         "saved": "Tool approvals saved",
         "saveError": "Couldn't save the tool approvals",
+        "saveWaitForRules": "The rules for these tools are still loading. Try again in a moment.",
         "kindSource": {
           "name": "Grouped by its name: the server doesn't say what this tool does.",
           "none": "The server doesn't say what this tool does, so it's treated as changing data."

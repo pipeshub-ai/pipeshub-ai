@@ -193,6 +193,7 @@ import {
   endEarlierAccess,
   revokeUserAccess,
   revokeUserSessions,
+  rotateCreatorClientSecrets,
   runRemovalSteps,
   withActiveHeir,
   withProjectsLeft,
@@ -863,6 +864,7 @@ export class UserController {
       await (
         this.tokenRevoker ?? oauthUserTokenRevoker
       ).revokeEveryTokenForUser(userId, OWNER_DEACTIVATED);
+      await rotateCreatorClientSecrets(orgId, userId);
       return (
         (await this.deactivation?.deactivate(orgId, userId, byUserId)) ?? {
           cancelledRuns: 0,

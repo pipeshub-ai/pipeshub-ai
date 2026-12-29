@@ -381,6 +381,7 @@
    "path": "/api/v1/agent-harness/schedules",
    "middleware": [
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",
@@ -411,6 +412,7 @@
    "path": "/api/v1/agent-harness/schedules/:scheduleId",
    "middleware": [
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",
@@ -422,6 +424,7 @@
    "path": "/api/v1/agent-harness/schedules/:scheduleId/agent-version",
    "middleware": [
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",
@@ -464,6 +467,7 @@
    "path": "/api/v1/agent-harness/schedules/:scheduleId/run",
    "middleware": [
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",

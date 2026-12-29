@@ -5224,7 +5224,8 @@
           "left": "Preparando para búsqueda · pendientes: {{n, number}}",
           "leftWithEta": "Preparando para búsqueda · pendientes: {{n, number}} · {{eta}}",
           "inLine": "En espera para poder buscarse: {{n, number}}. Ahora mismo no se está indexando ninguno.",
-          "inLineHelp": "La indexación se comparte con otros conectores, así que estos elementos pueden estar esperando a que termine otro trabajo."
+          "inLineHelp": "La indexación se comparte con otros conectores, así que estos elementos pueden estar esperando a que termine otro trabajo.",
+          "onHold": "{{n, number}} en espera. La indexación está en pausa y continuará por sí sola más tarde."
         },
         "eta": {
           "underMinute": "menos de un minuto",
@@ -5278,7 +5279,8 @@
           "notIndexed": "Sin indexar",
           "byType": "Por tipo",
           "showDetails": "Mostrar detalles",
-          "hideDetails": "Ocultar detalles"
+          "hideDetails": "Ocultar detalles",
+          "onHold": "En espera: indexación en pausa"
         },
         "actions": {
           "syncNow": "Sincronizar ahora",
@@ -5868,6 +5870,7 @@
         },
         "saved": "Aprobaciones de herramientas guardadas",
         "saveError": "No se pudieron guardar las aprobaciones de herramientas",
+        "saveWaitForRules": "Las reglas de estas herramientas aún se están cargando. Inténtalo de nuevo en un momento.",
         "kindSource": {
           "name": "Agrupada por su nombre: el servidor no indica qué hace esta herramienta.",
           "none": "El servidor no indica qué hace esta herramienta, así que se trata como si cambiara datos."
