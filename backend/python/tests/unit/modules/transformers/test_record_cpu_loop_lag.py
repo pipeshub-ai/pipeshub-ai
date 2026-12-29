@@ -14,7 +14,16 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import app.modules.transformers.vectorstore as vectorstore
-from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
+from app.models.blocks import (
+    Block,
+    BlockGroup,
+    BlocksContainer,
+    BlockType,
+    CodeMetadata,
+    DataFormat,
+    GroupSubType,
+    GroupType,
+)
 from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore
 
 # 8 records of 8 blocks of _TEXT chunked at once kept the loop waiting 0.22-0.34 s on a thread each, 0.01-0.04 s on two.
@@ -253,3 +262,33 @@ async def test_a_step_waiting_on_the_embedding_server_leaves_a_thread_for_other_
     finally:
         free.set()
         await held
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("classes", "small"), [(3, True), (150, False)], ids=["few", "many"])
+@pytest.mark.parametrize("step", ["index", "unit-ids"])
+async def test_class_docstrings_count_as_text_a_code_step_reads(monkeypatch, step: str, classes: int, small: bool) -> None:
+    """A class unit is built from its group's signature and docstring, which no block's data holds."""
+    pools: list[object] = []
+    run = vectorstore.to_thread_in
+
+    async def noted(executor: object, fn: object, *args: object, **kwargs: object) -> object:
+        if fn is vectorstore.code_documents_for_record:
+            pools.append(executor)
+        return await run(executor, fn, *args, **kwargs)
+
+    monkeypatch.setattr(vectorstore, "to_thread_in", noted)
+    container = BlocksContainer(
+        blocks=[Block(index=0, type=BlockType.CODE, format=DataFormat.CODE, data={"text": "x = 1"})],
+        block_groups=[BlockGroup(
+            index=i, type=GroupType.CODE, sub_type=GroupSubType.CODE_CLASS,
+            code_metadata=CodeMetadata(signature=f"class C{i}:", docstring="d" * 400),
+        ) for i in range(classes)],
+    )
+    vs, record = _store(), _record(0, container)
+    if step == "index":
+        await vs.index_documents(container, "org-1", "rec-0", "vr-0", record=record)
+    else:
+        await vs._code_unit_ids(record)
+
+    assert pools == [vectorstore._SMALL_RECORD_CPU if small else vectorstore._RECORD_CPU]

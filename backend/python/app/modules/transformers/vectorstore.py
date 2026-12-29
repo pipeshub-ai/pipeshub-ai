@@ -684,6 +684,15 @@ def _record_cpu(data: Iterable[object]) -> concurrent.futures.Executor:
     return _SMALL_RECORD_CPU
 
 
+def _code_step_data(blocks: Iterable[Block], class_groups: Iterable[BlockGroup]) -> Iterator[object]:
+    """What ``code_documents_for_record`` reads: the blocks, and each class's signature and docstring."""
+    for block in blocks:
+        yield block.data
+    for group in class_groups:
+        meta = group.code_metadata
+        yield {"signature": meta.signature, "docstring": meta.docstring} if meta else None
+
+
 def _batch_documents_by_size(
     documents: List[Document], max_documents: int, max_chars: int
 ) -> List[Tuple[int, List[Document]]]:
@@ -2505,7 +2514,7 @@ class VectorStore(Transformer):
         if not code_blocks and not class_groups:
             return frozenset()
         documents = await to_thread_in(
-            _record_cpu(b.data for b in container.blocks),
+            _record_cpu(_code_step_data(container.blocks, class_groups)),
             code_documents_for_record, code_blocks, class_groups, record.virtual_record_id, record.org_id,
             _record_context_line(record), member_blocks=container.blocks,
         )
@@ -5001,7 +5010,7 @@ class VectorStore(Transformer):
                 # Tokenizing every block is CPU work, kept off the loop the consumers share.
                 documents_to_embed.extend(
                     await to_thread_in(
-                        _record_cpu(b.data for b in member_blocks or code_blocks),
+                        _record_cpu(_code_step_data(member_blocks or code_blocks, class_groups)),
                         code_documents_for_record,
                         code_blocks, class_groups, virtual_record_id, org_id,
                         _record_context_line(record), member_blocks=member_blocks,

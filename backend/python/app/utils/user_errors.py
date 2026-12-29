@@ -899,6 +899,8 @@ def _provider_code(chain: list[BaseException]) -> str:
             return "request_too_large"
         if status == 400:
             return "request_too_large" if _is_too_large_type(e) else _bad_request_code(e)
+        if status == 422 and _bad_request_code(e) == "request_too_large":
+            return "request_too_large"
         if status is not None and status >= 500:
             return "server_error"
     for e in theirs:

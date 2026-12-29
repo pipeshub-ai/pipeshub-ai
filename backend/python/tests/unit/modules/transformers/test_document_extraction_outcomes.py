@@ -591,6 +591,7 @@ _TOO_LARGE_REFUSALS = {
     "mistral-httpx": lambda: httpx_error(400, "Prompt contains 40000 tokens, too large for model with 32768 maximum context length"),
     "groq-413": lambda: _refused_with(413, "Request too large for model on tokens per minute (TPM): rate_limit_exceeded"),
     "proxy-413": lambda: _refused_with(413, "Request Entity Too Large"),
+    "unprocessable-422": lambda: _refused_with(422, "Input is too long for requested model."),
     # The error type says it where the words do not.
     "openai-type": lambda: OpenAIContextOverflowError(
         "Input tokens exceed the configured limit",
@@ -618,8 +619,9 @@ async def test_a_refusal_for_size_is_its_own_error(refusal) -> None:
         lambda: TimeoutError("maximum context length"),
         lambda: ValueError("the document says: maximum context length exceeded, request too large"),
         lambda: _provider_400("Unsupported parameter: temperature"),
+        lambda: _refused_with(422, "Unsupported parameter: temperature"),
     ],
-    ids=["rate-limit", "server-error", "timeout", "text-mentioning-it", "other-400"],
+    ids=["rate-limit", "server-error", "timeout", "text-mentioning-it", "other-400", "other-422"],
 )
 @pytest.mark.asyncio
 async def test_a_passing_fault_or_another_refusal_is_not_a_refusal_for_size(error) -> None:
