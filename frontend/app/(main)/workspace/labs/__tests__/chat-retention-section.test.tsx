@@ -25,10 +25,10 @@ beforeAll(async () => {
 beforeEach(() => save.mockReset().mockResolvedValue([]));
 afterEach(cleanup);
 
-const show = (retention: DataRetentionPayload | null, onSaved = vi.fn()) => {
+const show = (retention: DataRetentionPayload | null, onSaved = vi.fn(), editable = true) => {
   render(
     <Theme>
-      <ChatRetentionSection retention={retention} onSaved={onSaved} />
+      <ChatRetentionSection retention={retention} editable={editable} onSaved={onSaved} />
     </Theme>,
   );
   return onSaved;
@@ -137,10 +137,31 @@ describe('ChatRetentionSection', () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it("shows the server's refusal and keeps what was typed (a tenant admin of a multi-organization install)", async () => {
+  it('is read-only with a note when this account may not change it: what is saved shows, nothing can be changed or saved', () => {
+    show({ ...SAVED, chatRetentionDays: 90, tasks: { chatRetention: { enabled: true, dryRun: true } } }, vi.fn(), false);
+    expect(screen.getByTestId('chat-retention-read-only')).toBeTruthy();
+    expect(screen.getByTestId('chat-retention-enabled').getAttribute('aria-checked')).toBe('true');
+    expect((screen.getByTestId('chat-retention-enabled') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('chat-retention-days') as HTMLInputElement).value).toBe('90');
+    expect((screen.getByTestId('chat-retention-days') as HTMLInputElement).readOnly).toBe(true);
+    expect((screen.getByTestId('chat-retention-dry-run') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId('chat-retention-save')).toBeNull();
+    fireEvent.click(screen.getByTestId('chat-retention-enabled'));
+    expect(screen.getByTestId('chat-retention-enabled').getAttribute('aria-checked')).toBe('true');
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('shows no note and every control when it can be changed', () => {
+    show(SAVED);
+    expect(screen.queryByTestId('chat-retention-read-only')).toBeNull();
+    expect((screen.getByTestId('chat-retention-enabled') as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByTestId('chat-retention-save')).toBeTruthy();
+  });
+
+  it("shows the server's refusal and keeps what was typed", async () => {
     save.mockRejectedValueOnce({
       statusCode: 403,
-      message: 'Data retention applies to the whole deployment; only the root organization can change it',
+      message: 'You are not allowed to change this setting.',
     });
     show({ ...SAVED, tasks: { chatRetention: { enabled: true, dryRun: true } } });
     fireEvent.change(screen.getByTestId('chat-retention-days'), { target: { value: '30' } });

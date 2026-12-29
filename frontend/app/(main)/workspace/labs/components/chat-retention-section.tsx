@@ -20,12 +20,14 @@ import {
 interface ChatRetentionSectionProps {
   /** The retention settings the page loaded; null when the server does not send them (an older server): nothing is shown. */
   retention: DataRetentionPayload | null;
+  /** False when this account may not change them: the section shows what is saved and says so. */
+  editable?: boolean;
   /** The settings now saved, after a save went through. */
   onSaved: (next: DataRetentionPayload) => void;
 }
 
 /** Admin setting: delete chats that nobody has used for a number of days, for the whole organization. Off until turned on. */
-export function ChatRetentionSection({ retention, onSaved }: ChatRetentionSectionProps) {
+export function ChatRetentionSection({ retention, editable = true, onSaved }: ChatRetentionSectionProps) {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
   const saved = retention ? readChatRetention(retention) : null;
@@ -108,6 +110,7 @@ export function ChatRetentionSection({ retention, onSaved }: ChatRetentionSectio
             </Box>
             <Switch
               checked={enabled}
+              disabled={!editable}
               onCheckedChange={turnOn}
               aria-label={t('workspace.labs.chatRetention.enabledLabel')}
               data-testid="chat-retention-enabled"
@@ -135,6 +138,7 @@ export function ChatRetentionSection({ retention, onSaved }: ChatRetentionSectio
                   value={daysText}
                   onChange={(e) => setDaysText(e.target.value)}
                   inputMode="numeric"
+                  readOnly={!editable}
                   aria-label={t('workspace.labs.chatRetention.daysLabel')}
                   aria-invalid={daysInvalid}
                   data-testid="chat-retention-days"
@@ -153,6 +157,7 @@ export function ChatRetentionSection({ retention, onSaved }: ChatRetentionSectio
                 </Box>
                 <Switch
                   checked={dryRun}
+                  disabled={!editable}
                   onCheckedChange={setDryRun}
                   aria-label={t('workspace.labs.chatRetention.dryRunLabel')}
                   data-testid="chat-retention-dry-run"
@@ -169,17 +174,25 @@ export function ChatRetentionSection({ retention, onSaved }: ChatRetentionSectio
             </>
           )}
 
+          {!editable && (
+            <Text size="1" as="p" role="note" data-testid="chat-retention-read-only" style={hintStyle}>
+              {t('workspace.labs.chatRetention.readOnlyNote')}
+            </Text>
+          )}
+
           {error && (
             <Text size="1" as="p" role="alert" data-testid="chat-retention-error" style={{ color: 'var(--red-11)' }}>
               {error}
             </Text>
           )}
 
-          <Flex justify="end" style={rowStyle}>
-            <Button size="2" onClick={onSave} disabled={!dirty || saving} data-testid="chat-retention-save">
-              {t('workspace.labs.chatRetention.save')}
-            </Button>
-          </Flex>
+          {editable && (
+            <Flex justify="end" style={rowStyle}>
+              <Button size="2" onClick={onSave} disabled={!dirty || saving} data-testid="chat-retention-save">
+                {t('workspace.labs.chatRetention.save')}
+              </Button>
+            </Flex>
+          )}
         </Flex>
       </SettingsSection>
 

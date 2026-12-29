@@ -4566,7 +4566,8 @@
         "confirmButton": "开启删除",
         "confirmPreviewTitle": "开启预览？",
         "confirmPreviewMessage": "预览只统计超过 {{days}} 天未使用的聊天数量，并把数量记录在服务器上。在你关闭预览之前不会删除任何内容。",
-        "confirmPreviewButton": "开启预览"
+        "confirmPreviewButton": "开启预览",
+        "readOnlyNote": "此设置适用于整个部署。只有管理该部署的管理员才能更改。"
       }
     },
     "authentication": {

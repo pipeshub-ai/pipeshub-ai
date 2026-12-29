@@ -25487,6 +25487,12 @@ components:
           $ref: '#/components/schemas/AgentHarnessPlatformSettings'
         dataRetention:
           $ref: '#/components/schemas/DataRetention'
+        dataRetentionEditable:
+          type: boolean
+          description: |
+            `false` when the caller's account may not change `dataRetention` (a deployment can keep it with the
+            administrators who manage the deployment); the admin page then shows it read-only, and a save that
+            changes it is refused with `403`. Absent when the caller may change it.
 
     DataRetention:
       type: object

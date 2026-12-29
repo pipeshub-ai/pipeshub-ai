@@ -4477,7 +4477,8 @@
         "confirmButton": "Turn on deletion",
         "confirmPreviewTitle": "Turn on the preview?",
         "confirmPreviewMessage": "The preview only counts the chats not used for {{days}} days and logs the number on the server. Nothing is deleted until you turn the preview off.",
-        "confirmPreviewButton": "Turn on preview"
+        "confirmPreviewButton": "Turn on preview",
+        "readOnlyNote": "This setting applies to the whole deployment. Only the administrators who manage the deployment can change it."
       }
     },
     "authentication": {

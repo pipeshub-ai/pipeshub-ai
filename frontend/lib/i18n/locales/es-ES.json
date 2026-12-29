@@ -4546,7 +4546,8 @@
         "confirmButton": "Activar la eliminación",
         "confirmPreviewTitle": "¿Activar la vista previa?",
         "confirmPreviewMessage": "La vista previa solo cuenta los chats sin uso durante {{days}} días y registra el número en el servidor. No se elimina nada hasta que desactives la vista previa.",
-        "confirmPreviewButton": "Activar vista previa"
+        "confirmPreviewButton": "Activar vista previa",
+        "readOnlyNote": "Este ajuste se aplica a toda la instalación. Solo pueden cambiarlo los administradores que gestionan la instalación."
       }
     },
     "authentication": {

@@ -4601,7 +4601,8 @@
         "confirmButton": "Attiva l'eliminazione",
         "confirmPreviewTitle": "Attivare l'anteprima?",
         "confirmPreviewMessage": "L'anteprima conta soltanto le chat non usate da {{days}} giorni e registra il numero sul server. Non viene eliminato nulla finché non disattivi l'anteprima.",
-        "confirmPreviewButton": "Attiva anteprima"
+        "confirmPreviewButton": "Attiva anteprima",
+        "readOnlyNote": "Questa impostazione vale per l'intera installazione. Solo gli amministratori che gestiscono l'installazione possono modificarla."
       },
       "semanticCacheNotice": {
         "title": "Risposte coerenti con la cache semantica",

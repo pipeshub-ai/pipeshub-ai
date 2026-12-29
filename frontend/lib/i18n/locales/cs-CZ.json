@@ -4739,7 +4739,8 @@
         "confirmButton": "Zapnout mazání",
         "confirmPreviewTitle": "Zapnout náhled?",
         "confirmPreviewMessage": "Náhled jen spočítá chaty nepoužité {{days}} dní a počet zapíše do protokolu serveru. Nic se nemaže, dokud náhled nevypnete.",
-        "confirmPreviewButton": "Zapnout náhled"
+        "confirmPreviewButton": "Zapnout náhled",
+        "readOnlyNote": "Toto nastavení platí pro celou instalaci. Změnit ho mohou jen správci, kteří instalaci spravují."
       }
     },
     "authentication": {

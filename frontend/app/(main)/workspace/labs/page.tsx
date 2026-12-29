@@ -332,6 +332,7 @@ export default function LabsPage() {
   const [settingsError, setSettingsError] = useState<StoredSettingsErrorKind | null>(null);
   // The retention settings read with the rest of the page; the chat retention section saves them on its own.
   const [retention, setRetention] = useState<DataRetentionPayload | null>(null);
+  const [retentionEditable, setRetentionEditable] = useState(true);
   const [replacing, setReplacing] = useState(false);
   const conflicts = useLabsStore((s) => s.conflicts);
   const savedFileUploadBytes = useLabsStore((s) => s.savedFileUploadBytes);
@@ -395,6 +396,7 @@ export default function LabsPage() {
         const flags = flagsResult.value;
         setLoadFailed(false);
         setRetention(settings?.dataRetention ?? null);
+        setRetentionEditable(settings?.dataRetentionEditable !== false);
 
         // Merge server-provided flag values with descriptor defaults so every
         // available flag has an effective boolean value in the form.
@@ -703,7 +705,7 @@ export default function LabsPage() {
             </Box>
 
             {/* ── Chat retention: delete chats nobody has used for a set time ── */}
-            <ChatRetentionSection retention={retention} onSaved={setRetention} />
+            <ChatRetentionSection retention={retention} editable={retentionEditable} onSaved={setRetention} />
 
             {/* ── Feature Flags Section ── */}
             {availableFlags.length > 0 && (

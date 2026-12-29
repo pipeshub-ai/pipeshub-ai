@@ -46,6 +46,8 @@ export interface PlatformSettingsPayload {
   responseLanguage?: string;
   /** Absent on older servers. */
   dataRetention?: DataRetentionPayload;
+  /** False when this account may not change the retention settings; absent means it may (so an older server, or one that does not limit it, leaves it editable). */
+  dataRetentionEditable?: boolean;
 }
 
 /** What a save sends: only what changed. A flag set to its release default follows that default again. */

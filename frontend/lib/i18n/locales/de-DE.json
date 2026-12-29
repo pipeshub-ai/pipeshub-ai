@@ -4491,7 +4491,8 @@
         "confirmButton": "Löschen aktivieren",
         "confirmPreviewTitle": "Vorschau aktivieren?",
         "confirmPreviewMessage": "Die Vorschau zählt nur die Chats, die {{days}} Tage nicht genutzt wurden, und protokolliert die Zahl auf dem Server. Es wird nichts gelöscht, bis Sie die Vorschau ausschalten.",
-        "confirmPreviewButton": "Vorschau aktivieren"
+        "confirmPreviewButton": "Vorschau aktivieren",
+        "readOnlyNote": "Diese Einstellung gilt für die gesamte Installation. Nur die Administratoren, die die Installation verwalten, können sie ändern."
       }
     },
     "authentication": {
