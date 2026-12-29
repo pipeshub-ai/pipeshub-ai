@@ -11,17 +11,18 @@ from app.services.janitor.kb_abandoned_uploads import KbAbandonedUploads
 from app.services.janitor.settings import HOUR_MS, RetentionSettings, TaskSettings
 from app.services.janitor.state import AttemptLedger, TaskState
 from app.services.janitor.task import JanitorContext
+from tests.support.in_memory_config import InMemoryConfigService
 
 NOW = 1_000 * 24 * HOUR_MS
 CUTOFF = NOW - 24 * HOUR_MS
 
 
-def _ctx(graph, *, cursor=None, dry_run=False, attempts=None) -> JanitorContext:
+def _ctx(graph, *, cursor=None, dry_run=False, attempts=None, config=None) -> JanitorContext:
     return JanitorContext(
         app_container=MagicMock(),
         graph_provider=graph,
         config_service=MagicMock(),
-        raw_config_service=MagicMock(),
+        raw_config_service=config or InMemoryConfigService(),
         settings=RetentionSettings.from_config({}, env={}),
         task=TaskSettings(enabled=True, dry_run=dry_run),
         cursor=cursor or {},
@@ -100,14 +101,26 @@ async def test_graph_error_deletes_nothing() -> None:
 async def test_refused_publish_keeps_the_cursor() -> None:
     producer = MagicMock(send_messages=AsyncMock(return_value=[False]))
     task, _storage, _ = _task([(_items("a"), None)], producer=producer)
-    result = await task.run_batch(_ctx(_graph()))
+    config = InMemoryConfigService()
+    result = await task.run_batch(_ctx(_graph(), config=config))
     assert result.failed == 1
     assert result.cursor is None
+    assert config.values == {}, "the page is read again and saved then"
+
+
+async def test_published_uploads_are_saved_until_they_are_gone() -> None:
+    config = InMemoryConfigService()
+    task, _storage, _producer = _task([(_items("a"), None)])
+    await task.run_batch(_ctx(_graph(), config=config))
+    (entry,) = config.values.values()
+    assert (entry["payload"]["documentIds"], entry["payload"]["recheck"]) == (["a"], "anyLink")
 
 
 async def test_dry_run_publishes_nothing() -> None:
+    config = InMemoryConfigService()
     task, _storage, producer = _task([(_items("a", "b"), None)])
-    result = await task.run_batch(_ctx(_graph(), dry_run=True))
+    result = await task.run_batch(_ctx(_graph(), dry_run=True, config=config))
+    assert config.values == {}
     producer.send_messages.assert_not_awaited()
     assert result.deleted == 2
 

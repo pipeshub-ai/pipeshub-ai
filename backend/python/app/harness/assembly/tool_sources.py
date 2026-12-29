@@ -438,7 +438,7 @@ class SkillsSource:
         # Filled with the run's model once the assembler has it (``use_transports``): the learning's
         # extractor resolves its transport lazily, at the end of the run.
         self._transports = TransportRegistry()
-        self.provenance = RunSkillProvenance(run.run_id, run.session_id)
+        self.provenance = RunSkillProvenance(run.run_id, run.session_id, env.context.tool_state)
         manager = await build_skill_manager(
             env.context, self._transports, provenance=self.provenance, pinned=run.skill_digests
         )
@@ -460,7 +460,7 @@ class SkillsSource:
             )
             manager = PinnedSkillManager(manager, pins, run.skill_digests)
             await manager.prime()
-        manager = LabelledSkillManager(manager, env.context.tool_state)
+        manager = LabelledSkillManager(manager, env.context.tool_state, env.context.graph_provider)
         self._manager, self._skills, self._digests = manager, run.skills, run.skill_digests
         before = set(registry.names())
         # SandboxSource loads first (default_sources): without run_code the skill tools say plainly that bundled

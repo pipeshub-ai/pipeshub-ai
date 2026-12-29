@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Box, Button, Flex, SegmentedControl, Text, TextField, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -9,7 +9,16 @@ import { toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { McpServersApi } from '../api';
-import { ownRulesToSave, startingRule, toolDisplayName, toolRuleRows, type McpRuleTool, type ToolRuleSource } from '../tool-rules';
+import type { McpToolRuleCaps } from '@/config';
+import {
+  ownRulesToSave,
+  startingRule,
+  stricterRule,
+  toolDisplayName,
+  toolRuleRows,
+  type McpRuleTool,
+  type ToolRuleSource,
+} from '../tool-rules';
 import type { McpToolKind, McpToolRule, McpToolRules } from '../types';
 
 const RULES: McpToolRule[] = ['allow', 'ask', 'block'];
@@ -50,6 +59,15 @@ export interface ToolRulesEditorOptions {
   listedOnly?: boolean;
   /** Where the tools come from, which decides the rule a tool starts at. */
   source?: ToolRuleSource;
+  /** Rules the person's can only make stricter. */
+  caps?: McpToolRuleCaps | null;
+}
+
+const NO_CAPS: Record<string, McpToolRule> = {};
+
+/** The cap on one tool; a tool named like an object's own property (`toString`) has none unless one is set. */
+function capOf(capRules: Record<string, McpToolRule>, name: string): McpToolRule | undefined {
+  return Object.prototype.hasOwnProperty.call(capRules, name) ? capRules[name] : undefined;
 }
 
 export interface McpToolRulesEditor {
@@ -58,13 +76,16 @@ export interface McpToolRulesEditor {
   saving: boolean;
   canEdit: boolean;
   rows: McpRuleTool[];
-  /** The rule as shown: the person's saved one, else where the tool starts. */
+  /** The rule as shown: the stricter of the person's and the cap, else where the tool starts. */
   rule: (row: McpRuleTool) => McpToolRule;
+  /** The caps the rules are under, if any. */
+  caps?: McpToolRuleCaps | null;
   setRule: (name: string, rule: McpToolRule) => void;
   /** Tools whose rule would change on save. */
   changes: number;
   discard: () => void;
-  /** Saves and reports success; a failure is toasted and the changes are kept. */
+  /** Saves and reports success; a failure is toasted and the changes are kept. Refused (false, nothing sent, the
+   * reason toasted) while the caps are loading or failed to load. */
   save: () => Promise<boolean>;
 }
 
@@ -74,8 +95,9 @@ export function useToolRulesEditor(
   instanceId: string,
   tools: McpRuleTool[],
   enabled = true,
-  { api = MCP_RULES_API, listedOnly = false, source = 'mcp' }: ToolRulesEditorOptions = {}
+  { api = MCP_RULES_API, listedOnly = false, source = 'mcp', caps = null }: ToolRulesEditorOptions = {}
 ): McpToolRulesEditor {
+  const capRules = caps?.rules ?? NO_CAPS;
   const { t } = useTranslation();
   const [savedRules, setSavedRules] = useState<Record<string, McpToolRule>>({});
   const [rules, setRules] = useState<Record<string, McpToolRule>>({});
@@ -113,7 +135,13 @@ export function useToolRulesEditor(
     };
   }, [enabled, instanceId, api]);
 
-  const rows = useMemo(() => (listedOnly ? tools : toolRuleRows(tools, Object.keys(rules))), [listedOnly, tools, rules]);
+  const rows = useMemo(() => {
+    const listed = listedOnly ? tools : toolRuleRows(tools, [...Object.keys(rules), ...Object.keys(capRules)]);
+    // A person's rule on a capped tool is kept even where it equals the starting rule: an Ask under an Allow
+    // the cap sets is the person's choice, and dropping it would let the Allow run the tool unasked.
+    if (capRules === NO_CAPS) return listed;
+    return listed.map((row) => (capOf(capRules, row.name) === undefined ? row : { ...row, keepRule: true }));
+  }, [listedOnly, tools, rules, capRules]);
 
   const changes = useMemo(() => {
     const before = ownRulesToSave(rows, savedRules, source).tools;
@@ -122,6 +150,13 @@ export function useToolRulesEditor(
   }, [rows, savedRules, rules, source]);
 
   const save = async (): Promise<boolean> => {
+    // Without the caps, a rule `keepRule` protects could be dropped.
+    if (caps?.loading || caps?.error) {
+      toast.error(t('workspace.mcpServers.toolRules.saveError'), {
+        description: caps.error ?? t('workspace.mcpServers.toolRules.saveWaitForRules'),
+      });
+      return false;
+    }
     setSaving(true);
     try {
       await api.save(instanceId, ownRulesToSave(rows, rules, source));
@@ -137,13 +172,17 @@ export function useToolRulesEditor(
   };
 
   return {
-    loading,
-    loadError,
+    loading: loading || Boolean(caps?.loading),
+    loadError: caps?.error ?? loadError,
     saving,
     canEdit,
     rows,
-    rule: (row) => rules[row.name] ?? startingRule(row.kind, source),
-    setRule: (name, rule) => setRules((prev) => ({ ...prev, [name]: rule })),
+    rule: (row) => stricterRule(rules[row.name], capOf(capRules, row.name)) ?? startingRule(row.kind, source),
+    caps,
+    // A choice looser than the cap would never apply.
+    setRule: (name, rule) => {
+      if (stricterRule(rule, capOf(capRules, name)) === rule) setRules((prev) => ({ ...prev, [name]: rule }));
+    },
     changes,
     discard: () => setRules(savedRules),
     save,
@@ -230,7 +269,7 @@ function Groups({
 /** A tool's name, kind and description. Where the kind came from is a tooltip, not more text. */
 /** A tool's row: its name (the server's id on hover), and how sure the group it sits in is. The
  * group heading says what it does to data; a row only adds why, when the server didn't say. */
-function ToolSummary({ row }: { row: McpRuleTool }) {
+function ToolSummary({ row, caption, captionId }: { row: McpRuleTool; caption?: string; captionId?: string }) {
   const { t } = useTranslation();
   const guessed = row.offered !== false && row.kind && row.kindSource && row.kindSource !== 'server';
   return (
@@ -263,6 +302,11 @@ function ToolSummary({ row }: { row: McpRuleTool }) {
           {row.description}
         </Text>
       )}
+      {caption && (
+        <Text as="p" size="1" id={captionId} style={{ color: 'var(--gray-11)' }}>
+          {caption}
+        </Text>
+      )}
     </Box>
   );
 }
@@ -281,6 +325,7 @@ interface McpToolRulesListProps {
 export function McpToolRulesList({ editor, maxListHeight, toolsUnknown = false }: McpToolRulesListProps) {
   const { t } = useTranslation();
   const { query, setQuery, shown, searchable } = useSearch(editor.rows);
+  const idPrefix = useId();
 
   if (editor.loading) {
     return (
@@ -302,8 +347,14 @@ export function McpToolRulesList({ editor, maxListHeight, toolsUnknown = false }
     );
   }
 
+  const { caps } = editor;
   return (
     <Flex direction="column" gap="3">
+      {caps?.note && (
+        <Text size="1" style={{ color: 'var(--gray-11)' }}>
+          {caps.note}
+        </Text>
+      )}
       {searchable && <SearchField query={query} onChange={setQuery} />}
       {shown.length === 0 ? (
         <NoMatch onClear={() => setQuery('')} />
@@ -312,39 +363,59 @@ export function McpToolRulesList({ editor, maxListHeight, toolsUnknown = false }
           rows={shown}
           toolsUnknown={toolsUnknown}
           maxListHeight={maxListHeight}
-          renderRow={(row) => (
-            <Flex key={row.name} align="center" justify="between" gap="3" wrap="wrap" style={ROW_STYLE}>
-              <ToolSummary row={row} />
-              {editor.canEdit ? (
-                <SegmentedControl.Root
-                  size="1"
-                  aria-label={row.name}
-                  // Equal segments whatever is chosen, so the controls line up down the list; on a
-                  // narrow screen they shrink and their labels wrap rather than push the page wide.
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                    flex: '0 1 26rem',
-                    minWidth: 0,
-                    height: 'auto',
-                    minHeight: 'var(--space-5)',
-                  }}
-                  value={editor.rule(row)}
-                  onValueChange={(value) => !editor.saving && editor.setRule(row.name, value as McpToolRule)}
-                >
-                  {RULES.map((rule) => (
-                    <SegmentedControl.Item key={rule} value={rule} style={{ whiteSpace: 'normal', textAlign: 'center', lineHeight: 1.2 }}>
-                      {t(`workspace.mcpServers.toolRules.rule.${rule}`)}
-                    </SegmentedControl.Item>
-                  ))}
-                </SegmentedControl.Root>
-              ) : (
-                <Badge size="2" variant="soft" color={RULE_COLORS[editor.rule(row)]}>
-                  {t(`workspace.mcpServers.toolRules.rule.${editor.rule(row)}`)}
-                </Badge>
-              )}
-            </Flex>
-          )}
+          renderRow={(row) => {
+            const cap = caps ? capOf(caps.rules, row.name) : undefined;
+            // A tool's name may hold spaces, which an id list can't.
+            const captionId = cap ? `${idPrefix}-cap-${encodeURIComponent(row.name)}` : undefined;
+            return (
+              <Flex key={row.name} align="center" justify="between" gap="3" wrap="wrap" style={ROW_STYLE}>
+                <ToolSummary row={row} caption={cap && caps.describe(cap)} captionId={captionId} />
+                {editor.canEdit ? (
+                  <SegmentedControl.Root
+                    size="1"
+                    aria-label={row.name}
+                    aria-describedby={captionId}
+                    // Equal segments whatever is chosen, so the controls line up down the list; on a
+                    // narrow screen they shrink and their labels wrap rather than push the page wide.
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                      flex: '0 1 26rem',
+                      minWidth: 0,
+                      height: 'auto',
+                      minHeight: 'var(--space-5)',
+                    }}
+                    value={editor.rule(row)}
+                    onValueChange={(value) => !editor.saving && editor.setRule(row.name, value as McpToolRule)}
+                  >
+                    {RULES.map((rule) => {
+                      // Radix Themes ignores `disabled` on a segment; `setRule` refuses a choice looser than the cap.
+                      const looser = stricterRule(rule, cap) !== rule;
+                      return (
+                        <SegmentedControl.Item
+                          key={rule}
+                          value={rule}
+                          aria-disabled={looser || undefined}
+                          style={{
+                            whiteSpace: 'normal',
+                            textAlign: 'center',
+                            lineHeight: 1.2,
+                            ...(looser ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
+                          }}
+                        >
+                          {t(`workspace.mcpServers.toolRules.rule.${rule}`)}
+                        </SegmentedControl.Item>
+                      );
+                    })}
+                  </SegmentedControl.Root>
+                ) : (
+                  <Badge size="2" variant="soft" color={RULE_COLORS[editor.rule(row)]}>
+                    {t(`workspace.mcpServers.toolRules.rule.${editor.rule(row)}`)}
+                  </Badge>
+                )}
+              </Flex>
+            );
+          }}
         />
       )}
     </Flex>

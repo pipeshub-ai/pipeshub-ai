@@ -238,6 +238,7 @@ from app.connectors.core.sync.sync_runner import (
 from app.connectors.services.connector_delete_request import request_connector_delete
 from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.kafka_service import KafkaService
+from app.connectors.services.owed_files import save_then_send
 from app.connectors.services.reindex_events import build_reindex_event
 from app.connectors.services.removal_notice import removal_audience, tell_of_removal
 from app.connectors.services.storage_release import read_pending_storage_release
@@ -3814,7 +3815,9 @@ async def delete_record(
         # A refused delete schedules nothing: its record stays, so the removal would be retried for a day. It ends here,
         # so a role given a moment later cannot let the delete go on with no removal scheduled.
         await _require_upload_delete_role(graph_provider, record_id, user_id, org_id)
-        await _schedule_upload_removal(graph_provider, kafka_service, logger, record_id, org_id)
+        await _schedule_upload_removal(
+            graph_provider, kafka_service, container.config_service(), logger, record_id, org_id,
+        )
 
         result = await graph_provider.delete_record(
             record_id=record_id,
@@ -3987,14 +3990,15 @@ async def _require_upload_delete_role(
 async def _schedule_upload_removal(
     graph_provider: IGraphDBProvider,
     kafka_service: KafkaService,
+    config_service: ConfigurationService,
     logger: logging.Logger,
     record_id: str,
     org_id: str,
 ) -> None:
-    """Publish the removal of an uploaded file (and anything it contains) before its record goes.
+    """Save and publish the removal of an uploaded file (and anything it contains) before its record goes.
 
-    After the graph delete nothing points at the file, so a lost event would
-    strand it. The consumer purges only files no record lists any more and
+    After the graph delete nothing points at the file, so it is saved as owed
+    first (``owed_files``). The consumer purges only files no record lists any more and
     retries while the record is still there. Raises a 503 when the removal
     cannot be scheduled; nothing has been deleted then.
     """
@@ -4008,10 +4012,9 @@ async def _schedule_upload_removal(
         files = await graph_provider.get_uploaded_document_ids(
             connector_id, under_record_ids=[record_id]
         )
-        for event in build_stored_document_cleanup_events(
-            org_id=org_id, document_ids=files, connector_id=connector_id
-        ):
-            async def publish(event: dict = event) -> None:
+
+        async def send(event: dict) -> None:
+            async def publish() -> None:
                 if await kafka_service.publish_event("record-events", event) is False:
                     raise RuntimeError("the message broker did not accept the event")
 
@@ -4020,6 +4023,13 @@ async def _schedule_upload_removal(
                 logger=logger,
                 description=f"publish {event['eventType']} for record {record_id}",
             )
+
+        await save_then_send(
+            config_service,
+            build_stored_document_cleanup_events(org_id=org_id, document_ids=files, connector_id=connector_id),
+            send,
+            logger,
+        )
     except Exception as e:
         logger.error(
             "Could not schedule the removal of record %s's stored files; nothing was deleted: %s",

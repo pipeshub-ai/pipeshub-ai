@@ -5870,6 +5870,7 @@
         },
         "saved": "Aprobaciones de herramientas guardadas",
         "saveError": "No se pudieron guardar las aprobaciones de herramientas",
+        "saveWaitForRules": "Las reglas de estas herramientas aún se están cargando. Inténtalo de nuevo en un momento.",
         "kindSource": {
           "name": "Agrupada por su nombre: el servidor no indica qué hace esta herramienta.",
           "none": "El servidor no indica qué hace esta herramienta, así que se trata como si cambiara datos."

@@ -15050,11 +15050,13 @@ components:
         and arguments. When `command` is set, `query` must be empty or the
         command as typed (`/name args`). Plain-text clients may instead send
         `query` starting with `/name`; text that names none of the caller's
-        commands is sent as text. Errors (HTTP 400/404) carry `code`:
-        `command_not_found`, `command_argument_missing`,
-        `command_argument_invalid`, `command_too_long` or
-        `command_not_approved` (the safety check held the skill back), and
-        `names` for the arguments at fault. HTTP 503 means the command can't
+        commands is sent as text. Errors carry `error.code`: HTTP 404
+        `HTTP_COMMAND_NOT_FOUND`; HTTP 400 `HTTP_COMMAND_ARGUMENT_MISSING` or
+        `HTTP_COMMAND_ARGUMENT_INVALID` (the message names the arguments at fault),
+        `HTTP_COMMAND_TOO_LONG`,
+        `HTTP_COMMAND_NOT_APPROVED` (the safety check held the skill back) or
+        `HTTP_COMMAND_SAVED_BY_AGENT` (it holds text an agent saved, or whose sources aren't known: ask for it
+        by name in a message instead). HTTP 503 means the command can't
         be expanded or its skill can't be checked right now; send it again.
       required:
         - name

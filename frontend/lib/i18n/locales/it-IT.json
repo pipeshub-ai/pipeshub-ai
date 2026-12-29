@@ -5999,6 +5999,7 @@
         },
         "saved": "Approvazioni degli strumenti salvate",
         "saveError": "Impossibile salvare le approvazioni degli strumenti",
+        "saveWaitForRules": "Le regole di questi strumenti sono ancora in caricamento. Riprova tra un momento.",
         "kindSource": {
           "name": "Raggruppato in base al nome: il server non indica cosa fa questo strumento.",
           "none": "Il server non indica cosa fa questo strumento, quindi viene trattato come uno che modifica i dati."

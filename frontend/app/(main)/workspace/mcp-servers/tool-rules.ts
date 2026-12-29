@@ -16,6 +16,8 @@ export interface McpRuleTool {
   kindSource?: McpToolKindSource;
   /** False for a tool that has a rule but isn't in the server's current list. */
   offered?: boolean;
+  /** The person's rule on this tool is saved even where it equals the starting rule (a stricter rule caps it). */
+  keepRule?: boolean;
 }
 
 // The backend's words (`app/agents/mcp/tool_kind.py`); both test files check the same names.
@@ -103,8 +105,16 @@ export function toolRuleRows(tools: McpRuleTool[], namesWithRules: string[]): Mc
   return [...tools, ...others];
 }
 
-/** Keeps the rules that differ from a tool's starting rule. A tool whose kind isn't known keeps
- * its rule: its starting rule can't be told here. */
+const STRICTNESS: Record<McpToolRule, number> = { allow: 0, ask: 1, block: 2 };
+
+/** The stricter of two rules, either of which may be unset (as the server decides: `tool_approvals.decide`). */
+export function stricterRule(a?: McpToolRule, b?: McpToolRule): McpToolRule | undefined {
+  if (!a || !b) return a ?? b;
+  return STRICTNESS[a] >= STRICTNESS[b] ? a : b;
+}
+
+/** Keeps the rules that differ from a tool's starting rule, and every rule of a row marked `keepRule`. A
+ * tool whose kind isn't known keeps its rule: its starting rule can't be told here. */
 export function ownRulesToSave(
   rows: McpRuleTool[],
   rules: Record<string, McpToolRule>,
@@ -113,7 +123,7 @@ export function ownRulesToSave(
   const tools: Record<string, McpToolRule> = {};
   for (const row of rows) {
     const rule = rules[row.name];
-    if (rule && (row.kind === undefined || rule !== startingRule(row.kind, source))) tools[row.name] = rule;
+    if (rule && (row.kind === undefined || row.keepRule || rule !== startingRule(row.kind, source))) tools[row.name] = rule;
   }
   return { tools };
 }
