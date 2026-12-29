@@ -292,7 +292,8 @@ test.describe('Citation viewer cache', () => {
       try {
         const page = await context.newPage();
         await loginViaUI(page, first.email, first.password);
-        await askCitedQuestion(page, [{ record: secret, claim: 'Claim private', content: `PRIVATE-${stamp}` }]);
+        // The page also shows the text an answer quotes, so only the file itself may hold the private words.
+        await askCitedQuestion(page, [{ record: secret, claim: 'Claim private', content: 'The cited passage sits here.' }]);
         await jumpTo(page, 1);
         await expect(page.getByText(`PRIVATE-${stamp}`).first()).toBeVisible({ timeout: 60_000 });
         await logoutViaUi(page, first);
@@ -301,7 +302,7 @@ test.describe('Citation viewer cache', () => {
         await page.goto('/login/');
         await loginViaUI(page, second.email, second.password);
         const log = recordStreamLog(page);
-        await askCitedQuestion(page, [{ record: secret, claim: 'Claim private again', content: `PRIVATE-${stamp}` }]);
+        await askCitedQuestion(page, [{ record: secret, claim: 'Claim private again', content: 'The cited passage sits here.' }]);
         await jumpTo(page, 1);
         // The details call refuses first, so no stream request is expected; give any stray one time to show.
         await page.waitForTimeout(5_000);
