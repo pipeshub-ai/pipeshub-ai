@@ -183,6 +183,11 @@ GENERATED_FILE_SKIPPED = (
 # Stored on a generated file the connector indexes symbols-only (``Index Generated Code``); the code tools read it as the
 # file's generated mark, so the text is matched exactly.
 GENERATED_SYMBOLS_ONLY = "Generated code: indexed for code navigation only, not embedded or classified."
+# A generated file the code graph cannot hold: it is never embedded as text instead (``Index Generated Code``).
+GENERATED_NOT_PARSED = (
+    "This is generated code whose definitions could not be read (it has too many, or reading them took too long), "
+    "so PipesHub does not index it. Nothing needs fixing."
+)
 LFS_POINTER_SKIPPED = (
     "This file is stored with Git LFS, so the repository holds only a pointer to it, not "
     "its content. PipesHub skips the pointer. Nothing needs fixing."

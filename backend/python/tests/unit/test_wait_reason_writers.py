@@ -411,6 +411,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'dict', 'prior_reason if isinstance(prior_reason, str) and prior_reason else None'): 2,
     ('services/messaging/kafka/handlers/record.py', 'dict', 'reason'): 2,  # the second: `_note_outage_wait`, the waiting text of a still-QUEUED record
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'auto_index_off'"): 1,  # the run note of a queued event skipped after automatic indexing was turned off
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'symbols_only'"): 1,  # a vector rebuild's run note, never a record's
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'outage.reason'): 1,  # the queued reason of an outage hand-back (`retry_reason` stores it)
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_inactive'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_missing'"): 1,

@@ -273,6 +273,7 @@ from app.utils.table_row_memory import (
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.time_ordered_id import new_time_ordered_id
 from app.utils.user_errors import (
+    GENERATED_NOT_PARSED,
     GENERATED_SYMBOLS_ONLY,
     INDEXING_NOTE_FIELD,
     MAX_INDEXED_PDF_PAGES,
@@ -1707,10 +1708,20 @@ class EventProcessor:
         # The parsing service has the file; the blocks are what is left to index. The bytes are kept only until the page limit has
         # decided, when it still has to (a parser that reports no page count is counted by pdfium on them).
         held_for_count = file_content if late_page_limit is not None else None
+        content_size = len(file_content)
         file_content = None
         block_container = parse_result.block_container
         if block_container is None:
             raise RuntimeError(f"Parsing service returned no block container for record {record_id}")
+        if symbols_only and (parse_result.metadata or {}).get("skipped"):
+            # The code parser read the file as plain text (too many definitions, a timeout): generated code is never embedded,
+            # so one the code graph cannot hold is not indexed at all, as on the in-process route.
+            async for event in self.processor._skip_code_file(
+                record_name, record_id, content_size, SkipCause.TOO_LARGE.value, GENERATED_NOT_PARSED,
+                org_id=org_id, virtual_record_id=virtual_record_id,
+            ):
+                yield event
+            return
         # IndexingPipeline.apply validates the in-process path; this path never
         # calls it, so without this a malformed container reaches every sink.
         from app.modules.transformers.block_container_validator import (

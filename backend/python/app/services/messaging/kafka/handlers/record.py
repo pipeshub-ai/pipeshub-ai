@@ -297,6 +297,7 @@ from app.utils.user_errors import (
     ENRICHMENT_STOPPED_CONNECTOR_REMOVED,
     FIELDS_ONLY_NOTHING_TO_INDEX,
     FOLDER_NOTHING_TO_INDEX,
+    GENERATED_SYMBOLS_ONLY,
     RETRIES_EXHAUSTED,
     SERVER_TOO_BUSY,
     SOURCE_FILE_TOO_LARGE,
@@ -2642,6 +2643,13 @@ class RecordEventHandler(BaseEventService):
                 event=IndexingEvent.INDEXING_COMPLETE,
                 data=PipelineEventData(record_id=record_id),
             )
+            return
+
+        if record.get("reason") == GENERATED_SYMBOLS_ONLY:
+            # Generated code indexed for navigation only has no vectors to rebuild: its stored blocks must not be embedded now.
+            note(outcome="skipped", reason="symbols_only")
+            yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
             return
 
         sink = getattr(self.event_processor, "sink_orchestrator", None)

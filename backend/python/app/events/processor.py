@@ -191,6 +191,7 @@ from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
+    GENERATED_NOT_PARSED,
     IMAGE_HAS_NO_TEXT,
     IMAGE_TEXT_NOT_READ,
     IMAGE_TOO_LARGE_FOR_MEMORY,
@@ -258,9 +259,10 @@ async def plan_repository_code(
     The switch is read first (cached): off, the plan is ``plan_code_file``'s and the role is never read. The role
     (``codeFiles.fileRole``) is read only with the switch on, and a read that fails raises: read as "off" or "no role", a
     generated file would be embedded and classified, or a kept one skipped."""
-    connector = connector_name or record_doc.get("connectorName")
-    repository_file = is_judged_by_name({"recordType": record_doc.get("recordType"), "connectorName": connector})
-    record_name, file_path = labels_that_type(connector, record_name, file_path)
+    labelled_by = connector_name or record_doc.get("connectorName")
+    repository_file = is_judged_by_name({"recordType": record_doc.get("recordType"), "connectorName": labelled_by})
+    record_name, file_path = labels_that_type(labelled_by, record_name, file_path)
+    connector = record_doc.get("connectorName")  # the switch is the stored record's connector's
     plan = plan_code_file(
         record_name, file_path, extension, content, repository_file=repository_file, repository_connector=repository_connector,
     )
@@ -268,7 +270,9 @@ async def plan_repository_code(
         return plan
     if plan.route is CodeFileRoute.SKIP and not plan.generated_candidate:
         return plan  # refused for another reason: the switch never changes those
-    if not await generated_code_on(config_service, connector, record_doc.get("connectorId")):
+    if not await generated_code_on(
+        config_service, connector, record_doc.get("connectorId"), not_before_ms=record_doc.get("createdAtTimestamp"),
+    ):
         return plan
     if plan.route is not CodeFileRoute.SKIP:
         code_file = await graph_provider.get_document(record_id, CollectionNames.CODE_FILES.value, raise_on_error=True)
@@ -2759,10 +2763,10 @@ class Processor:
                 return
 
             if block_containers is None and plan.symbols_only:
-                # A generated file is never embedded: one the code graph cannot hold is not indexed at all.
+                # A generated file is never embedded: one the code graph cannot hold is not indexed at all. Not "too large": the
+                # size refusal is above, and this one is a timeout, a missing grammar or too many definitions.
                 async for event in self._skip_code_file(
-                    recordName, recordId, len(code_binary), SkipCause.TOO_LARGE.value,
-                    text_file_too_large(len(code_binary), code_parser_engine.MAX_FILE_SIZE_BYTES, repository_file=True),
+                    recordName, recordId, len(code_binary), SkipCause.TOO_LARGE.value, GENERATED_NOT_PARSED,
                     org_id=record.org_id, virtual_record_id=virtual_record_id,
                 ):
                     yield event

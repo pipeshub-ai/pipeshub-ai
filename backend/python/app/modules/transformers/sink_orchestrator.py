@@ -225,10 +225,13 @@ def _leave_behind(task: "asyncio.Task[Any]", name: str) -> None:
     )
 
 
-async def clear_vectors_and_metadata(sink: "SinkOrchestrator", ctx: TransformContext, logger: logging.Logger) -> None:
+async def clear_vectors_and_metadata(
+    sink: "SinkOrchestrator", ctx: TransformContext, logger: logging.Logger, *, strict: bool = False,
+) -> None:
     """On a 1:1 update or reindex of a record that now has nothing to embed (an empty document, a symbols-only file): remove
     the old vectors and save empty reconciliation metadata, so a later diff does not skip re-embedding against stale hashes.
-    Raises what must retry the event (the content's path unknown, the copy busy); logs anything else."""
+    Raises what must retry the event (the content's path unknown, the copy busy); logs anything else, unless ``strict``: a
+    symbols-only file is marked "not embedded" next, which must not stand beside its old vectors."""
     from app.modules.reconciliation.service import ReconciliationMetadata
     from app.modules.transformers.blob_storage import StorageLookupUnavailableError
     from app.modules.transformers.vectorstore import VirtualRecordBusy
@@ -265,6 +268,8 @@ async def clear_vectors_and_metadata(sink: "SinkOrchestrator", ctx: TransformCon
         except (StorageLookupUnavailableError, VirtualRecordBusy):
             raise  # the event is retried; stale metadata must not stay, and the old points must not stay searchable
         except Exception as e:
+            if strict:
+                raise
             logger.warning(f"Failed to clean up old vectors for a document with nothing to embed: {error_text(e)}")
 
 
@@ -660,7 +665,7 @@ class SinkOrchestrator(Transformer):
 
         record_id = ctx.record.id
         if skip_blob or record_doc.get("indexingStatus") != ProgressStatus.COMPLETED.value:
-            await clear_vectors_and_metadata(self, ctx, self.logger)
+            await clear_vectors_and_metadata(self, ctx, self.logger, strict=True)
             extra = {"reason": GENERATED_SYMBOLS_ONLY, "extractionStatus": ProgressStatus.SKIPPED.value}
             with stage("graph.status"):
                 if not await _landed(self._update_indexing_status(ctx, extra=extra)):

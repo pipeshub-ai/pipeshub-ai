@@ -28,7 +28,8 @@ from app.modules.transformers.document_extraction import (
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 from app.modules.transformers.transformer import SYMBOLS_ONLY
-from app.utils.user_errors import GENERATED_SYMBOLS_ONLY
+from app.services.messaging.config import IndexingEvent
+from app.utils.user_errors import GENERATED_NOT_PARSED, GENERATED_SYMBOLS_ONLY
 
 pytestmark = pytest.mark.asyncio
 
@@ -356,6 +357,7 @@ async def test_a_generated_file_with_too_many_definitions_is_never_embedded_as_t
     assert not harness.parsed_as_markdown()
     (write,) = harness.status_writes()
     assert write["indexingStatus"] == ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
+    assert write["reason"] == GENERATED_NOT_PARSED  # not "too large": the size refusal is another branch
 
 
 # --- the parsing-service route (M1) ----------------------------------------------------------------------------------------
@@ -457,3 +459,70 @@ async def test_the_lines_route_itself_skips_a_generated_data_file_the_pre_dedup_
                            filePath="generated/openapi.json"))
     assert reached == ["skip"]
     world.processor.process_plain_text_document.assert_not_called()
+
+
+# --- PR review follow-up ---------------------------------------------------------------------------------------------------
+
+async def test_a_failed_purge_of_the_old_vectors_is_retried_never_marked_symbols_only() -> None:
+    """The record would read "not embedded" beside its old vectors: the cleanup's failure propagates before COMPLETED."""
+    sink, ctx = _sink(), _ctx()
+    sink.vector_store.purge_record_vectors = AsyncMock(side_effect=RuntimeError("vector store down"))
+    with patch("app.modules.transformers.sink_orchestrator.artifact_settings", AsyncMock()), \
+         patch("app.modules.transformers.sink_orchestrator.mint_stored_write", MagicMock()), \
+         patch("app.modules.transformers.sink_orchestrator.notify_record_indexed", AsyncMock()), \
+         patch("app.modules.transformers.sink_orchestrator.keep_old_copy.current_swap", MagicMock(return_value=None)), \
+         pytest.raises(RuntimeError, match="vector store down"):
+        await sink.index(ctx)
+    sink.graph_provider.update_node_fields_if.assert_not_awaited()
+
+
+async def test_a_vector_rebuild_leaves_a_symbols_only_record_unembedded() -> None:
+    from app.services.messaging.kafka.handlers.record import RecordEventHandler
+
+    handler = MagicMock()
+    blob_read = handler.event_processor.sink_orchestrator.blob_storage.get_record_from_storage = AsyncMock()
+    record = {"_key": "r1", "orgId": "o1", "reason": GENERATED_SYMBOLS_ONLY, "indexingStatus": ProgressStatus.COMPLETED.value}
+    events = [e async for e in RecordEventHandler._index_from_blob(handler, "r1", record, {"orgId": "o1"}, "v1", "reindexRecord")]
+    assert [e.event for e in events] == [IndexingEvent.PARSING_COMPLETE, IndexingEvent.INDEXING_COMPLETE]
+    blob_read.assert_not_awaited()
+    handler.event_processor.processor.indexing_pipeline.delete_points_for_virtual_record.assert_not_called()
+
+
+async def test_the_service_route_refuses_a_generated_file_its_parser_read_as_text() -> None:
+    """Too many definitions (or a timeout): the parsing service hands back text blocks, which a generated file never gets."""
+    from tests.unit.events.test_orchestrator_flow import _service_pipeline_processor
+
+    ep, processor, parsing, sink = _service_pipeline_processor()
+    parsing.parse.return_value.metadata = {"skipped": True}
+    ep._persist_parsing_completed = AsyncMock()
+
+    async def skipped(*_a: object, **_k: object):  # noqa: ANN202
+        yield "skipped"
+
+    processor._skip_code_file = MagicMock(side_effect=skipped)
+    events = [e async for e in ep._orchestrate_via_services(
+        record_id="rec-1", org_id="org-1", virtual_record_id="v-1", record_name="user_pb2.py", mime_type="text/plain",
+        extension="py", event_type="newRecord", prev_virtual_record_id=None, file_content=PROTOC, content_rev="rev-a",
+        is_code=True, file_path="api/user_pb2.py", symbols_only=True,
+    )]
+    assert events == ["skipped"]
+    args = processor._skip_code_file.call_args.args
+    assert args[:3] == ("user_pb2.py", "rec-1", len(PROTOC)) and args[4] == GENERATED_NOT_PARSED
+    sink.index.assert_not_awaited()
+    ep._persist_parsing_completed.assert_not_awaited()
+
+
+def test_a_settings_outage_under_the_processor_s_wrapper_is_retried() -> None:
+    from app.exceptions.indexing_exceptions import DocumentProcessingError
+    from app.services.messaging.error_classifier import (
+        MessageErrorClassifier,
+        MessageErrorType,
+    )
+
+    try:
+        try:
+            raise FilterSettingsUnavailableError("The connector's saved settings could not be read")
+        except FilterSettingsUnavailableError as e:
+            raise DocumentProcessingError("Failed to process code document", doc_id="r1") from e
+    except DocumentProcessingError as wrapped:
+        assert MessageErrorClassifier.classify_by_exception(wrapped) == MessageErrorType.TRANSIENT
