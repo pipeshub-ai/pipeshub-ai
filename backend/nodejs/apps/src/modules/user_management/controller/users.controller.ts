@@ -1802,7 +1802,7 @@ export class UserController {
       await this.eventService.stop();
       // Save the updated user
       res.json({
-        ...withoutOthersInstructions(updatedUser, req.user?.userId),
+        ...withoutOthersInstructions(updatedUser, req.user.userId),
         meta: {
           emailChangeMailStatus: emailChangeRequested,
         },
