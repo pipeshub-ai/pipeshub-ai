@@ -1770,6 +1770,20 @@ class RunStream implements StreamHandle {
     return audience !== 'owner' && AUDIENCE_VIEWS[audience].handsOff;
   }
 
+  /**
+   * Whether the run left the card since this stream read it, as it can while a check is slow. Only that is taken from
+   * what is read here: the step that brings the same events judges and shows them. A read that fails says no.
+   */
+  private async hasGoneOn(): Promise<boolean> {
+    const { runId } = this.request.run;
+    try {
+      const since = await this.readRunJournal(runId, this.projector.journalSeq);
+      return !parkedAfter(since, runId, true);
+    } catch {
+      return false;
+    }
+  }
+
   /** D-MCP-ASK, D-SLACK-ASK: an audience that cannot show a card ends its stream where the run waits on one. */
   private async handOffIfAwaiting(): Promise<boolean> {
     // A withheld answer's card is in no frame.
@@ -1788,6 +1802,8 @@ class RunStream implements StreamHandle {
       _id: run.sessionId,
       messages: [],
     };
+    // Last: the checks above take their time too.
+    if (await this.hasGoneOn()) return false;
     this.send(
       this.projector.handOff(conversation, {
         requestId: this.request.requestId ?? run.runId,
