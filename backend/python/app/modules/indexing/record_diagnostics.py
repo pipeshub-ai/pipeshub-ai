@@ -359,47 +359,52 @@ def cypher_parts(
     """``(with_clause, patch_map)``. The ``WITH`` captures the stored values and carries ``carry`` variables;
     put it after the ``MATCH``/``WHERE`` and write ``SET n += <fields> + <patch_map>`` in ONE clause.
 
+    For the kinds that read the run rule, further ``WITH`` steps name the last outcome (``_lo``, null for none) and the
+    open-run test (``_open``) once: Neo4j parses and plans every copy of a repeated expression.
+
     A cleared field is a ``null`` in the map, which ``SET n +=`` removes.
     """
     carried = ", ".join((node, *carry))
     with_clause = f"WITH {carried}, {_CYPHER_CAPTURE.replace('n.', node + '.')}"
     alias = {"failedAt": "_fa", "lastIndexTimestamp": "_li", "restoredAtTimestamp": "_ra"}
     listed = ", ".join(f"CASE WHEN {_cnum(alias[n])} THEN {alias[n]} END" for n in outcome_stamps)
-    stamps = f"[x IN [{listed}] WHERE x IS NOT NULL]"
-    open_ = (
+    open_expr = (
         f"((NOT {_cnum('_fq')} AND _st IN {_q(_ACTIVE_STATUSES)}) OR ({_cnum('_fq')} AND _st IN {_q(_OPEN_STATUSES)} "
-        f"AND (size({stamps}) = 0 OR _fq > reduce(m = head({stamps}), x IN {stamps} | CASE WHEN x > m THEN x ELSE m END))))"
+        f"AND (_lo IS NULL OR _fq > _lo)))"
     )
-    if always_open:
-        open_ = "true"
+    rule_with = (
+        f"{with_clause}\n"
+        f"WITH *, [x IN [{listed}] WHERE x IS NOT NULL] AS _os\n"
+        f"WITH *, reduce(m = head(_os), x IN _os | CASE WHEN x > m THEN x ELSE m END) AS _lo\n"
+        f"WITH *, {'true' if always_open else open_expr} AS _open"
+    )
     fill = f"CASE WHEN {_cnum('_fq')} THEN _fq WHEN {_cnum('_qa')} THEN _qa ELSE {now} END"
-    last = f"reduce(m = head({stamps}), x IN {stamps} | CASE WHEN x > m THEN x ELSE m END)"
-    start = f"CASE WHEN size({stamps}) > 0 AND {last} >= {now} THEN {last} + 1 ELSE {now} END"  # a new run starts after the last outcome
+    start = f"CASE WHEN _lo IS NOT NULL AND _lo >= {now} THEN _lo + 1 ELSE {now} END"  # a new run starts after the last outcome
     attempts = f"coalesce(CASE WHEN {_cnum('_at')} THEN _at END, 0)"
     if kind is WriteKind.QUEUE:
-        return with_clause, (
-            f"{{ firstQueuedAt: CASE WHEN {open_} THEN {fill} ELSE {start} END, "
-            f"indexingAttempts: CASE WHEN {open_} THEN _at ELSE 0 END }}"
+        return rule_with, (
+            f"{{ firstQueuedAt: CASE WHEN _open THEN {fill} ELSE {start} END, "
+            f"indexingAttempts: CASE WHEN _open THEN _at ELSE 0 END }}"
         )
     if kind is WriteKind.START:
         return with_clause, f"{{ firstQueuedAt: {now}, indexingAttempts: 0 }}"
     if kind is WriteKind.ATTEMPT_START:
         patch = (
-            f"firstQueuedAt: CASE WHEN {open_} THEN {fill} ELSE {start} END, "
-            f"indexingAttempts: CASE WHEN {open_} THEN {attempts} + 1 ELSE 1 END"
+            f"firstQueuedAt: CASE WHEN _open THEN {fill} ELSE {start} END, "
+            f"indexingAttempts: CASE WHEN _open THEN {attempts} + 1 ELSE 1 END"
         )
         if rev is not None:
             for name in sorted(_revision_bound_fields()):
                 patch += f", {name}: CASE WHEN _cr IS NULL OR NOT _cr = {rev} THEN null ELSE {node}.{name} END"
-        return with_clause, "{ " + patch + " }"
+        return rule_with, "{ " + patch + " }"
     if kind is WriteKind.FAILED:
         return with_clause, f"{{ failedAt: {now} }}"
     if kind is WriteKind.SINK_END:
         return with_clause, "{ firstQueuedAt: null }"
     if kind is WriteKind.STATUS_VAR:
-        return with_clause, (
-            f"CASE WHEN {status} IN {_q(_QUEUE_STATUSES)} THEN {{ firstQueuedAt: CASE WHEN {open_} THEN {fill} ELSE {start} END, "
-            f"indexingAttempts: CASE WHEN {open_} THEN _at ELSE 0 END, queuedAtTimestamp: {now} }} "
+        return rule_with, (
+            f"CASE WHEN {status} IN {_q(_QUEUE_STATUSES)} THEN {{ firstQueuedAt: CASE WHEN _open THEN {fill} ELSE {start} END, "
+            f"indexingAttempts: CASE WHEN _open THEN _at ELSE 0 END, queuedAtTimestamp: {now} }} "
             f"WHEN {status} = '{_FAILED}' THEN {{ failedAt: {now} }} ELSE {{}} END"
         )
     raise ValueError(f"unknown write kind {kind!r}")

@@ -23,6 +23,7 @@ from app.connectors.core.attributes.kit import AttributeKit
 from app.modules.attributes import coverage as cov
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import SOURCE_ATTRIBUTES, VALUES_AS_OF
+from app.modules.attributes.definition import Visibility
 from app.modules.attributes.values_pass import (
     CHUNK_SIZE,
     MAX_VALUE_PASSES,
@@ -498,6 +499,156 @@ async def test_a_coverage_store_down_still_saves_the_definitions_without_the_new
     assert set(saved.values()) == {1}
     again = await kit.register(config, ORG, added)  # type: ignore[arg-type]
     assert {d.values_chunk for d in again.definitions} == {1, 2}, "the next run places them"
+
+
+class _KeepsRemoved(FakeTicketsSource):
+    deprecates_removed = True
+
+
+async def _indexed_scope(config: InMemoryConfigService, kit: AttributeKit, fields: list[dict[str, Any]]) -> Any:  # noqa: ANN401
+    found = await kit.register(config, ORG, fields)  # type: ignore[arg-type]
+    await kit.record_coverage(config, ORG, found.definitions, found.fetched.values(),  # type: ignore[arg-type]
+                              complete=True, log=LOG)
+    return found
+
+
+async def _state(config: InMemoryConfigService, key: str) -> str | None:
+    return (await cov.CoverageStore(config).load_stored(ORG, CONNECTOR)).get(key)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", [FakeTicketsSource, _KeepsRemoved], ids=["drops", "deprecates"])
+async def test_a_removed_key_loses_indexed_before_the_scope_is_saved(source: type[FakeTicketsSource]) -> None:
+    # The sync stops after the definitions pass, before it records coverage: the coverage the next run reads must
+    # not say the key's values are current, since the records this run read were read without it.
+    config, kit = InMemoryConfigService(), AttributeKit(source(), CONNECTOR, "FAKE")
+    fields = _site(5)
+    await _indexed_scope(config, kit, fields)
+    gone = f"{CONNECTOR}/1002"
+    assert await _state(config, gone) == cov.INDEXED
+    await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
+    assert await _state(config, gone) == cov.BUILDING
+    assert await _state(config, f"{CONNECTOR}/1001") == cov.INDEXED, "only the removed key is demoted"
+
+
+def _without(*field_ids: str) -> Any:  # noqa: ANN401
+    def within(fetched: dict[str, Any]) -> dict[str, Any]:
+        return {fid: d for fid, d in fetched.items() if fid not in field_ids}
+    return within
+
+
+@pytest.mark.asyncio
+async def test_a_key_the_caller_cannot_select_loses_indexed_before_the_scope_is_saved() -> None:
+    # The record writes that follow replace each record's map without the key: should the sync stop before it records
+    # coverage, the next run must not read the key's values as current.
+    config, kit = InMemoryConfigService(), AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE")
+    fields = _site(5)
+    await _indexed_scope(config, kit, fields)
+    cut = f"{CONNECTOR}/1002"
+    found = await kit.register(config, ORG, fields, fetch_within=_without("1002"))  # type: ignore[arg-type]
+    assert "1002" not in found.fetched and found.cut == 1 and not found.values_deferred
+    assert await _state(config, cut) == cov.BUILDING
+    assert await _state(config, f"{CONNECTOR}/1001") == cov.INDEXED, "only the key left out is demoted"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_demotion_of_a_key_the_caller_cannot_select_fetches_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    # A write of the other keys would replace each record's map without this one while it still reads indexed, so no
+    # key is fetched: the record writes then keep every stored value until a demotion lands.
+    config, kit = InMemoryConfigService(), AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE")
+    fields = _site(5)
+    await _indexed_scope(config, kit, fields)
+
+    async def down(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise ConnectionError("coverage store down")
+
+    with patch.object(cov.CoverageStore, "update", down), caplog.at_level(logging.WARNING):
+        found = await kit.register(config, ORG, fields, fetch_within=_without("1002"))  # type: ignore[arg-type]
+    deferred = failure_line(caplog.records, "attributes.adapter.placement_deferred", "unavailable", logging.WARNING)
+    assert deferred["cut"] == 1
+    assert found.fetched == {} and found.values_deferred, "an empty map alone would read as a source with no field"
+    assert await _state(config, f"{CONNECTOR}/1002") == cov.INDEXED
+    assert {d.values_chunk for d in found.definitions} == {1}, "the placement is still saved"
+
+
+@pytest.mark.asyncio
+async def test_a_removed_key_that_returns_to_chunk_one_is_building_until_a_full_pass(caplog: pytest.LogCaptureFixture) -> None:
+    # The removal's demotion failed, so the key was saved deprecated with no chunk but still reads indexed; back in
+    # chunk 1 it is not carried, and an incremental pass must not keep that indexed.
+    config, kit = InMemoryConfigService(), AttributeKit(_KeepsRemoved(), CONNECTOR, "FAKE")
+    fields = _site(5)
+    await _indexed_scope(config, kit, fields)
+    back = f"{CONNECTOR}/1002"
+
+    async def down(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise ConnectionError("coverage store down")
+
+    with patch.object(cov.CoverageStore, "update", down), caplog.at_level(logging.WARNING):
+        found = await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
+    deferred = failure_line(caplog.records, "attributes.adapter.placement_deferred", "unavailable", logging.WARNING)
+    assert (deferred["keys"], deferred["removed"]) == (0, 1)
+    assert found.fetched and not found.values_deferred, "with no key cut, the keys still fetched are read"
+    assert await _state(config, back) == cov.INDEXED
+    with patch.object(cov.CoverageStore, "update", down):
+        unplaced = await kit.register(config, ORG, fields)  # type: ignore[arg-type]
+    assert "1002" not in unplaced.fetched, "back with its demotion failed, no list call reads it"
+    assert next(d for d in unplaced.definitions if d.key == back).values_chunk == 0
+    returned = await kit.register(config, ORG, fields)  # type: ignore[arg-type]
+    assert next(d for d in returned.definitions if d.key == back).values_chunk == 1
+    assert await _state(config, back) == cov.BUILDING
+    await kit.record_coverage(config, ORG, returned.definitions, returned.fetched.values(),  # type: ignore[arg-type]
+                              complete=False, log=LOG, carried=returned.carried)
+    assert await _state(config, back) == cov.BUILDING
+    await kit.record_coverage(config, ORG, returned.definitions, returned.fetched.values(),  # type: ignore[arg-type]
+                              complete=True, log=LOG, carried=returned.carried)
+    assert await _state(config, back) == cov.INDEXED
+
+
+@pytest.mark.asyncio
+async def test_a_key_left_with_no_chunk_by_a_failed_demotion_is_restricted_until_a_demotion_lands() -> None:
+    # Back with its demotion failed, the key still reads indexed and is answered from chunk 1, where a later chunk-1
+    # write keeps its old value under a fresh stamp: until a demotion lands, no reader may be shown that value.
+    config, kit = InMemoryConfigService(), AttributeKit(_KeepsRemoved(), CONNECTOR, "FAKE")
+    fields = _site(CHUNK_SIZE)
+    baseline = await _indexed_scope(config, kit, fields)
+    # ``new`` lands past a full chunk 1: placed, and with no chunk of its own while its demotion is deferred.
+    back, new = f"{CONNECTOR}/1002", f"{CONNECTOR}/9000"
+    source_visibility = next(d for d in baseline.definitions if d.key == back).visibility
+    assert source_visibility is not Visibility.RESTRICTED
+
+    async def down(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise ConnectionError("coverage store down")
+
+    with patch.object(cov.CoverageStore, "update", down):
+        await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
+        unplaced = await kit.register(config, ORG, [*fields, _field(9_000)])  # type: ignore[arg-type]
+    assert await _state(config, back) == cov.INDEXED
+    saved = {d.key: d for d in await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)}  # type: ignore[arg-type]
+    for key in (back, new):
+        assert next(d for d in unplaced.definitions if d.key == key).visibility is Visibility.RESTRICTED
+        assert (saved[key].values_chunk, saved[key].visibility) == (0, Visibility.RESTRICTED)
+    assert saved[f"{CONNECTOR}/1001"].visibility is source_visibility, "a key whose placement held keeps its visibility"
+    returned = await kit.register(config, ORG, [*fields, _field(9_000)])  # type: ignore[arg-type]
+    assert await _state(config, back) == cov.BUILDING
+    saved = {d.key: d for d in await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)}  # type: ignore[arg-type]
+    assert next(d for d in returned.definitions if d.key == back).visibility is source_visibility
+    assert (saved[back].values_chunk, saved[back].visibility) == (1, source_visibility)
+    assert (saved[new].values_chunk, saved[new].visibility) == (2, source_visibility)
+
+
+@pytest.mark.asyncio
+async def test_an_unconfirmed_scope_is_restricted_with_every_key_and_chunk_kept() -> None:
+    config, kit = InMemoryConfigService(), _kit()
+    found = await kit.register(config, ORG, _site(CHUNK_SIZE + 3))  # type: ignore[arg-type]
+    opened = sum(1 for d in found.definitions if not d.fails_closed)
+    assert opened
+    assert await kit.restrict_stored(config, ORG) == opened  # type: ignore[arg-type]
+    stored = await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)  # type: ignore[arg-type]
+    assert {d.key: d.values_chunk for d in stored} == _placed(found)
+    assert all(d.fails_closed for d in stored)
+    assert await kit.restrict_stored(config, ORG) == 0  # type: ignore[arg-type]
+    again = await kit.register(config, ORG, _site(CHUNK_SIZE + 3))  # type: ignore[arg-type]
+    assert sum(1 for d in again.definitions if not d.fails_closed) == opened, "a pass that finishes opens them again"
 
 
 @pytest.mark.asyncio

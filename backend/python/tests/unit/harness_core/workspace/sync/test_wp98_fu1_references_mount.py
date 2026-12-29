@@ -50,9 +50,9 @@ def test_wp98_fu1_1_one_name_and_the_mount_follows_the_workspace() -> None:
     assert ph.REFERENCES_DIR == REFERENCES_DIR == GIT_CLONE_LINK.mount
     target, size = references_mount(FetchConfig(cache_dir=Path("/nonexistent")))
     assert target == REFERENCES_DIR and size > 2 * 500
-    scratch = references_mount_for(MountSpec("/workspace"), REFERENCES_DIR, 1016)
+    scratch = references_mount_for(MountSpec("/workspace"), REFERENCES_DIR, 1016, 2048)
     assert scratch == MountSpec(REFERENCES_DIR, size_mb=1016)
-    persistent = references_mount_for(MountSpec("/workspace", source="t/s/workspace"), REFERENCES_DIR, 1016)
+    persistent = references_mount_for(MountSpec("/workspace", source="t/s/workspace"), REFERENCES_DIR, 1016, 2048)
     assert persistent == MountSpec(REFERENCES_DIR, source="t/s/workspace-references")
     # Only a checkout folder directly under the mount is claimed; anything else stays a link the sync refuses.
     assert GIT_CLONE_LINK.checkout_of(CHECKOUT) == CHECKOUT
@@ -146,7 +146,7 @@ def test_wp98_fu1_6_the_registry_declares_the_link_and_a_scratch_references_moun
         config, image="img@sha256:" + "0" * 64, mode=RuntimeMode.DOCKER_HARDENED, workspace=TAR.mount("/workspace"),
         labels={}, placeholders=("pxh-m", "pxh-t"), tools_upstream="http://tool-host/x",
     )
-    assert MountSpec(REFERENCES_DIR, size_mb=1016) in spec.mounts
+    assert MountSpec(REFERENCES_DIR, size_mb=768) in spec.mounts, "what a 1 GB sandbox can hold beside its engine"
     assert shape_of(spec) is not None, "a warm sandbox can hold the scratch references mount"
 
 

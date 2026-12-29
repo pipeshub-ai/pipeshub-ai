@@ -122,6 +122,7 @@ from app.edition_services import (
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.entities import FileRecord, Record
 from app.modules.indexing import refresh_intent
+from app.modules.indexing.conversation_redaction import connector_container_ids
 from app.modules.pipeline.models import RETRYABLE_STAGES, HeadlineField, stage_state_rev
 from app.services.cache.invalidation_hooks import (
     notify_connector_deleted,
@@ -2328,6 +2329,7 @@ class EventService:
         # Before the graph rows go: nothing can list the records after. Raises when they cannot be recorded.
         run.redaction_keys = await record_redaction_intent(
             config_service, org_id=org_id, connector_id=connector_id, record_ids=record_ids,
+            container_ids=await connector_container_ids(self.graph_provider, connector_id),
         )
 
         # The one gate between deleting and putting back: from here on no run puts the connector back. ``ROWS_GONE`` with the

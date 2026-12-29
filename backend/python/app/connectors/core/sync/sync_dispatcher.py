@@ -15,12 +15,18 @@ syncing.
 import logging
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_coordinator import get_coordinator
 from app.services.messaging.config import Topic
 from app.services.messaging.interface.producer import IMessagingProducer
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
 
 @dataclass(frozen=True)
 class SyncSpec:
@@ -127,6 +133,21 @@ class SyncEventDispatcher:
         except Exception as e:
             self.logger.error(f"Could not request stop for {connector_id}: {e}")
             return False
+
+
+async def submit_or_owe(dispatcher: SyncDispatcher, graph_provider: "IGraphDBProvider", spec: SyncSpec) -> SubmitResult:
+    """Submit a sync for a change at the source. Declined because one is running, the request is kept on the connector's
+    row: that sync may have read the source before the change, and its finalizer re-issues the request."""
+    result = await dispatcher.submit(spec)
+    if result is SubmitResult.DECLINED_RUNNING:
+        await graph_provider.update_node(
+            spec.connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True},
+        )
+        # The finalizer reads the flag after it releases the lease: if that sync ended before the flag landed,
+        # nothing re-issues it, so ask again.
+        if not await dispatcher.is_running(spec.connector_id):
+            result = await dispatcher.submit(spec)
+    return result
 
 
 class _Registry:

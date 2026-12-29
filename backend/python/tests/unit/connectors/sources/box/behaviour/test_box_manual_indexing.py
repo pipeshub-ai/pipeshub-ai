@@ -10,6 +10,8 @@ PipesHub account and is not walked, owns Eve's (shared with alice)."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from typing import Any
 
 import pytest
@@ -104,3 +106,51 @@ async def test_manual_index_indexes_what_a_switch_held_back(values: dict[str, bo
     await connector.reindex_records(held)
 
     assert all(db.records[r.external_record_id].indexing_status != OFF for r in held)
+
+
+async def test_manual_indexing_turned_off_then_a_crash_mid_full_sync_leaves_nothing_held_once_the_owed_full_sync_runs(
+    box_api, db, checkpoints,
+) -> None:
+    """Manual Indexing on, then off: the full sync that follows is killed mid-walk, so the records it had not reached are
+    still stored AUTO_INDEX_OFF. The run owes a full sync (the stale-sync repair keeps ``pendingFullSync``); a full sync
+    saves every item again, and with the switch off none of them is held back."""
+    from box_walk_worlds import platform_full_sync_ends as platform_full_sync
+
+    _, status = await synced_by(box_api, db, checkpoints, enable_manual_sync=True)
+    assert set(status.values()) == {OFF}
+
+    # The process dies while it lists Sub: everything past that point keeps the status the first run stored.
+    killed = await ready_connector(db, checkpoints, ccg_config(**switches(enable_manual_sync=False)))
+    reached, release = box_api.hold("GET", f"/2.0/folders/{SUB}/items")
+    run = asyncio.ensure_future(platform_full_sync(killed, checkpoints, db))
+    try:
+        assert await asyncio.get_running_loop().run_in_executor(None, reached.wait, 10)
+        run.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await run
+    finally:
+        release.set()
+    held = {ext for ext, r in db.records.items() if r.indexing_status == OFF}
+    assert SPEC in held, "the crash did not leave records AUTO_INDEX_OFF: the case is not tested"
+
+    restarted = await ready_connector(db, checkpoints, ccg_config(**switches(enable_manual_sync=False)))
+    await platform_full_sync(restarted, checkpoints, db)
+
+    assert {DOCS, SUB, SPEC, PLAN, NOTES, LINKED, EVE_FILE} <= set(db.records)
+    assert {ext for ext, r in db.records.items() if r.indexing_status == OFF} == set()
+
+
+async def test_manual_indexing_turned_off_then_a_kill_in_the_prep_is_cleared_by_the_owed_full_sync(box_api, db, checkpoints) -> None:
+    """Manual Indexing on, then off, and the process dies in the full sync's prep, before the sync points are deleted: the
+    event-stream cursor is still stored, so an incremental run would follow it and save none of the unchanged records again.
+    Only the full sync the stale-sync repair keeps owed (``pendingFullSync``) re-decides them."""
+    from box_walk_worlds import platform_full_sync_ends as platform_full_sync
+
+    _, status = await synced_by(box_api, db, checkpoints, enable_manual_sync=True)
+    assert set(status.values()) == {OFF}
+    assert checkpoints.cursor(), "the first run stored no event-stream cursor: the case is not tested"
+
+    restarted = await ready_connector(db, checkpoints, ccg_config(**switches(enable_manual_sync=False)))
+    await platform_full_sync(restarted, checkpoints, db)
+
+    assert {ext for ext, r in db.records.items() if r.indexing_status == OFF} == set()

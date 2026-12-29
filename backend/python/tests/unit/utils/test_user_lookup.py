@@ -379,6 +379,14 @@ class TestAgentAndSkillRoutes:
             await _get_user_document("u1", graph, MagicMock())
         _assert_outage(exc.value)
 
+    async def test_agent_user_document_is_read_in_the_organization_named(self) -> None:
+        from app.api.routes.agent import _get_user_document
+
+        graph = AsyncMock()
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1", "email": "a@example.com"})
+        await _get_user_document("u1", graph, MagicMock(), org_id="org-1")
+        graph.get_user_by_user_id.assert_awaited_once_with("u1", raise_on_error=True, org_id="org-1")
+
     async def test_agent_org_info(self) -> None:
         from app.api.routes.agent import _get_org_info
 

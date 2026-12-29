@@ -49,7 +49,8 @@ from app.models.blocks import wire_block_group_parent_children
 
 from .common.utils import parse_item_id_from_url
 from .deleted_work_items import listed_iids
-from .issues import count_failed_work_item
+from .issues import count_failed_work_item, remove_left
+from .item_keys import merge_request_key
 from .models import GitlabLiterals, RecordUpdate
 
 # Each commit's title and message in a merge request's record, in UTF-8 bytes, so 250 commits of real text keep it
@@ -104,14 +105,13 @@ class MergeRequestsSync:
         filter_after, filter_before = c.datetime_range_from_sync_filter("modified")
         if filter_after is not None:
             since_dt = filter_after if since_dt is None else max(since_dt, filter_after)
-        updated_before = filter_before
         created_after, created_before = c.datetime_range_from_sync_filter("created")
 
         prs_res = await c.listing.list(
             c.data_source.list_merge_requests,
             project_id=project_id,
             updated_after=since_dt,
-            updated_before=updated_before,
+            window_end=filter_before,
             created_after=created_after,
             created_before=created_before,
         )
@@ -133,7 +133,8 @@ class MergeRequestsSync:
         # ``IssuesSync.process_new_records``.
         watermarks: dict[str, int] = {}
         failed = FailedItems()
-        if not await self.store_listed(project_id, all_prs, watermarks, failed):
+        inside = await remove_left(c.deleted_merge_requests, project_id, all_prs, watermarks, failed)
+        if not await self.store_listed(project_id, inside, watermarks, failed):
             c.note_sync_problem(f"merge requests of project {project_id}: a batch could not be stored")
             return
         if failed.count:
@@ -249,7 +250,7 @@ class MergeRequestsSync:
         c = self.c
         try:
             existing_record = await c.data_entities_processor.get_record_by_external_id(
-                c.connector_id, str(pr.id)
+                c.connector_id, merge_request_key(pr.id)
             )
             is_new = existing_record is None
             is_updated = False
@@ -271,7 +272,7 @@ class MergeRequestsSync:
             merge_request_record = PullRequestRecord(
                 id=existing_record.id if existing_record else str(uuid.uuid4()),
                 record_name=pr.title,
-                external_record_id=str(pr.id),
+                external_record_id=merge_request_key(pr.id),
                 record_type=RecordType.PULL_REQUEST.value,
                 connector_name=c.connector_name,
                 connector_id=c.connector_id,
@@ -310,7 +311,7 @@ class MergeRequestsSync:
                 permissions_changed=False,
                 old_permissions=[],
                 new_permissions=[],
-                external_record_id=str(pr.id),
+                external_record_id=merge_request_key(pr.id),
             )
         except Exception as e:
             self.logger.error("Error processing merge request to pull request: %s", e, exc_info=True)

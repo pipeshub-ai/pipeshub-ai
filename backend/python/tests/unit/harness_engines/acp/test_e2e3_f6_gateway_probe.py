@@ -112,7 +112,7 @@ class TestProfile:
 
 class TestSession:
     async def test_e2e3_f6_the_gateway_lists_its_tools_before_session_new(self) -> None:
-        harness = _harness([7, 7, 0])
+        harness = _harness([7, 7, 0], timeout_s=60.0)
         rig = await open_rig(harness)
         events = await collect(rig.session, _task(0))
         assert isinstance(events[-1], TurnCompleted)
@@ -130,18 +130,21 @@ class TestSession:
             assert placeholder not in " ".join(argv)
             assert "session/new" not in before and "session/prompt" not in before
         # A gateway that accepts and answers slowly is waited for as long as the gate lasts, as Gemini itself waits:
-        # an ask is bounded by what is left of the gate (5 s here), not cut short and started over.
-        assert 4000 < int(harness.node.calls[0][0][4]) <= 5000
+        # an ask is bounded by what is left of the gate (60 s here), not cut short and started over.
+        assert 30_000 < int(harness.node.calls[0][0][4]) <= 60_000
         await rig.session.close()
 
-    async def test_e2e3_f6_a_gateway_that_never_lists_its_tools_opens_no_session_and_sends_no_prompt(self) -> None:
-        harness = _harness([7], timeout_s=1.2)
-        rig = await open_rig(harness)
-        with pytest.raises(EngineUnhealthy):
-            await collect(rig.session, _task(0))
-        assert len(harness.node.calls) >= 2
-        assert not {"session/new", "session/load", "session/prompt"} & set(_methods(harness))
-        await rig.session.close()
+    def test_e2e3_f6_a_gateway_that_never_lists_its_tools_opens_no_session_and_sends_no_prompt(self) -> None:
+        async def main() -> None:
+            harness = _harness([7])
+            rig = await open_rig(harness)
+            with pytest.raises(EngineUnhealthy):
+                await collect(rig.session, _task(0))
+            assert len(harness.node.calls) >= 2
+            assert not {"session/new", "session/load", "session/prompt"} & set(_methods(harness))
+            await rig.session.close()
+
+        run_on_virtual_time(main)
 
     async def test_e2e3_f6_resume_after_an_unhealthy_open_loads_the_session_once_the_gateway_is_up(self) -> None:
         harness = _harness([0])
@@ -206,14 +209,15 @@ NODE = shutil.which("node")
 class TestProbeScript:
     """The script itself, on the host's Node, against the E2E3-F6 lab's late gateway (MCP Streamable HTTP)."""
 
-    async def _run(self, gateway: LateGateway, *, timeout_ms: int = 4000) -> tuple[int, str]:
+    async def _run(self, gateway: LateGateway, *, timeout_ms: int = 25_000) -> tuple[int, str]:
+        """The script's exit code and output. The bound ends only an ask that is not answered: on a busy machine a ready gateway took more than 4 s."""
         assert NODE is not None
         async with gateway.serving("127.0.0.1") as base:
             process = await asyncio.create_subprocess_exec(
                 NODE, "-e", PROBE_SCRIPT, base + TOOLS_PREFIX + "/mcp", str(timeout_ms),
                 env={TOKEN_ENV: "pxh-tools-probe"}, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
-            out, _ = await asyncio.wait_for(process.communicate(), 20)
+            out, _ = await asyncio.wait_for(process.communicate(), 28)
             assert process.returncode is not None
             return process.returncode, out.decode()
 

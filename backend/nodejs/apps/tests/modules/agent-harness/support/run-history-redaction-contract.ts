@@ -234,9 +234,9 @@ export function describeRunHistoryRedactionContract<Tx>(
       // records its conversation names that a redaction was requested for go again, run histories included.
       expect(await b.asOrg(w.org, () => b.conversations.redactionsSince(w.org, since))).to.equal(true);
       await b.asOrg(w.org, () =>
-        redactMarkedCitationRows(w.rows.s1, w.org, b.conversations, async (org, ids) => {
+        redactMarkedCitationRows(w.rows.s1, w.org, b.conversations, async (org, ids, request) => {
           await w.redaction.redact(org, ids);
-          await b.conversations.redactRecordText(org, ids);
+          await b.conversations.redactRecordText(org, ids, { request, stillRequested: true });
         }),
       );
       const text = await replayed(w, 'run-late');

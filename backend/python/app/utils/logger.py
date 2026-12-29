@@ -44,7 +44,10 @@ from app.utils.request_context import (
 )
 from app.utils.sensitive_names import is_credential_name
 from app.utils.structured_logging import StructuredLoggingProvider, get_provider
-from app.utils.url_redaction import redact_sensitive_query_params, redact_url
+from app.utils.url_redaction import (
+    redact_sensitive_query_params,
+    redact_url_for_request_log,
+)
 
 # ``%(trace)s`` expands to ``[req:<id> thr:<thread> task:<task>] `` only when a
 # context is in flight, so startup/background lines stay clean.
@@ -448,7 +451,8 @@ class HttpxSuccessFilter(logging.Filter):
     (litellm's) is it read from the text.
 
     Lines that are kept have their request URL redacted: the query string of a
-    signed URL, or the userinfo of any URL, is a credential.
+    signed URL, or the userinfo of any URL, is a credential. An email address
+    in its path is masked.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
@@ -461,7 +465,7 @@ class HttpxSuccessFilter(logging.Filter):
             if 200 <= int(rendered.group(2)) < 300:
                 return False
             start, end = rendered.span(1)  # the kept line's URL, redacted as the args path does
-            record.msg = record.msg[:start] + redact_url(rendered.group(1)) + record.msg[end:]
+            record.msg = record.msg[:start] + redact_url_for_request_log(rendered.group(1)) + record.msg[end:]
             return True
         # args are (method, url, http_version, status_code, reason_phrase); scan
         # for the status rather than indexing, so a signature change downgrades
@@ -474,7 +478,7 @@ class HttpxSuccessFilter(logging.Filter):
                     return False
                 break
         record.args = tuple(
-            redact_url(str(arg)) if isinstance(arg, (URL, httpx2.URL)) else arg for arg in record.args
+            redact_url_for_request_log(str(arg)) if isinstance(arg, (URL, httpx2.URL)) else arg for arg in record.args
         )
         return True
 

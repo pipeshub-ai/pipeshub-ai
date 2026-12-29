@@ -6,7 +6,13 @@
  * every other one (SS2's rule), so the fork never shows more than its owner
  * could already read. Pure, with opaque ids.
  */
-import { allBehind, sourcesOfCopy, type SourcesGiven } from './sources-given';
+import {
+  allBehind,
+  givenUnnamedWords,
+  sourcesOfCopy,
+  withoutOlderText,
+  type SourcesGiven,
+} from './sources-given';
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
@@ -104,6 +110,10 @@ export interface ForkSourceMessage {
   stored?: StoredAnswer;
   /** Itself a copy: one that names nobody was made before copies kept who said them. */
   copied?: boolean;
+  /** A deleted source emptied it, which its copy does not say. */
+  emptied?: true;
+  /** It is stored with what a thread says (`holdsThreadText`), which only its sender's own copy keeps. */
+  holdsThread?: true;
 }
 
 export interface ForkedMessage {
@@ -279,7 +289,10 @@ export function foreignEarlier(
       message.messageType === 'bot_response' &&
       (message.senderId ?? ownerId) !== forkerId &&
       message.earlier !== undefined
-        ? withEarlierFiles(message, allBehind(message.fields))
+        ? withEarlierFiles(
+            message,
+            allBehind({ ...message.fields, label: message.label }),
+          )
         : undefined;
     return ids === undefined
       ? []
@@ -360,13 +373,25 @@ export function forkTranscript(
       (index) => shown?.has(index) !== true,
     ),
   );
-  const turns = messages
+  const turns = withoutOthersThreads(messages, own)
     .map((message, index) => ({ message, index, answer: answerOf[index] }))
     .filter(({ message }) => TURN_MESSAGE_TYPES.has(message.messageType));
+  const isCopied = ({
+    message,
+    index,
+    answer,
+  }: (typeof turns)[number]): boolean =>
+    own(message) ? !left.has(String(index)) : passing.has(String(answer));
+  // An own answer after one the copy holds no more: what it was given of that one's text is told by nothing before it.
+  const firstLeft =
+    turns.find(
+      (turn) =>
+        turn.message.messageType === 'bot_response' &&
+        (turn.message.emptied === true || !isCopied(turn)),
+    )?.index ?? Infinity;
   return projectTurns<(typeof turns)[number], ForkedMessage>(
     turns,
-    ({ message, index, answer }) =>
-      own(message) ? !left.has(String(index)) : passing.has(String(answer)),
+    isCopied,
     ({ message, index, answer }) => ({
       messageType: message.messageType as ForkMessageType,
       // Another person's question goes without the excerpt it quotes: only its author reads that.
@@ -377,7 +402,11 @@ export function forkTranscript(
       citations: message.citations,
       fields: withPartAuthor(
         withFilesBehind(
-          copiedFields(message, forkerId, ownerId, agentKey),
+          index > firstLeft
+            ? withoutOlderText(
+                copiedFields(message, forkerId, ownerId, agentKey),
+              )
+            : copiedFields(message, forkerId, ownerId, agentKey),
           message,
           passing.has(earlierOfAnswer(String(answer))),
         ),
@@ -398,6 +427,23 @@ export function forkTranscript(
     }),
     stubPair,
   );
+}
+
+/**
+ * The copy holds none of what a thread says in another person's message: each answer after one says that not all it was
+ * given is known.
+ */
+function withoutOthersThreads(
+  messages: readonly ForkSourceMessage[],
+  own: (message: ForkSourceMessage) => boolean,
+): ForkSourceMessage[] {
+  let lost = false;
+  return messages.map((message) => {
+    lost ||= message.holdsThread === true && !own(message);
+    return lost && message.messageType === 'bot_response'
+      ? { ...message, fields: givenUnnamedWords(message.fields) }
+      : message;
+  });
 }
 
 /**

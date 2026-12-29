@@ -20,6 +20,7 @@ from app.connectors.core.base.token_service.token_refresh_service import (
     TokenRefreshService,
 )
 from app.services.notification.types import NotificationSeverity, NotificationType
+from tests.support.cpu_budget import thread_cpu
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -166,6 +167,63 @@ async def test_the_same_failure_reads_the_same_every_run() -> None:
     assert stamped == fn.stable_reason("deadline exceeded at 2026-11-28T11:05:30.120+05:30")
     assert stamped.startswith("deadline exceeded at") and "21:29" not in stamped
     assert fn.stable_reason("retry at 10:21:29") == fn.stable_reason("retry at 23:59:01")
+
+
+@pytest.mark.parametrize("address", [
+    "alice@acme.test", "Alice.Example+box@sub.acme.co.uk", "admin@localhost", "alice%40acme.test", "o'neil@acme.test",
+])
+async def test_a_reason_carries_no_email_address(address: str) -> None:
+    """Every connector's sync-failed, could-not-start and incomplete notices go through ``stable_reason``: a source's error
+    that names a person reaches every admin of the connector without the address, and still reads the same each run."""
+    reason = fn.stable_reason(f"could not act as {address} (account {address}) at 10:21:29")
+    assert address.lower() not in reason.lower() and "@" not in reason and "%40" not in reason
+    assert reason.startswith("could not act as") and "(account" in reason
+    assert reason == fn.stable_reason("could not act as bob@acme.test (account bob@acme.test) at 23:59:01")
+
+    failing = Connector(_raise(RuntimeError(f"no access for {address}")))
+    with pytest.raises(RuntimeError):
+        await failing.run_sync()
+    starting = Connector(_raise(RuntimeError()))
+    await fn.notify_init_failed(starting, "GitHub", RuntimeError(f"token of {address} refused"))
+    incomplete = Connector(_raise(fn.SyncIncompleteError(f"{address}'s repos unread")))
+    with pytest.raises(fn.SyncIncompleteError):
+        await incomplete.run_sync()
+    for connector in (failing, starting, incomplete):
+        message = connector.notify.await_args.kwargs["message"]
+        assert address.lower() not in message.lower() and "@" not in message, message
+
+
+@pytest.mark.parametrize("text", [
+    "could not act as Alice.Example+tag@sub.acme.co.uk", "user%40acme.test was refused", "mailto:bob@acme.test failed",
+    "owner <carol@acme.test> not found", "dave@localhost refused", "jörg.müller@acme.de refused", "ERIN@ACME.TEST refused",
+])
+async def test_each_written_form_of_an_address_is_removed(text: str) -> None:
+    reason = fn.stable_reason(text)
+    assert "@" not in reason and "%40" not in reason.lower(), reason
+    assert not any(name in reason.lower() for name in ("alice", "bob", "carol", "dave", "jörg", "erin")), reason
+    assert fn.stable_reason("HTTP 403, Box code access_denied_insufficient_permissions") == (
+        "HTTP 403, Box code access_denied_insufficient_permissions")
+
+
+async def test_a_long_token_is_read_in_linear_time() -> None:
+    """A source's error can carry a long token, path or encoded body made of characters an address may hold. Each start
+    in it used to be tried against the rest of it, which took half a minute for 100k characters on the event loop."""
+    text = "error body: " + "Ab9+/=." * (100_000 // 7) + " owner@acme.test"
+    with thread_cpu() as took:
+        reason = fn.stable_reason(text)
+    assert took.seconds < 1, f"{took.seconds:.3f}s of CPU"  # milliseconds when it holds
+    assert "@" not in reason
+
+
+async def test_an_error_with_no_text_is_named_by_its_class() -> None:
+    failing = Connector(_raise(TimeoutError()))
+    with pytest.raises(TimeoutError):
+        await failing.run_sync()
+    starting = Connector(_raise(RuntimeError()))
+    await fn.notify_init_failed(starting, "GitHub", TimeoutError())
+    for connector in (failing, starting):
+        message = connector.notify.await_args.kwargs["message"]
+        assert "TimeoutError" in message and "()" not in message and ": ." not in message, message
 
 
 @pytest.mark.parametrize(("config", "why"), [

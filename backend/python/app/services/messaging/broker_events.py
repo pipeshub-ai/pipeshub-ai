@@ -7,6 +7,7 @@ bounded message type, how it ended and how long it took. Never a payload or a ke
 
 from __future__ import annotations
 
+import math
 import re
 import threading
 import time
@@ -43,11 +44,19 @@ def type_of(message: object) -> str:
     return message_type(message.get("eventType")) if isinstance(message, dict) else UNKNOWN
 
 
-def lag_ms(published_at_ms: object) -> int | None:
-    """Milliseconds since the broker stamped the message, when it gave a timestamp."""
+def lag_ms(published_at_ms: object, not_before: object = None) -> int | None:
+    """Milliseconds since the message could first be delivered, when the broker gave a timestamp: since that timestamp, or since
+    ``not_before`` (a payload's ``_retry_not_before``, epoch seconds) when that is later. A planned wait is not a slow broker."""
     if isinstance(published_at_ms, bool) or not isinstance(published_at_ms, (int, float)) or published_at_ms <= 0:
         return None
-    return max(0, int(time.time() * 1000 - published_at_ms))
+    now = time.time() * 1000
+    due = now - published_at_ms
+    try:
+        since_not_before = now - float(not_before or 0) * 1000  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        since_not_before = due
+    # A malformed time (NaN, inf) is no planned wait, as in the consumers.
+    return max(0, int(min(due, since_not_before) if math.isfinite(since_not_before) else due))
 
 
 def stream_entry_ms(entry_id: object) -> int | None:

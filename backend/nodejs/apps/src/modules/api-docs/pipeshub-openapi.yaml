@@ -103,6 +103,7 @@ tags:
       - **Members** see and manage only OAuth apps **they created** (`createdBy`). Other members' apps are hidden (not listed; individual operations return not found).
       - **Org admins** see every OAuth app of their organization (internal and dynamically registered clients excepted), with its creator, and may view, suspend, activate or delete any of them and list or revoke its tokens. An admin may also choose the service account an app's tokens act as (`token-identity`). Changing the app itself (`PUT /oauth-clients/{appId}`, `regenerate-secret`) stays with its creator; an admin gets `404` on someone else's app there, as a member does.
       - **Deleting a user** hands the apps they created to the admin who deleted them, so other people's connections keep working. An app whose own `client_credentials` tokens act as that user (no service account named) is deleted instead, with its tokens.
+      - **Removing or deactivating a user** also replaces the client secret of every app they created that allows `client_credentials`, one bound to a service account included, and revokes its tokens. Whoever manages the app afterwards regenerates the secret to use it again.
 
       **Session only**
       - Every `/oauth-clients/*` route requires the user's interactive session JWT. OAuth access tokens and personal access tokens (`phpat_...`) are rejected with `403`, so a token issued to a client can never register, reconfigure, or revoke clients on its own.
@@ -2746,6 +2747,10 @@ components:
                   properties:
                     kind: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}$' }
                     state: { type: string, enum: [ok, action_needed, unknown] }
+                    reasonCode:
+                      type: string
+                      enum: [engine_profile_untrusted, engine_image_missing]
+                      description: "images only, while the engine is action_needed there and not waiting on engine_sandbox: why. engine_profile_untrusted: its profile is signed by no key this deployment trusts, whether or not its image is there. engine_image_missing: the broker reports it unrunnable here and not for its profile's signature (its image is absent and cannot be pulled, or is not the image the release pins, or no ACP profile for it is installed)"
               fix:
                 type: object
                 additionalProperties: false
@@ -6378,8 +6383,10 @@ components:
         egressHosts:
           type: array
           maxItems: 32
-          description: Custom STDIO only — the hosts its program calls (`host` or `host:port`), which its MCP
-            runner may reach when STDIO servers run in runners. Changing them signs everyone out of the server.
+          description: Custom STDIO only — the hosts its program calls, which its MCP runner may reach when STDIO
+            servers run in runners. The server's secrets go to `host` (port 443) and `host:port` over https only; a plain
+            http request that carries one is refused. `http://host[:port]` (port 80 without one, never 443) lets
+            them go over plain http. Changing the hosts signs everyone out of the server.
           items:
             type: string
             maxLength: 261
@@ -13230,6 +13237,7 @@ components:
                     records finished in the window or they span less than a minute. It reads long when
                     much of the backlog is set aside before the pipeline
                 waitingInLine: { type: boolean, description: Work is queued but none of it is moving yet }
+                onHold: { type: boolean, description: Indexing is paused for this connector; its records wait until that ends }
             stats:
               type: object
               nullable: true
@@ -38921,6 +38929,8 @@ paths:
 
         When modifying `allowedScopes`, the new set must remain a subset of the caller's role-aware scope list (same rule as `GET /oauth-clients/scopes`). The Zod refine on `updateAppSchema` only looks at the body: it refuses `allowedGrantTypes` containing `authorization_code` together with an empty `redirectUris` (`400 VALIDATION_ERROR`), but sending `authorization_code` without `redirectUris` is accepted even when the stored app has no redirect URI.
 
+        **An app acting as a service account** (it allows `client_credentials` and names one): adding a scope, grant type or redirect URI, or widening the knowledge limit, requires an organisation administrator (`403` otherwise). Renaming, describing and removing stay open to its creator.
+
         This endpoint never rotates the client secret — use `POST /oauth-clients/{appId}/regenerate-secret` for that.
       operationId: updateOAuthApp
       x-pipeshub-sdk: true
@@ -38983,7 +38993,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator, or the app allows `client_credentials` after the update and the update sets a new or different `knowledgeLimit` or adds the grant to an app and keeps a limit on it (`An application that uses client_credentials cannot be given a knowledge limit. ...`; an app that already had the grant keeps its limit unchanged and may remove it with `null`; an update that adds the grant may also remove the limit with `null`). An app the caller did not create is 404, not 403, for an org admin too.
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator, or it widens an app acting as a service account and the caller is not an administrator, or the app allows `client_credentials` after the update and the update sets a new or different `knowledgeLimit` or adds the grant to an app and keeps a limit on it (`An application that uses client_credentials cannot be given a knowledge limit. ...`; an app that already had the grant keeps its limit unchanged and may remove it with `null`; an update that adds the grant may also remove the limit with `null`). An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
@@ -39101,6 +39111,8 @@ paths:
         Every access and refresh token already issued to the app is revoked in the same call, so tokens obtained with the old secret stop working at once; integrations must obtain new tokens with the new secret. There is no need to call `POST /oauth-clients/{appId}/revoke-all-tokens` as well. If the tokens cannot be revoked, the call fails with `500` and returns no secret. The old secret stays invalid and the app accepts no secret until you regenerate it again, which also retries the revocation.
 
         Creator-only, for org admins too: an admin can view, suspend, activate or delete another person's app, but changing it could redirect the codes of everyone who consents to it or mint tokens that act as its creator. An admin gets `404`, as a member does.
+
+        On an app acting as a service account (it allows `client_credentials` and names one), the creator must also be an organisation administrator (`403` otherwise).
       operationId: regenerateOAuthAppSecret
       x-pipeshub-sdk: true
       security:
@@ -39136,7 +39148,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. An app the caller did not create is 404, not 403, for an org admin too.
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the app acts as a service account and the caller is not an organisation administrator. An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
@@ -47538,6 +47550,12 @@ paths:
                     properties:
                       percentOff: { type: number }
                       endsAt: { type: string, format: date-time }
+        '400':
+          description: "`reasonCode` `no_address`: `FRONTEND_PUBLIC_URL` is not set, so nothing can be bought yet."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           $ref: '#/components/responses/LicenseUnauthorized'
         '403':
@@ -68829,7 +68847,8 @@ paths:
         only the text of records a redaction was requested for. An id here says the request was recorded, not that the
         text is gone: the request is recorded before the text is cleared. `cited` lists those among the asked ids that
         a citation of the org, not yet redacted, names: the sweep leaves such a record until its redaction was asked
-        for or an admin allowed it. Not callable with a user's bearer token.
+        for or an admin allowed it. `requests` gives the request that reached each of `redacted` last, which
+        `/conversations/internal/records/withdraw` takes. Not callable with a user's bearer token.
       operationId: internalRedactedConversationRecords
       security:
         - scopedToken: []
@@ -68860,12 +68879,27 @@ paths:
                 type: object
                 required:
                   - redacted
+                  - requests
                   - cited
                 properties:
                   redacted:
                     type: array
                     items:
                       type: string
+                  requests:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        - recordId
+                        - request
+                      properties:
+                        recordId:
+                          type: string
+                        request:
+                          type: string
+                          nullable: true
+                          description: Null for a record an older release requested.
                   cited:
                     type: array
                     items:
@@ -68885,7 +68919,9 @@ paths:
         requested for and has not finished at this release's version: a run that failed part way, or one an older
         release ran before a later step existed. At most `limit` records in id order after the record `after`; `next`
         is the record the following page starts after, null at the end. The connectors service's deleted-record sweep
-        runs them again. Not callable with a user's bearer token.
+        runs them again. With `finished: true` the page is of the other requested records, whose redaction is finished:
+        the sweep takes back those requested for a record group or an app that still exists. Not callable with a user's
+        bearer token.
       operationId: internalUnfinishedConversationRecords
       security:
         - scopedToken: []
@@ -68906,6 +68942,9 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 1000
+                finished:
+                  type: boolean
+                  description: List the requested records whose redaction is finished instead.
       responses:
         '200':
           description: A page of the records whose redaction is unfinished.
@@ -68926,6 +68965,68 @@ paths:
                     nullable: true
         '400':
           description: The body is not a cursor and a limit of 1 to 1000.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/withdraw:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Take back redactions asked for something that still exists (service-to-service)
+      description: |
+        The connectors service's deleted-record sweep once took the record groups and apps an answer lists for deleted
+        records and asked for their redaction (`/conversations/internal/records/redact`). While such a request stays
+        recorded, finished or not, an answer that names the group or app is redacted again when a run is admitted to
+        its conversation or the conversation is copied. This route removes those requests, in the org named by the
+        scoped token, each only while `request` is still the one that reached the id last. Text already cleared stays
+        cleared. Not callable with a user's bearer token.
+      operationId: internalWithdrawConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - requests
+              properties:
+                requests:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - recordId
+                      - request
+                    properties:
+                      recordId:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                      request:
+                        type: string
+                        nullable: true
+                        minLength: 1
+                        maxLength: 64
+      responses:
+        '200':
+          description: How many requests were taken back.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - withdrawn
+                properties:
+                  withdrawn:
+                    type: integer
+        '400':
+          description: The body is not a list of 1 to 200 requests.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 
@@ -84166,6 +84267,8 @@ paths:
           description: Unauthorized
         '403':
           description: The token lacks the required scope, or it is limited to some connections and the repository would be a new one or is outside its limit. Such a token cannot add a source.
+        '404':
+          description: The repository was deleted while this request was registering or updating it
         '409':
           description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged (`state_unreadable`). The refusal names which in `detail.reasonCode` (`repository_deleting`, `repository_limit`, `state_unreadable`)
           content:
@@ -84173,7 +84276,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: A newer release of the server wrote this repository (`state_newer_release`); nothing was changed. Retry after `Retry-After`.
+          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`). Retry after `Retry-After`.
           headers:
             Retry-After:
               schema:
@@ -84239,22 +84342,36 @@ paths:
       tags:
         - Local Repositories
       summary: Delete a local repository
-      description: Deletes the repository's connector (records, symbols, edges, vectors) and the server's copy of the files.
+      description: Deletes the repository's connector (records, symbols, edges, vectors) and the server's copy of the files. The files are removed only once a registration (`PUT`) of yours that is under way has finished. A first registration that has not recorded its connector yet is left in place; a repository that already has its connector is deleted even while a `PUT` of it runs.
       operationId: deleteLocalRepo
       security:
         - bearerAuth: []
         - oauth2: [code:write]
       responses:
         '202':
-          description: Deletion started
+          description: Deletion started, or a repository registered under the key since the request arrived was left in place, or the deletion was already under way. In the last case this request removes nothing; if that deletion could not be started, the connector and the files are kept, and the DELETE can be sent again. A deletion that was started runs in the background, and the files may be gone before the connector is, so a repeated DELETE can then answer 404. In the rare case that the connector is put back because its deletion keeps failing with nothing removed, files already removed stay removed. A deletion that was interrupted and left the connector marked as being deleted is finished by the connectors service, within about half an hour; until then a DELETE answers 202 and removes nothing.
         '401':
           description: Unauthorized
         '403':
           description: The token lacks the required scope
         '404':
           description: No such repository for this user, or one outside the token's connection limit
+        '409':
+          description: >-
+            The connector was not deleted: an agent uses it, or who uses it changed during the request, or another deletion of it was refused just
+            as this request met it. The message says which; nothing was removed.
         '500':
           description: The repository was removed from the index but its files could not be removed from the server
+        '503':
+          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`); nothing was deleted. Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}/manifest:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'
@@ -104876,13 +104993,14 @@ paths:
         finds why it started in `/pipeshub/inputs/trigger.json` (TR-03). Labs
         `ENABLE_SCHEDULED_RUNS` must be on.
 
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
+
         The language its runs answer in (G-52) comes from this request's `Accept-Language`:
         the schedule pins the caller's locale, and every firing carries it. Without the header
         (or with `*`) the schedule pins none, and each run answers in the language its prompt
         is written in. There is no organization default language.
       security:
         - bearerAuth: []
-        - oauth2: [agent:execute]
       parameters:
         - name: Accept-Language
           in: header
@@ -104913,7 +105031,7 @@ paths:
                   webhookSecret: { type: string, description: "`auth: signature`: the key a caller signs with (`X-PipesHub-Signature`); shown only now" }
         '400': { description: "Malformed body; `HTTP_AGENT_HARNESS_SCHEDULE_INVALID` naming the field (a cron that does not parse, fires more often than every 5 minutes or never; a one-time `at` without its offset, less than 60 seconds or more than 366 days ahead; an unknown time zone; a notice channel the org does not allow); `HTTP_AGENT_HARNESS_SCHEDULE_BUDGET_EXCEEDS_CEILING` (a budget per run above 5 USD, or above a further ceiling the deployment holds its runs to, which the message names)" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: a service account, or a connector trigger by a non-admin; or the token lacks agent:execute" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: a service account, or a connector trigger by a non-admin; `HTTP_FORBIDDEN`: an OAuth access token or a personal access token rather than an interactive user session" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`: the org's Labs flag is off" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_LIMIT`: 50 per user or 500 per org. A schedule is made whether or not the org's agent harness is on (ADR-SCH-02): its firings run on the harness where it is on and as classic chat turns where it is off" }
         '503': { description: "Scheduled runs are not configured on this deployment; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_STORE_UNAVAILABLE`: the install's MongoDB runs without a replica set (`REPLICA_SET_AVAILABLE=false`), which scheduling needs (ADR-SCH-02); the person is told to ask their administrator" }
@@ -105051,9 +105169,10 @@ paths:
         time of a recurring schedule counts from its next slot (a paused one keeps none until
         resumed); a new ask or notice applies from the next firing, a firing already claimed runs
         as it was. `revision` is the one the caller read.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       security:
         - bearerAuth: []
-        - oauth2: [agent:execute]
       parameters:
         - { name: scheduleId, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -105097,7 +105216,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentSchedule' }
         '400': { description: "Malformed body; `HTTP_AGENT_HARNESS_SCHEDULE_INVALID` naming the field, or nothing to change, or a time for an event schedule" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner, a service account, or a `fromConversation` that is not the caller's; `HTTP_FORBIDDEN`: a token with no person behind it (an app's client_credentials token, a service account's own token)" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: not its owner, a service account, or a `fromConversation` that is not the caller's; `HTTP_FORBIDDEN`: an OAuth access token or a personal access token rather than an interactive user session" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_CHANGED`: another change came first; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`; `HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
@@ -105255,9 +105374,10 @@ paths:
         published version (newer, or older to roll it back), or to `latest` to follow every
         publish. The version is checked against what the user may run now. Only the schedule's
         own user, since its runs act as them.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       security:
         - bearerAuth: []
-        - oauth2: [agent:execute]
       parameters:
         - { name: scheduleId, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -105278,7 +105398,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentSchedule' }
         '400': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_INVALID` (field `agentVersion`): no such version, the user cannot run it, or the schedule runs the assistant" }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN` for anyone but the schedule's user, or the token lacks agent:execute" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN` for anyone but the schedule's user; `HTTP_FORBIDDEN`: an OAuth access token or a personal access token rather than an interactive user session" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`: a one-time schedule that already ran or whose time passed (its slot was skipped)" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
@@ -105291,9 +105411,10 @@ paths:
         Fires the schedule once now, as its user, also while paused. Only the schedule's own
         user: nobody runs a schedule as someone else. Idempotent by the
         `Idempotency-Key` header: the same key answers the same firing and run.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       security:
         - bearerAuth: []
-        - oauth2: [agent:execute]
       parameters:
         - { name: scheduleId, in: path, required: true, schema: { type: string } }
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string, maxLength: 128 } }
@@ -105305,7 +105426,7 @@ paths:
               schema: { $ref: '#/components/schemas/AgentScheduleFiring' }
         '400': { description: Missing or malformed Idempotency-Key }
         '401': { description: Not authenticated }
-        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN` for anyone but the schedule's user, or the token lacks agent:execute" }
+        '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN` for anyone but the schedule's user; `HTTP_FORBIDDEN`: an OAuth access token or a personal access token rather than an interactive user session" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`: a one-time schedule that already ran or whose time passed (its slot was skipped)" }
         '503': { description: "`HTTP_AGENT_HARNESS_SCHEDULED_RUNS_STORE_UNAVAILABLE`: the install's MongoDB runs without a replica set, which scheduling needs (ADR-SCH-02)" }
@@ -108246,9 +108367,8 @@ paths:
         caller included, so `limit=1` returns the caller alone. A listed person is named
         by their name; an exact-email search may not find them (no email, or an address
         that search does not accept). The caller is listed even when no readable record
-        links them. The order uses only records the caller can read. When the database
-        in use cannot list recent records (PostgreSQL today), an empty `q` returns the
-        caller alone. Names match by prefix from 3 characters; 2 characters match a whole name only; an exact name
+        links them. The order uses only records the caller can read. Names match by
+        prefix from 3 characters; 2 characters match a whole name only; an exact name
         or email is preferred over a prefix. The lookup reads the people the name
         matches, never every record the caller can read, under a time limit: a name
         that cannot be checked in time answers 503, and more of the name narrows it.

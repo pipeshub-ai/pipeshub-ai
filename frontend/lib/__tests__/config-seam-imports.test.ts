@@ -91,6 +91,9 @@ function sourceFiles(dir: string): string[] {
   return out;
 }
 
+// This case reads the whole source tree, which is disk-bound when the file cache is cold, so it gets more than vitest's 5 s default.
+const SCAN_TIMEOUT_MS = 60_000;
+
 describe('the @/config extension point', () => {
   const seam = configuredNames(fs.readFileSync(path.join(ROOT, 'config.ts'), 'utf8'));
 
@@ -110,7 +113,7 @@ describe('the @/config extension point', () => {
       })
       .map((b) => `${b.file}: ${b.names.join(', ')} from ${b.module}`);
     expect(bypasses).toEqual([]);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it('flags a direct store import in source and in a test, and leaves a mock factory alone', () => {
     const s: Seam = new Map([['@/lib/store/auth-store', new Set(['useAuthStore'])]]);

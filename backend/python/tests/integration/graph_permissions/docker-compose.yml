@@ -34,7 +34,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
-      start_period: 600s
+      start_period: 240s
 
   arango:
     image: arangodb:3.12.4@sha256:b7cc8dbf5f24c0fe235b6e50a26dbcfaebaf9abe0d322acefcf3dab63b5a0102
@@ -57,4 +57,4 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
-      start_period: 600s
+      start_period: 240s
