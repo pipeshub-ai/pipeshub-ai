@@ -234,7 +234,7 @@ async def test_a_block_restamped_between_the_counts_never_hides_a_stale_one() ->
     other, old block must still make it stale (review: counts read in an order that can only over-report)."""
     own = version.parser_version_for("ruby")
     assert own != PARSER_VERSION, "ruby carries a live bump"
-    calls = 2 * len(code_graph_backfill._bumped_languages()) + 2
+    calls = 2 * len(code_graph_backfill._bumped_languages()) + 3
     for move_at in range(calls + 1):
         rows = [{"language": "ruby", "parserVersion": PARSER_VERSION}, {"language": "python", "parserVersion": "2000.1.1"}]
         seen = [0]
@@ -249,6 +249,31 @@ async def test_a_block_restamped_between_the_counts_never_hides_a_stale_one() ->
         graph.get_documents_paginated = AsyncMock(return_value=[_record("r1", "repo")])
         graph.count_nodes_by_filters = AsyncMock(side_effect=count)
         assert [s.record_group_id for s in await find_stale_repos(graph, "org")] == ["repo"], move_at
+
+
+async def test_a_block_deleted_or_added_between_the_counts_never_hides_a_stale_one() -> None:
+    """A current block deleted (a file re-indexed or removed), or a current one added, at any point of the scan: the
+    repo's old block must still make it stale (review)."""
+    own = version.parser_version_for("ruby")
+    calls = 2 * len(code_graph_backfill._bumped_languages()) + 3
+    for delete in (True, False):
+        for change_at in range(calls + 1):
+            rows = [{"language": "ruby", "parserVersion": own}, {"language": "python", "parserVersion": "2000.1.1"}]
+            seen = [0]
+
+            async def count(collection, filters, rows=rows, seen=seen, change_at=change_at, delete=delete) -> int:
+                if seen[0] == change_at:
+                    if delete:
+                        rows.pop(0)
+                    else:
+                        rows.append({"language": "python", "parserVersion": PARSER_VERSION})
+                seen[0] += 1
+                return sum(all(row[k] == v for k, v in filters.items() if k in row) for row in rows)
+
+            graph = MagicMock()
+            graph.get_documents_paginated = AsyncMock(return_value=[_record("r1", "repo")])
+            graph.count_nodes_by_filters = AsyncMock(side_effect=count)
+            assert [s.record_group_id for s in await find_stale_repos(graph, "org")] == ["repo"], (delete, change_at)
 
 
 async def test_a_failed_save_of_the_runs_own_flag_is_retried_on_the_next_start() -> None:
@@ -275,5 +300,6 @@ async def test_a_failed_save_of_the_runs_own_flag_is_retried_on_the_next_start()
     assert await run_code_graph_backfill(config, graph, kafka, MagicMock(), pause_seconds=0) == 1
     assert list(saved) == [f"{MIGRATION_FLAG_PREFIX}{PARSER_VERSION}"]
     # The next start runs (the repo without blocks is covered by the saved global flag) and saves its own flag again.
+    config.set_config.reset_mock()
     assert await run_code_graph_backfill(config, graph, kafka, MagicMock(), pause_seconds=0) == 0
-    assert config.set_config.await_args_list[-1].args[0] == own_key
+    assert [c.args[0] for c in config.set_config.await_args_list] == [own_key]

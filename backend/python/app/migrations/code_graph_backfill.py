@@ -97,9 +97,11 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
     for group, (group_org, connector_id, connector_name) in sorted(groups.items()):
         scope = {"orgId": group_org, "recordGroupId": group}
         # A bumped language's blocks are current at its own version only, so a bump leaves other languages' repos alone.
-        # The counts run in this order because indexing may re-stamp a block (PARSER_VERSION -> its language's) or add
-        # one between them: a moving block then counts as current at most once, and a new one adds to `blocks` too,
-        # so a concurrent write can only make the repo look stale (asked again, harmless), never hide a stale block.
+        # The counts run in this order because indexing may re-stamp a block (PARSER_VERSION -> its language's) between
+        # them: a moving block then counts as current at most once. `blocks` is counted before and after, and the
+        # larger count is compared: a block added or deleted meanwhile can only make the repo look stale (asked again,
+        # harmless), never hide a stale block.
+        blocks_before = await graph_provider.count_nodes_by_filters(CollectionNames.BLOCKS.value, scope)
         current = 0
         for language, own in _bumped_languages():
             lang_scope = {**scope, "language": language}
@@ -110,7 +112,7 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
         current += await graph_provider.count_nodes_by_filters(
             CollectionNames.BLOCKS.value, {**scope, "parserVersion": PARSER_VERSION},
         )
-        blocks = await graph_provider.count_nodes_by_filters(CollectionNames.BLOCKS.value, scope)
+        blocks = max(blocks_before, await graph_provider.count_nodes_by_filters(CollectionNames.BLOCKS.value, scope))
         if (blocks == 0 and include_unbuilt) or current < blocks:
             stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current))
     return stale
