@@ -32,7 +32,14 @@ from app.migrations.graph_to_pg.model import (
 )
 from app.migrations.graph_to_pg.oracle import _classify, verify
 from app.migrations.graph_to_pg.ports import Page, Stream
-from app.migrations.graph_to_pg.stage import REFUSED_KEPT, GraphStage, Stores
+from app.migrations.graph_to_pg.stage import (
+    KEYS_SHOWN,
+    PAGE,
+    REASONS_SHOWN,
+    REFUSED_KEPT,
+    GraphStage,
+    Stores,
+)
 
 
 def test_a_node_is_kept_as_the_provider_stores_it() -> None:
@@ -112,7 +119,7 @@ async def test_a_usage_error_exits_2_before_any_store_is_opened(tmp_path) -> Non
         bad.write_text(text)       # a bare row name, or an entry without its digest, accepts nothing: it is refused
         assert await main(["verify", "--accept", str(bad)], build) == 2
     good = tmp_path / "ok.json"
-    good.write_text(json.dumps([{"row": "r", "diff": "missing", "digest": "00"}]))
+    good.write_text(json.dumps([{"row": "r", "diff": "missing", "digest": "00", "reason": "as bulk prints it"}]))
     assert read_accept(str(good)) == frozenset({("r", "missing", "00")})
 
 
@@ -211,11 +218,36 @@ async def test_a_later_accept_list_judges_the_refusals_again(monkeypatch: pytest
     stage, _ = _stage(3, 2, monkeypatch)
     code, report = await stage.bulk()
     assert (code, report["unaccepted"]) == (3, 2)
+    assert {e["reason"] for e in report["refused_rows"]} == {"refused"}
     accept = frozenset((e["row"], e["diff"], e["digest"]) for e in report["refused_rows"])
     code, report = await stage.bulk(accept=accept)      # every stream is done: nothing is read again, the refusals are judged again
     assert (code, report["unaccepted"], report["refused"]) == (0, 0, 2)
     code, report = await stage.bulk(accept=frozenset((r, "changed", d) for r, _, d in accept))      # another difference than reviewed
     assert (code, report["unaccepted"]) == (3, 2)
+
+
+async def test_preflight_names_the_nodes_a_schema_refuses_by_reason_and_reads_each_page_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage, _ = _stage(1, 0, monkeypatch)
+    asked = []
+    pages = {None: [{"createdAtTimestamp": "sk-live-1"}] * 30, "30": [{"odd": 1}], "31": [{f"odd{n}": 1} for n in range(REASONS_SHOWN)]}
+    good = {"name": "n", "type": "t", "appGroup": "g", "scope": "team", "isActive": True, "createdAtTimestamp": 1}
+
+    async def page(_stream: Stream, after: str | None, limit: int) -> Page:
+        asked.append((after, limit))
+        start = int(after or 0)
+        rows = [node_row("apps", {"_key": f"a{start + i}", **good, **bad}) for i, bad in enumerate(pages[after])]
+        return Page([*rows, node_row("apps", {"_key": f"ok{start}", **good})], {None: "30", "30": "31"}.get(after))
+    monkeypatch.setattr(stage.s.reader, "page", page)
+    code, report, _ = await stage.preflight(nodes=True)
+    assert code == 3 and asked == [(None, PAGE[NODE]), ("30", PAGE[NODE]), ("31", PAGE[NODE])]
+    first, second, *rest = report["problems"]
+    assert first["detail"].startswith("30 nodes: ") and all(x in first["detail"] for x in ("'apps'", "createdAtTimestamp"))
+    assert len(first["keys"]) == KEYS_SHOWN and "'odd'" in second["detail"] and "sk-live" not in json.dumps(report)
+    assert len(rest) == REASONS_SHOWN - 1 and rest[-1]["detail"] == "2 nodes: other reasons"
+    accept = frozenset((k["row"], k["diff"], k["digest"]) for p in report["problems"] for k in p["keys"])
+    accepted = [p["accepted"] for p in (await stage.preflight(accept, nodes=True))[1]["problems"]]
+    assert accepted == [False] + [True] * REASONS_SHOWN      # more rows than it names: never accepted
+    assert (await stage.preflight())[0] == 0 and len(asked) == 6      # as bulk calls it: no node is read
 
 
 def test_two_grants_on_one_pair_are_one_row_and_a_preflight_problem_verify_names_alike() -> None:

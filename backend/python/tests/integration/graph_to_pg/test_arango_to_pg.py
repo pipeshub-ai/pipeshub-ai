@@ -39,9 +39,11 @@ from tests.integration.graph_to_pg.support import (
     add_chat_node,
     assert_links_live_on,
     assert_sync_goes_on,
+    assert_worked_connector_is_copied,
     link_rows,
     save_link_world,
     save_synced_connector,
+    save_worked_connector,
 )
 from tests.integration.real_graph import ARANGO_PASSWORD, connect_arango
 from tests.worldgen import Stores as WorldStores
@@ -241,6 +243,14 @@ async def test_a_synced_connector_goes_on_from_its_sync_points(rig: Rig, capsys)
     code, report = await rig.run(capsys, "verify")
     assert code == 0 and report["unexplained"] == 0, report
     await assert_sync_goes_on(rig)
+
+
+async def test_a_connector_whose_records_name_people_and_an_old_knowledge_base_are_copied(rig: Rig, capsys) -> None:
+    await save_worked_connector(rig.arango, rig.org)
+    await _copy(rig, capsys)
+    code, report = await rig.run(capsys, "verify")
+    assert code == 0 and report["unexplained"] == 0, report
+    await assert_worked_connector_is_copied(rig)
 
 
 async def test_a_link_reference_without_a_key_is_refused_before_anything_is_copied(rig: Rig, capsys) -> None:

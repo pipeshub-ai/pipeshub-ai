@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import asyncpg
 import pytest
 
+from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.base.sync_point.sync_point import SyncDataPointType, SyncPoint
 from app.core.db import DbConfig, KernelDB
@@ -20,7 +21,7 @@ from app.harness.memory_graph import ChatNode, MemoryGraph, chat_node_key
 from app.migrations.graph_to_pg.__main__ import main
 from app.migrations.graph_to_pg.checkpoints import CheckpointStore, asyncpg_url
 from app.migrations.graph_to_pg.stage import Stores
-from app.models.entities import Org
+from app.models.entities import Org, RecordGroupType
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from app.services.vector_db import membership_seq
 from tests.integration.graph_db import link_order_support as links
@@ -173,6 +174,38 @@ async def assert_sync_goes_on(rig: Any) -> None:  # noqa: ANN401
         assert (await sync_rows(rig)).keys() == held.keys()      # one row per key: nothing was written beside the copied ones
     finally:
         await stores.db.close()
+
+
+async def save_worked_connector(graph: Any, org: str) -> None:  # noqa: ANN401
+    """Written by the application: a connector whose records name people, with the note of which roles they carry worked out to its end, and an
+    old knowledge base's record group turned into its app."""
+    def node(key: str, **doc: object) -> dict:
+        return {"id": key, "orgId": org, "createdAtTimestamp": 1, "updatedAtTimestamp": 1, **doc}
+    with for_org(org, job=TEST_JOB):
+        await graph.batch_upsert_nodes([node("conn-roles", name="Drive", type="Drive", appGroup="Google Workspace", scope="team", isActive=True)], "apps")
+        await graph.batch_upsert_nodes([node("u-roles", userId="uid-roles", email="roles@example.com", isActive=True)], "users")
+        await graph.batch_upsert_nodes([node(f"r-{t}", recordName=t, externalRecordId=f"ext-{t}", recordType=t, origin="CONNECTOR", connectorId="conn-roles",
+                                             connectorName=Connectors.GOOGLE_DRIVE.value) for t in ("FILE", "MAIL")], "records")
+        await graph.batch_create_entity_relations([{"_from": f"records/r-{t}", "_to": "users/u-roles", "edgeType": role, "createdAtTimestamp": 1}
+                                                   for t, role in (("FILE", "AUTHORED_BY"), ("MAIL", "OWNED_BY"))])
+        while not await graph.backfill_role_carriers(org, "conn-roles"):
+            pass
+        assert await graph.get_role_carriers(org, ["conn-roles"]) == {"conn-roles": {"FILE:AUTHORED_BY", "MAIL:OWNED_BY"}}
+        group = node("kb-old", groupName="Notes", groupType=RecordGroupType.KB.value, connectorName=Connectors.KNOWLEDGE_BASE.value,
+                     isInternal=False, repoKey="notes")
+        await graph.batch_upsert_nodes([group], "recordGroups")
+        assert (await graph.migrate_legacy_kb_to_app(group, org, None))["success"]
+
+
+async def assert_worked_connector_is_copied(rig: Any) -> None:  # noqa: ANN401
+    """Both apps arrive without what the copy leaves out on purpose, and with the person edges the roles are worked out from."""
+    rows = await rig.pg(lambda tx: tx.fetch("SELECT n.id, n.doc::text AS doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps' "
+                                            "AND n.id IN ('conn-roles', 'kb-old')", rig.org))
+    apps = {r["id"]: json.loads(r["doc"]) for r in rows}
+    assert {k: d["name"] for k, d in apps.items()} == {"conn-roles": "Drive", "kb-old": "Notes"}
+    assert [f for d in apps.values() for f in d if f.startswith("roleCarrier") or f in ("isInternal", "repoKey", "groupName")] == []
+    assert await rig.pg(lambda tx: tx.fetchval("SELECT count(*) FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'entityRelations' "
+                                               "AND e.to_id = 'u-roles'", rig.org)) == 2
 
 
 async def wipe_pg(rig: Any) -> None:  # noqa: ANN401

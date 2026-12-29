@@ -42,12 +42,14 @@ from tests.integration.graph_to_pg.support import (
     add_external_org,
     assert_links_live_on,
     assert_sync_goes_on,
+    assert_worked_connector_is_copied,
     end_jobs,
     identity,
     need,
     pg_env,
     save_link_world,
     save_synced_connector,
+    save_worked_connector,
     sync_rows,
 )
 from tests.integration.real_graph import NEO4J_PASSWORD, connect_neo4j
@@ -212,6 +214,30 @@ async def test_a_synced_connector_goes_on_from_its_sync_points(rig: Neo4jRig, ca
     finally:
         await stores.db.close()
     assert copied == await sync_rows(rig)      # as if PostgreSQL's own provider had written them
+
+
+async def test_a_connector_whose_records_name_people_and_an_old_knowledge_base_are_copied(rig: Neo4jRig, capsys) -> None:
+    await save_worked_connector(rig.source, rig.org)
+    held = {r["id"]: set(r["k"]) for r in await rig.cypher("MATCH (a:App) WHERE a.id IN ['conn-roles', 'kb-old'] RETURN a.id AS id, keys(a) AS k")}
+    assert "roleCarrier:FILE:AUTHORED_BY" in held["conn-roles"] and {"isInternal", "repoKey"} <= held["kb-old"]      # what the copy meets
+    await _copy(rig, capsys)
+    code, report = await rig.run(capsys, "verify")
+    assert code == 0 and report["unexplained"] == 0, report
+    await assert_worked_connector_is_copied(rig)
+
+
+async def test_a_node_postgresql_refuses_is_named_with_its_reason_by_preflight_and_by_bulk_and_its_value_by_neither(rig: Neo4jRig, capsys) -> None:
+    await rig.cypher("CREATE (:App {id: 'bad', orgId: $org, name: 'Drive', type: 'Drive', appGroup: 'x', scope: 'team', isActive: true, "
+                     "createdAtTimestamp: 'sk-live-0123456789'})", org=rig.org)
+    code, report = await rig.run(capsys, "preflight")
+    [problem] = report["problems"]
+    assert (code, problem["code"]) == (3, "refused_node") and "1 nodes" in problem["detail"], report
+    assert "'apps'" in problem["detail"] and "createdAtTimestamp" in problem["detail"] and "sk-live" not in json.dumps(report)
+    await rig.mode(True)
+    code, report = await rig.run(capsys, "bulk", "--offline")
+    [row] = report["refused_rows"]
+    assert code == 3 and row["reason"] in problem["detail"] and "sk-live" not in json.dumps(report), report
+    assert {k: row[k] for k in ("row", "diff", "digest")} == problem["keys"][0]      # one accept file covers it in both
 
 
 @pytest.mark.parametrize("change", ["MATCH (p:SyncPoint) WHERE p.id IS NULL WITH p LIMIT 1 CREATE (:SyncPoint {id: p.syncPointKey, mark: 'x'}) RETURN 1 AS ok",

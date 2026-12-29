@@ -39,10 +39,11 @@ class Page:
 @dataclass(frozen=True)
 class Problem:
     """A preflight finding that stops the copy. ``keys`` are accept-list entries (``model.entry``) that may cover it; a problem without keys
-    cannot be accepted."""
+    cannot be accepted, nor can one with ``more`` rows than its keys name."""
     code: str
     detail: str
     keys: tuple[tuple[str, str, str], ...] = ()
+    more: bool = False
 
 
 class SourceGraphReader(Protocol):

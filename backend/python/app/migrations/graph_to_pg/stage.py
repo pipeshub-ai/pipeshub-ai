@@ -17,9 +17,9 @@ from typing import TYPE_CHECKING, Any
 from app.core.org_context import for_org, system
 from app.migrations.code_path_scope_migration import fill_org
 from app.migrations.graph_to_pg import oracle
-from app.migrations.graph_to_pg.model import EDGE, NODE, Row, digest
-from app.migrations.graph_to_pg.pg import JOB, PgGraphReader, PgGraphWriter
-from app.migrations.graph_to_pg.ports import Problem
+from app.migrations.graph_to_pg.model import EDGE, NODE, Row, digest, entry
+from app.migrations.graph_to_pg.pg import JOB, PgGraphReader, PgGraphWriter, refusal
+from app.migrations.graph_to_pg.ports import Problem, UnknownShape
 from harness_core.contracts.canonical_json import canonical_sha256
 
 if TYPE_CHECKING:
@@ -33,7 +33,10 @@ if TYPE_CHECKING:
 
 OK, ERROR, USAGE, RED = 0, 1, 2, 3
 PAGE = {NODE: 1000, EDGE: 5000}
-REFUSED_KEPT = 50          # refused rows kept in the job state, with their digests; the count is exact
+REFUSED_KEPT = 50          # refused rows kept in the job state, with their digests and reasons; the count is exact
+REASON_KEPT = 300          # characters of a reason: the job state has a size limit
+KEYS_SHOWN = 20            # rows a preflight problem names
+REASONS_SHOWN = 100        # different reasons preflight counts apart
 ACCESS_NODES = 250         # per sampled user: as many records it can open on the source, and as many drawn at random
 RESTART_SLACK = 5.0        # seconds: clocks read a moment apart
 WIPE_PAGE = 5000
@@ -82,7 +85,24 @@ class GraphStage:
             problems.append(Problem("target_org", f"the PostgreSQL graph holds {len(held - {org})} other org(s)"))
         return org, problems
 
-    async def preflight(self, accept: Accept = frozenset()) -> tuple[int, dict[str, Any], str | None]:
+    async def _refused_nodes(self) -> list[Problem]:
+        """The nodes PostgreSQL's schemas would refuse, by collection and reason. Reads every node once, a page at a time, and holds counts."""
+        found: dict[str, list[Any]] = {}
+        for stream in await self.s.reader.streams():
+            after, more = None, stream.kind == NODE
+            while more:
+                page = await self.s.reader.page(stream, after, PAGE[NODE])
+                for row in page.rows:
+                    if reason := refusal(row):      # it names the collection too
+                        held = found.setdefault(reason if reason in found or len(found) < REASONS_SHOWN else "other reasons", [0, []])
+                        held[0] += 1
+                        if len(held[1]) < KEYS_SHOWN:
+                            held[1].append(entry(row.ident, "missing", digest(row)))
+                after, more = page.after, page.after is not None
+        return [Problem("refused_node", f"{n} nodes: {reason[:REASON_KEPT]}", tuple(keys), more=n > len(keys)) for reason, (n, keys) in found.items()]
+
+    async def preflight(self, accept: Accept = frozenset(), *, nodes: bool = False) -> tuple[int, dict[str, Any], str | None]:
+        """``nodes`` also checks every node against PostgreSQL's schemas, which reads them all; ``bulk`` does without, as its writes check them."""
         org, problems = await self.install_org()
         if org is not None:
             problems += await self.s.reader.preflight(org)
@@ -90,9 +110,15 @@ class GraphStage:
                 if await self.s.source.code_path_scope_pending(org_id=org):
                     problems.append(Problem("derived_fields_pending", "the source holds code files or record groups its scope backfill has not filled; "
                                             "run fill-source while the source still takes writes, then copy"))
-        red = [p for p in problems if not p.keys or not set(p.keys) <= accept]
+            if nodes:
+                try:
+                    problems += await self._refused_nodes()
+                except UnknownShape:
+                    if not problems:      # else the reader's own checks have named it
+                        raise
+        red = [p for p in problems if not p.keys or p.more or not set(p.keys) <= accept]
         report = {"ok": not red, "org": org,
-                  "problems": [{"code": p.code, "detail": p.detail, "keys": _as_entries(list(p.keys[:20])), "accepted": p not in red} for p in problems]}
+                  "problems": [{"code": p.code, "detail": p.detail, "keys": _as_entries(list(p.keys[:KEYS_SHOWN])), "accepted": p not in red} for p in problems]}
         return (OK if not red else RED), report, org
 
     async def fill_source(self) -> tuple[int, dict[str, Any]]:
@@ -116,7 +142,7 @@ class GraphStage:
     def _unaccepted(progress: dict[str, Any], accept: Accept) -> int:
         """Refused rows not covered by ``accept``, re-judged on every run: those past the kept ones count as not covered."""
         kept = progress["refused"]
-        return progress["refused_count"] - len(kept) + sum(1 for i, d in kept if (i, "missing", d) not in accept)
+        return progress["refused_count"] - len(kept) + sum(1 for i, d, *_ in kept if (i, "missing", d) not in accept)
 
     async def bulk(self, *, workers: int = 4, stop_after: int | None = None, accept: Accept = frozenset()) -> tuple[int, dict[str, Any]]:
         jobs = self.s.jobs
@@ -154,7 +180,8 @@ class GraphStage:
                     async with lock:      # the one writer of the job's progress, after the page committed
                         st["after"], st["done"], st["rows"] = page.after, page.after is None, st["rows"] + len(page.rows)
                         progress["refused_count"] += len(refused)
-                        progress["refused"] = (progress["refused"] + [[i, f"{digest(by_ident[i]):064x}"] for i, _ in refused if i in by_ident])[:REFUSED_KEPT]
+                        progress["refused"] = (progress["refused"] + [[i, f"{digest(by_ident[i]):064x}", why[:REASON_KEPT]]
+                                                                    for i, why in refused if i in by_ident])[:REFUSED_KEPT]
                         await jobs.save(progress)
                         pages[0] += bool(page.rows)
                         self.emit({"event": "graph_to_pg.page", "stream": stream.name, "rows": len(page.rows), "refused": len(refused)})
@@ -176,7 +203,8 @@ class GraphStage:
         await jobs.save(progress)
         return (OK if not unaccepted else RED), {
             "ok": not unaccepted, "org": org, "rows": sum(s["rows"] for s in progress["streams"].values()), "refused": progress["refused_count"],
-            "unaccepted": unaccepted, "refused_rows": _as_entries([(i, "missing", d) for i, d in progress["refused"]])}
+            "unaccepted": unaccepted, "refused_rows": [
+                {"row": i, "diff": "missing", "digest": d, "reason": why[0] if why else None} for i, d, *why in progress["refused"]]}
 
     async def _reservoir(self, pg: PgGraphReader, coll: str, k: int, rng: random.Random) -> list[Row]:
         """``k`` rows of a collection drawn uniformly at random (one pass, ``k`` rows held)."""
