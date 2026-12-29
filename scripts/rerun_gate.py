@@ -16,6 +16,7 @@ passed, so that a summary covers a job added since.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import json
 import os
@@ -64,11 +65,17 @@ def matrix_legs(job_id: str, job: dict) -> dict[str, dict]:
     return {_fill(str(job.get("name") or default), leg): leg for leg in legs}
 
 
+def _gate_answers(ran: list[dict], pull_request: str) -> list[str]:
+    """What the gate of a run said. Empty for a run of another pull request, which can have the same branch and a different
+    base, and for one stopped before its other jobs began."""
+    return [step["name"] for job in ran if job["name"].startswith(f"{GATE} / ") and job["conclusion"] == "success"
+            for step in job.get("steps") or [] if step["name"].startswith(PASSED_STEP.format(pull_request))]
+
+
 def last_results(jobs: dict[str, dict], runs: Iterable[dict], jobs_of: Callable[[int], list[dict]],
                  pull_request: str) -> tuple[dict[str, bool | None], set[str]]:
     """Whether each job passed on the newest commit whose runs (newest first) say anything: None for one that was skipped
-    and had not passed before. A job the commit did not have yet is left out. Also the names of the matrix jobs that passed.
-    A run counts only if its gate names this pull request: another one can have the same branch and a different base."""
+    and had not passed before. A job the commit did not have yet is left out. Also the names of the matrix jobs that passed."""
     legs = {job_id: matrix_legs(job_id, job) for job_id, job in jobs.items()}
     results: dict[str, list[bool]] = {}
     listed: set[str] = set()
@@ -77,14 +84,14 @@ def last_results(jobs: dict[str, dict], runs: Iterable[dict], jobs_of: Callable[
     for run in runs:
         if commit not in (None, run["head_sha"]):
             break
-        ran = [(_job_id(job["name"], jobs), job) for job in jobs_of(run["id"])]
-        answers = [step["name"] for job_id, job in ran if job_id == GATE and job["conclusion"] == "success"
-                   for step in job.get("steps") or [] if step["name"].startswith(PASSED_STEP.format(pull_request))]
+        ran = jobs_of(run["id"])
+        answers = _gate_answers(ran, pull_request)
         if not answers:
-            continue  # another pull request's, or stopped before its other jobs began
+            continue
         commit = run["head_sha"]
         said.update(name for answer in answers for name in re.findall(r'"([^"]+)"', answer))
-        for job_id, job in ran:
+        for job in ran:
+            job_id = _job_id(job["name"], jobs)
             if job_id not in (None, GATE):
                 listed.add(job_id)
                 if job["conclusion"] != "skipped":
@@ -144,9 +151,9 @@ def to_skip(jobs: dict[str, dict], results: dict[str, bool | None]) -> list[str]
 
 
 def to_leave_out(jobs: dict[str, dict], results: dict[str, bool | None], passed: set[str], skip: Iterable[str],
-                 find: Callable[[set[str]], dict[str, int]]) -> tuple[dict[str, dict[str, dict]], list[dict]]:
+                 find: Callable[[dict[str, str]], dict[str, int]]) -> tuple[dict[str, dict[str, dict]], list[dict]]:
     """The jobs that passed of each matrix that runs in part, and the files of theirs that a job which runs now downloads.
-    `find` gives the newest run that still holds each artifact; a matrix with one missing runs whole."""
+    `find` gives the run that holds each artifact of a passed job; a matrix with one missing runs whole."""
     left_out: dict[str, dict[str, dict]] = {}
     files: list[dict] = []
     for job_id, job in jobs.items():
@@ -154,11 +161,11 @@ def to_leave_out(jobs: dict[str, dict], results: dict[str, bool | None], passed:
         if job_id in skip or results.get(job_id) is not False:
             continue
         legs = {name: leg for name, leg in matrix_legs(job_id, job).items() if name in passed}
-        needed: set[str] = set()
+        needed: dict[str, str] = {}
         if any(job_id in _needs(other) and _uses(other, "download-artifact") for other_id, other in jobs.items() if other_id not in skip):
-            needed = {_fill(str(step["with"].get("name")), leg) for step in _uses(job, "upload-artifact") for leg in legs.values()}
+            needed = {_fill(str(step["with"].get("name")), leg): name for step in _uses(job, "upload-artifact") for name, leg in legs.items()}
         found = find(needed) if needed else {}
-        if legs and found.keys() >= needed:
+        if legs and found.keys() >= needed.keys():
             left_out[job_id] = legs
             files += [{"run": found[name], "name": name} for name in sorted(needed)]
     return left_out, files
@@ -170,14 +177,18 @@ def _api(path: str, jq: str, *args: str) -> list:
     return [json.loads(line) for line in subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout.splitlines()]
 
 
-def _find_artifacts(runs: list[dict], names: set[str]) -> dict[str, int]:
+def _find_artifacts(runs: list[dict], needed: dict[str, str], jobs_of: Callable[[int], list[dict]], pull_request: str) -> dict[str, int]:
+    """The newest run of this pull request that holds each artifact and in which the job that made it (the value) passed."""
     found: dict[str, int] = {}
     for run in runs:
-        if names <= found.keys():
+        if needed.keys() <= found.keys():
             break
-        for name in _api(f"runs/{run['id']}/artifacts", ".artifacts[] | select(.expired | not) | .name | @json", "--paginate"):
-            if name in names:
-                found.setdefault(name, run["id"])
+        ran = jobs_of(run["id"])
+        passed = {job["name"] for job in ran if job["conclusion"] == "success"} if _gate_answers(ran, pull_request) else set()
+        if any(name not in found and job in passed for name, job in needed.items()):
+            for name in _api(f"runs/{run['id']}/artifacts", ".artifacts[] | select(.expired | not) | .name | @json", "--paginate"):
+                if needed.get(name) in passed:
+                    found.setdefault(name, run["id"])
     return found
 
 
@@ -188,10 +199,12 @@ def main() -> None:
     # The branch name alone may also be another repository's. A skipped run says nothing.
     earlier = [run for run in runs if str(run["id"]) != os.environ["GITHUB_RUN_ID"]
                and run["repo"] == os.environ["HEAD_REPO"] and run["conclusion"] != "skipped"]
-    results, passed = last_results(jobs, earlier, lambda run_id: _api(
-        f"runs/{run_id}/jobs", ".jobs[] | {name, conclusion, steps: [.steps[]? | {name}]}", "--paginate"), os.environ["PULL_REQUEST"])
+    pull_request = os.environ["PULL_REQUEST"]
+    jobs_of = functools.cache(lambda run_id: _api(
+        f"runs/{run_id}/jobs", ".jobs[] | {name, conclusion, steps: [.steps[]? | {name}]}", "--paginate"))
+    results, passed = last_results(jobs, earlier, jobs_of, pull_request)
     skip = to_skip(jobs, results)
-    left_out, files = to_leave_out(jobs, results, passed, skip, lambda names: _find_artifacts(earlier, names))
+    left_out, files = to_leave_out(jobs, results, passed, skip, lambda needed: _find_artifacts(earlier, needed, jobs_of, pull_request))
     # The next commit's gate reads these names: a matrix is remembered by its jobs, so that one added to it still runs.
     names = [*skip, *(name for job_id in skip for name in matrix_legs(job_id, jobs[job_id])), *(name for legs in left_out.values() for name in legs)]
     print("passed=" + " ".join(f'"{name}"' for name in names))

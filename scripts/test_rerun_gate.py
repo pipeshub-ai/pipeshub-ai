@@ -156,10 +156,17 @@ class MatrixInPart(unittest.TestCase):
                           "node (ubuntu-latest, 24)": {"os": "ubuntu-latest", "node-version": 24}})
         self.assertEqual(rerun_gate.matrix_legs("unit", {"strategy": {"matrix": {"shard": ["a"]}}}), {}, "it did not ask")
 
-    def test_the_newest_run_with_an_artifact_is_used(self) -> None:
-        held = {3: ["cov-b"], 2: ["cov-a", "cov-b", "other"], 1: ["cov-a"]}
+    def test_an_artifact_comes_from_the_newest_run_of_this_pull_request_where_its_job_passed(self) -> None:
+        held = {4: ["cov-a", "cov-b"], 3: ["cov-a", "cov-b"], 2: ["cov-a", "cov-b", "other"], 1: ["cov-a"]}
+        failed = {3: "unit (a)"}
+
+        def jobs_of(run: int) -> list[dict]:
+            gate = {"name": "rerun-gate / last-result", "conclusion": "success",
+                    "steps": [{"name": f"Already passed on #{'8' if run == 4 else '7'}: "}]}
+            return [gate, *({"name": name, "conclusion": "failure" if failed.get(run) == name else "success"} for name in ("unit (a)", "unit (b)"))]
         with unittest.mock.patch.object(rerun_gate, "_api", lambda path, *_: held[int(path.split("/")[1])]):
-            self.assertEqual(rerun_gate._find_artifacts([{"id": 3}, {"id": 2}, {"id": 1}], {"cov-a", "cov-b"}), {"cov-b": 3, "cov-a": 2})
+            found = rerun_gate._find_artifacts([{"id": run} for run in held], {"cov-a": "unit (a)", "cov-b": "unit (b)"}, jobs_of, "7")
+        self.assertEqual(found, {"cov-b": 3, "cov-a": 2})
 
 
 class EveryWorkflow(unittest.TestCase):
