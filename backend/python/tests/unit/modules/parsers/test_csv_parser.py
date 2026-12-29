@@ -39,6 +39,17 @@ class TestParseValue:
     def test_FALSE_string(self, parser):
         assert parser._parse_value("FALSE") is False
 
+    @pytest.mark.parametrize(
+        "value",
+        ["000451", "007", "-007", "00.5", "+12025550100", "+3.5", " 007 "],
+    )
+    def test_code_like_string_is_kept_as_text(self, parser, value: str) -> None:
+        assert parser._parse_value(value) == value
+
+    @pytest.mark.parametrize("value, expected", [("0.5", 0.5), ("-0.5", -0.5), ("100", 100)])
+    def test_plain_number_is_still_converted(self, parser, value: str, expected: float) -> None:
+        assert parser._parse_value(value) == expected
+
     def test_integer_string(self, parser):
         result = parser._parse_value("42")
         assert result == 42
