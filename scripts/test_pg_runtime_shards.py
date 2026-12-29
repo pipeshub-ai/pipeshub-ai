@@ -637,7 +637,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual((run["env"], job["env"]), (step["env"], self.python["env"]))
         self.assertIn('sel=("tests/integration/graph_db/postgres/${{ matrix.suite }}.py" -m integration ', run["run"])
         self.assertIn("matrix.shard == 4", step["if"])
-        self.assertEqual((job["strategy"]["matrix"]["pg"], set(job["strategy"]["matrix"])), (["17", "18"], {"pg", "suite"}))
+        # `exclude` holds only the combinations that already passed on the pull request (rerun-gate.yml).
+        self.assertEqual((job["strategy"]["matrix"]["pg"], set(job["strategy"]["matrix"])), (["17", "18"], {"pg", "suite", "exclude"}))
         ran = [f"{shards.SUITE}/{name}.py" for name in job["strategy"]["matrix"]["suite"]]
         ran += re.findall(rf"{shards.SUITE}/test_\w+\.py", step["run"])
         self.assertEqual(sorted(ran), [f"{shards.SUITE}/test_{name}.py" for name in (
