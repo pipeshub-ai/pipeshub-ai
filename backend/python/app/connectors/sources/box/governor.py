@@ -24,6 +24,9 @@ What it does, for one connector in one process:
   (``BudgetExhausted``) and everything else goes on; notices go out at 80 % and 100 % of that cap and of
   ``monthlyTotalCallNotice``, once each a month. Neither is set by default, so calls are counted and nothing is
   refused or noticed.
+- **Pressure notice.** When Box's 429s hold a background call past its tries or its patience (not a pause the calls
+  then outwait), or a breaker opens, the owner is told once (``notify("throttled" | "failing", 0, 0, 0)``), and again at most once an
+  hour in this process. A preview (INTERACTIVE) never sends it: a person waiting is not the sync slowing down.
 
 Why it is not ``ResiliencePolicy`` (``app/sources/client/resilience.py``): the policy keys one bucket and one backoff
 gate on a connector, queues FIFO, wakes every waiter when its gate lifts, and retries only httpx errors. Taking identity
@@ -107,6 +110,7 @@ BREAKER_PROBES = 5
 BREAKER_OPEN_RATE = 0.1
 REFRESH_EVERY = 60.0        # the other processes' counters, the flush of this one's, and the metrics line
 NOTICE_LEVELS = (80, 100)
+PRESSURE_NOTICE_EVERY = 3600.0
 TOP_IDENTITIES = 20         # stored per process key; the rest are summed as "other"
 # A process's share of an identity's rate when syncs run in executors of their own.
 EXECUTOR_SHARE = 0.7
@@ -132,6 +136,26 @@ def call_class(cls: CallClass) -> Iterator[None]:
 
 def current_call_class(default: CallClass) -> CallClass:
     return _CALL_CLASS.get() or default
+
+
+@dataclass
+class CallCount:
+    calls: int = 0
+
+
+_COUNTED: contextvars.ContextVar[Optional[CallCount]] = contextvars.ContextVar("box_calls_counted", default=None)
+
+
+@contextlib.contextmanager
+def counting_calls() -> Iterator[CallCount]:
+    """Counts the Box calls made inside, and in tasks started inside: a walk's own, not those of other work the process
+    does meanwhile (content fetches, previews), which run in contexts of their own."""
+    count = CallCount()
+    token = _COUNTED.set(count)
+    try:
+        yield count
+    finally:
+        _COUNTED.reset(token)
 
 
 # ---- time ------------------------------------------------------------------------------------------------------
@@ -682,8 +706,14 @@ class RateGovernor:
         self._others_calls = self._others_bulk = 0
         self._others_known = False
         self._noticed: set[tuple[str, str]] = set()
+        # The pressure to tell at the next tick, and when the last such notice went out; pressure within the hour after
+        # one is dropped, not kept for later.
+        self._pressure: Optional[str] = None
+        self._pressure_told_at: Optional[float] = None
         self._capped_noted: Optional[str] = None
         self._minute = Counter()
+        # Every Box call this process made, whatever the month: a run's share of them bounds work within the run.
+        self.calls_made = 0
         self._month = _Month(month_of(self.clock.utc_now()))
         self._old_months: list[_Month] = []
         self._per_identity = float(per_identity_rate)
@@ -796,12 +826,17 @@ class RateGovernor:
                     throttles += 1
                     now = self.clock.monotonic()
                     throttled_since = now if throttled_since is None else throttled_since
+                    # Told only when a call gives up: a pause, even of everyone, that the calls outwait lost nothing.
+                    background = cls is not CallClass.INTERACTIVE
                     if throttles >= THROTTLED_TRIES:
+                        if background:
+                            self._note_pressure("throttled", now)
                         raise
                     if cls is CallClass.INTERACTIVE:
                         if wait > INTERACTIVE_MAX_WAIT:
                             raise
                     elif now - throttled_since + wait > THROTTLE_PATIENCE:
+                        self._note_pressure("throttled", now)
                         raise
                     continue
                 if outcome.failure is Failure.SERVER and server_failures < len(SERVER_BACKOFF):
@@ -956,12 +991,19 @@ class RateGovernor:
             else:
                 self._inflight -= 1
             if failure is not Failure.THROTTLED:
+                was_open = ticket.lane.breaker.state == _Breaker.OPEN
                 ticket.lane.breaker.record(now, failed=failure in (Failure.SERVER, Failure.NETWORK), probe=ticket.probe)
+                if not was_open and ticket.lane.breaker.state == _Breaker.OPEN and ticket.cls is not CallClass.INTERACTIVE:
+                    self._pressure_noted("failing", now)
             elif ticket.probe and ticket.lane.breaker.probes_sent > 0:
                 # A 429 says nothing about whether Box works again: another call probes instead.
                 ticket.lane.breaker.probes_sent -= 1
             self._roll_month()
             self._month.count(ticket.cls, route, status, ticket.lane.identity)
+            self.calls_made += 1
+            counted = _COUNTED.get()
+            if counted is not None:
+                counted.calls += 1
             self._minute["calls"] += 1
             if failure is Failure.THROTTLED:
                 self._minute["throttled"] += 1
@@ -994,6 +1036,29 @@ class RateGovernor:
             if len(shortest) >= GLOBAL_PAUSE_IDENTITIES:
                 self._global_paused_until = max(self._global_paused_until, now + min(shortest.values()))
             return resume - now
+
+    def _note_pressure(self, kind: str, now: float) -> None:
+        with self._lock:
+            self._pressure_noted(kind, now)
+
+    def _pressure_noted(self, kind: str, now: float) -> None:
+        """Under the lock. The first pressure since the last notice is the one told."""
+        if self._pressure_told_at is not None and now - self._pressure_told_at < PRESSURE_NOTICE_EVERY:
+            return
+        if self._pressure is None:
+            self._pressure = kind
+
+    async def _send_pressure(self) -> None:
+        with self._lock:
+            kind, self._pressure = self._pressure, None
+            if kind is None or self.notify is None:
+                return
+            self._pressure_told_at = self.clock.monotonic()
+        self.logger.warning("box.governor.pressure", extra={"pressure": kind})
+        try:
+            await self.notify(kind, 0, 0, 0)
+        except Exception as e:
+            error_class.log_failure(self.logger, "box.governor.notice_failed", e, include_error_text=False)
 
     # ---- accounting -------------------------------------------------------------------------------------------
 
@@ -1028,7 +1093,8 @@ class RateGovernor:
             refresh = self.ledger is not None and (force or now >= self._next_refresh)
             write = self.ledger is not None and (force or now >= self._next_flush) and (self._month.dirty or self._old_months)
             log = force or now >= self._next_log
-            if not (refresh or write or log):
+            pressure = self._pressure is not None and self.notify is not None
+            if not (refresh or write or log or pressure):
                 return
             self._busy = True
             if refresh:
@@ -1045,6 +1111,7 @@ class RateGovernor:
             if log:
                 self._log_minute()
             await self._send_notices()
+            await self._send_pressure()
         finally:
             with self._lock:
                 self._busy = False

@@ -21,8 +21,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from aiolimiter import AsyncLimiter
 from ms_graph_fakes import graph_error, page
 from sharepoint_behaviour_fakes import (
     DRIVE_ID,
@@ -37,6 +39,7 @@ from sharepoint_behaviour_fakes import (
     drive_payload,
     file_item,
     guid_etag,
+    left_out,
     ready_connector,
     rest_results,
     role_assignment,
@@ -45,6 +48,7 @@ from sharepoint_behaviour_fakes import (
     serve_item,
     serve_library_permissions,
     serve_site_pages_permissions,
+    site_payload,
     sp_group,
     sp_user,
 )
@@ -53,6 +57,7 @@ from test_sharepoint_online_sync_behaviour import (
     OPS_ID,
     OPS_REST,
     OPS_ROOT,
+    OPS_URL,
     PAGES,
     SITE_REST,
     delta_pages,
@@ -84,6 +89,16 @@ JUNE_2024 = int(datetime(2024, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
 def no_retry_owed(monkeypatch: pytest.MonkeyPatch) -> None:
     # An incomplete full sync leaves the connector id in this module-level set for the rest of the process.
     monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+
+
+@pytest.fixture
+def no_pace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the connector's own requests a second, for a test of several runs."""
+    async def at_once(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr("app.sources.client.resilience.ResiliencePolicy.acquire", at_once)
+    monkeypatch.setattr(AsyncLimiter, "acquire", at_once)
 
 
 @pytest.fixture(autouse=True)
@@ -319,7 +334,7 @@ class TestWhatAFilterRemovedComesBack:
             def new_sync(self) -> None:
                 return None
 
-            async def fields_for(self, drive_id: str, item_id: str, held: Any, *, changed: bool) -> Any:  # noqa: ANN401
+            async def fields_for(self, drive_id: str, item_id: str, held: Any, *, changed: bool, version: str | None = None) -> Any:  # noqa: ANN401
                 return {"label": "Confidential"}
 
         synced._item_metadata = NewLabel()
@@ -331,22 +346,20 @@ class TestWhatAFilterRemovedComesBack:
     @pytest.mark.parametrize(
         "failure", [a_folder_grant_unread, a_site_grant_unread, a_delta_page_unread, the_page_listing_unread],
     )
-    async def test_any_part_not_read_keeps_every_restore_that_inherits_in_the_trash_until_a_clean_run(
+    async def test_a_part_not_read_in_one_site_keeps_no_restore_of_another_in_the_trash(
         self, synced: Any, api: Any, db: Any, checkpoints: Any, failure: Any,  # noqa: ANN401
     ) -> None:
         set_filters(synced, drive_ids=ops_library(synced))
         await run_full_sync(synced, db, checkpoints)
         set_filters(synced)
-        # In Eng: the Ops library's records inherit nothing from it, and still wait.
+        # In Eng: the Ops library's records inherit nothing from it.
         failure(api)
 
         await run_full_sync(synced, db, checkpoints)
-        assert OPS_RECORDS <= set(db.trash)
-        assert not OPS_RECORDS & set(db.records)
 
-        serve_eng_and_ops(api)
-        await run_full_sync(synced, db, checkpoints)
         assert OPS_RECORDS <= set(db.records)
+        assert not OPS_RECORDS & set(db.trash)
+        assert synced.full_sync_coverage().read_failed is True, "and the run is no success"
 
     async def test_a_clean_run_restores_a_file_that_inherits(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
@@ -358,7 +371,7 @@ class TestWhatAFilterRemovedComesBack:
         assert "i1" in db.records and "i1" not in db.trash
         assert db.records["i1"].inherit_permissions is True
 
-    async def test_a_record_with_its_own_grants_read_is_restored_by_a_run_that_did_not_read_everything(
+    async def test_a_record_with_its_own_grants_read_is_restored_by_a_run_that_did_not_read_those_of_its_site(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
         folder = finance_folder(api, readable=True)
@@ -368,7 +381,7 @@ class TestWhatAFilterRemovedComesBack:
         await run_full_sync(synced, db, checkpoints)
         in_connector_trash(db, "f-fin")
         in_connector_trash(db, "i-fin")
-        api.on("GET", f"{OPS_REST}/roleassignments", graph_error(403, "accessDenied"))
+        a_site_grant_unread(api)
 
         await run_full_sync(synced, db, checkpoints)
 
@@ -427,7 +440,7 @@ class TestWhatAFilterRemovedComesBack:
         delta_pages(api, {"d1": page([grandparent, {**filed, "eTag": "e2"}], delta_link=delta_url("d2"))})
         api.on("GET", delta_path(OPS_DRIVE), page([], delta_link=delta_url("o2", OPS_DRIVE)))
 
-        with pytest.raises(SharePointSyncIncomplete, match="permissions in library"):
+        with left_out(synced, "permissions in library"):
             await synced.run_sync()
 
         assert "i-sub" in db.trash and "i-sub" not in db.records
@@ -482,15 +495,15 @@ class TestWhatAFilterRemovedComesBack:
         delta_pages(api, {"d1": page([{**parent, "eTag": "fe2"}, grandparent], delta_link=delta_url("d2"))})
         api.on("GET", delta_path(OPS_DRIVE), page([], delta_link=delta_url("o2", OPS_DRIVE)))
 
-        with pytest.raises(SharePointSyncIncomplete, match="permissions in library"):
+        with left_out(synced, "permissions in library"):
             await synced.run_sync()
 
         assert {"f-sub", "i-sub"} <= set(db.trash)
         assert not {"f-sub", "i-sub"} & set(db.records)
 
-    @pytest.mark.parametrize("failure", [a_child_grant_unread, the_children_unlisted])
-    async def test_a_restore_under_a_folder_whose_listing_failed_stays_in_the_trash(
-        self, synced: Any, api: Any, db: Any, checkpoints: Any, failure: Any,  # noqa: ANN401
+    @pytest.mark.parametrize(("failure", "back"), [(a_child_grant_unread, True), (the_children_unlisted, False)])
+    async def test_a_restored_folder_waits_when_it_cannot_be_listed_and_not_for_one_file_in_it(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any, failure: Any, back: bool,  # noqa: ANN401
     ) -> None:
         parent = folder_item("f-sub")
         filed = file_item("i-sub", "q4.pdf", parent_id="f-sub", path="/drive/root:/f-sub")
@@ -509,12 +522,12 @@ class TestWhatAFilterRemovedComesBack:
         delta_pages(api, {"d1": page([{**parent, "eTag": "fe2"}], delta_link=delta_url("d2"))})
         api.on("GET", delta_path(OPS_DRIVE), page([], delta_link=delta_url("o2", OPS_DRIVE)))
 
-        with pytest.raises(SharePointSyncIncomplete):
+        with left_out(synced):
             await synced.run_sync()
 
-        assert {"f-sub", "i-sub"} <= set(db.trash)
-        assert not {"f-sub", "i-sub"} & set(db.records)
-        assert stored_link(checkpoints).get("deltaLink") != delta_url("d2")
+        assert {"f-sub", "i-sub"} <= set(db.records if back else db.trash)
+        assert "i-secret" not in db.records
+        assert stored_link(checkpoints).get("deltaLink") != delta_url("d2"), "the next run looks into it again"
 
     async def test_a_record_a_user_deleted_stays_in_the_trash(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
         record = db.records.pop("i2")
@@ -727,3 +740,180 @@ class TestASiteTheListingLeavesOutThatGraphStillHas:
         assert OPS_RECORDS <= set(db.records)
         assert not {"i1", "i2", "pg1", "pg2"} & set(db.records)
         assert site_notices(synced) == []
+
+
+def ops_site_gone(connector: Any, api: Any) -> None:  # noqa: ANN401
+    api.on("GET", "/v1.0/sites", page([]))
+    api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(404, "itemNotFound"))
+
+
+def ops_library_gone(connector: Any, api: Any) -> None:  # noqa: ANN401
+    api.on("GET", drive_path(OPS_ID), page([]))
+    api.on("GET", f"/v1.0/drives/{OPS_DRIVE}", graph_error(404, "itemNotFound"))
+
+
+def ops_site_excluded(connector: Any, api: Any) -> None:  # noqa: ANN401
+    set_filters(connector, site_ids=sites("not_in", OPS_ID))
+
+
+def ops_library_excluded(connector: Any, api: Any) -> None:  # noqa: ANN401
+    set_filters(connector, drive_ids=ops_library(connector))
+
+
+def ops_is_back(connector: Any, api: Any) -> None:  # noqa: ANN401
+    """The site and its library are there again, restored or let in by the filters."""
+    set_filters(connector)
+    ops = site_payload(OPS_ID, OPS_URL, "ops")
+    api.on("GET", "/v1.0/sites", page([ops]))
+    api.on("GET", f"/v1.0/sites/{OPS_ID}", ops)
+    api.on("GET", drive_path(OPS_ID), page([drive_payload(OPS_DRIVE, "Ops Docs")]))
+    serve_library_permissions(api, drive_id=OPS_DRIVE)
+
+
+@pytest.mark.usefixtures("no_pace")
+class TestARemovalTheStoreDoesNotFinish:
+    """A site or library that is gone, or that a filter now excludes, stays readable until all of it is removed."""
+
+    @pytest.fixture
+    async def quiet(self, synced: Any, api: Any) -> Any:  # noqa: ANN401
+        """Both sites synced, and nothing changed in the Eng library since."""
+        api.on("GET", delta_path(OPS_DRIVE), page([], delta_link=delta_url("o1", OPS_DRIVE)))
+        delta_pages(api, {None: page([root_item(), file_item("i1", "plan.docx")], delta_link=delta_url("d1")),
+                          "d1": page([], delta_link=delta_url("d1"))})
+        return synced
+
+    @pytest.mark.parametrize("change", [ops_site_gone, ops_library_gone, ops_site_excluded, ops_library_excluded])
+    @pytest.mark.parametrize("failure", ["answers-false", "raises"])
+    async def test_the_next_run_finishes_it_and_this_one_says_it_did_not(
+        self, quiet: Any, api: Any, db: Any, monkeypatch: pytest.MonkeyPatch, change: Any, failure: str,  # noqa: ANN401
+    ) -> None:
+        change(quiet, api)
+        remove, asked = db.on_record_group_deleted, []
+
+        async def out_of_memory_once(external_group_id: str, connector_id: str) -> bool:
+            asked.append(external_group_id)
+            if len(asked) > 1:
+                return await remove(external_group_id, connector_id)
+            if failure == "raises":
+                raise RuntimeError("the store took too long")
+            return False
+
+        monkeypatch.setattr(db, "on_record_group_deleted", out_of_memory_once)
+        api.on("GET", PAGES, page([site_page("pg9", "New")]))
+
+        with pytest.raises(SharePointSyncIncomplete, match="removal of"):
+            await quiet.run_sync()
+        assert "o1" in db.records
+        assert "pg9" in db.records, "the other site is synced all the same"
+
+        await quiet.run_sync()
+        assert "o1" not in db.records
+        assert len(asked) == 2 and len(set(asked)) == 1
+
+        await quiet.run_sync()
+        assert len(asked) == 2, "once it is removed, it is not asked for again"
+
+    @pytest.mark.parametrize("change", [ops_site_gone, ops_library_gone, ops_site_excluded, ops_library_excluded])
+    @pytest.mark.parametrize("failure", ["answers-false", "raises"])
+    async def test_a_full_sync_still_ends_with_the_sweep_that_takes_the_access_away(
+        self, quiet: Any, api: Any, db: Any, checkpoints: Any, monkeypatch: pytest.MonkeyPatch, change: Any,  # noqa: ANN401
+        failure: str,
+    ) -> None:
+        """A run that counts as unfinished has no sweep: the content would stay readable for as long as the store refuses."""
+        change(quiet, api)
+        monkeypatch.setattr(db, "on_record_group_deleted", AsyncMock(
+            return_value=False, side_effect=RuntimeError("the store took too long") if failure == "raises" else None))
+
+        for _ in range(2):
+            taken_away = await run_full_sync(quiet, db, checkpoints)
+
+            assert "o1" in db.records
+            assert "records/o1" in taken_away
+            assert "records/i1" not in taken_away
+
+    @pytest.mark.parametrize("change", [ops_site_gone, ops_library_gone, ops_site_excluded, ops_library_excluded])
+    async def test_one_that_fails_once_in_a_full_sync_is_finished_in_it(
+        self, quiet: Any, api: Any, db: Any, checkpoints: Any, monkeypatch: pytest.MonkeyPatch, change: Any,  # noqa: ANN401
+    ) -> None:
+        """The sweep would only unlink what is left: stored for good, as no later removal finds it."""
+        change(quiet, api)
+        remove, answers = db.on_record_group_deleted, iter([False])
+
+        async def fails_once(external_group_id: str, connector_id: str) -> bool:
+            return next(answers, None) is None and await remove(external_group_id, connector_id)
+
+        monkeypatch.setattr(db, "on_record_group_deleted", fails_once)
+
+        await run_full_sync(quiet, db, checkpoints)
+
+        assert "o1" not in db.records
+        assert "i1" in db.records
+
+    @pytest.mark.parametrize("change", [ops_site_gone, ops_library_gone, ops_site_excluded, ops_library_excluded])
+    async def test_the_run_after_a_full_sync_without_that_sweep_finishes_it(
+        self, quiet: Any, api: Any, db: Any, checkpoints: Any, monkeypatch: pytest.MonkeyPatch, change: Any,  # noqa: ANN401
+    ) -> None:
+        """Something that may concern every site could not be read, so nothing is swept: what the removal left is still readable."""
+        change(quiet, api)
+        groups = next(answer for _, path, answer in api._routes if path == "/v1.0/groups")
+        api.on("GET", "/v1.0/groups", graph_error(500, "generalException"))
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "on_record_group_deleted", AsyncMock(return_value=False))
+            assert "records/o1" not in await run_full_sync(quiet, db, checkpoints)
+        assert "o1" in db.records
+
+        api.on("GET", "/v1.0/groups", groups)
+        await quiet.run_sync()
+
+        assert "o1" not in db.records
+
+    @pytest.mark.parametrize("change", [ops_site_gone, ops_library_gone, ops_site_excluded, ops_library_excluded])
+    async def test_one_that_is_back_before_that_comes_back_whole(
+        self, quiet: Any, api: Any, db: Any, monkeypatch: pytest.MonkeyPatch, change: Any,  # noqa: ANN401
+    ) -> None:
+        """The removal broke off half-way: a part of it is in the trash, and the old change link knows nothing of that."""
+        async def breaks_off(_: str, __: str) -> bool:
+            db._remove("o1")
+            raise RuntimeError("the store took too long")
+
+        change(quiet, api)
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "on_record_group_deleted", breaks_off)
+            with pytest.raises(SharePointSyncIncomplete, match="removal of"):
+                await quiet.run_sync()
+        assert "o1" not in db.records
+
+        ops_is_back(quiet, api)
+        await quiet.run_sync()
+
+        assert OPS_RECORDS <= set(db.records)
+
+    @pytest.mark.parametrize("finished", [False, True])
+    @pytest.mark.parametrize("change", [ops_site_gone, ops_site_excluded])
+    async def test_a_library_that_does_not_come_back_with_its_site_goes(
+        self, quiet: Any, api: Any, db: Any, monkeypatch: pytest.MonkeyPatch, change: Any, finished: bool,  # noqa: ANN401
+    ) -> None:
+        """It was deleted while the site was away. What a removal that did not finish left of it is still readable."""
+        remove = db.on_record_group_deleted
+
+        async def answers(external_group_id: str, connector_id: str) -> bool:
+            return finished and external_group_id in db.record_groups and await remove(external_group_id, connector_id)
+
+        change(quiet, api)
+        with monkeypatch.context() as patched:
+            patched.setattr(db, "on_record_group_deleted", answers)
+            if finished:
+                await quiet.run_sync()
+            else:
+                with pytest.raises(SharePointSyncIncomplete, match="removal of"):
+                    await quiet.run_sync()
+        assert ("o1" in db.records) is not finished
+
+        ops_is_back(quiet, api)
+        ops_library_gone(quiet, api)
+        asked = len(api.calls("GET", f"/v1.0/drives/{OPS_DRIVE}"))
+        await quiet.run_sync()
+        await quiet.run_sync()
+
+        assert "o1" not in db.records
+        assert len(api.calls("GET", f"/v1.0/drives/{OPS_DRIVE}")) <= asked + 1, "asked for once, not in every run"

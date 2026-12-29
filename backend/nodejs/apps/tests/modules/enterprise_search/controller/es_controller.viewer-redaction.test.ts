@@ -36,6 +36,7 @@ import { conversationExtensions, useConversationExtensions } from '../../../../s
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { chatArchivesScope, withListScope } from '../helpers/list-scope'
 import { VECTOR_EXAMPLES } from '../../agent-harness/support/canary-scan'
+import { answersWithoutLabels } from '../helpers/unlabelled-store'
 
 /**
  * A shared conversation, archive or saved search shows each viewer only the
@@ -779,6 +780,7 @@ describe("an answer that states what its own search read, without citing it (sou
   it('a reader who can open it reads it; nobody is given the list', async () => {
     stubAccess(['rec-private'])
     stubConversation([asked(), uncited])
+    pageReads([asked(), uncited])
     const { answer: a } = await fetchAll(VIEWER)
     expect(a.content).to.equal('The code is CANARY-CODE-7Q2.')
     expect(a).to.not.have.property('sourcesRead')
@@ -905,6 +907,7 @@ describe('lost access hides the whole answer, for the owner too', () => {
   it('the history sent to the model for a follow-up leaves out a hidden answer', async () => {
     stubAccess(['rec-ok'])
     sinon.stub(getConversationRepository(), 'listRedactedRecordIds').resolves([])
+    sinon.stub(getConversationRepository(), 'listLabelledAnswers').callsFake(answersWithoutLabels)
     const history = await historyForModel(appConfig, viewerOf(OWNER, ORG), [asked(), richAnswer(), { messageType: 'user_query', content: 'Repeat that answer' }] as any, undefined, { agentKey: undefined, ownerId: OWNER })
     const sent = formatPreviousConversations(history as any)
 
@@ -2388,6 +2391,7 @@ describe("the page judges an answer's steps as they are stored", () => {
       sinon.restore()
       stubAccess(['rec-ok'])
       stubConversation([asked(), row], undefined, kind)
+      pageReads([asked(), row])
       seen[name] = JSON.stringify(await send(who)).includes('CANARY-98765')
     }
     return seen

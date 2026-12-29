@@ -176,7 +176,8 @@ settings.load_profile("ci")
 # ``patch.dict(os.environ)`` scope puts back the patched value once the patch has undone itself, and every later test
 # of the process then runs with that deployment. A module may hold such a world for all its tests (a module-scoped
 # fixture), so the check is at the module's edges: what the module found is what it must leave.
-_DEPLOYMENT_SWITCHES = ("PIPESHUB_ENABLE_SKILLS", "PIPESHUB_ENABLE_CODE_EXECUTION", "MCP_TOOL_APPROVALS")
+_DEPLOYMENT_SWITCHES = ("PIPESHUB_ENABLE_SKILLS", "PIPESHUB_ENABLE_CODE_EXECUTION", "MCP_TOOL_APPROVALS",
+                        "REFRESH_INTENT_WRITE")
 
 
 @pytest.fixture(autouse=True, scope="module")

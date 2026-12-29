@@ -100,7 +100,7 @@ from app.sources.client.nextcloud.nextcloud import (
 )
 from app.sources.external.nextcloud.nextcloud import NextcloudDataSource
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import log_failure, log_skipped_part
+from app.utils.error_class import error_text, log_failure, log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.url_redaction import redact_urls_in_text
@@ -1238,7 +1238,7 @@ class NextcloudConnector(BaseConnector):
             ):
                 raise
             except Exception as e:
-                log_skipped_part(self.logger, e, f"❌ Could not list the drive of {user_email}: {e}")
+                log_skipped_part(self.logger, e, f"❌ Could not list the connected user's drive: {error_text(e)}")
                 return False
 
             # 1. Capture the Root Path, e.g. /remote.php/dav/files/NC_Admin
@@ -1269,7 +1269,7 @@ class NextcloudConnector(BaseConnector):
             if returned is not None:
                 returned.update(str(e['file_id']) for e in entries if e.get('file_id'))
 
-            self.logger.debug(f"Found {len(entries)} entries for {user_email}")
+            self.logger.debug(f"Found {len(entries)} entries for the connected user")
 
             stored_records = await self._stored_records() if entries or unreadable else {}
             if unreadable:
@@ -1287,7 +1287,7 @@ class NextcloudConnector(BaseConnector):
                     unread.update(unreadable)
 
             if not entries:
-                self.logger.debug(f"No files to sync for {user_email}")
+                self.logger.debug("No files to sync for the connected user")
                 return True
 
             # Sort entries by hierarchy (folders first, by depth)
@@ -1391,7 +1391,7 @@ class NextcloudConnector(BaseConnector):
         except (NextcloudAddressNotAllowedError, NextcloudAppPasswordRejectedError, NextcloudNoFilesystemAccessError):
             raise
         except Exception as e:
-            log_skipped_part(self.logger, e, f"Error syncing files for {user_email}: {e}")
+            log_skipped_part(self.logger, e, f"Error syncing the connected user's files: {error_text(e)}")
             return False
 
     async def _list_folder(self, user_id: str, path: str) -> list[dict] | None:

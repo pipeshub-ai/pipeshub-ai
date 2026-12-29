@@ -398,7 +398,7 @@ async def test_a_reindex_batch_is_checked_again_against_an_admission_that_came_w
     old = Permission(external_id="old-oid", email="ana@x.com", type=PermissionType.READ, entity_type=EntityType.USER)
     owner = Permission(external_id="u-bo", email="bo@x.com", type=PermissionType.OWNER, entity_type=EntityType.USER)
 
-    async def read_then_admission_elsewhere(_org: str, _record: object) -> tuple:
+    async def read_then_admission_elsewhere(_org: str, _record: object, **_: object) -> tuple:
         await config.set_config(source_accounts_key("c1"), {"reused": {"ana@x.com": "new-oid"}})
         return record, [old, owner]
 

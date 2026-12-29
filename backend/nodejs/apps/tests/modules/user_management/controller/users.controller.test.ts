@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { setOAuthAppRepository } from '../../../../src/libs/repositories/oauth-app';
 import { InMemorySlackUserLinks } from '../../../support/slack/in-memory-slack-links'
 import { setSlackUserLinkRepository } from '../../../../src/libs/repositories/slack-user-link'
 import { NoAdminForHandoverError } from '../../../../src/modules/user_management/services/principal-deletion.service';
@@ -1077,6 +1078,8 @@ describe('UserController', () => {
   });
 
   describe('deactivateUser / reactivateUser: the permission graph learns of it', () => {
+    beforeEach(() => setOAuthAppRepository({ listClientCredentialsAppsCreatedBy: async () => [] } as never));
+    afterEach(() => setOAuthAppRepository());
     const memberId = '507f1f77bcf86cd799439099';
     const member = (isDisabled: boolean) => ({
       _id: memberId,
@@ -1116,6 +1119,16 @@ describe('UserController', () => {
         email: 'dee@acme.test',
         isDisabled: true,
       });
+    });
+
+    it('replaces the secrets of the client_credentials apps they created', async () => {
+      sinon.stub(getUserRepository(), 'getLive').resolves(member(false) as any);
+      const list = sinon.stub().resolves([]);
+      setOAuthAppRepository({ listClientCredentialsAppsCreatedBy: list } as never);
+      await controller.deactivateUser(req, res, next);
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      expect(list.calledOnceWithExactly('507f1f77bcf86cd799439012', memberId)).to.be.true;
     });
 
     it('a retry of a deactivation sends it again, so a lost event is not final', async () => {
@@ -6912,7 +6925,8 @@ describe('UserController', () => {
       stubDeletedMember();
       const find = sinon
         .stub(OAuthApp, 'find')
-        .callsFake(() => stubOAuthAppQueryChain([{ clientId: 'acts-as-them' }, {}]) as any);
+        .callsFake(((filter: any) =>
+          stubOAuthAppQueryChain(filter.tokenIdentityUserId === null ? [{ clientId: 'acts-as-them' }, {}] : [])) as any);
       const updateMany = sinon.stub(OAuthApp, 'updateMany').resolves({} as any);
       const revokeApp = sinon.stub().resolves();
       sinon
@@ -6945,7 +6959,8 @@ describe('UserController', () => {
       stubDeletedMember();
       sinon
         .stub(OAuthApp, 'find')
-        .callsFake(() => stubOAuthAppQueryChain([{ clientId: 'client-x' }]) as any);
+        .callsFake(((filter: any) =>
+          stubOAuthAppQueryChain(filter.tokenIdentityUserId === null ? [{ clientId: 'client-x' }] : [])) as any);
       sinon.stub(OAuthApp, 'updateMany').resolves({} as any);
       sinon
         .stub(oauthTokenServiceProvider, 'resolveOAuthTokenService')
@@ -8986,6 +9001,8 @@ describe('UserController', () => {
   });
 
   describe('platform events: invites, deactivation, removal (ids only)', () => {
+    beforeEach(() => setOAuthAppRepository({ listClientCredentialsAppsCreatedBy: async () => [] } as never));
+    afterEach(() => setOAuthAppRepository());
     const seen: Array<[string, unknown]> = [];
     let stops: Array<() => void> = [];
     beforeEach(() => {
@@ -9061,6 +9078,7 @@ describe('UserController', () => {
 
     it('a removal announces user.removed', async () => {
       stubHeir();
+      setOAuthAppRepository(); // the real one, over the stubbed model
       req.params.id = '507f1f77bcf86cd799439011';
       const mockUser = {
         _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'),

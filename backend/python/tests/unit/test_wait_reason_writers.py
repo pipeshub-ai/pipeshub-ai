@@ -78,7 +78,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
-    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'None'): 2,  # cleared when indexing is switched off for a record
+    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'None'): 3,  # cleared when indexing is switched off for a record, and when one is put back in line
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'keyword', 'row.reason'): 1,  # a stored row's view for the save's decision; never written to a record
     ('connectors/core/base/data_processor/storage_cleanup.py', 'attribute', "f'handover could not run: {_text_of(e)}'"): 1,
@@ -95,7 +95,9 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/services/vector_cleanup_events.py', 'subscript', 'reason'): 1,
     ('connectors/sources/box/connector.py', 'dict', 'e.code'): 1,
     ('connectors/sources/box/connector.py', 'dict', "redact_error_for_log(response.message or response.error or '', max_len=200)"): 1,
+    ('connectors/sources/box/connector.py', 'keyword', '_NOBODY_TO_FETCH_AS'): 1,  # why nobody could fetch a file: shown on a FAILED record and to whoever opens it, hidden while it is queued
     ('connectors/sources/github_teams/git_source.py', 'attribute', 'reason'): 1,
+    ('connectors/sources/github_teams/comments.py', 'keyword', '_NOT_OF_THIS_REPOSITORY'): 1,  # why a linked file of another repository has no content: shown on the FAILED record and to whoever opens it, hidden while it is queued
     ('connectors/sources/github_teams/repos.py', 'attribute', 'too_large_reason(size)'): 1,
     ('connectors/sources/google_cloud_storage/connector.py', 'keyword', '_problem_reason(code)'): 1,  # a log field: why init skipped a bucket
     ('connectors/sources/google_cloud_storage/connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
@@ -115,10 +117,12 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/local_repo/store.py', 'dict', 'reason'): 1,
     ('connectors/sources/s3/base_connector.py', 'keyword', '_skip_reason(code)'): 1,  # a log field: why init skipped a bucket
     ('connectors/sources/s3/base_connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
+    ('connectors/sources/salesforce/connector.py', 'keyword', "'describe_malformed'"): 2,  # a log field: why a sync registered no custom field; never a record's
+    ('connectors/sources/salesforce/connector.py', 'keyword', "'describe_unread'"): 1,  # a log field, as above
     ('connectors/sources/web/connector.py', 'keyword', 'failed_page_reason(site_status)'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason or failed_page_reason(status_code)'): 1,
-    ('events/events.py', 'dict', 'None'): 1,
+    ('events/events.py', 'dict', 'None'): 2,
     ('events/events.py', 'dict', 'RETRY_SCHEDULED'): 1,
     ('events/events.py', 'dict', "record.get('reason')"): 1,
     ('events/events.py', 'keyword', "'duplicate'"): 1,
@@ -411,7 +415,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'org_deleted'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'parse_now_refused'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'queued_copies_release_failed'"): 1,
-    ('services/messaging/kafka/handlers/record.py', 'keyword', "'rate_limited'"): 1,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', "'source_settling' if waits_for is not None else 'rate_limited'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'refresh_already_ran'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'replayed' if replayed else 'already_indexed'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'stage_moved'"): 1,

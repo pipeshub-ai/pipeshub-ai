@@ -777,7 +777,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                             except Exception as e:
                                 # Log error but continue with other users
                                 self.logger.warning(
-                                    f"Failed to migrate pseudo-group permissions for user {user.email}: {e}",
+                                    f"Failed to migrate pseudo-group permissions for a user: {e}",
                                     exc_info=True
                                 )
                                 continue
@@ -862,7 +862,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     email = user_data.get("email", "").strip()
                     listing.add_row(email or None, user_data.get("userKey") or user_data.get("accountId"))
                     if not email:
-                        self.logger.warning(f"Skipping user creation with name : {user_data.get('displayName')}, Reason: No email found for the user")
+                        self.logger.warning("Skipping a user that has no email")
                         total_skipped += 1
                         continue
 

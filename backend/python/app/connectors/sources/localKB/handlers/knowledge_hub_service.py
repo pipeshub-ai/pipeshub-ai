@@ -314,6 +314,21 @@ class KnowledgeHubService:
         value = (issued.filters or {}).get("ext")
         return value if isinstance(value, str) else None
 
+    async def cursor_origins(self, cursor: str | None, user_id: str, org_id: str) -> list[str] | None:
+        """The origins filter a presented cursor of this service carries, ``[]`` when it carries none (it lists every
+        origin), or None: no cursor, or one that does not verify (the listing refuses it itself, with its own answer)."""
+        if not cursor:
+            return None
+        try:
+            secret = await self._get_cursor_secret()
+            if secret is None:
+                return None
+            issued = decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id)
+        except CursorError:
+            return None
+        value = (issued.filters or {}).get("origins")
+        return [o for o in value if isinstance(o, str)] if isinstance(value, list) else []
+
     async def renewed_cursor(self, cursor: str, user_id: str, org_id: str) -> str:
         """``cursor`` stamped as issued now, nothing else changed: the same boundary, filters (and ``ext``), parent, user, org
         and limit, signed again. A listing that keeps a cursor of this service on one of its own hands out the renewed one, so

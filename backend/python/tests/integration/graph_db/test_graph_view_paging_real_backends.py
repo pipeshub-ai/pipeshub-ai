@@ -21,10 +21,7 @@ from tests.integration.graph_db.test_code_graph_real_backends import (
     _Repo,
     _write_repo,
 )
-from tests.integration.graph_db.test_graph_view_real_backends import (
-    _connect_postgres,
-    _World,
-)
+from tests.integration.graph_db.test_graph_view_real_backends import _World
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
@@ -55,14 +52,14 @@ async def hub(request, monkeypatch):  # noqa: ANN201
         backend_unavailable,
         connect_arango,
         connect_neo4j,
+        connect_postgres,
     )
 
     log = logging.getLogger("graph-view-paging")
     async with contextlib.AsyncExitStack() as cleanup:
         org_id = f"org-paging-{uuid.uuid4().hex[:10]}"
         if request.param == "postgres":
-            graph, db, org_id = await _connect_postgres()
-            cleanup.push_async_callback(db.close)
+            graph, _db, org_id = await cleanup.enter_async_context(connect_postgres(log))
         else:
             try:
                 graph = await (connect_neo4j(log, monkeypatch) if request.param == "neo4j"

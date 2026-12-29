@@ -300,6 +300,7 @@ describe('user and group audit lines (HTTP)', function () {
     }));
     sinon.stub(oauthAppRepo, 'getOAuthAppRepository').returns(fake('oauth-app', {
       listClientIdsActingAsCreator: async () => [],
+      listClientCredentialsAppsCreatedBy: async () => [],
       softDeleteActingAsCreator: async () => undefined,
       transferCreatedBy: async () => undefined,
     }));

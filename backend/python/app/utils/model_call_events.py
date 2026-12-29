@@ -96,6 +96,12 @@ def note_usage(payload: object) -> None:
             return
 
 
+def _error_class(error: BaseException) -> str:
+    """The class of what ended a call. LangChain reports a stream its reader closed before the end as a call that
+    failed with ``GeneratorExit``: the caller stopped it, so it is ``cancelled`` and not a failure of the model."""
+    return "cancelled" if isinstance(error, GeneratorExit) else classify_error(error)
+
+
 def announce(
     provider: str,
     model: str,
@@ -120,7 +126,7 @@ def announce(
         org_id=org.org_id if org is not None else None,
         duration_seconds=time.perf_counter() - started,
         outcome="success" if error is None else "failure",
-        error_class=None if error is None else classify_error(error),
+        error_class=None if error is None else _error_class(error),
         tokens_in=tokens_in,
         tokens_out=tokens_out,
         count=count,

@@ -366,6 +366,25 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       expect((await repo.findOwned(org, me, app._id))?.name).to.equal('Saved');
     });
 
+    it('updateOwned over a client secret that was replaced refuses with a conflict, so a rotation is not undone', async () => {
+      const org = fx.newId();
+      const me = fx.newId();
+      const app = await repo.create(mk(org, me));
+      const read = app.clientSecretEncrypted;
+      // An offboarding rotation lands between the read and the write.
+      await repo.updateOwned(org, me, app._id, { clientSecretEncrypted: 'rotated' });
+      let failure: Error | undefined;
+      try {
+        await repo.updateOwned(org, me, app._id, { clientSecretEncrypted: 'regenerated' }, { overClientSecretEncrypted: read });
+      } catch (e) {
+        failure = e as Error;
+      }
+      expect(failure?.message).to.match(/changed while you were editing/);
+      expect((await repo.findOwned(org, me, app._id))?.clientSecretEncrypted).to.equal('rotated');
+      await repo.updateOwned(org, me, app._id, { clientSecretEncrypted: 'regenerated' }, { overClientSecretEncrypted: 'rotated' });
+      expect((await repo.findOwned(org, me, app._id))?.clientSecretEncrypted).to.equal('regenerated');
+    });
+
     it('updateOwned clears a field given undefined, and the key is absent afterwards', async () => {
       const org = fx.newId();
       const me = fx.newId();
@@ -513,6 +532,7 @@ export function describeOAuthAppContract(fx: OAuthAppFixture): void {
       const elsewhere = await repo.create(mk(fx.newId(), me, { allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS] }));
 
       expect(await repo.listClientIdsActingAsCreator(org, me)).to.deep.equal([actsAsMe.clientId]);
+      expect((await repo.listClientCredentialsAppsCreatedBy(org, me)).map((a) => a._id)).to.have.members([actsAsMe._id, actsAsSvc._id]);
       const before = Date.now();
       await repo.softDeleteActingAsCreator(org, me, admin);
       expect(await repo.listClientIdsActingAsCreator(org, me)).to.deep.equal([]);
