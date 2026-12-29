@@ -65,6 +65,14 @@ async def test_a_disabled_connector_is_409_even_when_it_is_in_memory() -> None:
     assert "currently disabled" in exc.value.detail
 
 
+@pytest.mark.parametrize(("state", "status"), [({"status": "DELETING"}, 409), ({"orgId": "org-2"}, 404)],
+                         ids=["being deleted", "another organization's"])
+async def test_the_details_call_refuses_what_the_stream_would(state: dict, status: int) -> None:
+    with pytest.raises(HTTPException) as exc:
+        await _details(_graph(_doc(orgId="org-1"), {**ACTIVE, **state}), "1")
+    assert exc.value.status_code == status
+
+
 async def test_without_the_header_the_answer_is_today_s() -> None:
     for app_doc in (None, {**ACTIVE, "isActive": False}):
         out = await _details(_graph(_doc(), app_doc), None)
@@ -107,6 +115,7 @@ async def test_access_refusal_is_unchanged() -> None:
 def test_both_routes_use_the_one_helper() -> None:
     import inspect
 
-    assert "refuse_connector_state" in inspect.getsource(router_mod._get_streaming_connector)
-    assert "refuse_connector_state" in inspect.getsource(router_mod._refuse_connector_state_for_open)
+    assert "_refuse_file_read" in inspect.getsource(router_mod._get_streaming_connector)
+    assert "refuse_connector_state" in inspect.getsource(router_mod._refuse_file_read)
+    assert "_refuse_file_read" in inspect.getsource(router_mod._refuse_connector_state_for_open)
     assert "refuse_connector_state" in inspect.getsource(router_mod._resolve_record_content_response)

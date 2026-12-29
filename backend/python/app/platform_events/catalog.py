@@ -83,7 +83,7 @@ FIELDS: dict[str, str] = {
     "key_field": "name of the message field that was absent",
     "kind": "which kind, from a closed set named in the event's summary",
     "lag": "offsets read but not yet committed past",
-    "lag_ms": "milliseconds between the broker's timestamp of the message and its delivery; None when the broker gave none",
+    "lag_ms": "milliseconds between the broker's timestamp of the message, or the end of its planned retry wait when that is later, and its delivery; None when the broker gave none",
     "lane": "lane name",
     "limit": "the configured limit",
     "layout": "stored-record layout of the write",
@@ -1790,10 +1790,11 @@ _event(
 )
 _event(
     "http.client.request.completed",
-    "An outbound HTTP request of a shared client (a connector's or external source's HTTPClient or GraphQLClient, an internal service client, make_api_call), of an aiohttp session a module opened for itself, or of a requests call was answered or failed. upstream: a short name set by code. Never a URL, a header or a body",
+    "An outbound HTTP request of a shared client (a connector's or external source's HTTPClient or GraphQLClient, an internal service client, make_api_call), of an aiohttp session a module opened for itself, or of a requests call was answered or failed. upstream: a short name set by code; status_code: None when no answer came. Never a URL, a header or a body",
     "upstream",
     "method",
     "status_class",
+    "status_code",
     "duration_seconds",
     "library",
     "expected",

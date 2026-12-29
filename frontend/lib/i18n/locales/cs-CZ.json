@@ -5391,6 +5391,7 @@
         "off": "Vypnuto. Nic se nesynchronizuje.",
         "queued": "Čeká na volné místo pro synchronizaci",
         "notSyncedYet": "Zatím nesynchronizováno",
+        "settingUp": "Ještě se nastavuje",
         "noSyncRecorded": "Lze prohledávat · historie začne příští synchronizací",
         "upToDate": "Aktuální",
         "upToDateAgo": "Aktuální · synchronizováno {{time}}",
@@ -5417,7 +5418,8 @@
           "left": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}}",
           "leftWithEta": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}} · {{eta}}",
           "inLine": "Čeká na zpřístupnění pro vyhledávání: {{n, number}}. Žádná z nich se právě neindexuje.",
-          "inLineHelp": "Indexování sdílí více konektorů, takže tyto položky mohou čekat, až skončí jiná práce."
+          "inLineHelp": "Indexování sdílí více konektorů, takže tyto položky mohou čekat, až skončí jiná práce.",
+          "onHold": "Počet čekajících položek: {{n, number}}. Indexování je teď pozastavené a později bude samo pokračovat."
         },
         "eta": {
           "underMinute": "méně než minuta",
@@ -5471,7 +5473,8 @@
           "notIndexed": "Neindexováno",
           "byType": "Podle typu",
           "showDetails": "Zobrazit podrobnosti",
-          "hideDetails": "Skrýt podrobnosti"
+          "hideDetails": "Skrýt podrobnosti",
+          "onHold": "Čeká: indexování pozastaveno"
         },
         "actions": {
           "syncNow": "Synchronizovat nyní",
@@ -5927,7 +5930,7 @@
         "requiredEnvPlaceholder": "Přidejte název proměnné prostředí (např. API_KEY)",
         "egressHosts": "Hostitelé, které používá",
         "egressHostsPlaceholder": "Přidejte hostitele (např. api.example.com)",
-        "egressHostsHint": "Jeho MCP runner se připojí jen k těmto hostitelům. Změna odhlásí všechny z tohoto serveru.",
+        "egressHostsHint": "Jeho MCP runner se připojí jen k těmto hostitelům, a to přes HTTPS. Pokud hostitel používá nešifrované HTTP, začněte ho http://. Změna odhlásí všechny z tohoto serveru.",
         "defaultTokenEnvHint": "Pokud nejsou uvedeny žádné proměnné, token se příkazu předá jako {{name}}.",
         "url": "URL",
         "authMode": "Režim ověřování",
@@ -7603,7 +7606,7 @@
         "refunded": "Tento nákup byl vrácen, takže nemá klíč.",
         "subscriptionTitle": "Předplatné",
         "subscriptionDescription": "Tato instalace si každý den stahuje nový klíč, dokud předplatné běží.",
-        "subscriptionSeats": "{{seats}} uživatelů, fakturace {{plan}}",
+        "subscriptionSeats": "Počet uživatelů: {{seats}}, fakturace {{plan}}",
         "renewsOn": "Obnoví se {{date}}",
         "cancelledEndsOn": "Zrušeno, končí {{date}}",
         "pastDue": "Poslední platba neprošla: karta byla zamítnuta, nebo banka chce, abyste platbu potvrdili. Otevřete Správu předplatného a zaplaťte otevřenou fakturu touto nebo jinou kartou. Licenční klíč se pak obnoví sám.",
@@ -7623,7 +7626,7 @@
         "seatsHintCancelled": "Toto předplatné končí {{date}}, takže nenastane obnovení, od kterého by nižší počet platil. Více uživatelů: rozdíl za zbytek období se účtuje hned.",
         "seatsRenewalShort": "Obsazená místa: {{used}}, od {{date}} ale bude pokryto jen {{seats}}. Do té doby odeberte uživatele nebo zvolte vyšší počet. Jinak nepůjde přidávat nové uživatele a placené funkce po 14 dnech přestanou fungovat.",
         "seatsTooMany": "Pro více než {{max}} uživatelů napište na {{email}}.",
-        "seatsAtLeast": "Alespoň {{people}} uživatelů: tolik lidí už tu má místo, včetně pozvaných a deaktivovaných uživatelů.",
+        "seatsAtLeast": "Minimální počet uživatelů: {{people}}. Tolik lidí už tu má místo, včetně pozvaných a deaktivovaných uživatelů.",
         "manageSubscription": "Správa předplatného",
         "subscriptionNotBilled": "Tato licence se neplatí přes Stripe, takže zde není žádné předplatné ke správě. Chcete-li přidat uživatele nebo licenci prodloužit, napište na {{email}}.",
         "subscriptionLoadFailed": "Předplatné se nepodařilo načíst. Klíč zde funguje dál; zkuste to později.",

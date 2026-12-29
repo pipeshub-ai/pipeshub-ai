@@ -295,7 +295,7 @@ one is perfect.
 cd ~/pipeshub
 ./rollback.sh --list      # what this deployment has run
 ./rollback.sh             # back to the previous tag
-./rollback.sh 0.6.0       # back to a specific version
+./rollback.sh 2.0.0       # back to a specific version
 ./rollback.sh --dry-run   # show what would happen
 ```
 
@@ -307,6 +307,9 @@ failed, restores `.env` and starts the version that ran before again.
 **A rollback undoes code, not data.** If the release you are undoing migrated
 data, the older image may not understand it and the correct recovery is
 restoring a backup. The script says so before proceeding.
+
+**There is no rollback from 2.0 to 1.x.** 2.0 converts the search data, so `rollback.sh` and the installers refuse and
+point to the backup from before the upgrade: [Going back to 1.x](ADVANCED_DEPLOYMENT.md#going-back-to-1x).
 
 **A rollback keeps these Compose files** unless the install has the target
 release's files in `.pipeshub-releases/` (kept by an upgrade of a `curl` install).
@@ -336,7 +339,7 @@ PROBE_URL=https://pipeshub.example.com bash deployment/docker-compose/tests/heal
 | Setting | Where | Why |
 |---------|-------|-----|
 | `DOCKERHUB_USERNAME` | Secrets | Pushing images |
-| `DOCKERHUB_TOKEN` | Secrets | Pushing images |
+| `DOCKERHUB_TOKEN` | Secrets of the `dockerhub-publish` and `release-signing` environments only | Pushing images, after a reviewer's approval |
 | `PIPESHUB_PROBE_URL` | Variables | The deployment to probe; the probe skips if unset |
 | `PIPESHUB_PROBE_TOKEN` | Secrets | Only if health needs auth |
 

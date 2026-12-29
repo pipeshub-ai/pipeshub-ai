@@ -812,7 +812,7 @@ class TestTheShardRulesMatchTheRepository(unittest.TestCase):
             self.assertTrue((IT / "connectors" / name).is_dir(), name)
 
     def test_a_listed_connector_folder_is_imported_only_where_its_shards_cover(self) -> None:
-        allowed = ("app/agents/actions/", "app/agents/tools/", *(c.removeprefix("backend/python/") + "/" for c in pc.CONNECTOR_CORE))
+        allowed = ("app/agents/actions/", "app/agents/tools/", "app/migrations/", *(c.removeprefix("backend/python/") + "/" for c in pc.CONNECTOR_CORE))
         python = ROOT / "backend" / "python"
         checked = 0
         for path in APP.rglob("*.py"):

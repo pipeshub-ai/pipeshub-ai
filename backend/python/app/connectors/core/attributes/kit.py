@@ -16,13 +16,17 @@ is here, so every connector keys, bounds, hides and writes its attributes the sa
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from app.connectors.core.attributes.visibility import field_visibility
 from app.modules.attributes import keys
-from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.catalog_store import (
+    CatalogRolledBack,
+    GenerationalCatalogStore,
+)
 from app.modules.attributes.coverage import (
     BUILDING,
     INDEXED,
@@ -34,17 +38,19 @@ from app.modules.attributes.definition import (
     ANY_SOURCE,
     ORG_SCOPE,
     AttributeDefinition,
+    DefinitionStatus,
     InvalidAttribute,
+    Visibility,
 )
 from app.modules.attributes.values_pass import CHUNK_SIZE, assign_chunks
 from app.utils import error_class
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from app.config.configuration_service import ConfigurationService
-    from app.connectors.core.attributes.source import AttributeSource
+    from app.connectors.core.attributes.source import AttributeSource, FieldSpec
     from app.modules.attributes.values_pass import ChunkRead
 
 logger = logging.getLogger(__name__)
@@ -95,14 +101,19 @@ class DefinitionsPass:
     """One pass over the source's definitions.
 
     ``left_out``: attributes past ``MAX_DEFINITIONS_PER_CONNECTOR``. ``refused``: fields whose id the key grammar
-    cannot hold. ``fetched``: the fields the list call asks for, by source field id, in the source's order.
-    ``carried``: the keys whose chunk the stored scope gave them, as opposed to one placed by this pass."""
+    cannot hold, or with no kind in a source whose ids repeat across kinds. ``fetched``: the fields the list call asks
+    for, by ``source_field_ref``, in the source's order. ``carried``: the keys whose chunk the stored scope gave them,
+    as opposed to one placed by this pass. ``cut``: fetched fields the caller's list call could not carry
+    (``register``'s ``fetch_within``). ``values_deferred``: the demotion of a cut field failed, so ``fetched`` is
+    empty on purpose and this pass reads no values; an empty ``fetched`` alone can also mean the source has no field."""
 
     definitions: tuple[AttributeDefinition, ...]
     left_out: int = 0
     refused: int = 0
     fetched: Mapping[str, AttributeDefinition] = field(default_factory=dict)
     carried: frozenset[str] = frozenset()
+    cut: int = 0
+    values_deferred: bool = False
 
     @property
     def restricted(self) -> int:
@@ -114,9 +125,33 @@ def source_field_id(definition: AttributeDefinition) -> str:
     return keys.parse_key(definition.key).parts[-1]
 
 
+def field_ref(kind: str, field_id: str) -> str:
+    """How a source whose field ids repeat across its kinds names one field: kind and id, spelled as the key spells
+    them, so ``record_fields`` and the kit agree. Raises ``keys.InvalidKey`` for a part a key cannot hold."""
+    return keys.PART_SEPARATOR.join(keys.encode_part(part) for part in (kind, field_id))
+
+
+def source_field_ref(source: AttributeSource, definition: AttributeDefinition) -> str:
+    """The name ``source`` gives a field the kit keyed: its id, or its ``field_ref`` when ids repeat across kinds."""
+    if not source.field_ids_per_kind:
+        return source_field_id(definition)
+    return keys.parse_key(definition.key).field_id
+
+
+def spec_ref(source: AttributeSource, spec: FieldSpec) -> str:
+    """``source_field_ref`` of a field before it is keyed."""
+    if not source.field_ids_per_kind:
+        return spec.field_id
+    try:
+        return field_ref(spec.kind, spec.field_id)
+    except keys.InvalidKey:
+        # Refused when it is keyed; it still needs a place in the order.
+        return spec.field_id
+
+
 def record_values(source: AttributeSource, record: Mapping[str, Any],
                   fetched: Mapping[str, AttributeDefinition]) -> dict[str, Any]:
-    """A record's values by catalog key, for the ``fetched`` fields (by source field id). A field the record leaves
+    """A record's values by catalog key, for the ``fetched`` fields (by ``source_field_ref``). A field the record leaves
     empty is left out, so an empty map clears what the record held."""
     fields = source.record_fields(record)
     out: dict[str, Any] = {}
@@ -157,12 +192,16 @@ class AttributeKit:
             spec = self.source.field_spec(raw)
             if spec is not None and spec.field_id and spec.label.strip():
                 specs.append(spec)
-        specs.sort(key=lambda s: self.source.field_order(s.field_id))
+        specs.sort(key=lambda s: self.source.field_order(spec_ref(self.source, s)))
         out: list[AttributeDefinition] = []
         left_out = refused = 0
         for spec in specs:
             if len(out) >= max_definitions:
                 left_out += 1
+                continue
+            if self.source.field_ids_per_kind and not spec.kind:
+                # Its id names nothing without the kind: two such fields would share one key.
+                refused += 1
                 continue
             try:
                 key = keys.make_key(self.connector_id, *((spec.kind,) if spec.kind else ()), spec.field_id)
@@ -171,6 +210,7 @@ class AttributeKit:
                     connector_id=self.connector_id, aliases=spec.aliases,
                     visibility=field_visibility(spec, self.source.record_audiences),
                     cardinality=spec.cardinality, enum_values=spec.enum_values, row_only=spec.row_only,
+                    status=DefinitionStatus.DEPRECATED if spec.deprecated else DefinitionStatus.ACTIVE,
                 ))
             except (InvalidAttribute, keys.InvalidKey):
                 refused += 1
@@ -182,46 +222,125 @@ class AttributeKit:
 
     def fetched(self, definitions: Iterable[AttributeDefinition], *,
                 max_fetched: int = MAX_FETCHED_FIELDS) -> dict[str, AttributeDefinition]:
-        """The fields the list call asks for, in the source's order: values chunk 1 as stored on the definitions, or the
-        first ``max_fetched`` when none carries a chunk (definitions built before chunks were stored)."""
-        ordered = sorted(definitions, key=lambda d: self.source.field_order(source_field_id(d)))
+        """The fields the list call asks for, by ``source_field_ref``, in the source's order: values chunk 1 as stored on
+        the definitions, or the first ``max_fetched`` when none carries a chunk (definitions built before chunks were
+        stored)."""
+        ordered = sorted(definitions, key=lambda d: self.source.field_order(source_field_ref(self.source, d)))
         if any(d.values_chunk > 0 for d in ordered):
             ordered = [d for d in ordered if d.values_chunk == FIRST_CHUNK]
-        return {source_field_id(d): d for d in ordered[:max_fetched]}
+        return {source_field_ref(self.source, d): d for d in ordered[:max_fetched]}
 
     def values(self, record: Mapping[str, Any], fetched: Mapping[str, AttributeDefinition]) -> dict[str, Any]:
         return record_values(self.source, record, fetched)
 
     async def register(self, config: ConfigurationService, org_id: str, fields: Iterable[Mapping[str, Any]],
-                       **bounds: int) -> DefinitionsPass:
+                       fetch_within: Callable[[Mapping[str, AttributeDefinition]], Mapping[str, AttributeDefinition]]
+                       | None = None, **bounds: int) -> DefinitionsPass:
         """The definitions pass, saved as the connector's catalog scope; each key keeps the chunk the stored scope gave
         it, and a key this pass places in a later chunk loses any ``indexed`` before the placement is saved; when that
-        coverage write fails, those keys keep the chunk they were saved with and are placed again next run. A catalog read or save
-        that fails raises: read as empty, the scope would place every key again."""
+        coverage write fails, those keys keep the chunk they were saved with and are placed again next run, and one
+        saved with no chunk is RESTRICTED until then. A source
+        that deprecates removed fields keeps them, from the same read, appended with no chunk. A key the source no
+        longer lists loses ``indexed`` in the same write, and so does a removed key that returns, in any chunk: the
+        records read while it was gone hold no value for it. ``fetch_within``: the fetched fields the caller's list
+        call can carry; one it leaves out loses ``indexed`` in the same write, since the record writes that follow
+        replace each map without it. When that write fails nothing is fetched (``values_deferred``), so those writes keep
+        every stored value and the caller must treat the values as unread. A catalog read or save that fails raises: read as empty, the scope would place every key again."""
         store = GenerationalCatalogStore(config)
-        held = await store.stored_chunks(org_id, self.connector_id)
+        stored: tuple[AttributeDefinition, ...] = ()
+        if self.source.deprecates_removed:
+            try:
+                stored = await store.load_scope(org_id, self.connector_id)
+                held = {d.key: d.values_chunk for d in stored if d.values_chunk > 0}
+            except CatalogRolledBack:
+                # An older build rewrote the scope: what it holds is not this adapter's, and this save heals it. Its
+                # generation still holds the placement the save must keep.
+                held = await store.stored_chunks(org_id, self.connector_id)
+        else:
+            held = await store.stored_chunks(org_id, self.connector_id)
         found = self.definitions(fields, stored_chunks=held, **bounds)
-        placed = {d.key for d in found.definitions if d.values_chunk > FIRST_CHUNK and d.key not in found.carried}
-        if placed:
-            # Before the placement is saved: once saved, the next pass reads these keys as carried and would keep an
-            # ``indexed`` they earned in another chunk, should this sync stop before it records coverage.
+        cut: set[str] = set()
+        if fetch_within is not None:
+            kept = dict(fetch_within(found.fetched))
+            cut = {d.key for fid, d in found.fetched.items() if fid not in kept}
+            found = replace(found, fetched=kept, cut=len(cut))
+        live = {d.key for d in found.definitions}
+        # Saved with no chunk: a key the source had stopped listing (``_keep_removed``), or one whose demotion failed
+        # below. Either way no pass read it in chunk 1, so chunk 1 does not carry an ``indexed`` it still holds.
+        restored = {d.key for d in stored if d.values_chunk == 0}
+        placed = {d.key for d in found.definitions if d.key not in found.carried
+                  and (d.values_chunk > FIRST_CHUNK or (d.values_chunk == FIRST_CHUNK and d.key in restored))}
+        removed_keys = ({d.key for d in stored} | set(held)) - live
+        demoted = placed | removed_keys | cut
+        if demoted:
+            # Before the scope is saved: once saved, the next pass reads a placed key as carried and would keep an
+            # ``indexed`` it earned in another chunk, and a removed key keeps an ``indexed`` the records read while it
+            # was gone no longer back, should this sync stop before it records coverage. When a source that deprecates
+            # removed fields fails this write, the next run demotes the key again, still removed or restored.
             try:
                 await CoverageStore(config).update(org_id, self.connector_id, lambda current: {
-                    key: BUILDING if key in placed and state == INDEXED else state for key, state in current.items()})
+                    key: BUILDING if key in demoted and state == INDEXED else state for key, state in current.items()})
             except Exception as e:
                 # The definitions are still saved, so discovery never waits on the coverage store. These keys keep
                 # the chunk they were saved with (none for a new key: never chunk 1, whose list request is full), so
                 # nothing reads them under a placement their coverage was not demoted for; the next run retries.
+                # One left with no chunk is RESTRICTED until a demotion lands: a returning key still reads
+                # ``indexed`` and is answered from chunk 1, whose next write keeps its old value under a fresh stamp.
+                # One that keeps a stored chunk keeps its visibility: its coverage was earned in that chunk.
                 error_class.log_failure(logger, "attributes.adapter.placement_deferred", e, level=logging.WARNING,
-                                        include_error_text=False, connector_id=self.connector_id, keys=len(placed))
+                                        include_error_text=False, connector_id=self.connector_id, keys=len(placed),
+                                        removed=len(removed_keys), cut=len(cut))
                 found = replace(found, definitions=tuple(
-                    replace(d, values_chunk=max(held.get(d.key, 0), 0)) if d.key in placed else d
-                    for d in found.definitions))
+                    self._deferred(d, held.get(d.key, 0)) if d.key in placed else d for d in found.definitions),
+                    fetched={} if cut else {fid: d for fid, d in found.fetched.items() if d.key not in placed},
+                    values_deferred=bool(cut))
+        removed = 0
+        if self.source.deprecates_removed:
+            found, removed = self._keep_removed(
+                found, stored, bounds.get("max_definitions", MAX_DEFINITIONS_PER_CONNECTOR))
         await store.save_scope(org_id, self.connector_id, found.definitions)
         log_event(logger, "attributes.adapter.registered", level=logging.DEBUG, connector_id=self.connector_id,
                   definitions=len(found.definitions), left_out=found.left_out, refused=found.refused,
-                  restricted=found.restricted, fetched=len(found.fetched))
+                  restricted=found.restricted, fetched=len(found.fetched), deprecated_removed=removed)
         return found
+
+    async def restrict_stored(self, config: ConfigurationService, org_id: str) -> int:
+        """After a definitions pass that did not finish: the stored scope saved again with every definition RESTRICTED,
+        so no reader is shown a value under a visibility this run could not confirm (the source may have made the field
+        staff-only or removed it since). Chunks are kept as stored; the next pass that finishes gives each field the
+        visibility the source shows. Returns how many definitions were open; a read or save that fails raises."""
+        store = GenerationalCatalogStore(config)
+        stored = await store.load_scope(org_id, self.connector_id)
+        opened = sum(1 for d in stored if d.visibility is not Visibility.RESTRICTED)
+        if opened:
+            await store.save_scope(org_id, self.connector_id, tuple(
+                d if d.visibility is Visibility.RESTRICTED else dataclasses.replace(d, visibility=Visibility.RESTRICTED)
+                for d in stored))
+        log_event(logger, "attributes.adapter.restricted_unconfirmed", level=logging.WARNING,
+                  connector_id=self.connector_id, definitions=len(stored), restricted=opened)
+        return opened
+
+    @staticmethod
+    def _deferred(d: AttributeDefinition, chunk: int) -> AttributeDefinition:
+        if chunk > 0:
+            return replace(d, values_chunk=chunk)
+        return replace(d, values_chunk=0, visibility=Visibility.RESTRICTED)
+
+    @staticmethod
+    def _keep_removed(found: DefinitionsPass, stored: Iterable[AttributeDefinition],
+                      max_definitions: int) -> tuple[DefinitionsPass, int]:
+        """``found`` with every stored definition the source no longer lists appended as deprecated. Appended, never
+        fetched: the list call cannot return a value of a field the source removed, and placed last it moves no live
+        key's chunk; with no chunk, no values pass asks the source for it. RESTRICTED: the source shows a field it no longer lists to nobody, so the values records still hold
+        for it must not stay open to every reader. Bounded with the live ones; past the bound one is counted in
+        ``left_out``."""
+        live = {d.key for d in found.definitions}
+        gone = sorted((d for d in stored if d.key not in live), key=lambda d: d.key)
+        room = max(0, max_definitions - len(found.definitions))
+        kept = [dataclasses.replace(d, status=DefinitionStatus.DEPRECATED, visibility=Visibility.RESTRICTED,
+                                    values_chunk=0) for d in gone[:room]]
+        return dataclasses.replace(found, definitions=(*found.definitions, *kept),
+                                   left_out=found.left_out + len(gone) - len(kept)), len(kept)
 
     async def write_first_chunk(self, data_store: Any, fetched: Iterable[AttributeDefinition],  # noqa: ANN401
                                 reads: Sequence[ChunkRead], log: logging.Logger) -> bool:

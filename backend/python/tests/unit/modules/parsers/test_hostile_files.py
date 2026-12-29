@@ -201,6 +201,20 @@ def test_a_long_chain_of_doubling_aliases_is_refused() -> None:
         _in_time(lambda: YAMLParser._load_documents("\n".join(rows)))
 
 
+def test_the_documents_of_one_file_share_the_alias_budget() -> None:
+    rows = ["a0: &a0 [x, x, x, x, x, x, x, x, x]"]
+    rows += [f"a{n}: &a{n} [{', '.join([f'*a{n - 1}'] * 9)}]" for n in range(1, 6)]
+    document = "\n".join(rows)
+    assert len(YAMLParser._load_documents(document)) == 1  # within the budget by itself
+    with pytest.raises(ParseError, match="aliases"):
+        _in_time(lambda: YAMLParser._load_documents("\n---\n".join([document] * 50)))
+
+
+def test_ordinary_anchors_in_many_documents_still_load() -> None:
+    document = "base: &base {image: x, tags: [a, b]}\none: *base\ntwo: *base"
+    assert len(YAMLParser._load_documents("\n---\n".join([document] * 200))) == 200
+
+
 def test_merge_keys_and_long_texts_are_counted_too() -> None:
     merged = ["a0: &a0 {k: 1}"] + [f"a{n}: &a{n} {{<<: [*a{n - 1}, *a{n - 1}]}}" for n in range(1, 40)]
     with pytest.raises(ParseError, match="aliases"):

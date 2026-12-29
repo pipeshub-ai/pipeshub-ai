@@ -137,6 +137,23 @@ for f in "${FILES[@]}"; do
   done
 done
 
+# Coding engines run from docker-compose.yml alone. The app and the broker must agree on the largest repository, and the
+# broker writes one to disk on its way into a sandbox: its /tmp is a small in-memory file system.
+f=docker-compose.yml
+render "$f" "$TMP/default.json"
+render "$f" "$TMP/override.json" HARNESS_REPO_MAX_MB=2048
+for role in app broker; do
+  check "$f $role HARNESS_REPO_MAX_MB default" "" "$(value "$TMP/default.json" "$role" HARNESS_REPO_MAX_MB)"
+  check "$f $role HARNESS_REPO_MAX_MB override" "2048" "$(value "$TMP/override.json" "$role" HARNESS_REPO_MAX_MB)"
+done
+check "$f broker temporary files are on a volume" "volume" "$(python3 - "$TMP/default.json" <<'PY'
+import json, sys
+svc = json.load(open(sys.argv[1]))["services"]["sandbox-broker"]
+where = svc["environment"].get("TMPDIR", "/tmp")
+print(next((v["type"] for v in svc.get("volumes", []) if v["target"] == where), "none"))
+PY
+)"
+
 # The proxy defaults to loopback, so Compose must set its address; it may only
 # listen on all interfaces because it publishes no port and sits only on
 # internal networks.

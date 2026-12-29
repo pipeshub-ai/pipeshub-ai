@@ -292,6 +292,23 @@ class TestRealAbsence:
         assert agents.status_code == templates.status_code == 200
         assert [t["_key"] for t in templates.json()["templates"]] == ["tpl"]
 
+    @pytest.mark.parametrize(("method", "path"), [
+        ("GET", "/template/list"), ("GET", "/template/tpl"), ("POST", "/template/tpl/clone"),
+        ("PUT", "/template/tpl"), ("DELETE", "/template/tpl"), ("POST", "/template/create"),
+    ])
+    def test_a_template_route_reads_the_user_in_the_callers_organization(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch, method: str, path: str
+    ) -> None:
+        orgs: list[str | None] = []
+
+        async def lookup(self: object, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None) -> None:
+            orgs.append(org_id)
+
+        monkeypatch.setattr(ContractGraph, "get_user_by_user_id", lookup, raising=False)
+        body = {"name": "t", "description": "d", "systemPrompt": "p"} if method in ("POST", "PUT") else None
+        assert client.request(method, f"/api/v1/agent{path}", headers=as_user("alice"), json=body).status_code == 404
+        assert orgs and None not in orgs
+
     def test_a_user_without_agents_of_their_own_lists_only_the_org_shared_one(self, client: TestClient) -> None:
         response = client.get("/api/v1/agent/", headers=as_user("bob"))
         assert response.status_code == 200

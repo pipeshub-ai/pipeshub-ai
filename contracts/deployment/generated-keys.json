@@ -67,6 +67,11 @@
       "why": "work still to do"
     },
     {
+      "file": "backend/python/app/connectors/sources/box/connector.py",
+      "key": "path",
+      "why": "how far a sync has read the share history again, not made at start"
+    },
+    {
       "file": "backend/python/app/connectors/sources/box/governor.py",
       "key": "self.state_key",
       "why": "what a sync has met, not made at start"
